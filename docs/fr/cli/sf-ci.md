@@ -554,6 +554,13 @@ liste ce qui est accepté, et non où la sorte tourne, ce qui reste `kinds[].res
 Cet extrait est ce que donne `sf ci placement --json` pour un projet qui prête `mac-mini` (de confiance, piloté par un exécuteur) et `builder` (sans confiance, une machine Linux) et dont les builds de
 release ont besoin de secrets, alors que GitHub ne les garde pas. Les PR d'un fork ont leur propre `allowed` dans `forkPullRequests`, qui vaut `["github"]` sous la règle du fork.
 
+**Une CLI en retard d'une version.** Enregistrer `whenBusy` donne un manifeste qu'une CLI de la version précédente refuse de traiter, et c'est voulu. Cette CLI ne liste pas la clé : elle la signale
+(`carries "whenBusy", which the manifest never holds`), lit la machine sans elle, et **refuse `sf ci generate`, `sf ci policy set`, `sf ci machine commit`, `sf ci machine join` et
+`sf ci machine verify`** tant que la clé n'est pas retirée ou la CLI mise à jour : ce sont les commandes qui écrivent un workflow, ou réécrivent le bloc, d'après ce qu'elles lisent. Elle pourrait
+ignorer une clé inconnue d'un engagement et continuer, jamais sans risque : elle ne sait pas distinguer une clé sans effet d'un plafond qu'une version ultérieure ajoute, et **un engagement ignoré est
+une promesse rompue**, la machine étant prêtée au-delà de ce que son propriétaire s'engage à donner. Elle lit et signale tout de même (`sf ci placement`, `sf ci resources list`, `sf ci report`), la
+clé figurant dans les problèmes. Une équipe partage le manifeste : mettez à jour la CLI de chaque clone avant que l'un de vous enregistre `whenBusy`.
+
 **Un job envoyé ailleurs n'est pas un déplacement.** Un job qu'un exécuteur a envoyé à une autre ressource y a tourné une fois : la sorte n'a pas bougé, le placement est inchangé, et `sf ci placement`
 dit où tourne chaque sorte, d'après le manifeste et les contraintes, **sans jamais lire le journal** (une spécification le tient). `sf ci events` dit chacun de ces jobs, et le dit.
 
@@ -1104,39 +1111,48 @@ workflow, et une spécification rend ce workflow et y tient le rapport, pour que
 { "v": 1, "at": "2026-12-03T02:14:00Z", "machine": "mac-mini", "type": "breach", "commitment": "maxCores", "job": "unit", "action": "suspended" }
 ```
 
-| Clé          | Ce qu'elle dit                                                                                                                                                                                             |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `v`          | `1`. Une ligne d'une autre version n'est pas lue, et est comptée                                                                                                                                           |
-| `at`         | Quand cela s'est produit, un instant ISO 8601                                                                                                                                                              |
-| `machine`    | Le label d'une machine de `ci.resources.machines`. Un événement d'une autre machine n'est pas compté, et le rapport dit qu'il est laissé de côté                                                           |
-| `type`       | `breach` (la machine a franchi un engagement), `suspension` (un job a été suspendu ou envoyé ailleurs) ou `incident` (un site protégé a franchi son seuil de temps de réponse)                             |
-| `commitment` | Facultatif. Ce qu'un `breach` a franchi (`maxCores`, `window`, `load`...), compté par nom dans le rapport. Texte brut, 40 caractères au plus                                                               |
-| `site`       | Facultatif. Le label du site protégé d'un incident, compté par nom : son URL reste sur l'ordinateur de l'exécuteur. Texte brut, 40 caractères au plus                                                      |
-| `job`        | Facultatif. Le job dont parle l'événement, tel que l'exécuteur le nomme. Texte brut, 80 caractères au plus                                                                                                 |
-| `action`     | Facultatif. Ce que l'exécuteur a fait : `waited`, `suspended`, `resumed`, `rescheduled`, `cancelled` ou `notified`. Tout autre mot n'est pas lu, et l'événement est montré sans action                     |
-| `to`         | Facultatif, pour un job `rescheduled`. La ressource où il est allé : `github`, ou le label d'une machine. Il nomme un lieu et ne le localise jamais : une adresse, un nom d'hôte ou un chemin n'est pas lu |
-| `kind`       | Facultatif. La sorte de travail du job : `agentTests`, `prReady`, `nightly` ou `release`. Tout autre mot n'est pas lu                                                                                      |
+| Clé          | Ce qu'elle dit                                                                                                                                                                                                                                                                                                          |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v`          | `1`. Une ligne d'une autre version n'est pas lue, et est comptée                                                                                                                                                                                                                                                        |
+| `at`         | Quand cela s'est produit : un instant ISO 8601 **avec sa zone** (`2026-12-03T02:14:00Z`, `2026-12-03T04:14:00+02:00`). Une date sans zone, un jour qui n'existe pas (`2026-02-30`) ou toute autre écriture rend la ligne illisible. Un événement daté du futur est signalé                                              |
+| `machine`    | Le label d'une machine de `ci.resources.machines`. Un événement d'une autre machine n'est pas compté, et le rapport dit qu'il est laissé de côté                                                                                                                                                                        |
+| `type`       | `breach` (la machine a franchi un engagement), `suspension` (un job a été suspendu ou envoyé ailleurs) ou `incident` (un site protégé a franchi son seuil de temps de réponse)                                                                                                                                          |
+| `commitment` | Facultatif. Ce qu'un `breach` a franchi, l'un de `maxCores`, `maxMemoryGb`, `maxDiskGb`, `window`, `windows`, `load` ou `maxLoadPerCore`, compté par nom dans le rapport. Tout autre texte est montré `(withheld)`                                                                                                      |
+| `site`       | Facultatif. Le label du site protégé d'un incident, **tel que la machine le liste dans `commitment.protect`**, compté par nom : son URL reste sur l'ordinateur de l'exécuteur. Tout autre texte est montré `(withheld)`                                                                                                 |
+| `job`        | Facultatif. Le job dont parle l'événement, tel que l'exécuteur le nomme, 80 caractères au plus. Un nom qui contient une URL, une adresse IP, `user@host` ou un chemin est montré `(withheld)` : une barre oblique entourée d'espaces (`CI / Impact validation`) est la façon dont GitHub nomme un job, et non un chemin |
+| `action`     | Facultatif. Ce que l'exécuteur a fait : `waited`, `suspended`, `resumed`, `rescheduled`, `cancelled` ou `notified`. Tout autre mot n'est pas lu, et l'événement est montré sans action                                                                                                                                  |
+| `to`         | Facultatif, pour un job `rescheduled`. La ressource où il est allé : `github`, ou le label d'une machine. Il nomme un lieu et ne le localise jamais : une adresse, un nom d'hôte ou un chemin n'est pas lu                                                                                                              |
+| `kind`       | Facultatif. La sorte de travail du job : `agentTests`, `prReady`, `nightly` ou `release`. Tout autre mot n'est pas lu                                                                                                                                                                                                   |
 
 Le journal reste en **version 1**. `job`, `action`, `to` et `kind` y sont ajoutés, chacun facultatif, pour qu'une ligne écrite avant eux se lise comme elle l'a toujours été, et qu'un champ qu'un
 lecteur ne connaît pas soit ignoré. **Un seul analyseur le lit** (`src/ci/executor-journal.ts`) : `sf ci report` compte ce qu'il rend (`readExecutorJournal` dans `src/ci/usage-read.ts`), et
 `sf ci events` le dit. **Chaque ligne est une donnée hostile**, parce que qui peut écrire dans le répertoire Git du clone peut en écrire une : une ligne de plus de 16384 caractères est écartée au fil
-de la lecture et jamais gardée, un journal est lu jusqu'à 500000 lignes et 256 MiB au plus, pas plus d'une ligne n'est en mémoire à la fois, une ligne d'une autre version, une ligne qui n'est pas un
-événement et un événement d'une machine que le projet ne déclare pas sont comptés et non lus (l'orthographe du journal pour une machine n'est jamais affichée), un champ texte est affiché en clair (un
-caractère de contrôle, une séquence d'échappement ou un forçage de sens d'écriture devient `?`) et coupé, et un lien, un dossier ou un fichier qui ne peut pas être lu est un journal indisponible. Une
-dernière ligne qui n'a pas encore de fin (un exécuteur est en train de l'ajouter) n'est pas comptée, et le rapport le dit : ce n'est pas une ligne refusée, c'est une ligne qui n'est pas encore là.
+de la lecture et jamais gardée, pas plus d'une ligne n'est en mémoire à la fois, une ligne d'une autre version, une ligne qui n'est pas un événement et un événement d'une machine que le projet ne
+déclare pas sont comptés et non lus (l'orthographe du journal pour une machine n'est jamais affichée), et un lien, un tube, un dossier ou un fichier qui ne peut pas être lu est un journal
+indisponible, dit par sa propre raison (jamais lu à travers un lien, jamais attendu). Une dernière ligne qui n'a pas encore de fin (un exécuteur est en train de l'ajouter) n'est pas comptée, et le
+rapport le dit : ce n'est pas une ligne refusée, c'est une ligne qui n'est pas encore là.
+
+**Aucune adresse ne passe par un champ texte.** Un journal s'affiche sur des écrans, donc un texte qui en vient est un nom qui n'en contient aucune : un `commitment` est l'un des noms ci-dessus, un
+`site` est un label que la machine liste dans `commitment.protect` (l'orthographe du manifeste est celle qui s'affiche), et un `job` ne contient ni URL (`scheme://`, `www.`), ni adresse IPv4 ou IPv6,
+ni `user@host`, ni chemin (un mot qui commence par `/`, `~`, `./` ou `../`, contient un `\`, commence par une lettre de lecteur, ou contient une `/` entre des lettres sans espace). Ce qui ne tient pas
+est montré `(withheld)`, compté dans une note (« 1 event(s) carry a site that the machine does not list in commitment.protect: it is shown as (withheld) »), et **jamais affiché**, dans le texte et
+dans le JSON de `sf ci report` et de `sf ci events`. Ce qui reste est affiché en clair : un caractère de contrôle, une séquence d'échappement ou un forçage de sens d'écriture devient `?`.
+
+**Un long journal est lu par la fin.** Au plus 500000 lignes et 256 MiB sont lus, les derniers : le fichier est lu à partir de la première ligne entière que la limite laisse (la ligne qu'elle coupe
+est écartée), si bien que les événements les plus récents ne sont jamais ceux qu'on laisse. Les plus anciens sont alors dits non lus, avec la date du plus ancien événement lu (`older` dans le JSON,
+**PARTIAL** dans le texte), et les chiffres sont une borne basse. Une ligne qui répète exactement une ligne précédente est comptée une fois, et une note dit combien ont été laissées. Un événement daté
+de plus de cinq minutes après l'horloge de la machine qui lit est signalé : `sf ci events` avertit, et `sf ci report` ne le compte pas (il n'a pas encore eu lieu) et dit combien.
 
 Le rapport compte les événements du mois pour chaque machine. Sans journal, les mesures de l'exécuteur sont **unavailable**, ce qui est une dégradation et non une erreur (la base n'a pas besoin
 d'exécuteur), et jamais zéro, puisque zéro dirait que quelqu'un surveillait. Un journal vide est un exécuteur qui a surveillé et n'a rien vu : zéro. Une ligne illisible, un événement d'une machine non
-déclarée et une dernière ligne incomplète rendent les chiffres une borne basse et le rapport le dit. **SaaSFoundryAI n'écrit pas ce journal** : c'est l'interface qu'un exécuteur doit respecter, et
-l'écrire est le travail de l'exécuteur.
-
-Tout ce que le rapport affiche et que d'autres ont écrit (un site, un engagement) est affiché en clair : un caractère de contrôle, une séquence d'échappement ou un forçage de sens d'écriture devient
-`?`. Un nom est coupé à 80 caractères.
+déclarée, des événements plus anciens non lus et une dernière ligne incomplète rendent les chiffres une borne basse et le rapport le dit. **SaaSFoundryAI n'écrit pas ce journal** : c'est l'interface
+qu'un exécuteur doit respecter, et l'écrire est le travail de l'exécuteur.
 
 Le JSON est versionné (`reportVersion` : 1) et est le rapport lui-même : `period`, `forge` (ce qui a été lu, `available`, `partial` et `problems`), `machines` (pour chacune : `commitment`, `via`,
-`jobs`, `reruns`, `seconds`, `hours`, `skipped`, `executor`), `githubHosted`, `unclaimed`, `skipped` (`available`, et `jobs`, chacun avec `machine`, `job`, `run`, `at`, `url` et `stage`), `executor`,
-`partial` et `warnings`. Un chiffre inconnu y vaut `null`, et s'affiche `unavailable` dans le texte. `reportVersion` reste à `1` : `skipped` garde son nom et gagne `stage`, qu'aucun lecteur de la
-version 1 ne lit.
+`jobs`, `reruns`, `seconds`, `hours`, `skipped`, `executor`), `githubHosted`, `unclaimed`, `skipped` (`available`, et `jobs`, chacun avec `machine`, `job`, `run`, `attempt`, `at`, `url` et `stage`),
+`executor` (`available`, `reason`, `partial`, `problems`, `notes`, `older` et `totals`), `partial` et `warnings`. Un chiffre inconnu y vaut `null`, et s'affiche `unavailable` dans le texte.
+`reportVersion` reste à `1` : `skipped` garde son nom et gagne `stage` et `attempt` (une nouvelle exécution d'un run refusé est une nouvelle tentative, refusée ou non, et chacune est une ligne), et
+`executor` gagne `notes` et `older`, qu'aucun lecteur de la version 1 ne lit.
 
 ## Événements de l'exécuteur
 
@@ -1148,12 +1164,12 @@ et ne dit rien à aucun exécuteur, ce qui explique qu'un agent puisse le lancer
 sf ci events [--machine <label>] [--since <date>] [--limit <n>] [--json]
 ```
 
-| Option      | Ce qu'elle fait                                                                                                                                                                                     |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--machine` | Seulement les événements de cette machine, orthographiée comme `ci.resources.machines` l'orthographie (quelle que soit la casse). Une machine que le projet ne déclare pas est refusée (sortie `1`) |
-| `--since`   | Seulement les événements depuis un jour (minuit UTC, comme `2026-12-01`) ou depuis un instant avec sa zone (`2026-12-01T08:00:00Z`). Tout autre forme est refusée (sortie `1`)                      |
-| `--limit`   | Les événements les plus récents à montrer, un entier de 1 à 500 (20 par défaut). La commande dit combien d'anciens elle ne montre pas                                                               |
-| `--json`    | L'objet versionné ci-dessous, avec les mêmes faits                                                                                                                                                  |
+| Option      | Ce qu'elle fait                                                                                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--machine` | Seulement les événements de cette machine, orthographiée comme `ci.resources.machines` l'orthographie (quelle que soit la casse). Une machine que le projet ne déclare pas est refusée (sortie `1`)                       |
+| `--since`   | Seulement les événements depuis un jour (minuit UTC, comme `2026-12-01`) ou depuis un instant avec sa zone (`2026-12-01T08:00:00Z`). Un jour qui n'existe pas (`2026-02-30`) ou toute autre forme est refusé (sortie `1`) |
+| `--limit`   | Les événements les plus récents à montrer, un entier de 1 à 500 (20 par défaut). La commande dit combien d'anciens elle ne montre pas                                                                                     |
+| `--json`    | L'objet versionné ci-dessous, avec les mêmes faits                                                                                                                                                                        |
 
 ```text
 Executor events: 2 shown of 2, the most recent last
@@ -1170,17 +1186,23 @@ Executor events: 2 shown of 2, the most recent last
 
 **Ce qu'il dit quand il n'y a rien à lire.** Un journal qui n'est pas là donne `No executor has recorded anything here: ...`, ce qui dit qu'aucun exécuteur n'a écrit dans ce clone, et **rien de ce qui
 s'est passé sur les machines que vous prêtez** : un exécuteur qui ne tient pas un tel journal n'y laisse aucune trace. C'est une dégradation et non une erreur (sortie `0`), et la commande ne dit
-jamais que rien ne s'est passé. Un journal qui est là et ne contient aucun événement est un exécuteur qui a surveillé et n'en a enregistré aucun. Une ligne illisible, un événement d'une machine que le
-projet ne déclare pas et une dernière ligne incomplète sont comptés et dits sous **PARTIAL** : la liste est alors ce qui a été lu, non tout ce qu'il y a.
+jamais que rien ne s'est passé. Un journal qui est là et qu'on ne peut pas lire le dit, avec sa cause (aucune permission, un lien symbolique, un dossier, un tube), et ne dit jamais qu'aucun exécuteur
+n'a enregistré quoi que ce soit : `The journal is there and cannot be read: ...`. Hors d'un dépôt Git il n'y a aucun journal à lire, et la commande le dit. Un journal sans aucune ligne est un
+exécuteur qui a surveillé et n'en a enregistré aucun ; **un journal dont les lignes n'ont donné aucun événement ne l'est pas** : il dit `No event could be read from the journal`, avec les raisons. Une
+ligne illisible, un événement d'une machine que le projet ne déclare pas, des événements plus anciens non lus (un long journal est lu par la fin, et la date du plus ancien événement lu est donnée) et
+une dernière ligne incomplète sont comptés et dits sous **PARTIAL** : la liste est alors ce qui a été lu, non tout ce qu'il y a.
 
 **Une replanification n'est pas un déplacement.** Un événement dont l'action est `rescheduled` dit, sous lui, que le placement est inchangé. `sf ci placement` ne lit jamais le journal (une
 spécification le tient : il n'importe rien qui le lise), si bien qu'un job qu'un exécuteur a envoyé ailleurs ne change jamais où tourne une sorte. La commande avertit aussi quand la cible est une
-ressource que les contraintes n'acceptent pas pour la sorte (`kinds[].allowed`, et cet ordinateur n'en est jamais une), et quand la machine dit `wait` (c'est le défaut) et que l'exécuteur a replanifié
-malgré tout : un exécuteur qui fait l'un ou l'autre ne suit pas la déclaration.
+ressource que les contraintes n'acceptent pas pour la sorte (`kinds[].allowed`, et cet ordinateur n'en est jamais une), et quand l'exécuteur a replanifié **contre la déclaration** : la machine dit
+`wait` (c'est le défaut), ou elle est enregistrée comme runner auto-hébergé, que GitHub met en file et qu'aucun exécuteur ne pilote. Ce qu'elle propose alors est une commande que la CLI accepte pour
+cette machine, jamais une qu'elle refuse : sur une machine qui attend, `sf ci machine commit <label> --when-busy next` (ou faire suivre la déclaration à l'exécuteur), sur une machine qui dit `next`,
+`--when-busy wait`, et sur un runner, où `--when-busy` est refusé, chercher ce qui a déplacé le job ou faire piloter la machine par un exécuteur (`sf ci machine join <label> --as executor`).
 
-Le JSON est versionné (`eventsVersion` : 1) : `journal` (`available`, `reason`, `partial`, `problems` et `notes`), `filters` (`machine`, `since`, `limit`), `total` (les événements qui correspondent,
-`null` quand le journal est indisponible) et `events` (pour chacun : `at`, `machine`, `type`, `crossed`, `job`, `action`, `to`, `kind`, `done`, `todo`, `placementUnchanged`, `outsideAllowed` et
-`againstDeclaration`). Un champ que le journal n'a pas donné, ou que cette version n'a pas pu lire, vaut `null`. Tout texte qu'un autre a écrit est affiché en clair et coupé.
+Le JSON est versionné (`eventsVersion` : 1) : `journal` (`available`, `reason`, `cause`, `partial`, `problems`, `notes`, `lines` et `older`), `filters` (`machine`, `since`, `limit`), `total` (les
+événements qui correspondent, `null` quand le journal est indisponible) et `events` (pour chacun : `at`, `machine`, `type`, `crossed`, `job`, `action`, `to`, `kind`, `done`, `todo`,
+`placementUnchanged`, `outsideAllowed`, `againstDeclaration`, `declares` et `future`). Un champ que le journal n'a pas donné, ou que cette version n'a pas pu lire, vaut `null` ; un `crossed` ou un
+`job` que le journal a donné et qui contient une adresse vaut `(withheld)`. Tout texte qu'un autre a écrit est affiché en clair et coupé.
 
 Codes de sortie : `0` pour toute lecture, un journal absent compris ; `1` quand la commande ne peut pas être utilisée (pas de dépôt Git, pas de `.saasfoundry.json` ou pas du JSON, une machine que le
 projet ne déclare pas, un `--since` ou un `--limit` qui ne tient pas).

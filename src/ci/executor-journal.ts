@@ -1,5 +1,6 @@
-import { createReadStream } from 'node:fs'
-import { lstat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { constants, type Stats } from 'node:fs'
+import { lstat, open, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
@@ -25,23 +26,26 @@ import { printable } from './usage-core'
  * ```
  *
  * It stays at **version 1**, and a field that a later release adds is optional, so that a reader of version 1 still reads the line (a field it does not know is
- * ignored). Every line is hostile data: whoever can write to the Git directory of the clone can write one, and so can a program that is confused.
+ * ignored). Every line is hostile data: whoever can write to the Git directory of the clone can write one, and so can a program that is confused. **No address
+ * goes through it**: a journal is shown on screens and in reports, so each text field is a name from a closed set, a label the project declares, or a name that
+ * holds no address; what fails is replaced by `(withheld)`, counted, and never printed.
  *
  * | key          | |
  * | ------------ | --- |
  * | `v`          | `1`. A line of another version is not read, and is counted. |
- * | `at`         | When it happened, an ISO 8601 instant. |
+ * | `at`         | When it happened: an ISO 8601 instant **with its zone** (`2026-12-03T02:14:00Z`, `2026-12-03T04:14:00+02:00`). A date with no zone, a day that does not exist (`2026-02-30`) or any other spelling makes the line unreadable. An event dated in the future is flagged. |
  * | `machine`    | The label of a machine of `ci.resources.machines`. An event of another machine is not counted, and is counted as such. |
  * | `type`       | `breach` (the machine crossed a commitment), `suspension` (a job was suspended or sent elsewhere) or `incident` (a protected site crossed its threshold). |
- * | `commitment` | Optional. The commitment a breach crossed (`maxCores`, `window`, `load`...). Plain text of at most 40 characters. |
- * | `site`       | Optional. The label of the protected site of an incident (its URL stays on the executor's computer). Plain text of at most 40 characters. |
- * | `job`        | Optional. The job the event is about, as the executor names it. Plain text of at most 80 characters. |
+ * | `commitment` | Optional. The commitment a breach crossed, one of `maxCores`, `maxMemoryGb`, `maxDiskGb`, `window`, `windows`, `load`, `maxLoadPerCore`. Any other name is withheld. |
+ * | `site`       | Optional. The label of the protected site of an incident, as the machine lists it in `commitment.protect`. Any other text is withheld (its URL stays on the executor's computer). |
+ * | `job`        | Optional. The job the event is about, as the executor names it, at most 80 characters. A name that holds a URL, an IP address, `user@host` or a path is withheld. |
  * | `action`     | Optional. What the executor did: `waited`, `suspended`, `resumed`, `rescheduled`, `cancelled` or `notified`. Any other word is not read. |
  * | `to`         | Optional, for a rescheduled job. The resource it went to: `github`, or the label of a machine. It names a place and never locates one. |
  * | `kind`       | Optional. The kind of work of the job: `agentTests`, `prReady`, `nightly` or `release`. |
  *
- * An empty journal is an executor that watched and saw nothing. A line that cannot be read is counted, and makes the totals a lower bound. A last line that
- * has no end yet (an executor is appending it) is not read, and says so.
+ * An empty journal is an executor that watched and saw nothing. A line that cannot be read is counted, and makes the totals a lower bound, and so does a journal
+ * longer than the limits: **the most recent part is read** (the end of the file, from the first whole line the limit leaves), and the oldest events are said not to
+ * have been, with the oldest date that was. A line repeated exactly is counted once. A last line that has no end yet (an executor is appending it) is not read, and says so.
  */
 
 export const EXECUTOR_JOURNAL_FILE = 'ci-executor-events.jsonl'
@@ -51,13 +55,56 @@ export type ExecutorEventType = (typeof EXECUTOR_EVENT_TYPES)[number]
 /** What an executor did about an event: a closed set, so that a program cannot make the command say what it likes. */
 export const EXECUTOR_EVENT_ACTIONS = ['waited', 'suspended', 'resumed', 'rescheduled', 'cancelled', 'notified'] as const
 export type ExecutorEventAction = (typeof EXECUTOR_EVENT_ACTIONS)[number]
+/** The commitments a breach or a suspension can name: a closed set, so that what an executor writes there is never an address or a sentence of its own. */
+export const EXECUTOR_COMMITMENTS = ['maxCores', 'maxMemoryGb', 'maxDiskGb', 'window', 'windows', 'load', 'maxLoadPerCore'] as const
+/** What stands in for a `commitment`, a `site` or a `job` that did not hold: a word that is no value, so that nothing of what was written is shown. */
+export const EXECUTOR_WITHHELD = '(withheld)'
 
-/** The most lines read, the longest one and the most bytes: a journal that is not what it says must not hold a command. */
+/** The most lines read (the last ones), the longest one and the most bytes (the last ones): a journal that is not what it says must not hold a command. */
 export const EXECUTOR_MAX_LINES = 500_000
 export const EXECUTOR_MAX_LINE_LENGTH = 16_384
 export const EXECUTOR_MAX_BYTES = 256 * 1024 * 1024
-const KEY_LENGTH = 40
+/** An event dated further ahead than this is flagged: a clock that is a little fast is not a forged date. */
+export const EXECUTOR_FUTURE_SKEW_MS = 5 * 60 * 1000
 const JOB_LENGTH = 80
+
+// ---- instants ---------------------------------------------------------------------------------------------------------------------------------
+
+const DAY = /^(\d{4})-(\d{2})-(\d{2})$/
+const INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-](\d{2}):(\d{2}))$/
+
+const isLeap = (year: number): boolean => (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+const daysIn = (year: number, month: number): number => (month === 2 ? (isLeap(year) ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31)
+
+function validDay(year: number, month: number, day: number): boolean {
+  return month >= 1 && month <= 12 && day >= 1 && day <= daysIn(year, month)
+}
+
+/**
+ * An instant as the contract spells it, in epoch milliseconds, or `undefined`: ISO 8601 with a zone (`Z` or `+HH:MM`), a day that exists (`2026-02-30` is not
+ * read as the 2nd of March), a time of the day that exists, and nothing else around it. With `day` set, a bare day (`2026-12-01`, UTC midnight) is read too.
+ */
+export function parseInstant(value: string, options: { day?: boolean } = {}): number | undefined {
+  const bare = DAY.exec(value)
+  if (bare !== null) {
+    if (options.day !== true || !validDay(Number(bare[1]), Number(bare[2]), Number(bare[3]))) return undefined
+    const parsed = Date.parse(`${value}T00:00:00Z`)
+    return Number.isNaN(parsed) ? undefined : parsed
+  }
+  const match = INSTANT.exec(value)
+  if (match === null) return undefined
+  const [, year, month, day, hour, minute, second, , offsetHour, offsetMinute] = match
+  if (!validDay(Number(year), Number(month), Number(day))) return undefined
+  if (Number(hour) > 23 || Number(minute) > 59 || (second !== undefined && Number(second) > 59)) return undefined
+  if (offsetHour !== undefined && (Number(offsetHour) > 23 || Number(offsetMinute) > 59)) return undefined
+  const parsed = Date.parse(value)
+  return Number.isNaN(parsed) ? undefined : parsed
+}
+
+/** An instant for a sentence: `2026-12-03T02:14Z`. */
+export const instantText = (ms: number): string => `${new Date(ms).toISOString().slice(0, 16)}Z`
+
+// ---- one event --------------------------------------------------------------------------------------------------------------------------------
 
 /** One event of the journal, as the parser keeps it: the text fields are plain (no control character), and the closed ones are what the closed sets hold. */
 export interface ExecutorEvent {
@@ -73,6 +120,8 @@ export interface ExecutorEvent {
   /** The resource a rescheduled job went to: `github` or a label. */
   to?: string
   kind?: CiKind
+  /** Dated after now (by more than the skew): the clock of the machine that wrote it is ahead, or the date is forged. Set by the scan, never by the line. */
+  future?: true
 }
 
 /** Where the journal of a clone is. */
@@ -81,15 +130,53 @@ export async function executorJournalPath(root: string): Promise<string | undefi
   return commonDir === undefined ? undefined : join(commonDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE)
 }
 
-/** The fields of the optional ones that a line carried and this version could not read: named, never echoed. */
-type DroppedField = 'action' | 'to' | 'kind'
-const DROPPED_PHRASE: Readonly<Record<DroppedField, string>> = { action: 'an action', to: 'a target', kind: 'a kind of work' }
+/** The fields that a line carried and this version could not read or would not show: named, never echoed. */
+type DroppedField = 'action' | 'to' | 'kind' | 'commitment' | 'site' | 'job'
+const DROPPED_PHRASE: Readonly<Record<DroppedField, string>> = {
+  action: 'an action that this version does not read: it is shown as not stated',
+  to: 'a target that this version does not read: it is shown as not stated',
+  kind: 'a kind of work that this version does not read: it is shown as not stated',
+  commitment: `a commitment that is none of ${EXECUTOR_COMMITMENTS.join(', ')}: it is shown as ${EXECUTOR_WITHHELD}`,
+  site: `a site that the machine does not list in commitment.protect: it is shown as ${EXECUTOR_WITHHELD}`,
+  job: `a job name that holds a URL, an address, user@host or a path: it is shown as ${EXECUTOR_WITHHELD}`
+}
+
+// A name that locates something. The journal is shown on screens and in reports of a public repository's clone: a job named after an address is an address.
+const URL_SCHEME = /[a-z][a-z0-9+.-]*:\/\//i
+const WWW = /(?:^|[^a-z0-9])www\./i
+const IPV4 = /(?:^|[^0-9])(?:\d{1,3}\.){3}\d{1,3}(?:$|[^0-9])/
+const ACCOUNT = /[^\s@]@[^\s@]/
+
+function isIpv6(word: string): boolean {
+  if (!/^[0-9a-f:.]+$/i.test(word)) return false
+  const colons = (word.match(/:/g) ?? []).length
+  return word.includes('::') || colons >= 7 || (colons >= 2 && /[a-f]/i.test(word))
+}
+
+/** Whether a job name holds a URL, an IP address, `user@host` or a path. A slash with a space on each side (`CI / Impact validation`) is how GitHub names a job, not a path. */
+export function looksLikeAddress(name: string): boolean {
+  if (URL_SCHEME.test(name) || WWW.test(name) || IPV4.test(name) || ACCOUNT.test(name)) return true
+  for (const token of name.split(/\s+/)) {
+    const word = token.replace(/^[([{"'`]+|[)\]},;"'`]+$/g, '')
+    if (word.length <= 1) continue
+    if (/^(~|\.{1,2})?\//.test(word) || /^[A-Za-z]:[\\/]/.test(word) || word.includes('\\')) return true
+    if (/[^\s/]\/[^\s/]/.test(word) && /[A-Za-z]/.test(word)) return true
+    if (isIpv6(word)) return true
+  }
+  return false
+}
+
+export interface EventContext {
+  /** The protected sites a machine lists in `commitment.protect`, by the label the journal gives the machine (any case); `undefined` for a machine that is not declared. */
+  sites?: (machine: string) => readonly string[] | undefined
+}
 
 /**
- * One line as an event, or `undefined` when it is not an event of this version: not JSON, not an object, another version, no instant, no machine, a type
- * outside the closed set, or longer than an event can be. An optional field that does not hold is left out and named in `dropped`: the event is still one.
+ * One line as an event, or `undefined` when it is not an event of this version: not JSON, not an object, another version, no instant, an instant that is not ISO
+ * 8601 with a zone, no machine, a type outside the closed set, or longer than an event can be. An optional field that does not hold is left out and named in
+ * `dropped`: the event is still one. A `commitment`, a `site` or a `job` that does not hold is replaced by `(withheld)`, and named in `dropped` too.
  */
-export function parseExecutorEvent(line: string): { event: ExecutorEvent; dropped: DroppedField[] } | undefined {
+export function parseExecutorEvent(line: string, context: EventContext = {}): { event: ExecutorEvent; dropped: DroppedField[] } | undefined {
   if (line.length > EXECUTOR_MAX_LINE_LENGTH) return undefined
   let value: unknown
   try {
@@ -98,13 +185,40 @@ export function parseExecutorEvent(line: string): { event: ExecutorEvent; droppe
     return undefined
   }
   if (!isObject(value) || value.v !== EXECUTOR_EVENT_VERSION) return undefined
-  const at = typeof value.at === 'string' ? Date.parse(value.at) : Number.NaN
-  if (Number.isNaN(at) || typeof value.machine !== 'string' || !(EXECUTOR_EVENT_TYPES as readonly unknown[]).includes(value.type)) return undefined
-  const text = (field: unknown, max: number): string | undefined => (typeof field === 'string' && field.trim() !== '' ? printable(field.trim(), max) : undefined)
+  const at = typeof value.at === 'string' ? parseInstant(value.at) : undefined
+  if (at === undefined || typeof value.machine !== 'string' || !(EXECUTOR_EVENT_TYPES as readonly unknown[]).includes(value.type)) return undefined
   const dropped: DroppedField[] = []
-  const commitment = text(value.commitment, KEY_LENGTH)
-  const site = text(value.site, KEY_LENGTH)
-  const job = text(value.job, JOB_LENGTH)
+  /** A text that is there: not blank, and a string. Anything else is left out, silently, as it always was. */
+  const present = (field: unknown): string | undefined => (typeof field === 'string' && field.trim() !== '' ? field.trim() : undefined)
+
+  let commitment: string | undefined
+  const crossed = present(value.commitment)
+  if (crossed !== undefined) {
+    if ((EXECUTOR_COMMITMENTS as readonly string[]).includes(crossed)) commitment = crossed
+    else {
+      commitment = EXECUTOR_WITHHELD
+      dropped.push('commitment')
+    }
+  }
+  let site: string | undefined
+  const named = present(value.site)
+  if (named !== undefined) {
+    const declared = context.sites?.(value.machine)
+    const listed = declared === undefined ? undefined : declared.find((label) => label.toLowerCase() === named.toLowerCase())
+    if (isMachineLabel(named) && (declared === undefined || listed !== undefined)) site = listed ?? named
+    else {
+      site = EXECUTOR_WITHHELD
+      dropped.push('site')
+    }
+  }
+  let job: string | undefined
+  const worked = present(value.job)
+  if (worked !== undefined) {
+    if (looksLikeAddress(worked)) {
+      job = EXECUTOR_WITHHELD
+      dropped.push('job')
+    } else job = printable(worked, JOB_LENGTH)
+  }
 
   let action: ExecutorEventAction | undefined
   if (value.action !== undefined) {
@@ -138,14 +252,35 @@ export function parseExecutorEvent(line: string): { event: ExecutorEvent; droppe
   }
 }
 
+// ---- the file ---------------------------------------------------------------------------------------------------------------------------------
+
 export interface JournalScanOptions {
   maxLines?: number
   maxBytes?: number
+  /** The protected sites each machine lists, by the label of the machine: an incident names one of them, or its site is withheld. Absent: any label is accepted. */
+  sites?: ReadonlyMap<string, readonly string[]>
+  /** Epoch milliseconds that "now" is, to flag the events dated after it. */
+  now?: number
+}
+
+/** The protected sites that each declared machine lists in `commitment.protect`, by the label of the machine: what an incident of the journal may name. */
+export function protectedSites(machines: readonly { label: string; commitment?: { protect?: readonly { label: string }[] } }[]): Map<string, string[]> {
+  return new Map(machines.map((machine) => [machine.label, (machine.commitment?.protect ?? []).map((site) => site.label)]))
+}
+
+/** Why a journal cannot be read: told apart, because what each says about the machines is not the same. */
+export type JournalCause = 'not-a-checkout' | 'not-there' | 'permission' | 'link' | 'folder' | 'pipe' | 'not-a-file' | 'unreadable'
+
+/** The journal holds more than the part read: its oldest events were left out, and `oldest` is the date of the oldest event that was read (`null`: none of them has one). */
+export interface JournalOlder {
+  oldest: number | null
+  /** What cut the file: its size, or its number of lines. */
+  limit: 'bytes' | 'lines'
 }
 
 /** What a scan found around the events it handed over. */
 export type JournalScan =
-  | { available: false; reason: string }
+  | { available: false; reason: string; cause: JournalCause }
   | {
       available: true
       /** Why the totals are a lower bound. Empty: every line was read. */
@@ -155,9 +290,29 @@ export type JournalScan =
       notes: string[]
       /** The lines (not empty) that were read. */
       lines: number
+      /** `null`: the whole journal was read. */
+      older: JournalOlder | null
     }
 
 const sizeText = (bytes: number): string => (bytes >= 1024 * 1024 ? `${Math.round(bytes / (1024 * 1024))} MiB` : `${bytes} bytes`)
+const unavailable = (cause: JournalCause, reason: string): JournalScan => ({ available: false, reason, cause })
+
+/** What a path that is not a regular file is, in the words of the reason. */
+function notAFile(found: Stats): JournalScan {
+  if (found.isSymbolicLink()) return unavailable('link', 'the journal of the executor is a symbolic link, and a link is never followed')
+  if (found.isDirectory()) return unavailable('folder', 'the journal of the executor is a folder, not a file')
+  if (found.isFIFO()) return unavailable('pipe', 'the journal of the executor is a pipe (FIFO), not a file')
+  return unavailable('not-a-file', 'the journal of the executor is neither a file nor a folder (a socket or a device)')
+}
+
+function failed(error: unknown): JournalScan {
+  const code = (error as NodeJS.ErrnoException).code
+  if (code === 'ENOENT') return unavailable('not-there', 'no executor has recorded anything in this clone (the journal is not there)')
+  if (code === 'ELOOP') return unavailable('link', 'the journal of the executor is a symbolic link, and a link is never followed')
+  const shown = printable(String(code ?? 'unknown error'), 20)
+  if (code === 'EACCES' || code === 'EPERM') return unavailable('permission', `the journal of the executor is there, but the system refuses to read it (${shown})`)
+  return unavailable('unreadable', `the journal of the executor cannot be read (${shown})`)
+}
 
 interface RawLine {
   text: string
@@ -168,14 +323,15 @@ interface RawLine {
 }
 
 /**
- * The lines of a file, one at a time and never more than one in memory: a line that goes on past the length of an event is dropped as it comes, so that a
- * file with no line feed in it, or with a line of a gigabyte, costs no more than one without. Only a line feed ends a line; a carriage return before it is
- * dropped, and one inside a line makes it unreadable.
+ * The lines of a stream of bytes, one at a time and never more than one in memory: a line that goes on past the length of an event is dropped as it comes, so
+ * that a file with no line feed in it, or with a line of a gigabyte, costs no more than one without. Only a line feed ends a line; a carriage return before it is
+ * dropped, and one inside a line makes it unreadable. `skipFirst`: the stream starts inside a line, whose end is dropped.
  */
-async function* linesOf(path: string, maxBytes: number): AsyncGenerator<RawLine> {
+async function* linesOf(source: AsyncIterable<Buffer | string> | Iterable<Buffer | string>, skipFirst: boolean): AsyncGenerator<RawLine> {
   const decoder = new StringDecoder('utf8')
   // a line this long, and its carriage return, may be an event
   const limit = EXECUTOR_MAX_LINE_LENGTH + 1
+  let skipping = skipFirst
   let current = ''
   let oversize = false
   const add = (piece: string): void => {
@@ -185,9 +341,15 @@ async function* linesOf(path: string, maxBytes: number): AsyncGenerator<RawLine>
       current = ''
     } else current += piece
   }
-  for await (const chunk of createReadStream(path, { start: 0, end: maxBytes - 1 })) {
-    const text = decoder.write(chunk as Buffer)
+  for await (const chunk of source) {
+    const text = typeof chunk === 'string' ? chunk : decoder.write(chunk)
     let from = 0
+    if (skipping) {
+      const first = text.indexOf('\n')
+      if (first === -1) continue
+      skipping = false
+      from = first + 1
+    }
     for (;;) {
       const feed = text.indexOf('\n', from)
       add(feed === -1 ? text.slice(from) : text.slice(from, feed))
@@ -198,16 +360,66 @@ async function* linesOf(path: string, maxBytes: number): AsyncGenerator<RawLine>
       from = feed + 1
     }
   }
+  if (skipping) return
   add(decoder.end())
   if (current !== '' || oversize) yield { text: current, oversize, terminated: false }
+}
+
+interface Part {
+  /** Where the part that is read starts. */
+  start: number
+  /** The part starts inside a line, whose end is dropped. */
+  skipFirst: boolean
+  older: JournalOlder['limit'] | null
+}
+
+const SEEK_BLOCK = 1024 * 1024
+
+/**
+ * The part of the file that is read: its end. Going back from the end of the file, one block at a time, it stops at the first line feed that would leave more
+ * lines than the limit holds, or at the limit of bytes, and starts after a whole line: the line that the limit of bytes cuts is dropped, with a count of nothing
+ * (it is an older event, which the scan says was not read). A file no longer than the limit of lines in bytes cannot hold more lines than that, and is read whole.
+ */
+async function partOf(handle: FileHandle, size: number, maxLines: number, maxBytes: number): Promise<Part> {
+  const floor = Math.max(0, size - maxBytes)
+  if (size === 0 || (floor === 0 && size <= maxLines)) return { start: 0, skipFirst: false, older: null }
+  const block = Buffer.allocUnsafe(Math.min(SEEK_BLOCK, size))
+  let position = size
+  let feeds = 0
+  let target = 0
+  while (position > floor) {
+    const length = Math.min(block.length, position - floor)
+    position -= length
+    const { bytesRead } = await handle.read(block, 0, length, position)
+    if (bytesRead !== length) throw Object.assign(new Error('the journal changed while it was read'), { code: 'EIO' })
+    // the lines that the limit holds are the last ones: when the file ends with a line feed, that one closes the last line, and not a line more
+    if (target === 0) target = block[bytesRead - 1] === 10 ? maxLines + 1 : maxLines
+    for (let index = bytesRead - 1; index >= 0; index -= 1) {
+      if (block[index] !== 10) continue
+      feeds += 1
+      if (feeds === target) return { start: position + index + 1, skipFirst: false, older: 'lines' }
+    }
+  }
+  if (floor === 0) return { start: 0, skipFirst: false, older: null }
+  // the limit of bytes cuts the file: its first byte starts a line when the one before it ends one
+  const before = Buffer.alloc(1)
+  await handle.read(before, 0, 1, floor - 1)
+  return { start: floor, skipFirst: before[0] !== 10, older: 'bytes' }
+}
+
+/** The label of each declared machine in lower case, and the sites each lists. */
+function siteResolver(labels: readonly string[], sites: JournalScanOptions['sites']): EventContext {
+  if (sites === undefined) return {}
+  const byLabel = new Map(labels.map((label) => [label.toLowerCase(), sites.get(label) ?? []]))
+  return { sites: (machine) => byLabel.get(machine.toLowerCase()) }
 }
 
 /**
  * Read the journal of an executor and hand each event of a declared machine to `onEvent`, with the label the project gives that machine (the journal's own
  * spelling is never printed). The one place a line of the journal is read: a line that is not an event of version 1, an event of a machine the project does
- * not declare, a journal longer than the limits, a last line that is not complete: each is counted and said in `problems`, which make the totals of a caller a
- * lower bound. A journal that is not there, is not a file or cannot be read is **unavailable**, which a caller says as such and never as zero events: nobody
- * may have been watching. The scan never throws.
+ * not declare, a journal longer than the limits (its most recent part is read, and the oldest events are said not to have been), a last line that is not
+ * complete: each is counted and said in `problems`, which make the totals of a caller a lower bound. A journal that is not there, is not a file or cannot be
+ * read is **unavailable**, with the cause, which a caller says as such and never as zero events: nobody may have been watching. The scan never throws.
  */
 export async function scanExecutorJournal(
   path: string | undefined,
@@ -217,64 +429,104 @@ export async function scanExecutorJournal(
 ): Promise<JournalScan> {
   const maxLines = options.maxLines ?? EXECUTOR_MAX_LINES
   const maxBytes = options.maxBytes ?? EXECUTOR_MAX_BYTES
-  if (path === undefined) return { available: false, reason: 'this is not a Git checkout, so there is no journal of an executor' }
-  let size: number
+  const now = options.now ?? Date.now()
+  if (path === undefined) return unavailable('not-a-checkout', 'this is not a Git checkout, so there is no journal of an executor')
+
+  let handle: FileHandle | undefined
   try {
     const found = await lstat(path)
-    if (!found.isFile()) return { available: false, reason: 'the journal of the executor is not a file' }
-    size = found.size
+    if (!found.isFile()) return notAFile(found)
+    // never follow a link and never wait for a pipe, whatever the path became since it was looked at
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    const opened = await handle.stat()
+    if (!opened.isFile()) return notAFile(opened)
+    const part = await partOf(handle, opened.size, maxLines, maxBytes)
+    return await readPart(handle, opened.size, part, { labels, onEvent, maxLines, maxBytes, now, context: siteResolver(labels, options.sites) })
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    return code === 'ENOENT'
-      ? { available: false, reason: 'no executor has recorded anything in this clone (the journal is not there)' }
-      : { available: false, reason: `the journal of the executor cannot be read (${printable(String(code ?? 'unknown error'), 20)})` }
+    return failed(error)
+  } finally {
+    await handle?.close().catch(() => undefined)
   }
+}
 
-  const byLabel = new Map(labels.map((label) => [label.toLowerCase(), label]))
+interface ReadSetup {
+  labels: readonly string[]
+  onEvent: (event: ExecutorEvent, label: string) => void
+  maxLines: number
+  maxBytes: number
+  now: number
+  context: EventContext
+}
+
+async function readPart(handle: FileHandle, size: number, part: Part, setup: ReadSetup): Promise<JournalScan> {
+  const { onEvent, maxLines, maxBytes, now, context } = setup
+  const byLabel = new Map(setup.labels.map((label) => [label.toLowerCase(), label]))
+  const seen = new Set<string>()
+  const dropped = new Map<DroppedField, number>()
   let unreadable = 0
   let unknownMachine = 0
+  let duplicates = 0
+  let future = 0
   let incomplete = false
   let lines = 0
-  let truncatedLines = false
-  const dropped = new Map<DroppedField, number>()
-  // a journal longer than the limit is read as far as the limit: the end of a line it cuts is not a line that is being written
-  const truncatedBytes = size > maxBytes
+  let oldest: number | undefined
 
-  try {
-    for await (const line of linesOf(path, maxBytes)) {
-      if (!line.oversize && line.text.trim() === '') continue
-      lines += 1
-      if (lines > maxLines) {
-        truncatedLines = true
-        break
-      }
-      const parsed = line.oversize ? undefined : parseExecutorEvent(line.text)
-      if (parsed === undefined) {
-        // the last line of a file that has no end, and that is no longer than an event: an executor is appending it, or it was cut. It is not an event that was
-        // refused, it is one that is not there yet. A line that is too long to be an event is refused whatever its end, and a line that the limit of bytes cut is not
-        // a line that is being written
-        if (!line.terminated && !line.oversize && !truncatedBytes) incomplete = true
-        else unreadable += 1
-        continue
-      }
-      const label = byLabel.get(parsed.event.machine.toLowerCase())
-      if (label === undefined) {
-        unknownMachine += 1
-        continue
-      }
-      for (const field of parsed.dropped) dropped.set(field, (dropped.get(field) ?? 0) + 1)
-      onEvent(parsed.event, label)
+  // the part is read up to the size that was looked at: what an executor appends meanwhile is for the next reading
+  const source = size === 0 ? [] : handle.createReadStream({ start: part.start, end: size - 1, autoClose: false })
+  for await (const line of linesOf(source, part.skipFirst)) {
+    if (!line.oversize && line.text.trim() === '') continue
+    lines += 1
+    if (line.oversize) {
+      unreadable += 1
+      continue
     }
-  } catch (error) {
-    return { available: false, reason: `the journal of the executor cannot be read (${printable(String((error as NodeJS.ErrnoException).code ?? 'unknown error'), 20)})` }
+    // a line repeated exactly (an executor that writes it again after a crash) is one event
+    const digest = createHash('sha256').update(line.text).digest('base64').slice(0, 22)
+    if (seen.has(digest)) {
+      duplicates += 1
+      continue
+    }
+    seen.add(digest)
+    const parsed = parseExecutorEvent(line.text, context)
+    if (parsed === undefined) {
+      // the last line of a file that has no end, and that is no longer than an event: an executor is appending it, or it was cut. It is not an event that was
+      // refused, it is one that is not there yet
+      if (!line.terminated) incomplete = true
+      else unreadable += 1
+      continue
+    }
+    if (oldest === undefined || parsed.event.at < oldest) oldest = parsed.event.at
+    const label = byLabel.get(parsed.event.machine.toLowerCase())
+    if (label === undefined) {
+      unknownMachine += 1
+      continue
+    }
+    for (const field of parsed.dropped) dropped.set(field, (dropped.get(field) ?? 0) + 1)
+    if (parsed.event.at > now + EXECUTOR_FUTURE_SKEW_MS) {
+      future += 1
+      onEvent({ ...parsed.event, future: true }, label)
+    } else onEvent(parsed.event, label)
   }
 
+  const older: JournalOlder | null = part.older === null ? null : { oldest: oldest ?? null, limit: part.older }
   const problems: string[] = []
   if (unreadable > 0) problems.push(`${unreadable} line(s) of the journal of the executor are not events of version ${EXECUTOR_EVENT_VERSION} and were not counted`)
   if (unknownMachine > 0) problems.push(`${unknownMachine} event(s) of the journal name a machine that ci.resources.machines does not declare and were not counted`)
-  if (truncatedLines) problems.push(`the journal of the executor has more than ${maxLines} lines: the first ${maxLines} were read`)
-  if (truncatedBytes) problems.push(`the journal of the executor is larger than ${sizeText(maxBytes)}: the first ${sizeText(maxBytes)} were read`)
+  if (older !== null) problems.push(olderText(older, maxLines, maxBytes))
   if (incomplete) problems.push('the last line of the journal of the executor is not complete (an executor may be writing it) and was not counted')
-  const notes = [...dropped].map(([field, n]) => `${n} event(s) carry ${DROPPED_PHRASE[field]} that this version does not read: it is shown as not stated`)
-  return { available: true, problems, partial: problems.length > 0, notes, lines: Math.min(lines, maxLines) }
+  // in the order of the fields, so that the same journal always gives the same notes
+  const notes = (Object.keys(DROPPED_PHRASE) as DroppedField[]).filter((field) => dropped.has(field)).map((field) => `${dropped.get(field)} event(s) carry ${DROPPED_PHRASE[field]}`)
+  if (future > 0)
+    notes.push(`${future} event(s) are dated in the future (the clock of the machine that wrote them is ahead, or the date is forged): sf ci events flags them, and sf ci report does not count them`)
+  if (duplicates > 0) notes.push(`${duplicates} line(s) repeat an earlier line of the journal exactly and were counted once`)
+  return { available: true, problems, partial: problems.length > 0, notes, lines, older }
+}
+
+/** Why the oldest events were not read, and from when they were. */
+export function olderText(older: JournalOlder, maxLines: number, maxBytes: number): string {
+  const size =
+    older.limit === 'bytes'
+      ? `the journal of the executor is larger than ${sizeText(maxBytes)}: only its last ${sizeText(maxBytes)} were read`
+      : `the journal of the executor has more than ${maxLines} lines: only its last ${maxLines} were read`
+  return `${size}, so its older events were not read (${older.oldest === null ? 'no event of the part read has a date' : `the oldest event read is dated ${instantText(older.oldest)}`})`
 }

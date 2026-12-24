@@ -1,9 +1,10 @@
 import chalk from 'chalk'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { EVENTS_LIMIT_DEFAULT, EVENTS_LIMIT_MAX, EVENTS_VERSION, eventsCommand, eventsJson, eventsLines, readEvents, type EventsReport } from '../../../ci/events'
-import { EXECUTOR_JOURNAL_FILE } from '../../../ci/executor-journal'
+import { EXECUTOR_EVENT_ACTIONS, EXECUTOR_JOURNAL_FILE } from '../../../ci/executor-journal'
 import { CiPlacementError } from '../../../ci/placement-record'
 import { reportSandbox, withoutGitEnv, type ReportSandbox } from '../../helpers/report-sandbox'
 
@@ -16,8 +17,10 @@ const CI = {
     github: {},
     local: {},
     machines: [
-      { label: 'mac-mini', platform: 'macos', arch: 'arm64', trusted: true, via: 'executor', commitment: { maxCores: 4, whenBusy: 'next' } },
-      { label: 'builder', platform: 'linux', trusted: false, commitment: { maxMemoryGb: 8 } }
+      { label: 'mac-mini', platform: 'macos', arch: 'arm64', trusted: true, via: 'executor', commitment: { maxCores: 4, whenBusy: 'next', protect: [{ label: 'blog', maxResponseMs: 800 }] } },
+      { label: 'builder', platform: 'linux', trusted: false, commitment: { maxMemoryGb: 8 } },
+      // a runner: GitHub queues its jobs and no executor drives it (the whenBusy it holds is reported, and ignored)
+      { label: 'winbox', platform: 'windows', trusted: false, via: 'runner', commitment: { maxCores: 2, whenBusy: 'next' } }
     ]
   }
 }
@@ -70,9 +73,12 @@ describe('sf ci events', () => {
       expect(report.journal).toEqual({
         available: false,
         reason: 'no executor has recorded anything in this clone (the journal is not there)',
+        cause: 'not-there',
         partial: false,
         problems: [],
-        notes: []
+        notes: [],
+        lines: 0,
+        older: null
       })
       expect(report.total).toBeNull()
       expect(report.events).toEqual([])
@@ -96,7 +102,16 @@ describe('sf ci events', () => {
       const json = JSON.parse(printed[0])
       expect(json).toEqual({
         eventsVersion: 1,
-        journal: { available: false, reason: 'no executor has recorded anything in this clone (the journal is not there)', partial: false, problems: [], notes: [] },
+        journal: {
+          available: false,
+          reason: 'no executor has recorded anything in this clone (the journal is not there)',
+          cause: 'not-there',
+          partial: false,
+          problems: [],
+          notes: [],
+          lines: 0,
+          older: null
+        },
         filters: { machine: null, since: null, limit: EVENTS_LIMIT_DEFAULT },
         total: null,
         events: []
@@ -169,7 +184,9 @@ describe('sf ci events', () => {
           todo: expect.stringContaining('Nothing, unless it stays suspended'),
           placementUnchanged: false,
           outsideAllowed: null,
-          againstDeclaration: false
+          againstDeclaration: false,
+          declares: 'next',
+          future: false
         }
       ])
     })
@@ -222,6 +239,53 @@ describe('sf ci events', () => {
       expect(await text()).toContain('WARNING: builder says when busy: wait (it is the default), and the executor rescheduled all the same.')
     })
 
+    describe('what it proposes is a command that the CLI accepts for that machine', () => {
+      const todoOf = async (machine: string) => {
+        journal(event({ machine, action: 'rescheduled', to: 'github', kind: 'nightly' }))
+        const [view] = (await read()).events
+        return view
+      }
+
+      it('proposes to wait on a machine that is told to move work on to the next resource', async () => {
+        const view = await todoOf('mac-mini')
+        expect(view).toMatchObject({ declares: 'next', againstDeclaration: false })
+        expect(view.todo).toContain('sf ci machine commit mac-mini --when-busy wait.')
+      })
+
+      it('proposes next, and not wait, on a machine that already waits: wait would change nothing', async () => {
+        const view = await todoOf('builder')
+        expect(view).toMatchObject({ declares: 'wait', againstDeclaration: true })
+        expect(view.todo).toContain('sf ci machine commit builder --when-busy next.')
+        expect(view.todo).not.toContain('--when-busy wait')
+      })
+
+      it('proposes nothing on a runner that commit --when-busy would refuse: it flags the reschedule, and gives a remedy that works', async () => {
+        const view = await todoOf('winbox')
+        expect(view).toMatchObject({ declares: 'runner', againstDeclaration: true, placementUnchanged: true })
+        expect(view.todo).not.toContain('--when-busy')
+        expect(view.todo).toContain('sf ci machine join winbox --as executor.')
+        const said = await text()
+        expect(said).toContain('WARNING: winbox is registered as a self-hosted runner, which GitHub queues and no executor drives, and a job was rescheduled from it all the same.')
+        expect(said).not.toContain('--when-busy')
+      })
+
+      it('never proposes a --when-busy that the CLI refuses or that is no change, for any machine and any event', async () => {
+        journal(
+          ...['mac-mini', 'builder', 'winbox'].flatMap((machine) =>
+            EXECUTOR_EVENT_ACTIONS.map((action) => event({ machine, action, to: 'github', kind: 'nightly', at: `2026-12-0${EXECUTOR_EVENT_ACTIONS.indexOf(action) + 1}T00:00:00Z` }))
+          )
+        )
+        const proposed = (await read({ limit: '500' })).events.flatMap((view) =>
+          [...view.todo.matchAll(/sf ci machine commit (\S+) --when-busy (\S+?)\./g)].map((match) => [view.machine, view.declares, match[2]])
+        )
+        expect(proposed.length).toBeGreaterThan(0)
+        for (const [machine, declares, proposal] of proposed) {
+          expect(machine).not.toBe('winbox')
+          expect(proposal).not.toBe(declares)
+        }
+      })
+    })
+
     it('does not warn about a job that was not rescheduled', async () => {
       journal(event({ machine: 'builder', action: 'suspended' }), event({ machine: 'builder', action: 'waited', at: '2026-12-04T00:00:00Z' }))
       const report = await read()
@@ -269,6 +333,12 @@ describe('sf ci events', () => {
       expect(await text({ machine: 'builder' })).toContain('Executor events (machine builder): 2 shown of 2')
     })
 
+    it('takes a 29 February of a leap year, and the last day of a month', async () => {
+      expect((await read({ since: '2028-02-29' })).filters.since).toBe('2028-02-29T00:00:00.000Z')
+      expect((await read({ since: '2026-04-30' })).filters.since).toBe('2026-04-30T00:00:00.000Z')
+      expect((await read({ since: '2026-12-31T23:59:59-05:00' })).filters.since).toBe('2027-01-01T04:59:59.000Z')
+    })
+
     it('keeps the events from a day, UTC, or from an instant', async () => {
       expect(jobs(await read({ since: '2026-12-03' }))).toEqual(['three', 'four', 'five'])
       expect(jobs(await read({ since: '2026-12-03T10:00:01Z' }))).toEqual(['four', 'five'])
@@ -293,6 +363,13 @@ describe('sf ci events', () => {
       ['a machine named by an address', { machine: '10.0.0.1' }, /--machine "10\.0\.0\.1" is not a machine/],
       ['a machine that is not a label', { machine: 'a b' }, /is not a machine that ci\.resources\.machines declares/],
       ['a day that is not one', { since: '2026-13-45' }, /--since takes a day or an instant/],
+      ['a day that does not exist (30 February)', { since: '2026-02-30' }, /--since takes a day or an instant/],
+      ['a 29 February of a year that has none', { since: '2026-02-29' }, /--since takes a day or an instant/],
+      ['the 31st of a month of 30 days', { since: '2026-04-31' }, /--since takes a day or an instant/],
+      ['an instant that rolls over (30 February)', { since: '2026-02-30T10:00:00Z' }, /--since takes a day or an instant/],
+      ['an hour that does not exist', { since: '2026-12-03T25:00:00Z' }, /--since takes a day or an instant/],
+      ['a minute that does not exist', { since: '2026-12-03T10:60:00Z' }, /--since takes a day or an instant/],
+      ['a zone that does not exist', { since: '2026-12-03T10:00:00+25:00' }, /--since takes a day or an instant/],
       ['a date in words', { since: 'last week' }, /--since takes a day or an instant/],
       ['an instant with no zone', { since: '2026-12-03T10:00:00' }, /--since takes a day or an instant/],
       ['a limit of zero', { limit: '0' }, /--limit takes a whole number from 1 to 500/],
@@ -355,11 +432,233 @@ describe('sf ci events', () => {
     })
 
     it('reads a journal of 100000 events and keeps no more of them than it shows', async () => {
-      const line = event({ job: 'bulk' })
-      raw(`${Array.from({ length: 100_000 }, () => line).join('\n')}\n`)
+      // each line differs from the others by its job, since a line repeated exactly is read once
+      raw(`${Array.from({ length: 100_000 }, (_, index) => event({ job: `bulk-${index}` })).join('\n')}\n`)
       const report = await read({ limit: '3' })
       expect(report.total).toBe(100_000)
       expect(report.events).toHaveLength(3)
+    })
+  })
+
+  describe('a journal that is there and cannot be read says why, and never that no executor recorded anything', () => {
+    const path = () => join(sandbox.gitDir, 'saasfoundry', EXECUTOR_JOURNAL_FILE)
+    const prepare = () => mkdirSync(join(sandbox.gitDir, 'saasfoundry'), { recursive: true })
+
+    it.each([
+      ['a folder', 'folder', 'the journal of the executor is a folder, not a file'],
+      ['a symbolic link', 'link', 'the journal of the executor is a symbolic link, and a link is never followed'],
+      ['a pipe', 'pipe', 'the journal of the executor is a pipe (FIFO), not a file']
+    ] as const)('says it of %s', async (_name, cause, reason) => {
+      if (cause === 'pipe' && process.platform === 'win32') return
+      prepare()
+      if (cause === 'folder') mkdirSync(path())
+      if (cause === 'link') {
+        writeFileSync(join(sandbox.root, 'elsewhere.jsonl'), `${event()}\n`)
+        symlinkSync(join(sandbox.root, 'elsewhere.jsonl'), path())
+      }
+      if (cause === 'pipe') execFileSync('mkfifo', [path()])
+      const report = await read()
+      expect(report.journal).toMatchObject({ available: false, cause, reason, partial: false })
+      const said = await text()
+      expect(said).toContain(`The journal is there and cannot be read: ${reason}.`)
+      expect(said).toContain('That says nothing of what the executor recorded')
+      expect(said).not.toMatch(/No executor has recorded anything|nothing happened|no event/i)
+    })
+
+    it('says it of a journal that the system refuses to read', async () => {
+      if (process.getuid?.() === 0 || process.platform === 'win32') return
+      raw(`${event()}\n`)
+      chmodSync(path(), 0o000)
+      try {
+        const report = await read()
+        expect(report.journal).toMatchObject({ available: false, cause: 'permission', reason: 'the journal of the executor is there, but the system refuses to read it (EACCES)' })
+        expect(await text()).toContain('The journal is there and cannot be read: the journal of the executor is there, but the system refuses to read it (EACCES).')
+        expect(await text()).not.toContain('No executor has recorded anything')
+      } finally {
+        chmodSync(path(), 0o644)
+      }
+    })
+
+    it('says that a clone that is no Git checkout has no journal, and does not say that no executor recorded anything', () => {
+      const said = eventsLines({
+        eventsVersion: 1,
+        journal: {
+          available: false,
+          reason: 'this is not a Git checkout, so there is no journal of an executor',
+          cause: 'not-a-checkout',
+          partial: false,
+          problems: [],
+          notes: [],
+          lines: 0,
+          older: null
+        },
+        filters: { machine: null, since: null, limit: 20 },
+        total: null,
+        events: []
+      }).join('\n')
+      expect(said).toContain('There is no journal to read: this is not a Git checkout')
+      expect(said).not.toContain('No executor has recorded anything')
+    })
+  })
+
+  describe('a journal with lines in it never says that none was recorded unless it holds no line', () => {
+    it('does not say none when every line is unreadable', async () => {
+      journal('garbage', '{"v":1}')
+      const said = await text()
+      expect(said).toContain('PARTIAL')
+      expect(said).toContain('No event could be read from the journal (2 lines read): that is not the same as none recorded.')
+      expect(said).not.toContain('recorded none')
+      expect(said).not.toContain('holds no event')
+    })
+
+    it('does not say none when every event is of a machine the project does not declare', async () => {
+      journal(event({ machine: 'someone-elses' }))
+      const said = await text()
+      expect(said).toContain('No event could be read from the journal (1 line read)')
+      expect(said).not.toContain('recorded none')
+    })
+
+    it('says that no event matches in what was read, with a filter and a journal that is not whole', async () => {
+      journal(event({ job: 'ok' }), 'garbage')
+      const said = await text({ since: '2027-01-01' })
+      expect(said).toContain('No event matches in what was read: that is not the same as none recorded.')
+    })
+
+    it('still says none, and only then, of a journal with no line in it', async () => {
+      raw('\n\n   \n')
+      expect(await text()).toContain('an executor watched and recorded none')
+      journal(event())
+      expect(await text()).not.toContain('recorded none')
+    })
+  })
+
+  describe('a journal longer than the limits: the most recent part is read, and the older events are said not to have been', () => {
+    it('keeps the last 500000 lines and not the first ones, and says from when the part read is', async () => {
+      const old = Array.from({ length: 10 }, (_, index) => event({ job: `old-${index}`, at: '2026-11-01T08:00:00Z' }))
+      const recent = Array.from({ length: 500_000 }, (_, index) => event({ job: `new-${index}`, at: '2026-12-03T02:14:00Z' }))
+      raw(`${[...old, ...recent].join('\n')}\n`)
+
+      const report = await read({ limit: '3' })
+      expect(report.events.map((view) => view.job)).toEqual(['new-499997', 'new-499998', 'new-499999'])
+      expect(report.total).toBe(500_000)
+      expect(report.journal.older).toEqual({ oldest: '2026-12-03T02:14:00.000Z', limit: 'lines' })
+      expect(report.journal.partial).toBe(true)
+      expect(report.journal.problems).toEqual([
+        'the journal of the executor has more than 500000 lines: only its last 500000 were read, so its older events were not read (the oldest event read is dated 2026-12-03T02:14Z)'
+      ])
+      const said = await text({ limit: '3' })
+      expect(said).toContain('PARTIAL')
+      expect(said).toContain('the oldest event read is dated 2026-12-03T02:14Z')
+    }, 120_000)
+  })
+
+  describe('what the journal says is a name that holds no address', () => {
+    const address = /example\.com|10\.0\.0\.5|someone|user@10|\/home\/|C:\\|www\./i
+
+    it('withholds a site the machine does not list, a commitment that is not one, and a job named after an address or a path, and counts each', async () => {
+      journal(
+        event({ type: 'incident', site: 'https://blog.example.com/health', at: '2026-12-01T00:00:00Z' }),
+        event({ type: 'incident', site: 'shop', at: '2026-12-01T00:01:00Z' }),
+        event({ type: 'incident', site: 'blog', at: '2026-12-01T00:02:00Z' }),
+        event({ commitment: '10.0.0.5:22', at: '2026-12-01T00:03:00Z' }),
+        event({ job: 'ssh user@10.0.0.5', at: '2026-12-01T00:04:00Z' }),
+        event({ job: 'https://ci.example.com/run/1', at: '2026-12-01T00:05:00Z' }),
+        event({ job: '/home/someone/work/unit', at: '2026-12-01T00:06:00Z' }),
+        event({ job: 'CI / Impact validation', commitment: 'window', at: '2026-12-01T00:07:00Z' })
+      )
+      const report = await read()
+      const shown = JSON.stringify(report) + (await text())
+
+      expect(shown).not.toMatch(address)
+      expect(report.events.map((view) => [view.crossed, view.job])).toEqual([
+        ['(withheld)', null],
+        ['(withheld)', null],
+        ['blog', null],
+        ['(withheld)', null],
+        [null, '(withheld)'],
+        [null, '(withheld)'],
+        [null, '(withheld)'],
+        ['window', 'CI / Impact validation']
+      ])
+      expect(report.journal.partial).toBe(false)
+      expect(report.journal.notes).toEqual([
+        '1 event(s) carry a commitment that is none of maxCores, maxMemoryGb, maxDiskGb, window, windows, load, maxLoadPerCore: it is shown as (withheld)',
+        '2 event(s) carry a site that the machine does not list in commitment.protect: it is shown as (withheld)',
+        '3 event(s) carry a job name that holds a URL, an address, user@host or a path: it is shown as (withheld)'
+      ])
+      expect(await text()).toContain('protected site (withheld) crossed its threshold')
+      expect(await text()).toContain('2026-12-01 00:07Z  mac-mini  breach of window, job CI / Impact validation')
+    })
+
+    it('takes the label of a site with the spelling the machine lists it with', async () => {
+      journal(event({ type: 'incident', site: 'BLOG' }))
+      expect((await read()).events[0].crossed).toBe('blog')
+    })
+
+    it('withholds the site of another machine: a site is the one of the machine that names it', async () => {
+      journal(event({ machine: 'builder', type: 'incident', site: 'blog' }))
+      expect((await read()).events[0].crossed).toBe('(withheld)')
+    })
+  })
+
+  describe('when it happened is an instant with its zone, and an event of the future is flagged', () => {
+    it.each([
+      ['no zone', '2026-12-03T02:14:00'],
+      ['a day only', '2026-12-03'],
+      ['a space for the T', '2026-12-03 02:14:00Z'],
+      ['a day that does not exist', '2026-02-30T10:00:00Z'],
+      ['an hour that does not exist', '2026-12-03T24:00:00Z'],
+      ['a word', 'yesterday'],
+      ['a number as text', '1764728040']
+    ])('reads a line with %s as a line that is not an event', async (_name, at) => {
+      journal(event({ at }), event({ job: 'ok' }))
+      const report = await read()
+      expect(report.events.map((view) => view.job)).toEqual(['ok'])
+      expect(report.journal.problems).toEqual(['1 line(s) of the journal of the executor are not events of version 1 and were not counted'])
+    })
+
+    it('reads an instant with an offset, and with fractions of a second', async () => {
+      journal(event({ at: '2026-12-03T04:14:00+02:00', job: 'offset' }), event({ at: '2026-12-03T02:14:00.123456Z', job: 'fraction', machine: 'builder' }))
+      const report = await read()
+      expect(report.events.map((view) => [view.job, view.at])).toEqual([
+        ['offset', '2026-12-03T02:14:00.000Z'],
+        ['fraction', '2026-12-03T02:14:00.123Z']
+      ])
+    })
+
+    it('flags an event dated in the future, in the text and in the JSON, and tells it in a note', async () => {
+      const now = () => new Date('2026-12-10T00:00:00Z')
+      journal(
+        event({ at: '2026-12-09T23:00:00Z', job: 'past' }),
+        event({ at: '2026-12-10T00:03:00Z', job: 'skew' }),
+        event({ at: '2026-12-10T00:10:00Z', job: 'ahead' }),
+        event({ at: '2999-01-01T00:00:00Z', job: 'forged' })
+      )
+      const report = await readEvents(sandbox.root, {}, { now })
+      expect(report.events.map((view) => [view.job, view.future])).toEqual([
+        ['past', false],
+        ['skew', false],
+        ['ahead', true],
+        ['forged', true]
+      ])
+      expect(report.journal.notes).toEqual([expect.stringContaining('2 event(s) are dated in the future')])
+      expect(eventsLines(report).join('\n')).toContain('WARNING: this event is dated in the future')
+    })
+  })
+
+  describe('a line that is repeated exactly is one event', () => {
+    it('counts it once, and says how many repeated lines there were', async () => {
+      journal(event({ job: 'one' }), event({ job: 'one' }), event({ job: 'two' }), event({ job: 'one' }))
+      const report = await read()
+      expect(report.events.map((view) => view.job)).toEqual(['one', 'two'])
+      expect(report.total).toBe(2)
+      expect(report.journal.notes).toEqual(['2 line(s) repeat an earlier line of the journal exactly and were counted once'])
+      expect(report.journal.partial).toBe(false)
+    })
+
+    it('does not count a line as a repeat when one field differs', async () => {
+      journal(event({ job: 'one' }), event({ job: 'one', action: 'waited' }))
+      expect((await read()).total).toBe(2)
     })
   })
 

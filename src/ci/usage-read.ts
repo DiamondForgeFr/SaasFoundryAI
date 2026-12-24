@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 
 import type { GithubRepository } from '../lines/protection'
 import { isObject } from './config-issue'
-import { scanExecutorJournal, type JournalScanOptions } from './executor-journal'
+import { scanExecutorJournal, type JournalCause, type JournalOlder, type JournalScanOptions } from './executor-journal'
 import type { GhRunner } from './repo-context'
 import { inPeriod, type UsagePeriod } from './usage-core'
 
@@ -321,12 +321,15 @@ export async function readForgeJobs(params: ForgeParams): Promise<ForgeReading> 
  */
 
 export {
+  EXECUTOR_COMMITMENTS,
   EXECUTOR_EVENT_ACTIONS,
   EXECUTOR_EVENT_TYPES,
   EXECUTOR_EVENT_VERSION,
   EXECUTOR_JOURNAL_FILE,
   EXECUTOR_MAX_LINES,
+  EXECUTOR_WITHHELD,
   executorJournalPath,
+  protectedSites,
   type ExecutorEventAction,
   type ExecutorEventType
 } from './executor-journal'
@@ -347,7 +350,7 @@ export interface ExecutorUsage {
 }
 
 export type ExecutorReading =
-  | { available: false; reason: string }
+  | { available: false; reason: string; cause: JournalCause }
   | {
       available: true
       /** One entry per machine label given, in that order. */
@@ -355,6 +358,10 @@ export type ExecutorReading =
       /** Lines that were not read, and what was not counted: the totals are a lower bound when this is not empty. */
       problems: string[]
       partial: boolean
+      /** What was read and could not be used in full, without making the totals a lower bound. */
+      notes: string[]
+      /** The journal holds events older than the part that was read, the most recent one: the oldest date read is there. `null`: all of it was read. */
+      older: JournalOlder | null
     }
 
 const emptyUsage = (): ExecutorUsage => ({ breaches: 0, suspensions: 0, incidents: 0, byCommitment: {}, bySite: {} })
@@ -374,7 +381,8 @@ export async function readExecutorJournal(path: string | undefined, period: Pick
     path,
     labels,
     (event, label) => {
-      if (!inPeriod(event.at, period)) return
+      // an event dated in the future has not happened yet: it is flagged by the scan, and counted by nobody
+      if (event.future === true || !inPeriod(event.at, period)) return
       const usage = machines.get(label) as ExecutorUsage
       if (event.type === 'breach') {
         usage.breaches += 1
@@ -387,6 +395,6 @@ export async function readExecutorJournal(path: string | undefined, period: Pick
     },
     options
   )
-  if (!scan.available) return { available: false, reason: scan.reason }
-  return { available: true, machines, problems: scan.problems, partial: scan.partial }
+  if (!scan.available) return { available: false, reason: scan.reason, cause: scan.cause }
+  return { available: true, machines, problems: scan.problems, partial: scan.partial, notes: scan.notes, older: scan.older }
 }

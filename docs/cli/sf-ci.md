@@ -531,6 +531,13 @@ work onto the computer the agents work on. A kind that no resource can take has 
 That excerpt is what `sf ci placement --json` gives for a project that lends `mac-mini` (trusted, driven by an executor) and `builder` (not trusted, a Linux machine) and whose release builds need
 secrets, while GitHub does not keep them. The pull requests from a fork have their own `allowed` in `forkPullRequests`, which is `["github"]` under the fork rule.
 
+**A CLI one version behind.** Recording `whenBusy` makes a manifest that a CLI of the release before refuses to act on, and that is on purpose. That CLI does not list the key, so it reports it
+(`carries "whenBusy", which the manifest never holds`), reads the machine without it, and **refuses `sf ci generate`, `sf ci policy set`, `sf ci machine commit`, `sf ci machine join` and
+`sf ci machine verify`** until the key is removed or the CLI is updated: those are the commands that write a workflow, or write the block back, from what they read. It could ignore an unknown key of a
+commitment and go on, but never without a risk: it cannot tell a harmless key from a cap that a later release adds, and **a commitment that is ignored is a promise broken**, the machine being lent
+beyond what its owner commits. It still reads and reports (`sf ci placement`, `sf ci resources list`, `sf ci report`), key included in the issues. A team shares the manifest, so update the CLI of
+every clone before one of you records `whenBusy`.
+
 **One job sent elsewhere is not a move.** A job that an executor sent to another resource ran once, there: the kind did not move, the placement is unchanged, and `sf ci placement` says where each kind
 runs, from the manifest and the constraints, **without ever reading the journal** (a spec holds that). `sf ci events` tells each such job and says so.
 
@@ -1057,39 +1064,47 @@ that counts nothing.
 { "v": 1, "at": "2026-12-03T02:14:00Z", "machine": "mac-mini", "type": "breach", "commitment": "maxCores", "job": "unit", "action": "suspended" }
 ```
 
-| Key          | What it says                                                                                                                                                                           |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `v`          | `1`. A line of another version is not read, and is counted                                                                                                                             |
-| `at`         | When it happened, an ISO 8601 instant                                                                                                                                                  |
-| `machine`    | The label of a machine of `ci.resources.machines`. An event of another machine is not counted, and is said to be left out                                                              |
-| `type`       | `breach` (the machine crossed a commitment), `suspension` (a job was suspended or sent elsewhere) or `incident` (a protected site crossed its response-time threshold)                 |
-| `commitment` | Optional. What a breach crossed (`maxCores`, `window`, `load`...), counted by name in the report. Plain text, at most 40 characters                                                    |
-| `site`       | Optional. The label of the protected site of an incident, counted by name: its URL stays on the executor's computer. Plain text, at most 40 characters                                 |
-| `job`        | Optional. The job the event is about, as the executor names it. Plain text, at most 80 characters                                                                                      |
-| `action`     | Optional. What the executor did: `waited`, `suspended`, `resumed`, `rescheduled`, `cancelled` or `notified`. Any other word is not read, and the event is shown with no action         |
-| `to`         | Optional, for a `rescheduled` job. The resource it went to: `github`, or the label of a machine. It names a place and never locates one: an address, a host name or a path is not read |
-| `kind`       | Optional. The kind of work of the job: `agentTests`, `prReady`, `nightly` or `release`. Any other word is not read                                                                     |
+| Key          | What it says                                                                                                                                                                                                                                                                       |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v`          | `1`. A line of another version is not read, and is counted                                                                                                                                                                                                                         |
+| `at`         | When it happened: an ISO 8601 instant **with its zone** (`2026-12-03T02:14:00Z`, `2026-12-03T04:14:00+02:00`). A date with no zone, a day that does not exist (`2026-02-30`) or any other spelling makes the line unreadable. An event dated in the future is flagged              |
+| `machine`    | The label of a machine of `ci.resources.machines`. An event of another machine is not counted, and is said to be left out                                                                                                                                                          |
+| `type`       | `breach` (the machine crossed a commitment), `suspension` (a job was suspended or sent elsewhere) or `incident` (a protected site crossed its response-time threshold)                                                                                                             |
+| `commitment` | Optional. What a breach crossed, one of `maxCores`, `maxMemoryGb`, `maxDiskGb`, `window`, `windows`, `load` or `maxLoadPerCore`, counted by name in the report. Any other text is shown as `(withheld)`                                                                            |
+| `site`       | Optional. The label of the protected site of an incident, **as the machine lists it in `commitment.protect`**, counted by name: its URL stays on the executor's computer. Any other text is shown as `(withheld)`                                                                  |
+| `job`        | Optional. The job the event is about, as the executor names it, at most 80 characters. A name that holds a URL, an IP address, `user@host` or a path is shown as `(withheld)`: a slash with a space on each side (`CI / Impact validation`) is how GitHub names a job, and no path |
+| `action`     | Optional. What the executor did: `waited`, `suspended`, `resumed`, `rescheduled`, `cancelled` or `notified`. Any other word is not read, and the event is shown with no action                                                                                                     |
+| `to`         | Optional, for a `rescheduled` job. The resource it went to: `github`, or the label of a machine. It names a place and never locates one: an address, a host name or a path is not read                                                                                             |
+| `kind`       | Optional. The kind of work of the job: `agentTests`, `prReady`, `nightly` or `release`. Any other word is not read                                                                                                                                                                 |
 
 The journal stays at **version 1**. `job`, `action`, `to` and `kind` are added to it, each optional, so that a line written before them is read as it always was, and a field that a reader does not
 know is ignored. **One parser reads it** (`src/ci/executor-journal.ts`): `sf ci report` counts what it hands over (`readExecutorJournal` in `src/ci/usage-read.ts`), and `sf ci events` tells it.
-**Every line is hostile data**, because whoever can write to the Git directory of the clone can write one: a line longer than 16384 characters is dropped as it is read and never kept, a journal is
-read to 500000 lines and to 256 MiB at most, no more than one line is in memory at a time, a line of another version, a line that is not an event and an event of a machine the project does not declare
-are counted and not read (the journal's spelling of a machine is never printed), a text field is printed plain (a control character, an escape sequence or a bidirectional override becomes `?`) and
-cut, and a link, a folder or a file that cannot be read is an unavailable journal. A last line that has no end yet (an executor is appending it) is not counted, and said so: it is not a line that was
-refused, it is one that is not there yet.
+**Every line is hostile data**, because whoever can write to the Git directory of the clone can write one: a line longer than 16384 characters is dropped as it is read and never kept, no more than one
+line is in memory at a time, a line of another version, a line that is not an event and an event of a machine the project does not declare are counted and not read (the journal's spelling of a machine
+is never printed), and a link, a pipe, a folder or a file that cannot be read is an unavailable journal, said by its own reason (never read through a link, never waited for). A last line that has no
+end yet (an executor is appending it) is not counted, and said so: it is not a line that was refused, it is one that is not there yet.
+
+**No address goes through a text field.** A journal is shown on screens, so a text of it is a name that holds none: a `commitment` is one of the names above, a `site` is a label that the machine lists
+in `commitment.protect` (the spelling of the manifest is the one shown), and a `job` holds no URL (`scheme://`, `www.`), no IPv4 or IPv6 address, no `user@host` and no path (a word that starts with
+`/`, `~`, `./` or `../`, holds a `\`, begins with a drive letter, or holds a `/` with letters and no space around it). What fails is shown as `(withheld)`, counted in a note ("1 event(s) carry a site
+that the machine does not list in commitment.protect: it is shown as (withheld)"), and **never printed**, in the text and in the JSON of `sf ci report` and `sf ci events`. What stays is printed plain:
+a control character, an escape sequence or a bidirectional override becomes `?`.
+
+**A long journal is read from its end.** At most the last 500000 lines and the last 256 MiB are read: the file is read from the first whole line that the limit leaves (the line it cuts is dropped), so
+that the most recent events are never the ones left out. The oldest events are then said not to have been read, with the date of the oldest event that was (`older` in the JSON, **PARTIAL** in the
+text), and the figures are a lower bound. A line that repeats an earlier line exactly is counted once, and a note says how many were left out. An event dated more than five minutes after the clock of
+the machine that reads is flagged: `sf ci events` warns, and `sf ci report` does not count it (it has not happened yet) and says how many.
 
 The report counts the events of the month for each machine. With no journal, the executor measurements are **unavailable**, which is a degradation and not an error (the baseline needs no executor),
-and never zero, since zero would say that someone watched. An empty journal is an executor that watched and saw nothing: zero. A line that cannot be read, an event of an undeclared machine and a last
-line that is not complete make the figures a lower bound and are said so. **SaaSFoundryAI does not write this journal**: it is the interface an executor has to honor, and writing it is the executor's
-own work.
-
-Everything the report prints that other people wrote (a site, a commitment) is printed plain: a control character, an escape sequence or a bidirectional override becomes `?`. A name is cut at 80
-characters.
+and never zero, since zero would say that someone watched. An empty journal is an executor that watched and saw nothing: zero. A line that cannot be read, an event of an undeclared machine, older
+events that were not read and a last line that is not complete make the figures a lower bound and are said so. **SaaSFoundryAI does not write this journal**: it is the interface an executor has to
+honor, and writing it is the executor's own work.
 
 The JSON is versioned (`reportVersion`: 1) and is the report itself: `period`, `forge` (what was read, `available`, `partial` and `problems`), `machines` (for each: `commitment`, `via`, `jobs`,
-`reruns`, `seconds`, `hours`, `skipped`, `executor`), `githubHosted`, `unclaimed`, `skipped` (`available`, and `jobs`, each with `machine`, `job`, `run`, `at`, `url` and `stage`), `executor`,
-`partial` and `warnings`. A figure that is not known is `null` there, and `unavailable` in the text. `reportVersion` stays `1`: `skipped` keeps its name and gains `stage`, which no reader of version 1
-reads.
+`reruns`, `seconds`, `hours`, `skipped`, `executor`), `githubHosted`, `unclaimed`, `skipped` (`available`, and `jobs`, each with `machine`, `job`, `run`, `attempt`, `at`, `url` and `stage`),
+`executor` (`available`, `reason`, `partial`, `problems`, `notes`, `older` and `totals`), `partial` and `warnings`. A figure that is not known is `null` there, and `unavailable` in the text.
+`reportVersion` stays `1`: `skipped` keeps its name and gains `stage` and `attempt` (a re-run of a refused run is a new attempt, refused or not, and each is one line), and `executor` gains `notes` and
+`older`, which no reader of version 1 reads.
 
 ## Executor events
 
@@ -1101,12 +1116,12 @@ anything, which is why an agent may run it without asking.
 sf ci events [--machine <label>] [--since <date>] [--limit <n>] [--json]
 ```
 
-| Option      | What it does                                                                                                                                                |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--machine` | Only the events of this machine, spelled as `ci.resources.machines` spells it (any case). A machine that the project does not declare is refused (exit `1`) |
-| `--since`   | Only the events from a day (UTC midnight, as `2026-12-01`) or from an instant with its zone (`2026-12-01T08:00:00Z`). Anything else is refused (exit `1`)   |
-| `--limit`   | The most recent events to show, a whole number from 1 to 500 (default 20). The command says how many older ones it does not show                            |
-| `--json`    | The versioned object below, with the same facts                                                                                                             |
+| Option      | What it does                                                                                                                                                                                          |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--machine` | Only the events of this machine, spelled as `ci.resources.machines` spells it (any case). A machine that the project does not declare is refused (exit `1`)                                           |
+| `--since`   | Only the events from a day (UTC midnight, as `2026-12-01`) or from an instant with its zone (`2026-12-01T08:00:00Z`). A day that does not exist (`2026-02-30`) or anything else is refused (exit `1`) |
+| `--limit`   | The most recent events to show, a whole number from 1 to 500 (default 20). The command says how many older ones it does not show                                                                      |
+| `--json`    | The versioned object below, with the same facts                                                                                                                                                       |
 
 ```text
 Executor events: 2 shown of 2, the most recent last
@@ -1123,16 +1138,23 @@ Executor events: 2 shown of 2, the most recent last
 
 **What it says when there is nothing to read.** A journal that is not there is `No executor has recorded anything here: ...`, which says that no executor wrote in this clone, and **nothing about what
 happened on the machines you lend**: an executor that keeps no such journal leaves no trace in it. It is a degradation and not an error (exit `0`), and the command never says that nothing happened. A
-journal that is there and holds no event is an executor that watched and recorded none. A line that cannot be read, an event of a machine the project does not declare and a last line that is not
-complete are counted and said under **PARTIAL**: the list is then what was read, not all there is.
+journal that is there and cannot be read says that, with its cause (no permission, a symbolic link, a folder, a pipe), and never that no executor recorded anything:
+`The journal is there and cannot be read: ...`. Outside a Git checkout there is no journal to read, and it says that. A journal with no line in it is an executor that watched and recorded none; **a
+journal whose lines gave no event is not**: it says `No event could be read from the journal`, with the reasons. A line that cannot be read, an event of a machine the project does not declare, older
+events that were not read (a long journal is read from its end, and the date of the oldest event read is given) and a last line that is not complete are counted and said under **PARTIAL**: the list is
+then what was read, not all there is.
 
 **A reschedule is not a move.** An event whose action is `rescheduled` says, under it, that the placement is unchanged. `sf ci placement` never reads the journal (a spec holds that: it imports nothing
 that reads it), so a job an executor sent elsewhere never changes where a kind runs. The command also warns when the target is a resource the constraints do not accept for the kind (`kinds[].allowed`,
-and this computer is never one), and when the machine says `wait` (it is the default) and the executor rescheduled all the same: an executor that does either does not follow the declaration.
+and this computer is never one), and when the executor rescheduled **against the declaration**: the machine says `wait` (it is the default), or it is registered as a self-hosted runner, which GitHub
+queues and no executor drives. What it proposes then is a command that the CLI accepts for that machine, and never one it refuses: on a machine that waits it is
+`sf ci machine commit <label> --when-busy next` (or to make the executor follow the declaration), on a machine that says `next` it is `--when-busy wait`, and on a runner, where `--when-busy` is
+refused, it is to find what moved the job or to have an executor drive the machine (`sf ci machine join <label> --as executor`).
 
-The JSON is versioned (`eventsVersion`: 1): `journal` (`available`, `reason`, `partial`, `problems` and `notes`), `filters` (`machine`, `since`, `limit`), `total` (the events that match, `null` when
-the journal is unavailable) and `events` (for each: `at`, `machine`, `type`, `crossed`, `job`, `action`, `to`, `kind`, `done`, `todo`, `placementUnchanged`, `outsideAllowed` and `againstDeclaration`).
-A field that the journal did not give, or that this version could not read, is `null`. Every text that other people wrote is printed plain and cut.
+The JSON is versioned (`eventsVersion`: 1): `journal` (`available`, `reason`, `cause`, `partial`, `problems`, `notes`, `lines` and `older`), `filters` (`machine`, `since`, `limit`), `total` (the
+events that match, `null` when the journal is unavailable) and `events` (for each: `at`, `machine`, `type`, `crossed`, `job`, `action`, `to`, `kind`, `done`, `todo`, `placementUnchanged`,
+`outsideAllowed`, `againstDeclaration`, `declares` and `future`). A field that the journal did not give, or that this version could not read, is `null`; a `crossed` or a `job` that the journal gave
+and that holds an address is `(withheld)`. Every text that other people wrote is printed plain and cut.
 
 Exit codes: `0` for any reading, a journal that is not there included; `1` when the command cannot be used (not a Git checkout, no `.saasfoundry.json` or not JSON, a machine the project does not
 declare, a `--since` or a `--limit` that does not hold).

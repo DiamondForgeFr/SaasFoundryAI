@@ -5,17 +5,22 @@ import { join, resolve } from 'node:path'
 
 import { EVENTS_LIMIT_DEFAULT, EVENTS_LIMIT_MAX, EVENTS_VERSION, eventsLines, readEvents } from '../../../ci/events'
 import {
+  EXECUTOR_COMMITMENTS,
   EXECUTOR_EVENT_ACTIONS,
   EXECUTOR_EVENT_TYPES,
   EXECUTOR_EVENT_VERSION,
+  EXECUTOR_FUTURE_SKEW_MS,
   EXECUTOR_JOURNAL_FILE,
   EXECUTOR_MAX_BYTES,
   EXECUTOR_MAX_LINE_LENGTH,
-  EXECUTOR_MAX_LINES
+  EXECUTOR_MAX_LINES,
+  EXECUTOR_WITHHELD
 } from '../../../ci/executor-journal'
 import { CI_KINDS } from '../../../ci/kinds'
 import { readCiPlacement } from '../../../ci/placement'
 import { placementJson } from '../../../ci/placement-view'
+import { blockingIssues } from '../../../ci/policy-set'
+import { planCiWorkflow } from '../../../ci/workflow-plan'
 import { CI_COMMITMENT_KEYS, CI_MACHINE_KEYS, CI_WHEN_BUSY, readCiResources } from '../../../ci/resources'
 
 // #1423 (FR-CIP-008, AC-1 and AC-2) — the contract of an executor is documented where a person who writes one looks for it, in English and in French: the page of
@@ -37,6 +42,26 @@ const PAGES = [
     nothing: ['No executor has recorded anything here', '**nothing about what happened on the machines you lend**'],
     reschedule: ['**A reschedule is not a move.**', 'The placement is unchanged'],
     versions: ['stays at **version 1**', '(`eventsVersion`: 1)'],
+    // what a person who writes an executor, or who works with an older CLI, has to read
+    hostile: [
+      '**with its zone**',
+      '**No address goes through a text field.**',
+      '**as the machine lists it in `commitment.protect`**',
+      'shown as `(withheld)`',
+      '**A long journal is read from its end.**',
+      'the oldest event that was (`older` in the JSON',
+      'A line that repeats an earlier line exactly is counted once',
+      'a day that does not exist (`2026-02-30`)',
+      'a pipe, a folder'
+    ],
+    behind: [
+      '**A CLI one version behind.**',
+      '**refuses `sf ci generate`, `sf ci policy set`, `sf ci machine commit`, `sf ci machine join` and `sf ci machine verify`**',
+      '**a commitment that is ignored is a promise broken**',
+      'it cannot tell a harmless key from a cap that a later release adds'
+    ],
+    remedies: ['sf ci machine join <label> --as executor', '`sf ci machine commit <label> --when-busy next`', 'a command that the CLI accepts for that machine, and never one it refuses'],
+    unreadable: ['`The journal is there and cannot be read: ...`', '`No event could be read from the journal`', '**a journal whose lines gave no event is not**'],
     words: { neverLocal: 'never `local`', characters: 'characters', lines: 'lines', limit: (max: number, def: number) => `from 1 to ${max} (default ${def})`, colon: ':' }
   },
   {
@@ -48,6 +73,25 @@ const PAGES = [
     nothing: ['No executor has recorded anything here', "**rien de ce qui s'est passé sur les machines que vous prêtez**"],
     reschedule: ["**Une replanification n'est pas un déplacement.**", 'le placement est inchangé'],
     versions: ['reste en **version 1**', '(`eventsVersion` : 1)'],
+    hostile: [
+      '**avec sa zone**',
+      '**Aucune adresse ne passe par un champ texte.**',
+      '**tel que la machine le liste dans `commitment.protect`**',
+      'montré `(withheld)`',
+      '**Un long journal est lu par la fin.**',
+      'la date du plus ancien événement lu (`older`',
+      'Une ligne qui répète exactement une ligne précédente est comptée une fois',
+      "un jour qui n'existe pas (`2026-02-30`)",
+      'un tube, un dossier'
+    ],
+    behind: [
+      "**Une CLI en retard d'une version.**",
+      '**refuse `sf ci generate`, `sf ci policy set`, `sf ci machine commit`, `sf ci machine join` et `sf ci machine verify`**',
+      '**un engagement ignoré est une promesse rompue**',
+      "elle ne sait pas distinguer une clé sans effet d'un plafond qu'une version ultérieure ajoute"
+    ],
+    remedies: ['sf ci machine join <label> --as executor', '`sf ci machine commit <label> --when-busy next`', "une commande que la CLI accepte pour cette machine, jamais une qu'elle refuse"],
+    unreadable: ['`The journal is there and cannot be read: ...`', '`No event could be read from the journal`', "**un journal dont les lignes n'ont donné aucun événement ne l'est pas**"],
     words: { neverLocal: 'jamais `local`', characters: 'caractères', lines: 'lignes', limit: (max: number, def: number) => `de 1 à ${max} (${def} par défaut)`, colon: ' :' }
   }
 ]
@@ -83,11 +127,11 @@ const MAC = {
 const CI = {
   needs: { release: { secrets: true } },
   placement: { agentTests: 'local', prReady: 'mac-mini', nightly: 'github', release: 'mac-mini' },
-  resources: { github: {}, local: {}, machines: [MAC, { label: 'builder', platform: 'linux', trusted: false }] }
+  resources: { github: {}, local: {}, machines: [MAC, { label: 'builder', platform: 'linux', trusted: false, commitment: { protect: [{ label: 'blog', maxResponseMs: 800 }] } }] }
 }
 const manifest = { version: '1.6.0', structure: 'cli', projectName: 'p', ci: CI }
 
-describe.each(PAGES)('the contract of an executor in $name', ({ file, executor, events, never, nothing, reschedule, versions, words }) => {
+describe.each(PAGES)('the contract of an executor in $name', ({ file, executor, events, never, nothing, reschedule, versions, hostile, behind, remedies, unreadable, words }) => {
   const page = read(file)
   const section = sectionOf(page, executor)
   const text = flat(section)
@@ -161,15 +205,73 @@ describe.each(PAGES)('the contract of an executor in $name', ({ file, executor, 
     expect(journal).toContain('src/ci/executor-journal.ts')
   })
 
+  it('states what makes the journal safe to show: an instant with its zone, names of closed sets, a long journal read from its end', () => {
+    const all = flat(page)
+    for (const sentence of hostile) expect(all).toContain(sentence)
+    for (const name of EXECUTOR_COMMITMENTS) expect(all).toContain(`\`${name}\``)
+    expect(all).toContain(EXECUTOR_WITHHELD)
+    expect(all).toContain(`${EXECUTOR_FUTURE_SKEW_MS / 60_000}`)
+  })
+
+  it('says what a CLI one version behind does with a manifest that records whenBusy, and why it refuses and does not ignore', () => {
+    for (const sentence of behind) expect(flat(page)).toContain(sentence)
+  })
+
+  it('says what is said of a journal that cannot be read or gave no event, and what is proposed for a reschedule against the declaration', () => {
+    for (const sentence of [...unreadable, ...remedies]) expect(flat(page)).toContain(sentence)
+  })
+
   it('names the options of sf ci events, its limits and its JSON, as the code holds them', () => {
     const section = flat(sectionOf(page, events))
     for (const option of ['--machine', '--since', '--limit', '--json']) expect(section).toContain(`\`${option}\``)
     expect(section).toContain(words.limit(EVENTS_LIMIT_MAX, EVENTS_LIMIT_DEFAULT))
     expect(section).toContain(`\`eventsVersion\`${words.colon} ${EVENTS_VERSION}`)
-    for (const key of ['journal', 'filters', 'total', 'events', 'placementUnchanged', 'outsideAllowed', 'againstDeclaration', 'crossed', 'done', 'todo']) {
+    for (const key of [
+      'journal',
+      'filters',
+      'total',
+      'events',
+      'placementUnchanged',
+      'outsideAllowed',
+      'againstDeclaration',
+      'declares',
+      'future',
+      'cause',
+      'lines',
+      'older',
+      'crossed',
+      'done',
+      'todo'
+    ]) {
       expect(section).toContain(`\`${key}\``)
     }
     expect(section).toContain('**PARTIAL**')
+  })
+})
+
+describe('what the pages say of a CLI one version behind is what the code does with a key of a commitment that it does not list', () => {
+  // the CLI before this release does not list `whenBusy`: to it, the key is one that a later release adds, which is what `futureKey` stands for here
+  const ahead = { ...manifest, ci: { ...CI, resources: { ...CI.resources, machines: [{ ...MAC, commitment: { ...MAC.commitment, futureKey: 1 } }, CI.resources.machines[1]] } } }
+
+  it('reports the key, reads the machine without it, and reads and reports all the same', () => {
+    const reading = readCiPlacement(ahead)
+    expect(reading.issues.filter((issue) => issue.kind === 'key').map((issue) => issue.path)).toEqual(['ci.resources.machines[0].commitment.futureKey'])
+    expect(reading.resources.machines[0].commitment).not.toHaveProperty('futureKey')
+    expect(reading.resources.machines[0].commitment).toHaveProperty('maxCores', 4)
+  })
+
+  it('refuses the commands that write a workflow or write the block back: generate, policy set, machine commit, join and verify', () => {
+    const reading = readCiPlacement(ahead)
+    // policy set, machine commit, machine join and machine verify refuse on the same function, which the specs of each hold; generate refuses through the plan
+    expect(blockingIssues(reading).map((issue) => issue.path)).toEqual(['ci.resources.machines[0].commitment.futureKey'])
+    const plan = planCiWorkflow({ reading })
+    expect(plan.ok).toBe(false)
+    expect(plan.ok === false && plan.refusals.map((refusal) => refusal.path)).toContain('ci.resources.machines[0].commitment.futureKey')
+    for (const file of ['src/ci/policy-set.ts', 'src/ci/machine/commit.ts', 'src/ci/machine/join.ts', 'src/ci/machine/verify-run.ts']) expect(read(file)).toContain('blockingIssues(')
+  })
+
+  it('does not refuse the manifest of this release, which lists whenBusy', () => {
+    expect(blockingIssues(readCiPlacement(manifest))).toEqual([])
   })
 })
 

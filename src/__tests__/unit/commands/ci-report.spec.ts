@@ -133,14 +133,32 @@ describe('sf ci report', () => {
   })
 
   describe('with an executor (AC-2)', () => {
+    /** The same project, where `mac-mini` lists the site `blog` among those it protects: a site is shown only under the label its machine declares. */
+    const protectBlog = () => {
+      const [mac, builder] = MACHINES_CI.resources.machines
+      const ci = { resources: { ...MACHINES_CI.resources, machines: [{ ...mac, commitment: { ...mac.commitment, protect: [{ label: 'blog', maxResponseMs: 800 }] } }, builder] } }
+      writeFileSync(join(sandbox.root, '.saasfoundry.json'), `${JSON.stringify({ version: '1.0.0', structure: 'cli', projectName: 'external', manifestVersion: 5, ci }, null, 2)}\n`)
+    }
+
     it('adds its breaches, suspensions and protected-site incidents, read from the journal in the Git directory', async () => {
-      journal(event({ commitment: 'maxCores' }), event({ type: 'suspension' }), event({ type: 'incident', site: 'blog' }), event({ type: 'incident', site: 'blog' }))
+      protectBlog()
+      journal(event({ commitment: 'maxCores' }), event({ type: 'suspension' }), event({ type: 'incident', site: 'blog' }), event({ type: 'incident', site: 'blog', at: '2026-12-03T03:14:00Z' }))
 
       await usageReportCommand(sandbox.root, { month: true }, deps(fakeForge(RUNS)))
 
       expect(printed[0]).toContain('executor: 1 breach (maxCores 1), 1 suspension, 2 protected-site incidents (blog 2)')
       expect(printed[0]).toContain('executor: 0 breaches, 0 suspensions, no protected site crossed its threshold')
       expect(printed[0]).toContain('Executor measurements: 1 breach, 1 suspension, 2 protected-site incidents in all.')
+    })
+
+    it('counts a line that repeats an earlier one exactly once, and withholds a site that the machine does not list, saying both', async () => {
+      journal(event({ type: 'incident', site: 'blog' }), event({ type: 'incident', site: 'blog' }))
+
+      await usageReportCommand(sandbox.root, { month: true }, deps(fakeForge(RUNS)))
+
+      expect(printed[0]).toContain('1 protected-site incident ((withheld) 1)')
+      expect(printed[0]).toContain('1 line(s) repeat an earlier line of the journal exactly and were counted once')
+      expect(printed[0]).toContain('1 event(s) carry a site that the machine does not list in commitment.protect: it is shown as (withheld)')
     })
 
     it('puts them in the JSON, beside the hours of the forge', async () => {

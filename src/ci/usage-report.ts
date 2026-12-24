@@ -90,6 +90,8 @@ export interface SkippedJob {
   machine: string
   job: string
   run: number
+  /** The attempt of the run the job belongs to: a re-run of the failed jobs of a run is a new attempt, and each can be refused. */
+  attempt: number
   at: string
   url: string | null
   /** Where the machine said no: `gate` is the job `CI / Commitment gate`, which opens the run, `job` a heavy job that read the window again when it started. */
@@ -122,6 +124,10 @@ export interface UsageReport {
     reason?: string
     partial: boolean
     problems: string[]
+    /** What was read and could not be used in full, without making the totals a lower bound (a value withheld, a line repeated, an event dated in the future). */
+    notes: string[]
+    /** The journal holds events older than the part that was read, which is its most recent one: `oldest` is the date of the oldest event read. `null`: all of it was read. */
+    older: { oldest: string | null; limit: 'bytes' | 'lines' } | null
     totals: { breaches: number; suspensions: number; incidents: number } | null
   }
   /** Any of the figures above is a lower bound. */
@@ -208,7 +214,7 @@ export function buildUsageReport(input: UsageInputs): UsageReport {
           const tally = tallies.get(where.label) as Tally
           tally.carriesGate = true
           tally.skipped += 1
-          skippedJobs.push({ machine: where.label, job: printable(job.name), run: job.runId, at: new Date(ended).toISOString(), url: job.url, stage: outcome.stage })
+          skippedJobs.push({ machine: where.label, job: printable(job.name), run: job.runId, attempt: job.attempt, at: new Date(ended).toISOString(), url: job.url, stage: outcome.stage })
         }
         continue
       }
@@ -222,7 +228,7 @@ export function buildUsageReport(input: UsageInputs): UsageReport {
       if (outcome !== undefined) tally.carriesGate = true
     }
   }
-  skippedJobs.sort((a, b) => a.at.localeCompare(b.at) || a.run - b.run)
+  skippedJobs.sort((a, b) => a.at.localeCompare(b.at) || a.run - b.run || a.attempt - b.attempt)
 
   const forgeRead = forge.status === 'read'
   const gateSeen = [...tallies.values()].some((tally) => tally.carriesGate)
@@ -263,8 +269,15 @@ export function buildUsageReport(input: UsageInputs): UsageReport {
     unclaimed: forgeRead ? bucketOf(unclaimed) : null,
     skipped: skippedAvailable ? { available: true, jobs: skippedJobs } : { available: false, reason: skippedReason(forgeRead, machines.length), jobs: [] },
     executor: executor.available
-      ? { available: true, partial: executor.partial, problems: executor.problems, totals }
-      : { available: false, reason: executor.reason, partial: false, problems: [], totals: null },
+      ? {
+          available: true,
+          partial: executor.partial,
+          problems: executor.problems,
+          notes: executor.notes,
+          older: executor.older === null ? null : { oldest: executor.older.oldest === null ? null : new Date(executor.older.oldest).toISOString(), limit: executor.older.limit },
+          totals
+        }
+      : { available: false, reason: executor.reason, partial: false, problems: [], notes: [], older: null, totals: null },
     partial: (forgeRead && forge.partial) || (executorRead && executor.partial),
     warnings: input.warnings ?? []
   }
@@ -350,7 +363,8 @@ export function usageLines(report: UsageReport): string[] {
   lines.push('')
   if (report.skipped.available) {
     lines.push(`Jobs held back by the commitment of a machine (${COMMITMENT_GATE_JOB}): ${report.skipped.jobs.length}`)
-    for (const job of report.skipped.jobs.slice(0, MAX_SKIPPED_SHOWN)) lines.push(`  ${minute(job.at)}Z  ${job.machine}  ${job.job} (run ${job.run})`)
+    for (const job of report.skipped.jobs.slice(0, MAX_SKIPPED_SHOWN))
+      lines.push(`  ${minute(job.at)}Z  ${job.machine}  ${job.job} (run ${job.run}${job.attempt > 1 ? `, attempt ${job.attempt}` : ''})`)
     if (report.skipped.jobs.length > MAX_SKIPPED_SHOWN) lines.push(`  and ${report.skipped.jobs.length - MAX_SKIPPED_SHOWN} more (--json lists them all)`)
   } else {
     lines.push(chalk.yellow(`Jobs held back by the commitment of a machine: unavailable, ${report.skipped.reason ?? 'no reason given'}.`))
@@ -359,6 +373,7 @@ export function usageLines(report: UsageReport): string[] {
     const { breaches, suspensions, incidents } = report.executor.totals
     lines.push(`Executor measurements: ${plural(breaches, 'breach', 'breaches')}, ${plural(suspensions, 'suspension')}, ${plural(incidents, 'protected-site incident')} in all.`)
     if (breaches + suspensions + incidents > 0) lines.push('sf ci events tells each of them: the machine, the job, what the executor did and what is left to do.')
+    for (const note of report.executor.notes) lines.push(chalk.yellow(note))
   } else {
     lines.push(chalk.yellow(`Executor measurements (breaches, suspensions, protected-site incidents): unavailable, ${report.executor.reason ?? 'no reason given'}.`))
   }

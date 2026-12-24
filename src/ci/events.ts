@@ -1,11 +1,21 @@
 import chalk from 'chalk'
 
 import type { CiKind, CiResourceId } from '../types'
-import { executorJournalPath, scanExecutorJournal, type ExecutorEvent, type ExecutorEventAction, type ExecutorEventType, type JournalScan } from './executor-journal'
+import {
+  executorJournalPath,
+  parseInstant,
+  protectedSites,
+  scanExecutorJournal,
+  type ExecutorEvent,
+  type ExecutorEventAction,
+  type ExecutorEventType,
+  type JournalCause,
+  type JournalScan
+} from './executor-journal'
 import { CI_KIND_LABELS } from './kinds'
 import { readCiPlacement } from './placement'
 import { CiPlacementError, readProjectManifest } from './placement-record'
-import { isMachineLabel, CI_WHEN_BUSY_DEFAULT } from './resources'
+import { isMachineLabel, CI_MACHINE_VIA_DEFAULT, CI_WHEN_BUSY_DEFAULT } from './resources'
 import { plural, printable } from './usage-core'
 
 /**
@@ -15,14 +25,17 @@ import { plural, printable } from './usage-core'
  * reaches no network, and tells no executor anything.
  *
  * **What it never says.** A journal that is not there is "no executor has recorded anything in this clone", which says that no executor wrote here and nothing
- * about what happened on the machines: nobody may have been watching (NFR-CIP-004). An empty journal is an executor that watched and recorded none. A line
- * that cannot be read, an event of a machine the project does not declare and a last line that is still being written are counted and said, and the list is
- * then what was read, not all there is.
+ * about what happened on the machines: nobody may have been watching (NFR-CIP-004). A journal that is there and cannot be read (no permission, a link, a folder,
+ * a pipe) says that, and never that nothing was recorded. An empty journal is an executor that watched and recorded none; a journal with lines that gave no event
+ * is not. A line that cannot be read, an event of a machine the project does not declare, a last line that is still being written and a journal longer than the
+ * limits (its most recent part is read, and the oldest date read is said) are counted and said, and the list is then what was read, not all there is.
  *
  * **A reschedule is not a move.** An executor whose machine says `whenBusy: next` may send a job to another resource of `kinds[].allowed`. That is one job
  * going elsewhere once, not a kind of work moving: the placement is unchanged, `sf ci placement` still says where each kind runs, and it never reads the journal
- * (a spec asserts it). This command says so on each such event. It also says when the target is outside what the constraints accept for the kind, or when the
- * machine says `wait` and the executor rescheduled all the same, since an executor that does that does not follow the declaration.
+ * (a spec asserts it). This command says so on each such event. It also says when the target is outside what the constraints accept for the kind, and when the
+ * executor rescheduled against the declaration: the machine says `wait` (so the remedy is to make the executor follow it, or to record `next`), or it is a
+ * self-hosted runner, which GitHub queues and no executor drives (so the remedy is to find what moved the job, or to drive the machine through an executor).
+ * What it proposes is a command that the CLI accepts for that machine, never one it refuses.
  *
  * Exit codes: `0` for a reading, an unavailable journal included (a degradation, not an error); `1` when it cannot be used: no checkout or no manifest, a
  * machine that the project does not declare, a `--since` or a `--limit` that does not hold.
@@ -42,6 +55,8 @@ export interface EventsOptions {
 export interface EventsDeps {
   /** The journal of the executor. Defaults to the one in the Git directory of the clone. */
   journal?: string
+  /** The clock that tells which events are dated in the future. */
+  now?: () => Date
   out?: (text: string) => void
 }
 
@@ -65,13 +80,32 @@ export interface EventView {
   placementUnchanged: boolean
   /** The target of a reschedule is a resource the constraints do not accept for its kind (`kinds[].allowed`). `null` when there is no target to check. */
   outsideAllowed: boolean | null
-  /** The machine says `wait` (or says nothing: that is waiting) and the executor rescheduled. `false` for any other event. */
+  /**
+   * The executor rescheduled against what the manifest declares: the machine says `wait` (or says nothing: that is waiting), or it is registered as a
+   * self-hosted runner, which GitHub queues and no executor drives. `false` for any other event.
+   */
   againstDeclaration: boolean
+  /** What the manifest declares for the machine when it is busy: `wait`, `next`, or `runner` (it is registered as a self-hosted runner, which no executor drives). */
+  declares: 'wait' | 'next' | 'runner'
+  /** Dated after now: the clock of the machine that wrote it is ahead, or the date is forged. */
+  future: boolean
 }
 
 export interface EventsReport {
   eventsVersion: typeof EVENTS_VERSION
-  journal: { available: boolean; reason?: string; partial: boolean; problems: string[]; notes: string[] }
+  journal: {
+    available: boolean
+    reason?: string
+    /** Why the journal is unavailable, when it is. */
+    cause?: JournalCause
+    partial: boolean
+    problems: string[]
+    notes: string[]
+    /** The lines (not empty) that were read. */
+    lines: number
+    /** The journal holds events older than the part that was read, which is its most recent one: `oldest` is the date of the oldest event read. `null`: all of it was read. */
+    older: { oldest: string | null; limit: 'bytes' | 'lines' } | null
+  }
   filters: { machine: string | null; since: string | null; limit: number }
   /** The events that match the filters, in the journal. `null` when the journal is unavailable. */
   total: number | null
@@ -79,14 +113,11 @@ export interface EventsReport {
   events: EventView[]
 }
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/
-
-/** `--since`: a day (UTC midnight) or an instant with its zone; anything else is a bad argument, never read as another date. */
+/** `--since`: a day (UTC midnight) or an instant with its zone, that exists (`2026-02-30` is no day); anything else is a bad argument, never read as another date. */
 function sinceOf(value: string | undefined): number | undefined {
   if (value === undefined) return undefined
-  const parsed = DATE.test(value) || INSTANT.test(value) ? Date.parse(DATE.test(value) ? `${value}T00:00:00Z` : value) : Number.NaN
-  if (Number.isNaN(parsed)) {
+  const parsed = parseInstant(value, { day: true })
+  if (parsed === undefined) {
     throw new CiPlacementError(`--since takes a day or an instant, not ${JSON.stringify(printable(value, 40))}.`, 1, 'Give it as in --since 2026-12-01 (UTC) or --since 2026-12-01T08:00:00Z.')
   }
   return parsed
@@ -104,10 +135,11 @@ function limitOf(value: string | undefined): number {
 const sameResource = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
 
 /** The facts of an event, and what to say of them. `machine` is the declared one: the executor's own spelling is never kept. */
-function viewOf(event: ExecutorEvent, machine: { label: string; whenBusy: string }, allowed: Readonly<Record<CiKind, readonly CiResourceId[]>>): EventView {
+function viewOf(event: ExecutorEvent, machine: { label: string; whenBusy: string; via: string }, allowed: Readonly<Record<CiKind, readonly CiResourceId[]>>): EventView {
   const crossed = event.type === 'incident' ? (event.site ?? null) : (event.commitment ?? null)
   const label = machine.label
   const rescheduled = event.action === 'rescheduled'
+  const runner = machine.via === 'runner'
 
   const done = ((): string => {
     switch (event.action) {
@@ -137,6 +169,13 @@ function viewOf(event: ExecutorEvent, machine: { label: string; whenBusy: string
       case 'resumed':
         return 'Nothing: the job runs again.'
       case 'rescheduled':
+        // the command proposed is one the CLI accepts for this machine: `commit --when-busy` is refused on a runner, and `wait` is no change on a machine that waits
+        if (runner) {
+          return `Find what moved this job, since no executor drives ${label} (sf ci resources list shows how it is driven), or have an executor drive it: sf ci machine join ${label} --as executor.`
+        }
+        if (machine.whenBusy === 'wait') {
+          return `Make the executor follow what ${label} declares, or, if jobs may go on to the next resource when ${label} is busy, record it: sf ci machine commit ${label} --when-busy next.`
+        }
         return `Nothing to change in the manifest. To have the jobs wait for ${label} instead, record it: sf ci machine commit ${label} --when-busy wait.`
       case 'cancelled':
         return `Run the job again once ${label} allows it (re-run it from its workflow run, or from your executor).`
@@ -168,7 +207,9 @@ function viewOf(event: ExecutorEvent, machine: { label: string; whenBusy: string
     todo,
     placementUnchanged: rescheduled,
     outsideAllowed,
-    againstDeclaration: rescheduled && machine.whenBusy === 'wait'
+    againstDeclaration: rescheduled && (runner || machine.whenBusy === 'wait'),
+    declares: runner ? 'runner' : machine.whenBusy === 'next' ? 'next' : 'wait',
+    future: event.future === true
   }
 }
 
@@ -214,19 +255,27 @@ export async function readEvents(root: string, options: EventsOptions = {}, deps
       total += 1
       kept.push({ event, label, index })
       if (kept.length > limit * 4) kept = kept.sort(newestFirst).slice(0, limit)
-    }
+    },
+    { sites: protectedSites(machines), now: (deps.now ?? (() => new Date()))().getTime() }
   )
 
   const filters = { machine: wanted ?? null, since: since === undefined ? null : new Date(since).toISOString(), limit }
   if (!scan.available) {
-    return { eventsVersion: EVENTS_VERSION, journal: { available: false, reason: scan.reason, partial: false, problems: [], notes: [] }, filters, total: null, events: [] }
+    return {
+      eventsVersion: EVENTS_VERSION,
+      journal: { available: false, reason: scan.reason, cause: scan.cause, partial: false, problems: [], notes: [], lines: 0, older: null },
+      filters,
+      total: null,
+      events: []
+    }
   }
   const newest = kept.sort(newestFirst).slice(0, limit).reverse()
   const events = newest.map(({ event, label }) => {
     const machine = machines.find((candidate) => candidate.label === label)
-    return viewOf(event, { label, whenBusy: machine?.commitment?.whenBusy ?? CI_WHEN_BUSY_DEFAULT }, reading.allowed)
+    return viewOf(event, { label, whenBusy: machine?.commitment?.whenBusy ?? CI_WHEN_BUSY_DEFAULT, via: machine?.via ?? CI_MACHINE_VIA_DEFAULT }, reading.allowed)
   })
-  return { eventsVersion: EVENTS_VERSION, journal: { available: true, partial: scan.partial, problems: scan.problems, notes: scan.notes }, filters, total, events }
+  const older = scan.older === null ? null : { oldest: scan.older.oldest === null ? null : new Date(scan.older.oldest).toISOString(), limit: scan.older.limit }
+  return { eventsVersion: EVENTS_VERSION, journal: { available: true, partial: scan.partial, problems: scan.problems, notes: scan.notes, lines: scan.lines, older }, filters, total, events }
 }
 
 const day = (instant: string): string => instant.slice(0, 10)
@@ -239,17 +288,34 @@ function crossedText(view: EventView): string {
   return view.type === 'breach' ? `breach of ${what}` : `suspension (${what})`
 }
 
+/**
+ * What to say of a journal that is not available, by why: each cause says what is true and nothing more. A journal that is not there says that no executor wrote
+ * here; a journal that is there and cannot be read says that it cannot, and never that nothing was recorded.
+ */
+function unavailableLines(journal: EventsReport['journal']): string[] {
+  const reason = journal.reason ?? 'the journal cannot be read'
+  switch (journal.cause) {
+    case 'not-a-checkout':
+      return [chalk.yellow(`There is no journal to read: ${reason}.`), 'Run this command in a Git checkout of the project: the journal of an executor is kept in the Git directory of the clone.']
+    case 'not-there':
+      return [
+        chalk.yellow(`No executor has recorded anything here: ${reason}.`),
+        'That says that no executor wrote in this clone. It says nothing of what happened on the machines you lend: an executor that does not keep this journal leaves no trace in it.'
+      ]
+    default:
+      return [
+        chalk.yellow(`The journal is there and cannot be read: ${reason}.`),
+        'That says nothing of what the executor recorded, nor of what happened on the machines you lend. Make the journal a regular file that you can read, then run this again.'
+      ]
+  }
+}
+
 /** The text of `sf ci events`, as lines. */
 export function eventsLines(report: EventsReport): string[] {
   const lines: string[] = []
   const { journal } = report
   if (!journal.available) {
-    lines.push(
-      chalk.bold('Executor events'),
-      '',
-      chalk.yellow(`No executor has recorded anything here: ${journal.reason ?? 'the journal cannot be read'}.`),
-      'That says that no executor wrote in this clone. It says nothing of what happened on the machines you lend: an executor that does not keep this journal leaves no trace in it.'
-    )
+    lines.push(chalk.bold('Executor events'), '', ...unavailableLines(journal))
     return lines
   }
 
@@ -266,7 +332,15 @@ export function eventsLines(report: EventsReport): string[] {
   for (const note of journal.notes) lines.push(chalk.yellow(note), '')
 
   if (report.events.length === 0) {
-    lines.push(total === 0 && filtered.length === 0 ? 'The journal is there and holds no event: an executor watched and recorded none.' : 'No event matches.')
+    // "recorded none" is said of a journal with no line in it, and of nothing else: a line that gave no event (unreadable, another machine, older than the part read) is not none
+    if (journal.lines === 0 && !journal.partial) lines.push(filtered.length === 0 ? 'The journal is there and holds no event: an executor watched and recorded none.' : 'No event matches.')
+    else if (journal.partial || filtered.length === 0) {
+      lines.push(
+        filtered.length === 0
+          ? `No event could be read from the journal (${plural(journal.lines, 'line')} read): that is not the same as none recorded.`
+          : 'No event matches in what was read: that is not the same as none recorded.'
+      )
+    } else lines.push('No event matches.')
   }
   for (const view of report.events) {
     lines.push(`${minute(view.at)}  ${view.machine}  ${crossedText(view)}${view.job === null ? '' : `, job ${view.job}`}${view.kind === null ? '' : ` (${CI_KIND_LABELS[view.kind]})`}`)
@@ -282,7 +356,16 @@ export function eventsLines(report: EventsReport): string[] {
       )
     }
     if (view.againstDeclaration) {
-      lines.push(chalk.yellow(`  WARNING: ${view.machine} says when busy: wait (it is the default), and the executor rescheduled all the same.`))
+      lines.push(
+        chalk.yellow(
+          view.declares === 'runner'
+            ? `  WARNING: ${view.machine} is registered as a self-hosted runner, which GitHub queues and no executor drives, and a job was rescheduled from it all the same.`
+            : `  WARNING: ${view.machine} says when busy: wait (it is the default), and the executor rescheduled all the same.`
+        )
+      )
+    }
+    if (view.future) {
+      lines.push(chalk.yellow('  WARNING: this event is dated in the future: the clock of the machine that wrote it is ahead, or the date is forged.'))
     }
     lines.push(`  to do:  ${view.todo}`, '')
   }
