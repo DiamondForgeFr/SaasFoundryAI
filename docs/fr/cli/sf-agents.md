@@ -1236,6 +1236,12 @@ servir d'autres personnes : un agent délégué ne l'exécute donc jamais pour d
 `--dry-run` et `--help` restent permis, et elle demande aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine verify*)`, pour chaque façon dont un projet lance sa CLI), jamais
 autorisée.
 
+[`sf ci machine remove`](/fr/cli/sf-ci#retirer-une-machine) est la cinquième (`ci-machine-remove`) : elle retire une machine de `ci.resources.machines` et déplace les sortes de travail qui y
+tournaient, ce qui change ce que lit la porte de la pull request prête et ce que font tourner les workflows autant qu'en ajouter une, et où va une sorte de travail quand sa machine part est au choix
+du développeur. Un agent délégué ne l'exécute donc jamais pour de vrai. Le refus nomme la forme qui n'écrit rien (`sf ci machine remove <label> --dry-run` affiche le retrait et nomme les sortes de
+travail qui n'auraient plus nulle part où tourner). `--dry-run` et `--help` restent permis, et elle demande aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine remove*)`, pour
+chaque façon dont un projet lance sa CLI), jamais autorisée.
+
 ### Le checkout principal
 
 Des agents de plusieurs hôtes et le développeur peuvent travailler dans un même dossier, comme plusieurs développeurs sur un même dépôt : chaque ticket se construit dans un worktree à lui, et le
