@@ -439,6 +439,13 @@ no candidate's 95 % interval lies wholly below the best one's), in which case th
 **Nothing applies a proposal.** There is no `apply` command, the bench never writes to the grid, the prices or the tier agents, and `applied` is always `false`. Changing the grid is a ticket of its
 own, with this file as evidence.
 
+**A proposal names a family, and says the version it measured.** The bench measures an exact version (`claude-opus-5-6`), while a Claude Code entry of the grid names a family alias (`opus`) that
+Claude Code resolves to a version of the family, normally the newest. A proposal therefore names the family and the effort (`opus` at `medium`) and carries `measuredOn`, the version the bench
+measured; the grid's own entry carries `resolvesTo`, the version the alias gives today (the newest version of the family the price catalogue lists), and `measuredOn`, the version its evidence was
+measured on. A proposal is `unchanged` ("what the grid has") only when the family and the effort are the grid's **and** the version measured is the one the alias gives today: a result on an older
+version is not a result for the entry as it runs, and the reason says so. A version no catalogue gives a family (and every Codex or Kimi Code model) is named as it is, and a pinned version in the grid
+is the same entry only as the same version.
+
 ## Limits
 
 - **A small sample, one trial per cell.** Twelve tasks, one run per task and candidate, split in two kinds. A few points of difference are noise; read the intervals, not the ranks.

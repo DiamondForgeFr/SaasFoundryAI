@@ -1,3 +1,5 @@
+import { newestListedOf } from '../../src/harness/model-prices'
+import { familyOf, isFamilyAlias, versionKey } from '../../src/harness/model-versions'
 import { add, compare, display, scale, text, usd, zero, type Usd } from './money'
 import type { LedgerRecord, TaskKind } from './types'
 
@@ -16,10 +18,15 @@ export const COST_RATIO = 0.5
 /** Below this many tasks of a kind, a proposal says its sample is small. */
 export const SMALL_SAMPLE = 8
 
+/**
+ * The part of `src/harness/routing-grid.json` the proposals read. A Claude Code entry of the grid names a family alias (`opus`), which Claude Code
+ * resolves to a version of the family (#1516); the evidence of a measured entry says the version it was measured on (`measuredOn`). A Codex or a
+ * Kimi Code entry names a model.
+ */
 export interface GridSnapshot {
   gridVersion: number
   tiers: Record<string, Record<string, { model: string; effort: string }>>
-  kinds: Record<string, { tier: string }>
+  kinds: Record<string, { tier: string; evidence?: Record<string, { measuredOn?: string }> }>
 }
 
 export interface CandidateStats {
@@ -60,9 +67,20 @@ export interface CandidateStats {
 export interface Proposal {
   id: string
   kind: TaskKind
-  current: { tier: string; model: string; effort: string } | null
-  proposed: { model: string; effort: string; provider: string } | null
-  /** True when the proposal names what the grid already has for the kind. */
+  /**
+   * What the grid has for the kind, as the grid names it. `resolvesTo` is the version an alias entry gives today (the newest version of its family the
+   * price catalogue lists); `measuredOn` is the version the grid's own evidence for the entry was measured on.
+   */
+  current: { tier: string; model: string; effort: string; resolvesTo?: string; measuredOn?: string } | null
+  /**
+   * What the bench proposes, named as the grid names a candidate: a version of a family is proposed as its **family alias** and its effort, with
+   * `measuredOn` the version the bench measured. A model no family is known for (Codex, Kimi Code, a version nobody lists) is named as it is.
+   */
+  proposed: { model: string; effort: string; provider: string; measuredOn?: string } | null
+  /**
+   * True when the proposal names what the grid already has for the kind **and** the grid would run the version the bench measured: an alias entry
+   * resolves to the newest version of its family, so a result on an older version is not the entry as it runs today.
+   */
   unchanged: boolean
   rule: string
   sampleSize: number
@@ -218,6 +236,47 @@ export function separates(stats: CandidateStats[]): boolean {
 const NOT_SEPARATED =
   'The corpus does not separate these candidates on quality (every pass rate lies within the interval of the best one): this is the cheapest candidate that passed these tasks, not one shown to do harder work as well.'
 
+/** A candidate as the grid would name it: its family alias and the version measured, or the model itself when no family is known for it. */
+interface GridName {
+  model: string
+  family?: string
+  measuredOn?: string
+}
+
+/**
+ * A version a bench measured belongs to a family, and the grid names a Claude Code entry by its family (#1516). The family comes from the price
+ * catalogue, never from the shape of an id: a version nobody lists, and every Codex or Kimi Code model, keep the name they have.
+ */
+function gridNameOf(stat: CandidateStats): GridName {
+  const family = familyOf(stat.model)
+  if (family === undefined) return { model: stat.model }
+  if (!isFamilyAlias(stat.model)) return { model: family, family, measuredOn: versionKey(stat.model) }
+  // A candidate that names the alias itself: the version it ran is the one that answered, when only one did.
+  const answered = stat.answeredModels.filter((model) => !isFamilyAlias(model))
+  return { model: family, family, ...(answered.length === 1 ? { measuredOn: versionKey(answered[0]) } : {}) }
+}
+
+/** What the grid has for a kind, for the provider of the candidate proposed, with the version an alias gives today and the version its evidence was measured on. */
+function currentOf(kind: TaskKind, grid: GridSnapshot | null, provider: string): Proposal['current'] {
+  const tier = grid?.kinds[kind]?.tier
+  const row = tier ? grid?.tiers[tier]?.[provider] : undefined
+  if (!tier || !row) return null
+  const resolvesTo = isFamilyAlias(row.model) ? newestListedOf(row.model) : undefined
+  const measuredOn = grid?.kinds[kind]?.evidence?.[provider]?.measuredOn
+  return { tier, model: row.model, effort: row.effort, ...(resolvesTo ? { resolvesTo } : {}), ...(measuredOn ? { measuredOn } : {}) }
+}
+
+/**
+ * Whether a measured candidate is the entry the grid has. An alias entry is the same entry only for its family at its effort **and** only when the
+ * version measured is the one the alias gives today: Claude Code resolves an alias to the newest version of the family, so a result on an older one
+ * says nothing of the entry as it runs. A pinned version or a model of another vendor is the same entry when it is the same model.
+ */
+function isCurrentEntry(current: NonNullable<Proposal['current']>, name: GridName, model: string, effort: string): boolean {
+  if (current.effort !== effort) return false
+  if (isFamilyAlias(current.model)) return name.family === current.model && name.measuredOn !== undefined && name.measuredOn === current.resolvesTo
+  return versionKey(current.model) === versionKey(model)
+}
+
 function propose(kind: TaskKind, allRecords: LedgerRecord[], grid: GridSnapshot | null): Proposal | null {
   const records = allRecords.filter(counts)
   const complete = completeTasks(records, kind)
@@ -236,9 +295,6 @@ function propose(kind: TaskKind, allRecords: LedgerRecord[], grid: GridSnapshot 
     ...(stats.length > 1 && !useComplete ? ['Not like for like: no task of this kind was attempted by every candidate, so the candidates are compared on different tasks'] : []),
     ...(stats.length > 1 && useComplete && tasks < attemptedTasks ? [`Compared on the ${tasks} of ${attemptedTasks} task(s) of this kind that every candidate attempted`] : [])
   ]
-  const tier = grid?.kinds[kind]?.tier
-  const gridRow = tier ? grid?.tiers[tier]?.['claude-code'] : undefined
-  const current = tier && gridRow ? { tier, model: gridRow.model, effort: gridRow.effort } : null
   const rule = `the cheapest candidate within ${SCORE_MARGIN * 100} points of the best pass rate at no more than ${COST_RATIO * 100}% of its cost per passed task, compared inside this bench only`
   const evidence = stats.map((stat) => ({
     candidate: stat.candidate,
@@ -253,7 +309,6 @@ function propose(kind: TaskKind, allRecords: LedgerRecord[], grid: GridSnapshot 
   const base = {
     id: '',
     kind,
-    current,
     rule,
     sampleSize: tasks,
     confidence: (tasks >= SMALL_SAMPLE && separated ? 'ok' : 'low') as 'ok' | 'low',
@@ -261,23 +316,42 @@ function propose(kind: TaskKind, allRecords: LedgerRecord[], grid: GridSnapshot 
     completeTasks: useComplete,
     evidence
   }
-  if (scored.length === 0) return { ...base, id: `${kind}:none`, proposed: null, unchanged: false, reason: 'no candidate passed a task of this kind: nothing to propose' }
+  if (scored.length === 0)
+    return { ...base, id: `${kind}:none`, current: currentOf(kind, grid, stats[0].provider), proposed: null, unchanged: false, reason: 'no candidate passed a task of this kind: nothing to propose' }
 
   const best = [...scored].sort((a, b) => (b.passRate as number) - (a.passRate as number) || compare(a.costPerPassed as Usd, b.costPerPassed as Usd))[0]
   const ceiling = scale(best.costPerPassed as Usd, String(COST_RATIO))
   const eligible = scored.filter((stat) => (stat.passRate as number) >= (best.passRate as number) - SCORE_MARGIN - 1e-9 && (stat === best || compare(stat.costPerPassed as Usd, ceiling) <= 0))
   const chosen = [...eligible].sort((a, b) => compare(a.costPerPassed as Usd, b.costPerPassed as Usd) || (b.passRate as number) - (a.passRate as number))[0]
-  const unchanged = current !== null && current.model === chosen.model && current.effort === chosen.effort
+  const name = gridNameOf(chosen)
+  const current = currentOf(kind, grid, chosen.provider)
+  const unchanged = current !== null && isCurrentEntry(current, name, chosen.model, chosen.effort)
   const reason =
     chosen === best
       ? `${chosen.candidate} has the best pass rate (${Math.round((chosen.passRate as number) * 100)}%) and no candidate within ${SCORE_MARGIN * 100} points costs half as much per passed task`
       : `${chosen.candidate} passes ${Math.round((chosen.passRate as number) * 100)}% against ${Math.round((best.passRate as number) * 100)}% for ${best.candidate}, at ${display(chosen.costPerPassed as Usd)} per passed task against ${display(best.costPerPassed as Usd)}`
+  // An alias entry of the grid runs the version it resolves today: a result on another version is not a result for that entry, and it is said so.
+  const aliasNote =
+    current !== null && current.effort === chosen.effort && isFamilyAlias(current.model) && name.family === current.model && !unchanged
+      ? current.resolvesTo === undefined
+        ? [
+            `The grid names the alias ${current.model}, and no version of the family is known as the newest one: the version measured (${name.measuredOn ?? 'unknown'}) cannot be said to be what the alias gives`
+          ]
+        : [
+            `The grid names the alias ${current.model}, which gives ${current.resolvesTo} today, and this bench measured ${name.measuredOn ?? 'an unknown version'}: it is not a result for the entry as it runs`
+          ]
+      : []
+  const evidenceNote =
+    unchanged && current?.measuredOn !== undefined && name.measuredOn !== undefined && current.measuredOn !== name.measuredOn
+      ? [`The evidence the grid holds for this entry was measured on ${current.measuredOn}, this bench measured ${name.measuredOn}`]
+      : []
   return {
     ...base,
-    id: `${kind}:${chosen.model}@${chosen.effort}`,
-    proposed: { provider: chosen.provider, model: chosen.model, effort: chosen.effort },
+    id: `${kind}:${name.model}@${chosen.effort}`,
+    current,
+    proposed: { provider: chosen.provider, model: name.model, effort: chosen.effort, ...(name.measuredOn ? { measuredOn: name.measuredOn } : {}) },
     unchanged,
-    reason: `${[reason, ...(tasks < SMALL_SAMPLE ? [`Small sample: ${tasks} task(s) of this kind`] : []), ...unlike, ...(separated ? [] : [NOT_SEPARATED])].map((sentence) => sentence.replace(/\.$/, '')).join('. ')}.`
+    reason: `${[reason, ...aliasNote, ...evidenceNote, ...(tasks < SMALL_SAMPLE ? [`Small sample: ${tasks} task(s) of this kind`] : []), ...unlike, ...(separated ? [] : [NOT_SEPARATED])].map((sentence) => sentence.replace(/\.$/, '')).join('. ')}.`
   }
 }
 
@@ -529,10 +603,12 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
   lines.push('', '## Proposals', '', 'Written to `proposals.json`. **Nothing applies them.**', '')
   if (proposals.proposals.length === 0) lines.push('No candidate passed a task: nothing to propose.')
   for (const proposal of proposals.proposals) {
-    const now = proposal.current ? `${proposal.current.model} at ${proposal.current.effort} (tier ${proposal.current.tier})` : 'unknown'
-    lines.push(
-      `- **${proposal.kind}**: ${proposal.proposed ? `${proposal.proposed.model} at ${proposal.proposed.effort}` : 'none'}${proposal.unchanged ? ' (what the grid has)' : ''}; the grid has ${now}. ${proposal.reason}`
-    )
+    const { current, proposed } = proposal
+    const now = current
+      ? `${current.model} at ${current.effort} (tier ${current.tier}${current.resolvesTo ? `, the alias gives ${current.resolvesTo}` : ''}${current.measuredOn ? `, its evidence measured on ${current.measuredOn}` : ''})`
+      : 'unknown'
+    const named = proposed ? `${proposed.model} at ${proposed.effort}${proposed.measuredOn ? `, measured on ${proposed.measuredOn}` : ''}` : 'none'
+    lines.push(`- **${proposal.kind}**: ${named}${proposal.unchanged ? ' (what the grid has)' : ''}; the grid has ${now}. ${proposal.reason}`)
   }
   const attempted = stats.filter((stat) => stat.attempts > 0)
   const measuredTasks = new Set(measured.filter((record) => record.status === 'graded' || record.status === 'cut-off').map((record) => record.ticket)).size

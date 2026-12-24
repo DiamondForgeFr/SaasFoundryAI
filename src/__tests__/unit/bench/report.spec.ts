@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { text, type Usd } from '../../../../tests/bench/money'
 import { buildProposals, buildReport, separates, statsOf, type GridSnapshot } from '../../../../tests/bench/report'
 import { candidateId, type LedgerRecord, type RunStatus, type TaskKind } from '../../../../tests/bench/types'
+import { getModelPriceCatalogue, newestListedOf } from '../../../harness/model-prices'
+import { isFamilyAlias } from '../../../harness/model-versions'
 import { tableRow } from '../../helpers/bench-fixtures'
 
 // #934 — the metric is the cost of delivering the work: everything a candidate spent, failures included, per task it passed.
@@ -11,6 +13,7 @@ import { tableRow } from '../../helpers/bench-fixtures'
 interface RecordInput {
   ticket: number
   kind?: TaskKind
+  provider?: string
   model: string
   effort?: string
   status?: RunStatus
@@ -22,7 +25,7 @@ interface RecordInput {
 let sequence = 0
 const record = (input: RecordInput): LedgerRecord => {
   sequence += 1
-  const candidate = { provider: 'claude-code', model: input.model, effort: input.effort ?? 'high', capUsd: '2.00' }
+  const candidate = { provider: input.provider ?? 'claude-code', model: input.model, effort: input.effort ?? 'high', capUsd: '2.00' }
   const status = input.status ?? 'graded'
   const cost = input.cost === undefined ? '0.10' : input.cost
   return {
@@ -68,11 +71,22 @@ const record = (input: RecordInput): LedgerRecord => {
 const field = (model: string, passes: number, total: number, cost: string, kind: TaskKind = 'bug-fix'): LedgerRecord[] =>
   Array.from({ length: total }, (_, index) => record({ ticket: index + 1, kind, model, cost, passed: index < passes }))
 
+/** The grid as it ships since #1516: a Claude Code entry names a family alias, a Codex entry names a model, and the evidence says the version it was measured on. */
 const GRID: GridSnapshot = {
   gridVersion: 1,
-  tiers: { fix: { 'claude-code': { model: 'claude-opus-5-5', effort: 'medium' } }, edit: { 'claude-code': { model: 'claude-haiku-5-5', effort: 'high' } } },
-  kinds: { 'bug-fix': { tier: 'fix' }, 'scoped-edit': { tier: 'edit' } }
+  tiers: {
+    fix: { 'claude-code': { model: 'opus', effort: 'medium' }, codex: { model: 'gpt-6.1-sol', effort: 'medium' } },
+    edit: { 'claude-code': { model: 'haiku', effort: 'high' }, codex: { model: 'gpt-6.1-sol', effort: 'medium' } }
+  },
+  kinds: { 'bug-fix': { tier: 'fix', evidence: { 'claude-code': { measuredOn: 'claude-opus-5-5' } } }, 'scoped-edit': { tier: 'edit' } }
 }
+
+/** The versions of a family the price catalogue lists: the newest, which an alias gives, and the others. */
+const newestOf = (family: string): string => newestListedOf(family) as string
+const olderThan = (family: string): string[] =>
+  Object.entries(getModelPriceCatalogue().models)
+    .filter(([version, price]) => price.family === family && version !== newestOf(family))
+    .map(([version]) => version)
 
 const id = (model: string, effort = 'high'): string => `claude-code/${model}/${effort}`
 
@@ -241,7 +255,7 @@ describe('the proposals of a bench', () => {
     const [proposal] = file.proposals
     // 95% against 100% on 20 tasks is inside the noise: the corpus does not separate the two, so the proposal is a low-confidence one and says what it is not.
     expect(proposal).toMatchObject({ kind: 'bug-fix', proposed: { model: 'haiku', effort: 'high' }, unchanged: false, sampleSize: 20, confidence: 'low', separates: false, completeTasks: true })
-    expect(proposal.current).toEqual({ tier: 'fix', model: 'claude-opus-5-5', effort: 'medium' })
+    expect(proposal.current).toEqual({ tier: 'fix', model: 'opus', effort: 'medium', resolvesTo: newestOf('opus'), measuredOn: 'claude-opus-5-5' })
     expect(proposal.reason).toContain('passes 95% against 100% for claude-code/sonnet/high')
     expect(proposal.reason).toContain('does not separate these candidates on quality')
     expect(proposal.reason).toContain('not one shown to do harder work as well')
@@ -313,7 +327,7 @@ describe('the proposals of a bench', () => {
   })
 
   it('writes one proposal per kind, marked as applied by nothing, with the grid it would replace', () => {
-    const rows = [record({ ticket: 1, kind: 'scoped-edit', model: 'claude-haiku-5-5', cost: '0.05' }), record({ ticket: 2, kind: 'bug-fix', model: 'claude-opus-5-5', effort: 'medium', cost: '0.40' })]
+    const rows = [record({ ticket: 1, kind: 'scoped-edit', model: newestOf('haiku'), cost: '0.05' }), record({ ticket: 2, kind: 'bug-fix', model: newestOf('opus'), effort: 'medium', cost: '0.40' })]
     const file = buildProposals('bench-1', rows, GRID)
     expect(file.applied).toBe(false)
     expect(file.note).toContain('Nothing applies these proposals')
@@ -322,11 +336,111 @@ describe('the proposals of a bench', () => {
     expect(file.proposals.map((proposal) => proposal.unchanged)).toEqual([true, true])
   })
 
-  it('reads the grid of the repository as it is', () => {
+  // #1516 — a Claude Code entry of the grid names a family alias, which Claude Code resolves to a version of the family.
+  describe('against a grid that names a family alias', () => {
+    const opus = (model: string, effort = 'medium'): LedgerRecord[] => [record({ ticket: 1, kind: 'bug-fix', model, effort, cost: '0.40' })]
+
+    it('names a version by its family and its effort, and says which version it measured', () => {
+      const [proposal] = buildProposals('bench-1', opus(newestOf('opus')), GRID).proposals
+      expect(proposal.proposed).toEqual({ provider: 'claude-code', model: 'opus', effort: 'medium', measuredOn: newestOf('opus') })
+      expect(proposal.id).toBe('bug-fix:opus@medium')
+      expect(proposal.unchanged).toBe(true)
+    })
+
+    it('reads a dated snapshot as the version it is a snapshot of', () => {
+      const [proposal] = buildProposals('bench-1', opus(`${newestOf('opus')}-20261224`), GRID).proposals
+      expect(proposal.proposed).toMatchObject({ model: 'opus', measuredOn: newestOf('opus') })
+      expect(proposal.unchanged).toBe(true)
+    })
+
+    it('does not call a result on an older version of the family what the grid has, when the alias now gives a newer one', () => {
+      const older = olderThan('opus')
+      expect(older.length).toBeGreaterThan(0)
+      for (const version of older) {
+        const [proposal] = buildProposals('bench-1', opus(version), GRID).proposals
+        // The same family at the same effort, and still not "unchanged, the grid already has it": the alias gives another version today.
+        expect(proposal.proposed).toMatchObject({ model: 'opus', effort: 'medium', measuredOn: version })
+        expect(proposal.unchanged).toBe(false)
+        expect(proposal.reason).toContain(`The grid names the alias opus, which gives ${newestOf('opus')} today, and this bench measured ${version}`)
+        expect(proposal.reason).toContain('not a result for the entry as it runs')
+      }
+    })
+
+    it('is not what the grid has at another effort of the same family', () => {
+      const [proposal] = buildProposals('bench-1', opus(newestOf('opus'), 'high'), GRID).proposals
+      expect(proposal.proposed).toMatchObject({ model: 'opus', effort: 'high' })
+      expect(proposal.unchanged).toBe(false)
+      expect(proposal.reason).not.toContain('The grid names the alias')
+    })
+
+    it('is not what the grid has in another family', () => {
+      const [proposal] = buildProposals('bench-1', opus(newestOf('sonnet')), GRID).proposals
+      expect(proposal.proposed).toMatchObject({ model: 'sonnet', measuredOn: newestOf('sonnet') })
+      expect(proposal.unchanged).toBe(false)
+    })
+
+    it('says that the evidence of the grid was measured on another version than this bench measured', () => {
+      const [proposal] = buildProposals('bench-1', opus(newestOf('opus')), GRID).proposals
+      expect(proposal.current).toMatchObject({ measuredOn: 'claude-opus-5-5', resolvesTo: newestOf('opus') })
+      expect(proposal.reason).toContain(`The evidence the grid holds for this entry was measured on claude-opus-5-5, this bench measured ${newestOf('opus')}`)
+    })
+
+    it('says so in the report: the alias, the version it gives, the version measured', () => {
+      const { markdown } = buildReport({ benchId: 'bench-1', records: opus(olderThan('opus')[0]), budgetUsd: '40', spentUsd: '0.4', stoppedReason: null, grid: GRID })
+      expect(markdown).toContain(`opus at medium, measured on ${olderThan('opus')[0]}; the grid has opus at medium`)
+      expect(markdown).toContain(`the grid has opus at medium (tier fix, the alias gives ${newestOf('opus')}, its evidence measured on claude-opus-5-5)`)
+      expect(markdown).not.toContain('(what the grid has)')
+    })
+
+    it('names a model nobody lists as it is: a family is never worked out from the shape of an id', () => {
+      const [proposal] = buildProposals('bench-1', opus('claude-opus-9-9'), GRID).proposals
+      expect(proposal.proposed).toEqual({ provider: 'claude-code', model: 'claude-opus-9-9', effort: 'medium' })
+      expect(proposal.id).toBe('bug-fix:claude-opus-9-9@medium')
+      expect(proposal.unchanged).toBe(false)
+    })
+
+    it('still names a model for a Codex candidate, and compares it with the Codex entry of the grid', () => {
+      const rows = [record({ ticket: 1, kind: 'bug-fix', provider: 'codex', model: 'gpt-6.1-sol', effort: 'medium', cost: '0.30' })]
+      const [proposal] = buildProposals('bench-1', rows, GRID).proposals
+      expect(proposal.proposed).toEqual({ provider: 'codex', model: 'gpt-6.1-sol', effort: 'medium' })
+      expect(proposal.current).toEqual({ tier: 'fix', model: 'gpt-6.1-sol', effort: 'medium' })
+      expect(proposal.unchanged).toBe(true)
+      const other = [record({ ticket: 1, kind: 'bug-fix', provider: 'codex', model: 'gpt-6.1-sol', effort: 'high', cost: '0.30' })]
+      expect(buildProposals('bench-1', other, GRID).proposals[0].unchanged).toBe(false)
+    })
+
+    it('compares a pinned version of the grid (a project override) with the same version only', () => {
+      const [version] = olderThan('opus')
+      const pinned: GridSnapshot = { ...GRID, tiers: { ...GRID.tiers, fix: { 'claude-code': { model: version, effort: 'medium' } } } }
+      expect(buildProposals('bench-1', opus(version), pinned).proposals[0].unchanged).toBe(true)
+      expect(buildProposals('bench-1', opus(`${version}-20261001`), pinned).proposals[0].unchanged).toBe(true)
+      expect(buildProposals('bench-1', opus(newestOf('opus')), pinned).proposals[0].unchanged).toBe(false)
+    })
+  })
+
+  // The grid moves (#1551 changes the edit tier next): this holds the relation between the grid and the proposals, not one value of the grid.
+  it('reads the grid of the repository as it is: what an alias gives today is what the grid has, any other version is not', () => {
     const grid = JSON.parse(readFileSync(join(__dirname, '../../../harness/routing-grid.json'), 'utf8')) as GridSnapshot
-    const [proposal] = buildProposals('bench-1', [record({ ticket: 1, kind: 'bug-fix', model: 'claude-opus-5-5', effort: 'medium' })], grid).proposals
-    expect(proposal.current).toEqual({ tier: 'fix', model: 'claude-opus-5-5', effort: 'medium' })
-    expect(proposal.unchanged).toBe(true)
+    for (const kind of ['bug-fix', 'scoped-edit'] as const) {
+      const tier = grid.kinds[kind].tier
+      const entry = grid.tiers[tier]['claude-code']
+      const proposalOf = (model: string, effort = entry.effort) => buildProposals('bench-1', [record({ ticket: 1, kind, model, effort })], grid).proposals[0]
+      if (isFamilyAlias(entry.model)) {
+        const today = newestOf(entry.model)
+        const now = proposalOf(today)
+        expect(now.current).toMatchObject({ tier, model: entry.model, effort: entry.effort, resolvesTo: today })
+        expect(now.proposed).toMatchObject({ model: entry.model, effort: entry.effort, measuredOn: today })
+        expect(now.unchanged).toBe(true)
+        for (const version of olderThan(entry.model)) expect(proposalOf(version).unchanged).toBe(false)
+      } else {
+        // An entry that names a version (a pinned tier): the same version is what the grid has.
+        expect(proposalOf(entry.model).unchanged).toBe(true)
+        expect(proposalOf(entry.model).current).toMatchObject({ tier, model: entry.model, effort: entry.effort })
+      }
+      // Whatever the entry names, another effort of it is not what the grid has.
+      const otherEffort = entry.effort === 'high' ? 'low' : 'high'
+      expect(proposalOf(isFamilyAlias(entry.model) ? newestOf(entry.model) : entry.model, otherEffort).unchanged).toBe(false)
+    }
   })
 })
 

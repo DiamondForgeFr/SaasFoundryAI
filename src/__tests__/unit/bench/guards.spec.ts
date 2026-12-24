@@ -225,6 +225,10 @@ describe('the documentation of the bench states what it does, in both languages'
     expect(pages.fr).toMatch(/tâches de construction[^.]*ne sont pas mesurées/i)
   })
 
+  it.each(Object.entries(pages))('says in %s that a proposal names a family and the version it measured, and when it is what the grid has', (_language, page) => {
+    for (const needle of ['`measuredOn`', '`resolvesTo`', '`unchanged`', '`opus`', 'claude-opus-5-6']) expect(page).toContain(needle)
+  })
+
   it.each(Object.entries(pages))('says in %s what the model cannot read, how a deny and a narrower allow combine (with the page), and what the probe proves', (_language, page) => {
     for (const needle of [
       'confinement.ts',
