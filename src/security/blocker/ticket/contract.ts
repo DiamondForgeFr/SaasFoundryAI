@@ -1,0 +1,149 @@
+/**
+ * The answer of `sf security ticket` (#1523, FR-WORKFLOW-10, DS-WORKFLOW-02): one ticket per shared blocker, found or created through the ticket
+ * tool. It is the document MoltenTerm and every coding agent read after `sf security classify` said a blocker is shared, so it is **versioned**
+ * (`securityTicketVersion`) and **stable** on the same terms as the answer of `classify` (`../contract.ts`): a key is never renamed or given another
+ * meaning inside a version, an outcome or a reason is never removed. `docs/cli/sf-security.md` (and its French page) say each list below, and a spec
+ * fails when a page and a list differ.
+ *
+ * ## What an outcome says
+ *
+ * | outcome        | exit | what happened                                                                                                             |
+ * | -------------- | ---- | ------------------------------------------------------------------------------------------------------------------------- |
+ * | `created`      | `0`  | No open ticket of a maintainer listed the advisories: one bug was created, and `ticket` is its number                      |
+ * | `reused`       | `0`  | An open ticket of a maintainer already listed one of them: `ticket` is that ticket, `added` is what this run put in it     |
+ * | `would-create` | `0`  | `--dry-run`: what `created` would do. Nothing was written                                                                  |
+ * | `would-reuse`  | `0`  | `--dry-run`: what `reused` would do. Nothing was written                                                                   |
+ * | `not-shared`   | `0`  | The check is not a shared blocker (`own`, `not-scan`, `not-classified`): there is nothing to file, and `reason` says why   |
+ * | `unsupported`  | `2`  | The ticket tool cannot do it (`missing` says which commands): nothing was created, `advisories` lists what to file by hand |
+ * | `refused`      | `2`  | A rule of the command says no (`reason`): nothing was created or changed                                                   |
+ * | `failed`       | `1`  | A call to the ticket tool failed (`reason`): what was done before it is in the answer                                       |
+ *
+ * ## The safe side
+ *
+ * The repository can be public: anyone can open an issue, comment on one or write a marker in it. A ticket counts as the ticket of a blocker only
+ * when its author can write to the repository (`OWNER`, `MEMBER`, `COLLABORATOR`); the tickets of anyone else are listed in `ignored` and used for
+ * nothing: never reused, never a reason not to create one, never the "earlier" ticket that closes ours. Only the ticket this very run created can be
+ * closed as a duplicate. Whatever an advisory, a package or a location says is untrusted text: an id is checked against a strict shape, and the rest is
+ * cleaned and written inside a code span, so that no mention, reference, link or HTML of a report reaches the ticket.
+ */
+
+/** The version of the answer. */
+export const TICKET_VERSION = 1
+
+export const TICKET_OUTCOMES = ['created', 'reused', 'would-create', 'would-reuse', 'not-shared', 'unsupported', 'refused', 'failed'] as const
+export type TicketOutcome = (typeof TICKET_OUTCOMES)[number]
+
+/** The exit code of each outcome (`.claude/docs/exit-codes.md`): `0` for an answer, `2` when a rule or the tool says no, `1` when a call failed. */
+export const TICKET_EXIT_CODES: Readonly<Record<TicketOutcome, 0 | 1 | 2>> = {
+  created: 0,
+  reused: 0,
+  'would-create': 0,
+  'would-reuse': 0,
+  'not-shared': 0,
+  unsupported: 2,
+  refused: 2,
+  failed: 1
+}
+
+/** Why the ticket tool cannot file the blocker (`outcome: unsupported`). */
+export const UNSUPPORTED_REASONS = ['no-ticket-tool', 'adapter-not-installed', 'no-contract', 'adapter-unreadable', 'missing-capability'] as const
+export type UnsupportedReason = (typeof UNSUPPORTED_REASONS)[number]
+
+/** Which rule of the command refused (`outcome: refused`). */
+export const REFUSED_REASONS = ['search-incomplete', 'invalid-advisory', 'too-many-advisories', 'ticket-full'] as const
+export type RefusedReason = (typeof REFUSED_REASONS)[number]
+
+/** Which call failed (`outcome: failed`). */
+export const FAILED_REASONS = ['search-failed', 'create-failed', 'write-failed'] as const
+export type FailedReason = (typeof FAILED_REASONS)[number]
+
+export type TicketReason = UnsupportedReason | RefusedReason | FailedReason | string
+
+/** The ticket tool commands the flow needs, and the capability that declares each (`capabilities --json`). */
+export const REQUIRED_COMMANDS = {
+  'create-ticket': 'ticket',
+  'edit-ticket': 'ticket',
+  comment: 'ticket',
+  'find-tickets': 'find-or-create',
+  'close-duplicate': 'find-or-create'
+} as const
+export type RequiredCommand = keyof typeof REQUIRED_COMMANDS
+
+/** The capability this ticket adds to the adapter contract: the search of tickets by what their body says, and the close of a duplicate. */
+export const FIND_OR_CREATE_CAPABILITY = 'find-or-create'
+export const FIND_OR_CREATE_COMMANDS = ['find-tickets', 'close-duplicate'] as const
+
+/** One advisory of the answer: as much of it as the table of the ticket holds. */
+export interface TicketAdvisory {
+  id: string
+  package: string
+  version: string | null
+  fixedVersion: string | null
+  surface: string
+  location: string
+}
+
+/** What a run put in a ticket (`reused`) or in the one it created (`created`). */
+export interface TicketAdded {
+  /** The ids of the advisories the ticket did not list and now does. */
+  advisories: string[]
+  /** The pull request was not in the list of blocked pull requests and now is. */
+  pullRequest: boolean
+}
+
+export interface TicketAnswer {
+  securityTicketVersion: typeof TICKET_VERSION
+  pullRequest: number
+  /** The check as it was asked, with the characters a terminal acts on replaced and cut to 200. */
+  check: string
+  dryRun: boolean
+  outcome: TicketOutcome
+  /** Why, for `not-shared`, `unsupported`, `refused` and `failed`; `null` for the others. */
+  reason: TicketReason | null
+  /** What to do, in one sentence this command wrote: no word of the report is in it. */
+  message: string
+  /** The verdict of `sf security classify`, run in process. */
+  verdict: string
+  /** The ticket to read and to fix, or `null` when there is none. */
+  ticket: number | null
+  /** The milestone a created ticket was put in, `null` when it was not created or the project names none being prepared. */
+  milestone: string | null
+  added: TicketAdded
+  /** The closed tickets of a maintainer that listed one of the advisories: the created ticket links them, and none is reopened. */
+  linked: number[]
+  /** The ticket this run created and closed as a duplicate of `of`, the earlier one. */
+  duplicate: { closed: number; of: number } | null
+  /** The other open tickets of a maintainer that list one of the advisories: not touched. */
+  others: number[]
+  /** The tickets that carry a marker of one of the advisories and whose author cannot write to the repository: used for nothing. */
+  ignored: Array<{ ticket: number; reason: 'author-not-maintainer' }>
+  /** The shared advisories (empty when the check is not a shared blocker). */
+  advisories: TicketAdvisory[]
+  /** The commands the ticket tool lacks, for `unsupported`. */
+  missing: string[]
+  /** Things that are not as they should be and that the outcome does not say: a ticket the search did not see, a duplicate that could not be closed. */
+  warnings: string[]
+}
+
+/** What `--json` prints, with exit code 1, when the command cannot be used (no manifest, a `--pr` or a `--check` that is not valid). */
+export interface TicketFailure {
+  securityTicketVersion: typeof TICKET_VERSION
+  error: string
+}
+
+/** The words each reason is told in. They are this command's: no word of a report, a ticket or a check is in them. */
+export const REASON_SENTENCES: Readonly<Record<UnsupportedReason | RefusedReason | FailedReason, string>> = {
+  'no-ticket-tool': 'The project has no ticket tool (workflow.tool in .saasfoundry.json), so there is no ticket to find or create.',
+  'adapter-not-installed': 'The adapter of the ticket tool, or the workflow script that applies the rules of ticket creation, is not installed in this project: run sf update.',
+  'no-contract': 'The adapter of the ticket tool declares no contract (no capabilities command): it cannot say what it implements.',
+  'adapter-unreadable': 'The adapter of the ticket tool declares a contract this command cannot read.',
+  'missing-capability':
+    'The adapter of the ticket tool does not declare the find-or-create capability (or a ticket command this flow needs): refresh it with sf update, or use a tool whose adapter does.',
+  'search-incomplete': 'The ticket tool lists more tickets than this command reads, so an open ticket for these advisories could be among the rest. Nothing was created.',
+  'invalid-advisory': 'An advisory of the report has an id that is not an advisory id, so it is not written in a ticket. Nothing was created.',
+  'too-many-advisories': 'There are more shared advisories than one ticket holds. Nothing was created: file them by hand, or fix the dependencies that bring them.',
+  'ticket-full': 'The ticket already lists as many pull requests or advisories as a ticket body holds, so this run cannot add to it. Nothing was changed.',
+  'search-failed': 'The ticket tool could not be searched. Nothing was created: run the command again.',
+  'create-failed': 'The ticket could not be created. Nothing else was written: run the command again.',
+  'write-failed': 'The ticket could not be updated: run the command again.'
+}

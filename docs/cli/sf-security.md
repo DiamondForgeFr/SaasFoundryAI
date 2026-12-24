@@ -11,7 +11,8 @@ asking you.
 A project has one dependency scan. When it already runs its own, `sf security scan` records whether it keeps it or uses the harness's (see
 [A project that already has a scan](/guide/dependency-security#a-project-that-already-has-a-scan)).
 
-When the scan fails a pull request, `sf security classify` says whether the pull request owns the advisories that block it or shares them with every other pull request.
+When the scan fails a pull request, `sf security classify` says whether the pull request owns the advisories that block it or shares them with every other pull request. For a shared blocker,
+`sf security ticket` files it once, in the ticket tool.
 
 ## Usage
 
@@ -23,6 +24,7 @@ sf security scan replace [--remove <path>...] [--molten <choice>] [--non-interac
 sf security scan status [--json]
 sf security scan clear [--json]
 sf security classify --pr <number> --check <name> [--json]
+sf security ticket --pr <number> --check <name> [--dry-run] [--json]
 ```
 
 Run it from the project root, the directory holding `.saasfoundry.json`.
@@ -314,6 +316,175 @@ The verdict is in the answer, not in the exit code: an agent that reads a non-ze
 With `--json`, a command that cannot be used prints one line on the output, `{ "securityClassifyVersion": 1, "error": "<what is wrong>" }`, and exits 1: the same version key as an answer, then the
 sentence the command wrote, cleaned like every other text of the output. A reader of the stream tells it from an answer by the `error` key, which an answer never has. Without `--json` it prints
 `Error: <what is wrong>` on the error output.
+
+## `sf security ticket`
+
+A shared blocker is fixed once, and not in each pull request. `sf security ticket` is the command an agent runs once `sf security classify` says a failing check is a shared blocker: it files the
+blocker in the ticket tool, in one ticket, whichever pull request noticed it first. The open ticket that already lists the advisories gets what it lacks, and a ticket is created only when none does.
+
+| Flag             | Description                                                                            | Default  |
+| ---------------- | -------------------------------------------------------------------------------------- | -------- |
+| `--pr <number>`  | The pull request whose check failed                                                    | required |
+| `--check <name>` | The failing check, as the pull request shows it, exactly as for `sf security classify` | required |
+| `--dry-run`      | Say what would be created or changed, and write nothing                                | -        |
+| `--json`         | Print the versioned answer as one JSON document                                        | -        |
+
+It writes tickets, so the harness does not allow it without asking, as it does for the commands that only read.
+
+### What it does
+
+1. It runs `sf security classify` itself, in the same process, for the pull request and the check. A verdict is never handed to it. Only `shared`, and the `shared` advisories of a `split`, go further:
+   for any other verdict the answer is `not-shared`, and the ticket tool is not asked anything.
+2. It asks the adapter of the project's ticket tool what it implements (`capabilities --json`, which is local). A tool that does not declare every command the flow needs creates nothing: the answer is
+   `unsupported`, it names the commands that are missing and lists the advisories, so that they can be filed by hand.
+3. It looks, through the adapter, for the tickets whose body holds the marker line of one of the advisories. The adapter reads the list of issues itself, newest first and in every state, and not the
+   search index: the index lags a creation by seconds, and two runs would each see nothing. The list is read to its end or the command stops (`search-incomplete`): the ticket it looks for could be in
+   the rest.
+4. When an **open** ticket lists any of the advisories, that ticket is the one. If several do, the earliest is, and the others are left alone. What it lacks is added: the advisories (a row of the
+   table and a marker line each) and the pull request, in the list of blocked pull requests. A ticket that lacks nothing is not written at all. The ticket is read back after it is written, and written
+   again over a concurrent edit that took its place.
+5. When none does, it creates **one bug**: through `workflow-cli.sh create-ticket`, so the rules of ticket creation apply as to any ticket, with `--complexity bug` (the default rule of the project
+   exempts a bug from an SRS page, so no escape hatch is used, and none that is set in the environment reaches the scripts), in the milestone being prepared (the active milestone of the working line;
+   the ticket has none when the project has none, and the answer says so). A **closed** ticket that listed an advisory is never reopened: the new ticket links it, under "Earlier tickets".
+6. A run that created a ticket looks again, until the search returns the ticket it created (every 2 seconds, for 30 seconds at most). A concurrent run may have created another: of the open tickets
+   that list the advisories, the earliest stays (by creation time, then by number). When it is not this run's ticket, this run adds its content to the earlier one, then closes **its own** ticket as a
+   duplicate of it, with a comment. A ticket this run did not create is never closed. When the ticket is not returned within 30 seconds, the answer says so and the ticket stays: nothing is guessed.
+
+### The ticket
+
+The body holds one generated block, between two HTML comment markers. A person writes around it: what is before and after the markers is never touched, and what is between them is rewritten.
+
+| Part                  | What it holds                                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| A table               | One row per advisory and location: the advisory, the package or module, its version, the fixed version, the surface and the location |
+| One marker line each  | `<!-- sf-security-advisory: <id> -->`, alone on its line: what the search matches, and only a whole line, to the letter              |
+| Blocked pull requests | The pull requests whose check this blocker made fail, each once                                                                      |
+| Earlier tickets       | The closed tickets that listed one of the advisories, each marked closed                                                             |
+
+An advisory is matched by its id, exactly: `GHSA-1` is not `GHSA-12`. A ticket holds 200 advisories at most; with more, or with a body that would be larger than GitHub accepts, the answer is `refused`
+and nothing is written.
+
+### Whose tickets count
+
+A marker line is plain text that anyone can type into an issue of a public repository. A ticket counts as the ticket of a blocker only when its author can write to the repository (`OWNER`, `MEMBER` or
+`COLLABORATOR`). The tickets of anyone else that carry a marker of one of the advisories are listed under `ignored` and used for nothing: they are not reused, they do not stop a ticket from being
+created, they are not linked, and they are never the earlier ticket that closes this run's. A ticket created by an automation account, which GitHub does not report as a collaborator, is not trusted
+either: the safe side.
+
+What a report says is untrusted too. An advisory id must be the id of an advisory (letters, digits, `.`, `_`, `:` and `-`, 64 characters at most, with no `--`), or the whole run is refused
+(`invalid-advisory`) and nothing is created. It is the only text of the report that reaches a title or a marker. A package, a version, a surface and a location are cleaned like every text of the
+output, have `<`, `>`, `|`, a backslash and a backtick replaced, and are written inside a code span: no mention, reference, link or comment of a report acts in the ticket.
+
+### The outcomes
+
+| `outcome`      | Exit | What happened                                                                                                             |
+| -------------- | ---- | ------------------------------------------------------------------------------------------------------------------------- |
+| `created`      | `0`  | No open ticket of a maintainer listed the advisories: one bug was created, and `ticket` is its number                     |
+| `reused`       | `0`  | An open ticket already listed one of them: `ticket` is that ticket, and `added` is what this run put in it                |
+| `would-create` | `0`  | `--dry-run`: what `created` would do                                                                                      |
+| `would-reuse`  | `0`  | `--dry-run`: what `reused` would do                                                                                       |
+| `not-shared`   | `0`  | The check is not a shared blocker (`own`, `not-scan`, `not-classified`): there is nothing to file, and `reason` says why  |
+| `unsupported`  | `2`  | The ticket tool cannot do it: nothing was created, `missing` says which commands, `advisories` lists what to file by hand |
+| `refused`      | `2`  | A rule of the command says no: nothing was created or changed                                                             |
+| `failed`       | `1`  | A call to the ticket tool failed: what was done before it is in the answer                                                |
+
+| `reason`                | Outcome       | Why                                                                                                                                 |
+| ----------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `no-ticket-tool`        | `unsupported` | The project has no ticket tool (`workflow.tool`), or `none`                                                                         |
+| `adapter-not-installed` | `unsupported` | The adapter of the ticket tool, or the workflow script that applies the rules of ticket creation, is not installed: run `sf update` |
+| `no-contract`           | `unsupported` | The adapter declares no contract: it has no `capabilities` command                                                                  |
+| `adapter-unreadable`    | `unsupported` | The adapter declares a contract this command cannot read                                                                            |
+| `missing-capability`    | `unsupported` | The adapter does not declare `find-or-create`, or a ticket command the flow sends                                                   |
+| `search-incomplete`     | `refused`     | The ticket tool lists more tickets than the command reads (forty pages of a hundred): the ticket looked for could be in the rest    |
+| `invalid-advisory`      | `refused`     | An advisory of the report has an id that is not an advisory id                                                                      |
+| `too-many-advisories`   | `refused`     | More advisories than one ticket holds (200), or a body that would be too large                                                      |
+| `ticket-full`           | `refused`     | The ticket to reuse cannot hold what this run would add                                                                             |
+| `search-failed`         | `failed`      | The ticket tool could not be searched                                                                                               |
+| `create-failed`         | `failed`      | The ticket could not be created: the rules of ticket creation or the tool refused it                                                |
+| `write-failed`          | `failed`      | A ticket could not be updated or closed, or did not hold what was written after three tries                                         |
+
+For `not-shared`, `reason` is the one of `sf security classify`, or `own`.
+
+### The ticket tool
+
+The search and the marker go through the adapter of the ticket tool, as an optional capability that `capabilities --json` declares: `find-or-create`, with two commands, `find-tickets` (the tickets
+whose body holds a text, or one ticket read fresh) and `close-duplicate`. The command also needs the commands of the `ticket` capability: `create-ticket`, `edit-ticket` and `comment`.
+
+| Ticket tool          | What it does                                                                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `github-projects`    | Declares `find-or-create`: the command files the blocker                                                                                 |
+| Jira, Linear, Notion | Their adapters declare no contract today: the answer is `unsupported` (`no-contract`), nothing is created, and the advisories are listed |
+
+### The answer
+
+`--json` prints this document. It is versioned: inside `securityTicketVersion` 1 a key is never renamed or given another meaning, and an outcome or a reason is never removed. The keys are always
+there, in this order. The human output is the same facts on a few lines.
+
+| Key                     | Value                                                                                                                             |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `securityTicketVersion` | `1`                                                                                                                               |
+| `pullRequest`           | The pull request asked about                                                                                                      |
+| `check`                 | The check as it was asked, cleaned and cut to 200 characters                                                                      |
+| `dryRun`                | `true` for `--dry-run`                                                                                                            |
+| `outcome`               | One of the outcomes above                                                                                                         |
+| `reason`                | Why, for `not-shared`, `unsupported`, `refused` and `failed`; `null` for the others                                               |
+| `message`               | What to do, in one sentence the command wrote: no word of the report is in it                                                     |
+| `verdict`               | The verdict of `sf security classify`                                                                                             |
+| `ticket`                | The number of the ticket to read and to fix, or `null` when there is none: no address, no account, no repository                  |
+| `milestone`             | The milestone a created ticket was put in; `null` when it was not created, or when the project has none being prepared            |
+| `added`                 | `{ advisories, pullRequest }`: the ids this run added to the ticket, and whether it added the pull request to its list            |
+| `linked`                | The closed tickets the created ticket links, newest first, none reopened                                                          |
+| `duplicate`             | `{ closed, of }` when this run closed its own ticket as the duplicate of an earlier one, else `null`                              |
+| `others`                | The other open tickets of a maintainer that list one of the advisories: not touched                                               |
+| `ignored`               | `{ ticket, reason }` of the tickets that carry a marker and whose author cannot write to the repository (`author-not-maintainer`) |
+| `advisories`            | The shared advisories: `id`, `package`, `version`, `fixedVersion`, `surface` and `location` of each                               |
+| `missing`               | The commands the ticket tool lacks, for `unsupported`                                                                             |
+| `warnings`              | What is not as it should be and the outcome does not say: a ticket the search did not return, a step of the creation that failed  |
+
+```json
+{
+  "securityTicketVersion": 1,
+  "pullRequest": 12,
+  "check": "Dependency security / Dependency security",
+  "dryRun": false,
+  "outcome": "created",
+  "reason": null,
+  "message": "Created #41 for 1 advisory; pull request #12 is listed in it.",
+  "verdict": "shared",
+  "ticket": 41,
+  "milestone": "v1.6.0",
+  "added": { "advisories": ["GHSA-cccc-2222-dddd"], "pullRequest": true },
+  "linked": [37],
+  "duplicate": null,
+  "others": [],
+  "ignored": [],
+  "advisories": [
+    {
+      "id": "GHSA-cccc-2222-dddd",
+      "package": "semver",
+      "version": "7.5.1",
+      "fixedVersion": "7.5.2",
+      "surface": "shipped-runtime",
+      "location": "api"
+    }
+  ],
+  "missing": [],
+  "warnings": []
+}
+```
+
+Every word that came from the report, the diff or the check reaches the output with each character a terminal acts on replaced by `?`. The output holds no address, account or repository name.
+
+### Exit codes
+
+| Code | Meaning                                                                                                                                                                                              |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | An answer was given: a ticket was created or reused (or would be, with `--dry-run`), or the check is not a shared blocker                                                                            |
+| `1`  | The command cannot be used (no `.saasfoundry.json`, a `--pr` that is not the number of a pull request, a `--check` that is empty or longer than 500 characters), or a call to the ticket tool failed |
+| `2`  | The ticket tool cannot do it, or a rule says no: `unsupported` and `refused`. Nothing was created or changed                                                                                         |
+
+With `--json`, a command that cannot be used prints one line, `{ "securityTicketVersion": 1, "error": "<what is wrong>" }`, and exits 1; a reader tells it from an answer by the `error` key. Without
+`--json` it prints `Error: <what is wrong>` on the error output.
 
 ## The declaration
 
