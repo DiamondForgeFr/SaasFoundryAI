@@ -338,8 +338,12 @@ function warningsOf(plan: CiWorkflowPlan, reading: CiPlacementReading, localGate
   for (const label of runners) {
     const machine = reading.resources.machines.find((candidate) => candidate.label === label)
     // a runner is a Linux machine (a Mac or a Windows machine joins through an executor only, #1423), which GitHub supports for a service container if Docker is there
-    if (machine !== undefined)
-      warnings.push(`${label} needs Docker: the lifecycle job starts a PostgreSQL service container on it. The workflow checks it and the other tools the jobs need (sf ci guide lend).`)
+    if (machine === undefined) continue
+    // only the commitment job runs before the lifecycle job is set up, and it runs for a window, a load or a disk limit only (#1425)
+    const checked = isGateable(runnerCommitmentOf(machine.commitment))
+      ? 'The commitment job checks it, and the other tools the jobs need, before the heavy jobs'
+      : 'No commitment job checks this machine (no window, load or disk limit), so a missing Docker fails at "Set up job" with "docker: command not found"'
+    warnings.push(`${label} needs Docker: the lifecycle job starts a PostgreSQL service container on it. ${checked} (sf ci guide lend).`)
   }
   warnings.push(...commitmentWarnings(plan, reading, now))
   const dropped = WORKFLOW_KINDS.filter((kind) => plan.places[kind].type === 'elsewhere')

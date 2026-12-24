@@ -12,7 +12,7 @@ import { machineText } from '../placement-view'
 import { blockingIssues } from '../policy-set'
 import { prReadyGateSummary, resolvePrReadyGate, type PrReadyGate } from '../pr-ready-gate'
 import { contextOf, localPlatformOf, type RepositoryFacts } from '../repo-context'
-import { runnerVisibilityRefusal } from '../workflow-plan'
+import { isGateable, runnerCommitmentOf, runnerVisibilityRefusal } from '../workflow-plan'
 import { checkMachineLabel } from './command-support'
 import { machineChangeJson, machineChangePreview, movesLines, type MachineChange } from './change-preview'
 import { KIT_TOKEN_VARIABLE, KitError, renderRunnerKit, type RunnerKit } from './join-kit'
@@ -205,16 +205,22 @@ function limitsText(label: string, limits: JoinLimits | undefined): string[] {
   ]
 }
 
-/** What a runner machine needs for the jobs of the workflow, which checks it before a heavy job (#1425): the same list, so that neither says less. */
-function needsLines(): string[] {
+/**
+ * What a runner machine needs for the jobs of the workflow (#1425): the list the workflow checks from, so that neither says less. `checked` says whether a commitment
+ * job runs for this machine (it commits to a window, a load or a disk limit): without one, nothing runs before the set-up of the lifecycle job, which needs Docker.
+ */
+function needsLines(checked: boolean): string[] {
   return [
-    'What the machine needs for the jobs that the workflow puts on it (GitHub-hosted runners ship all of it; the workflow checks it before a job needs it), with the commands of Debian and Ubuntu:',
+    'What the machine needs for the jobs that the workflow puts on it (GitHub-hosted runners ship all of it), with the commands of Debian and Ubuntu:',
     ...RUNNER_TOOLS.map((tool) => `  - ${runnerToolText(tool)}`),
-    `  ${DOCKER_GROUP_NOTE} The jobs run as that user.`
+    `  ${DOCKER_GROUP_NOTE} The jobs run as that user.`,
+    checked
+      ? '  The commitment job of the workflow checks Docker, and what else a command can, before the heavy jobs.'
+      : '  No commitment job checks this machine, which commits to no window, load or disk limit: a missing Docker fails the lifecycle job at "Set up job" with "docker: command not found".'
   ]
 }
 
-function kitLines(kit: RunnerKit, label: string, writes: boolean, limits: JoinLimits | undefined): string[] {
+function kitLines(kit: RunnerKit, label: string, writes: boolean, limits: JoinLimits | undefined, checked: boolean): string[] {
   return [
     '',
     `The kit registers ${label} as a self-hosted runner. This command runs nothing on the machine, connects to nothing and never sees the registration token.`,
@@ -223,7 +229,7 @@ function kitLines(kit: RunnerKit, label: string, writes: boolean, limits: JoinLi
     `     (bash or zsh: read -rs ${KIT_TOKEN_VARIABLE}, then export ${KIT_TOKEN_VARIABLE}). It is never an argument of this command, and nothing here asks for it, reads it or prints it.`,
     '  3. Run it there as an ordinary user, never as root: sh <the file>. It downloads the pinned runner release, checks its checksum before it unpacks it, and registers the runner.',
     'The kit uses no sudo and installs no service: it names the commands, and the ones that need administrator rights are yours.',
-    ...needsLines(),
+    ...needsLines(checked),
     ...limitsText(label, limits),
     `${writes ? 'Recording it registers nothing' : 'Nothing is registered by this command'}: until the kit has run, a job placed on ${label} waits for a runner that is not there.`,
     runnerPublicNote(),
@@ -485,7 +491,9 @@ export async function runMachineJoin(params: { root: string; label: string; opti
       `  ${machineText(next)}`,
       ...movesLines(change, true),
       ...gateLines(next.label, gate),
-      ...(kit === undefined ? [...executorLines(next.label, !options.dryRun), ...(leftRunner ? ['', ...notes] : [])] : kitLines(kit, next.label, writes, limits)),
+      ...(kit === undefined
+        ? [...executorLines(next.label, !options.dryRun), ...(leftRunner ? ['', ...notes] : [])]
+        : kitLines(kit, next.label, writes, limits, isGateable(runnerCommitmentOf(next.commitment)))),
       '',
       manifestUnchanged ? 'Writes nothing in .saasfoundry.json: it is recorded as shown.' : `Writes via: ${as} for this machine in ci.resources.machines of .saasfoundry.json, and nothing else of it.`
     ]

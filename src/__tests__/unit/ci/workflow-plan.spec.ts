@@ -415,6 +415,26 @@ describe('the commitment of a lent machine in the plan', () => {
   })
 
   describe('what it warns about', () => {
+    // #1425: with no window, load or disk limit no commitment job runs, and a missing Docker fails at the set-up of the lifecycle job, before any step
+    it.each([
+      ['a window', { windows: [NIGHT] }],
+      ['a load limit', { maxLoadPerCore: 0.5 }],
+      ['a disk limit', { maxDiskGb: 40 }]
+    ])('says that the commitment job checks Docker on a machine that commits to %s', (_name, commitment) => {
+      const text = warningsOf(planAt(runnerCi(commitment))).join('\n')
+      expect(text).toContain('The commitment job checks it, and the other tools the jobs need, before the heavy jobs')
+      expect(text).not.toContain('No commitment job checks this machine')
+    })
+
+    it.each([
+      ['nothing', undefined],
+      ['caps and a priority only', { maxCores: 4, maxMemoryGb: 8, lowPriority: true }]
+    ])('says that no commitment job checks a machine that commits to %s, and how a missing Docker fails', (_name, commitment) => {
+      const text = warningsOf(planAt(runnerCi(commitment))).join('\n')
+      expect(text).toContain('No commitment job checks this machine (no window, load or disk limit), so a missing Docker fails at "Set up job" with "docker: command not found"')
+      expect(text).not.toContain('The commitment job checks it')
+    })
+
     it('warns, on Linux, that only the PostgreSQL container is held to the caps and any other container is not', () => {
       const text = warningsOf(planAt(runnerCi({ maxCores: 4 }))).join('\n')
       expect(text).toContain("mac-mini caps its cores or its memory: the runner's own processes are held to them by the service limits that sf ci machine join renders")
