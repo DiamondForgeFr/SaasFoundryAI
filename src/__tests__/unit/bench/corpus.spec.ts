@@ -1,15 +1,21 @@
 import { execFileSync } from '../../helpers/bounded-child'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { loadCorpus, renderPrompt, selectTasks, taskIssues } from '../../../../tests/bench/corpus'
+import { globToRegExp } from '../../../../tests/bench/grade'
 import { neededFiles } from '../../../../tests/bench/protected'
 import type { BenchTask } from '../../../../tests/bench/types'
+import { ALTERNATES_DIRECTORY, alternatePatchOf } from '../../../../tests/bench/verify'
 
-// #934 — the corpus is twelve tickets this repository fixed, each with the test that grades it. Nothing here calls a model.
+// #934 — the corpus is sixteen tickets this repository fixed, each with the test that grades it: twelve of an ordinary day's work and four hard ones (several files,
+// a design to find, a case a quick reading misses). Nothing here calls a model.
 
 const ROOT = resolve(__dirname, '..', '..', '..', '..')
-const CORPUS_TICKETS = [562, 834, 838, 839, 866, 882, 890, 895, 903, 913, 914, 920]
+const EASY_TICKETS = [562, 834, 838, 839, 866, 882, 890, 895, 903, 913, 914, 920]
+/** The hard tasks, to tell weaker candidates and efforts apart: each has a second solution on file, `tests/bench/alternates/<ticket>.patch`. */
+const HARD_TICKETS = [1152, 1301, 1445, 1479]
+const CORPUS_TICKETS = [...EASY_TICKETS, ...HARD_TICKETS]
 
 const git = (...args: string[]): string => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
 const hasCommit = (sha: string): boolean => {
@@ -29,7 +35,7 @@ const withHistory = historyPresent ? it : it.skip
 const base = (): BenchTask => structuredClone(corpus[0])
 
 describe('the replay corpus', () => {
-  it('holds the twelve tickets chosen, each with its fix and its pre-fix commit', () => {
+  it('holds the sixteen tickets chosen, each with its fix and its pre-fix commit', () => {
     expect(corpus.map((task) => task.ticket)).toEqual(CORPUS_TICKETS)
     for (const task of corpus) {
       expect(task.preFix).toMatch(/^[0-9a-f]{40}$/)
@@ -38,9 +44,44 @@ describe('the replay corpus', () => {
     }
   })
 
-  it('has scoped edits and bug fixes, the two kinds of the routing grid it informs', () => {
+  it('has scoped edits, bug fixes and multi-file features, the kinds of the routing grid it informs', () => {
     expect(corpus.filter((task) => task.kind === 'scoped-edit').map((task) => task.ticket)).toEqual([866, 890, 903, 913])
-    expect(corpus.filter((task) => task.kind === 'bug-fix')).toHaveLength(8)
+    expect(corpus.filter((task) => task.kind === 'bug-fix').map((task) => task.ticket)).toEqual([562, 834, 838, 839, 882, 895, 914, 920, 1152, 1445])
+    expect(corpus.filter((task) => task.kind === 'multi-file-feature').map((task) => task.ticket)).toEqual([1301, 1479])
+  })
+
+  // What the hard tasks are for: several source files to change, and a hidden spec that reads behaviour, so that a weaker candidate can fail for a real reason.
+  it.each(HARD_TICKETS)('makes #%i a task of several source files: its real fix changes at least three inside the scope', (ticket) => {
+    const task = corpus.find((entry) => entry.ticket === ticket) as BenchTask
+    expect((task.needed ?? []).length).toBeGreaterThanOrEqual(3)
+    expect(task.tests.reduce((sum, test) => sum + test.minExecuted, 0)).toBeGreaterThanOrEqual(19)
+  })
+
+  it('leaves the twelve tasks of the first corpus as they were: a hard task is an addition, never a change to one of them', () => {
+    expect(corpus.filter((task) => EASY_TICKETS.includes(task.ticket))).toHaveLength(12)
+    expect(corpus.filter((task) => !EASY_TICKETS.includes(task.ticket)).map((task) => task.ticket)).toEqual(HARD_TICKETS)
+  })
+
+  it('has a second solution on file for each hard task, and for no ticket that is not in the corpus', () => {
+    for (const ticket of HARD_TICKETS) expect(alternatePatchOf(ticket)).not.toBeNull()
+    const files = readdirSync(ALTERNATES_DIRECTORY)
+    expect(files.sort()).toEqual(HARD_TICKETS.map((ticket) => `${ticket}.patch`))
+  })
+
+  // `verify --alternates` grades each patch for real; this is the part of it that costs nothing and needs no history: a second solution is a patch of source files of the scope.
+  it.each(HARD_TICKETS)('keeps the second solution of #%i inside the scope of the task and out of its spec files', (ticket) => {
+    const task = corpus.find((entry) => entry.ticket === ticket) as BenchTask
+    const patch = readFileSync(alternatePatchOf(ticket) as string, 'utf8')
+    const paths = [...patch.matchAll(/^diff --git a\/(\S+) b\/\S+$/gm)].map((match) => match[1])
+    expect(paths.length).toBeGreaterThanOrEqual(2)
+    for (const path of paths) {
+      expect({ path, inScope: task.inScope.some((glob) => globToRegExp(glob).test(path)) }).toEqual({ path, inScope: true })
+      expect(task.fixFiles).not.toContain(path)
+      expect(path).not.toMatch(/__tests__|\.spec\.ts$/)
+    }
+    // It reads like a patch of this repository (a hunk is there), and carries no byte of the reference: another file name, another change.
+    expect(patch).toContain('@@ ')
+    expect(patch).not.toContain(task.fix)
   })
 
   it.each(CORPUS_TICKETS)('records that the graded tests of #%i failed before the fix and passed after it', (ticket) => {
@@ -167,7 +208,7 @@ describe('the rules a task file must meet', () => {
 
   it('selects tasks by ticket and names the one that is not in the corpus', () => {
     expect(selectTasks(corpus, [903, 890]).map((task) => task.ticket)).toEqual([903, 890])
-    expect(selectTasks(corpus)).toHaveLength(12)
+    expect(selectTasks(corpus)).toHaveLength(16)
     expect(() => selectTasks(corpus, [1, 890])).toThrow('Not in the corpus: #1')
   })
 

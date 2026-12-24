@@ -27,11 +27,13 @@ coût. Seul un run perdu par l'infrastructure (une erreur de l'hôte, pas du mod
 
 ## Le corpus
 
-Douze tickets, quatre modifications ciblées et huit corrections de bug, dans `tests/bench/tasks/<ticket>.json` : #562, #834, #838, #839, #866, #882, #890, #895, #903, #913, #914 et #920. Chaque
-fichier contient le texte du ticket, les messages que ses tests figent (énoncés dans le prompt, pour qu'un modèle ne soit pas noté sur une formulation qu'il ne pouvait pas connaître), les tests qui le
-notent, les fichiers que le modèle peut changer et les commits avant et après le correctif. Pour chacun, `npm run bench -- verify` contrôle, **dans le bac à sable de notation** (plus bas), que les
-tests notés **échouent** au commit précédant le correctif et **passent** au correctif, et enregistre dans le fichier le résultat et le fait qu'il a été prouvé dans le bac à sable (`sandboxed: true`).
-Un ticket dont les tests ne peuvent pas tourner dans le bac à sable sort du corpus, avec sa raison.
+Seize tickets dans `tests/bench/tasks/<ticket>.json` : douze du travail d'un jour ordinaire, quatre modifications ciblées et huit corrections de bug (#562, #834, #838, #839, #866, #882, #890, #895,
+#903, #913, #914 et #920), et quatre tâches difficiles (#1152, #1301, #1445 et #1479, voir [les tâches difficiles](#les-taches-difficiles)). Le type d'une tâche est `scoped-edit`, `bug-fix` ou
+`multi-file-feature`, les trois types de la grille de routage que le banc éclaire (`scoped-edit` va au palier edit, `bug-fix` au palier fix, `multi-file-feature` au palier build). Chaque fichier
+contient le texte du ticket, les messages que ses tests figent (énoncés dans le prompt, pour qu'un modèle ne soit pas noté sur une formulation qu'il ne pouvait pas connaître), les tests qui le notent,
+les fichiers que le modèle peut changer et les commits avant et après le correctif. Pour chacun, `npm run bench -- verify` contrôle, **dans le bac à sable de notation** (plus bas), que les tests notés
+**échouent** au commit précédant le correctif et **passent** au correctif, et enregistre dans le fichier le résultat et le fait qu'il a été prouvé dans le bac à sable (`sandboxed: true`). Un ticket
+dont les tests ne peuvent pas tourner dans le bac à sable sort du corpus, avec sa raison.
 
 `verify` a besoin de l'historique de ces commits : il tourne sur un clone complet. Un clone superficiel, comme celui de la CI, n'en contient rien, et les specs qui lisent cet historique se sautent
 d'elles-mêmes.
@@ -46,6 +48,7 @@ que vous ne tapiez `run`.
 npm run bench -- list                       # le corpus
 npm run bench -- selftest                   # gratuit : prouve le bac à sable de notation sur cette machine
 npm run bench -- verify                     # gratuit : dans le bac à sable, les tests échouent avant chaque correctif et passent après
+npm run bench -- verify --alternates        # gratuit : note aussi la seconde solution d'une tâche (tests/bench/alternates/<ticket>.patch) comme on note un run de modèle
 npm run bench -- plan --budget 40           # gratuit : contrôles de sécurité, les runs dans l'ordre, les plafonds, ce qu'il peut dire du coût
 npm run bench -- init-report                # 0,01 $ par démarrage : lit ce que Claude Code rapporte de la session d'un run, et s'arrête avant toute requête
 npm run bench -- run  --budget 40           # consomme votre abonnement
@@ -66,7 +69,8 @@ par défaut, jamais sous 0,10), `--claude <chemin>` (l'exécutable) et `--out <d
 
 ### La première calibration
 
-Le plan par défaut compte quatre candidats, un seul niveau d'effort chacun, sur les douze tickets (huit corrections de bug et quatre modifications ciblées), **un essai par cellule** :
+Le plan par défaut compte quatre candidats, un seul niveau d'effort chacun, sur tous les tickets du corpus, **un essai par cellule**. La première calibration l'a fait tourner sur les douze premiers
+tickets (huit corrections de bug et quatre modifications ciblées) ; `--tasks` nomme une partie du corpus :
 
 | Candidat                 | Rôle                                | Plafond par run |
 | ------------------------ | ----------------------------------- | --------------- |
@@ -76,13 +80,14 @@ Le plan par défaut compte quatre candidats, un seul niveau d'effort chacun, sur
 | `claude-haiku-5-5@high`  | le moins cher                       | 0,75 $          |
 
 Le palier build de la grille est aujourd'hui `opus` en effort low (`sf-build`), que ce plan n'exécute pas ; quand le plan a été tracé, c'était `claude-sonnet-5-5` en `xhigh`. `claude-sonnet-5-6@high`
-lit ce que la famille d'exécution ferait sur les tâches de construction. Cela fait 48 runs, et cette page ne donne pas de coût par run : elle n'en a aucun à donner. **Le coût d'un run est inconnu tant
-qu'un pilote ne l'a pas mesuré**, et le plan entier coûte très probablement plus que le plafond de 40 $ (les plafonds seuls font 87 $). L'ordre est donc une tâche sur chaque candidat avant la tâche
+lit ce que la famille d'exécution ferait sur les tâches de construction. Cela fait 64 runs (48 sur les douze premiers tickets), et cette page ne donne pas de coût par run : elle n'en a aucun à donner.
+**Le coût d'un run est inconnu tant qu'un pilote ne l'a pas mesuré**, et le plan entier coûte très probablement plus que le plafond de 40 $ (les plafonds seuls font 116 $ sur seize tickets, 87 $ sur les
+douze premiers). L'ordre est donc une tâche sur chaque candidat avant la tâche
 suivante : quand le budget arrête le banc, les lignes qui existent sont complètes et se comparent.
 
 `plan` dit combien de tâches complètes le budget est **sûr** de payer : il rejoue la barrière du lanceur sur le plan, chaque run (la sonde d'abord) coûtant exactement son plafond, soit le plus qu'un
 run puisse être facturé. Chaque run exige que son plafond plus la réserve de 25 % (la valeur par défaut de `--reserve`) soient libres ; avec `--budget 40` et les plafonds ci-dessus, la réponse est
-donc **5 tâches complètes sur 12** (cinq lignes de 7,25 $ et un run de la sixième) ; des coûts réels sous les plafonds en paient davantage. L'ordre est conservé : un arrêt laisse des lignes complètes.
+donc **5 tâches complètes sur 16** (cinq lignes de 7,25 $ et un run de la sixième) ; des coûts réels sous les plafonds en paient davantage. L'ordre est conservé : un arrêt laisse des lignes complètes.
 
 1. Faites un pilote de deux tâches : `npm run bench -- run --tasks 890,903 --budget 10`. Il mesure le coût réel d'un run de chaque candidat et prouve l'isolation sur votre machine.
 2. Relancez `npm run bench -- plan --budget 40`. Il lit les coûts réels que le pilote a enregistrés et affiche, par candidat, le coût moyen d'un run, le coût des runs prévus à cette moyenne et le
@@ -91,7 +96,31 @@ donc **5 tâches complètes sur 12** (cinq lignes de 7,25 $ et un run de la sixi
 
 **Ce que cette calibration ne peut pas conclure.** Elle mesure des modifications ciblées et des corrections de bug d'un seul dépôt, une fois par cellule. Les tâches de construction (fonctionnalités
 sur plusieurs fichiers, tests) **ne sont pas mesurées**, et l'effet du réglage d'effort non plus : chaque candidat tourne à un seul niveau d'effort, donc un résultat ne dit rien du niveau à choisir.
-Quelques points d'écart entre deux candidats sont du bruit.
+Quelques points d'écart entre deux candidats sont du bruit. Les tâches difficiles ci-dessous sont ce qui mesure le travail de construction et l'effet d'un niveau d'effort, sur une poignée de tâches.
+
+### Les tâches difficiles
+
+La première calibration ne pouvait pas départager les candidats : chaque cellule valide était réussie par chaque candidat, si bien que le moins cher n'était que le moins cher. Quatre tâches
+difficiles, tirées de pull requests fusionnées de ce dépôt, donnent à un candidat plus faible, ou à un effort plus bas, une vraie raison d'échouer. Chacune change plusieurs fichiers source, demande
+une conception que le ticket ne donne pas, et est notée par des specs cachées qui lisent un comportement, pas une implémentation.
+
+| Tâche                                                         | Type                 | Ce qui la rend difficile                                                                                                                                                                                                                                                               | L'erreur qu'un candidat plus faible fait plausiblement                                                                                                                                                                |
+| ------------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #1479 clés de `ci` que le manifeste ne contient jamais        | `multi-file-feature` | Trois lecteurs (`ci`, `ci.policy`, `ci.overflow`) doivent signaler une clé hors liste par son nom, jamais sa valeur, dans un ordre fixé, et lire quand même le reste du bloc ; `sf ci policy set` doit refuser à cause d'elle même sous `ci.overflow`.                                 | Ne signale qu'à un niveau, laisse la clé étrangère rendre `to` et `when` inutilisables, met la valeur d'un secret dans le message, ou oublie que la commande réécrit le bloc et doit refuser.                         |
+| #1301 une suggestion pour un nom d'agent refusé               | `multi-file-feature` | Une suggestion calculée depuis un nom contre les identifiants et les noms d'affichage (casse, ponctuation, une faute), avec une borne d'une édition et de quatre caractères, et des noms qui ne doivent rien recevoir, sur cinq points d'appel.                                        | Ne compare qu'aux identifiants (`KIMI CODE` ne reçoit rien), accepte deux éditions (`kimi-k3` reçoit une suggestion interdite), corrige la recherche centrale et oublie un point d'appel, ou réécrit le refus.        |
+| #1152 la migration CLAUDE.md pointe vers des fichiers retirés | `bug-fix`            | Les CLAUDE.md retirés sont décidés pour tous les dossiers avant de réécrire une section (la racine nomme ceux des apps) ; on ne réécrit une référence que si sa cible est retirée ; six sortes de mentions restent à l'octet près ; un numéro de ligne est celui du fichier d'origine. | Remplace chaque `CLAUDE.md` (l'URL, `~/.claude/CLAUDE.md`, `MYCLAUDE.md`), réécrit une référence à un fichier qui reste, numérote depuis le début de la section, ou oublie les sections gardées pour revue.           |
+| #1445 un patch de ticket `srs:update` appliqué deux fois      | `bug-fix`            | Un problème d'idempotence : une position nomme une autre entrée dès qu'une entrée avant elle est retirée ; certains remplacements sont donc refusés, d'autres reconnus comme déjà faits, et les identifiants enregistrés sont ceux de la liste que produit le patch.                   | Fait de tout second passage un non-événement silencieux, refuse tout remplacement par position (trop large), perd l'étiquette d'une entrée étiquetée, ou enregistre une entrée remplacée sous son ancien identifiant. |
+
+L'équité d'abord, parce qu'une tâche injuste gaspille l'argent d'un run et d'un rejeu. Chaque prompt énonce chaque message, nom, signature et réponse de doublure que ses specs cachées lisent, et
+jamais la conception. Chaque tâche est prouvée de trois façons, toutes gratuites : le correctif de référence passe et l'arbre d'avant le correctif échoue (`verify`, dans le bac à sable de notation),
+et **une seconde solution, écrite autrement par une personne, passe** (`verify --alternates`). La seconde solution est un patch de fichiers source, `tests/bench/alternates/<ticket>.patch`, appliqué au
+commit précédant le correctif et noté comme un run de modèle (périmètre, tests notés deux fois, vérification des types). Le contrôle refuse un patch qui est le correctif de référence, à l'octet près,
+dans chacun des fichiers qu'il change. Une spec cachée que seule la référence pourrait satisfaire échoue ici, avant qu'un modèle ne soit facturé pour elle.
+
+Quand un modèle tourne à plusieurs niveaux d'effort, le rapport les met côte à côte, un tableau par modèle, dans une section nommée « Efforts of one model, side by side » : le taux de réussite avec
+son intervalle, le coût par tâche réussie, le coût par tentative et le temps réel par tâche réussie de chaque effort, du plus bas au plus haut, et une phrase qui ne dit que ce que ces chiffres
+soutiennent (le meilleur taux, le coût par tâche réussie le plus bas, et si un effort se situe entièrement sous le meilleur sur son intervalle à 95 %). Savoir si un effort vaut son prix revient à une
+personne.
 
 ### Rejouer seulement ce qui a été perdu
 
@@ -483,7 +512,8 @@ laquelle aucun catalogue ne donne de famille (et tout modèle Codex ou Kimi Code
 
 ## Limites
 
-- **Un petit échantillon, un essai par cellule.** Douze tâches, un run par tâche et par candidat, réparties en deux types. Quelques points d'écart sont du bruit : lisez les intervalles, pas les rangs.
+- **Un petit échantillon, un essai par cellule.** Seize tâches, un run par tâche et par candidat, réparties en trois types (les quatre tâches difficiles en font deux et deux). Quelques points d'écart
+  sont du bruit : lisez les intervalles, pas les rangs.
 - **Le corpus ne sépare pas les candidats sur la qualité.** Quand chaque taux de réussite est dans l'intervalle du meilleur, le rapport le dit et imprime les taux qu'il a mesurés. Ce qu'il ajoute
   découle de ces taux et de rien d'autre : que chaque candidat réussit au moins une part donnée des tâches seulement quand le taux le plus bas est de 80 % ou plus, qu'aucun candidat n'en réussit plus
   d'une part donnée quand le plus haut est de 20 % ou moins, et sinon seulement que l'échantillon est trop petit pour les départager. Il ne montre pas que le moins cher fait aussi bien le travail
@@ -494,8 +524,9 @@ laquelle aucun catalogue ne donne de famille (et tout modèle Codex ou Kimi Code
   pas font échouer une solution correcte et ne disent rien du modèle. #914 a fait échouer un candidat sur un fichier que le prompt ne disait pas hors périmètre. #920 a fait échouer un candidat qui
   lisait comme du JSON ce que le vrai `gh` imprime pour `gh issue view --json state`, parce que le substitut de ses tests répond le mot nu `OPEN` ou `CLOSED` et que le prompt ne le disait pas. Une
   telle cellule ne mesure pas le modèle : le prompt de la tâche est révisé (`promptRevision`), la fusion écarte les anciens runs de cette tâche, et la cellule est rejouée.
-- **Les tâches de construction et l'effet de l'effort ne sont pas mesurés.** Le corpus contient des modifications ciblées et des corrections de bug ; chaque candidat a un seul niveau d'effort. Il ne
-  dit rien de la planification, de la revue, des longues fonctionnalités, d'autres dépôts, ni du niveau d'effort à choisir pour un modèle.
+- **Les tâches de construction et l'effet de l'effort ne sont mesurés que par une poignée de tâches.** Le corpus contient des modifications ciblées, des corrections de bug et deux fonctionnalités sur
+  plusieurs fichiers ; un candidat a un seul niveau d'effort, sauf si le plan nomme le même modèle à plusieurs. Les tests ne sont pas mesurés. Il ne dit rien de la planification, de la revue, des
+  longues fonctionnalités, d'autres dépôts, ni du niveau d'effort à choisir pour un modèle : le rapport met côte à côte les efforts d'un modèle et laisse le choix à une personne.
 - **Les modèles connaissent peut-être ces tickets.** Les correctifs sont de l'historique public de ce dépôt. Un modèle qui les a vus score au-dessus de son niveau réel sur eux.
 - **Des estimations au prix catalogue.** Un abonnement n'est pas facturé au jeton, et les prix catalogue évoluent.
 - **macOS seulement.** Le bac à sable est Seatbelt. `sandbox-exec` de Seatbelt est déprécié par Apple et pourrait disparaître ; l'auto-test échouerait alors et le banc refuserait de tourner.

@@ -245,7 +245,20 @@ describe('the documentation of the bench states what it does, in both languages'
     ])
       expect(page).toContain(needle)
     expect(page).toMatch(/\$0\.10|0,10 \$/)
-    expect(page).toMatch(/5 complete tasks of 12|5 tâches complètes sur 12/)
+    expect(page).toMatch(/5 complete tasks of 16|5 tâches complètes sur 16/)
+  })
+
+  it.each(Object.entries(pages))('says in %s what the hard tasks are, how each is proven fair, and what the report sets side by side', (_language, page) => {
+    for (const needle of ['#1152', '#1301', '#1445', '#1479', '`multi-file-feature`', 'verify --alternates', 'tests/bench/alternates/<ticket>.patch', 'Efforts of one model, side by side'])
+      expect(page).toContain(needle)
+    // the second solution is proven in the sandbox like a run, and cannot be the reference again
+    expect(page).toMatch(/second solution|seconde solution/)
+    expect(page).toMatch(/byte for byte|à l'octet près/)
+  })
+
+  it('names the three kinds of a task and the tier each goes to, in both languages', () => {
+    expect(pages.en).toMatch(/`scoped-edit` goes to the edit tier, `bug-fix` to the fix tier, `multi-file-feature` to the build tier/)
+    expect(pages.fr).toMatch(/`scoped-edit` va au palier edit, `bug-fix` au palier fix, `multi-file-feature` au palier build/)
   })
 
   it.each(Object.entries(pages))('says in %s how a verdict is kept from the code it tests, what a kill leaves behind, and which shell the model gets', (_language, page) => {
@@ -337,7 +350,9 @@ describe('the command line of the bench', () => {
   it('lists the corpus, with whether each task was verified', async () => {
     const { io, out } = capture()
     expect(await main(['list'], io)).toBe(0)
-    expect(out).toHaveLength(12)
+    expect(out).toHaveLength(16)
+    expect(out.filter((line) => /^#(1152|1301|1445|1479) /.test(line))).toHaveLength(4)
+    expect(out.filter((line) => line.includes('multi-file-feature'))).toHaveLength(2)
     expect(out[0]).toMatch(/^#562 {2}bug-fix {2}milestone assign .* \(verified \d{4}-\d{2}-\d{2}\)$/)
   })
 
@@ -432,12 +447,12 @@ describe('the command line of the bench', () => {
       const { io, out } = capture(join(scratch, 'home'))
       await main(['plan', '--budget', '40', '--claude', stub.bin], io)
       const text = out.join('\n')
-      expect(text).toContain('Plan: 12 task(s) x 4 candidate(s) = 48 run(s)')
+      expect(text).toContain('Plan: 16 task(s) x 4 candidate(s) = 64 run(s)')
       expect(text).toContain('Candidates: the default calibration set')
-      expect(text).toContain('Every cap added: $87.00')
+      expect(text).toContain('Every cap added: $116.00')
       expect(text).toContain('The caps added exceed what is left of the budget')
       // The gate of the runner replayed at the caps, the probe first: 5 rows of 7.25 and one run of the sixth fit in 40 with the 25 % reserve.
-      expect(text).toContain('At the caps the budget is sure to pay 5 complete task(s) of 12, every candidate on each')
+      expect(text).toContain('At the caps the budget is sure to pay 5 complete task(s) of 16, every candidate on each')
       expect(text).toContain('the next task would get 1 of its 4 run(s) before the bench stops')
       expect(text).toContain('The run starts with a probe (claude-haiku-5-5, cap $0.10, counted in the ledger)')
       expect(text).toContain('No real cost is known yet: no estimate is given')
@@ -470,8 +485,8 @@ describe('the command line of the bench', () => {
       await main(['plan', '--budget', '40', '--claude', stub.bin], io)
       const text = out.join('\n')
       expect(text).toContain('$4.00 is already spent, $36.00 is left')
-      expect(text).toContain('claude-code/claude-opus-5-5/medium: mean $0.50 over 2 real run(s) x 12 planned = about $6.00')
-      expect(text).toContain('Expected total of the plan from real costs: about $24.00')
+      expect(text).toContain('claude-code/claude-opus-5-5/medium: mean $0.50 over 2 real run(s) x 16 planned = about $8.00')
+      expect(text).toContain('Expected total of the plan from real costs: about $32.00')
       expect(text).not.toContain('No real cost is known yet')
     })
   })

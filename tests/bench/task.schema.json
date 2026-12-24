@@ -8,7 +8,7 @@
   "properties": {
     "ticket": { "type": "integer", "minimum": 1 },
     "title": { "type": "string", "minLength": 1 },
-    "kind": { "enum": ["scoped-edit", "bug-fix"] },
+    "kind": { "enum": ["scoped-edit", "bug-fix", "multi-file-feature"] },
     "preFix": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "fix": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "issue": { "type": "string", "minLength": 1 },

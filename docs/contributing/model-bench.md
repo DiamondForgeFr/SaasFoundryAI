@@ -26,10 +26,12 @@ lost to the infrastructure (an error of the host, not of the model) is left out 
 
 ## The corpus
 
-Twelve tickets, four scoped edits and eight bug fixes, in `tests/bench/tasks/<ticket>.json`: #562, #834, #838, #839, #866, #882, #890, #895, #903, #913, #914 and #920. Each file holds the ticket text,
-the messages its tests pin (stated in the prompt, so a model is not graded on a wording it could not know), the tests that grade it, the files the model may change and the commit before and after the
-fix. For each one, `npm run bench -- verify` checks, **inside the grading sandbox** (below), that the graded tests **fail** at the commit before the fix and **pass** at the fix, and records both the
-result and that it was proven in the sandbox (`sandboxed: true`) in the file. A ticket whose tests cannot run inside the sandbox leaves the corpus, with the reason.
+Sixteen tickets in `tests/bench/tasks/<ticket>.json`: twelve of an ordinary day's work, four scoped edits and eight bug fixes (#562, #834, #838, #839, #866, #882, #890, #895, #903, #913, #914 and
+#920), and four hard tasks (#1152, #1301, #1445 and #1479, see [the hard tasks](#the-hard-tasks)). The kind of a task is `scoped-edit`, `bug-fix` or `multi-file-feature`, the three kinds of the
+routing grid the bench informs (`scoped-edit` goes to the edit tier, `bug-fix` to the fix tier, `multi-file-feature` to the build tier). Each file holds the ticket text, the messages its tests pin
+(stated in the prompt, so a model is not graded on a wording it could not know), the tests that grade it, the files the model may change and the commit before and after the fix. For each one,
+`npm run bench -- verify` checks, **inside the grading sandbox** (below), that the graded tests **fail** at the commit before the fix and **pass** at the fix, and records both the result and that it
+was proven in the sandbox (`sandboxed: true`) in the file. A ticket whose tests cannot run inside the sandbox leaves the corpus, with the reason.
 
 `verify` needs the history of those commits, so it runs on a full clone. A shallow clone, like the one the CI makes, has none of it, and the specs that read it skip themselves.
 
@@ -42,6 +44,7 @@ verify without `/usr/bin/sandbox-exec` (the macOS Seatbelt sandbox): there is no
 npm run bench -- list                       # the corpus
 npm run bench -- selftest                   # free: proves the grading sandbox on this machine
 npm run bench -- verify                     # free: inside the sandbox, the tests fail before each fix and pass after it
+npm run bench -- verify --alternates        # free: also grades the second solution of a task (tests/bench/alternates/<ticket>.patch) as a model's run is graded
 npm run bench -- plan --budget 40           # free: safety checks, the runs in order, the caps, what it can say about cost
 npm run bench -- init-report                # $0.01 a start: reads what Claude Code reports about the session of a run, and stops before any request
 npm run bench -- run  --budget 40           # spends your subscription
@@ -61,7 +64,8 @@ process group), `--auth login|token` and `--shell sandboxed|none` (both below), 
 
 ### The first calibration
 
-The default plan is four candidates, one effort each, on all twelve tickets (eight bug fixes and four scoped edits), **one trial per cell**:
+The default plan is four candidates, one effort each, on every ticket of the corpus, **one trial per cell**. The first calibration ran it on the first twelve tickets (eight bug fixes and four scoped
+edits); `--tasks` names a part of the corpus:
 
 | Candidate                | Role                            | Cap per run |
 | ------------------------ | ------------------------------- | ----------- |
@@ -71,12 +75,13 @@ The default plan is four candidates, one effort each, on all twelve tickets (eig
 | `claude-haiku-5-5@high`  | the cheapest                    | $0.75       |
 
 The build tier of the grid today is `opus` at low effort (`sf-build`), which this plan does not run; when the plan was drawn it was `claude-sonnet-5-5` at `xhigh`. `claude-sonnet-5-6@high` reads how
-the executing family would do on build work. That is 48 runs, and the page does not quote a cost per run: it has none to quote. **The cost of a run is unknown until a pilot has measured it**, and the
-whole plan very likely costs more than the $40 ceiling (the caps alone add up to $87). So the order is one task on every candidate before the next task: when the budget ends the bench, the rows that
+the executing family would do on build work. That is 64 runs (48 on the first twelve tickets), and the page does not quote a cost per run: it has none to quote. **The cost of a run is unknown until a
+pilot has measured it**, and the whole plan very likely costs more than the $40 ceiling (the caps alone add up to $116 on sixteen tickets, $87 on the first twelve). So the order is one task on every
+candidate before the next task: when the budget ends the bench, the rows that
 exist are complete and compare.
 
 `plan` says how many complete tasks the budget is **sure** to pay: it replays the gate of the runner on the plan with every run (the probe first) costing exactly its cap, which is the most a run is
-charged. Each run needs its cap plus the 25 % reserve free (the default of `--reserve`), so with `--budget 40` and the caps above the answer is **5 complete tasks of 12** (five rows of $7.25 and one
+charged. Each run needs its cap plus the 25 % reserve free (the default of `--reserve`), so with `--budget 40` and the caps above the answer is **5 complete tasks of 16** (five rows of $7.25 and one
 run of the sixth); real costs under the caps pay for more. The order is kept: a stop leaves complete rows.
 
 1. Run a pilot of two tasks: `npm run bench -- run --tasks 890,903 --budget 10`. It measures the real cost of a run of each candidate and proves the isolation on your machine.
@@ -85,7 +90,31 @@ run of the sixth); real costs under the caps pay for more. The order is kept: a 
 3. Run the rest with the same budget. The pilot counts in it (the next section).
 
 **What this calibration cannot conclude.** It measures scoped edits and bug fixes of one repository, once per cell. Build tasks (multi-file features, tests) are **not measured**, and neither is the
-effect of the effort setting: each candidate runs at a single effort, so a result says nothing about which effort to pick. A few points of difference between two candidates are noise.
+effect of the effort setting: each candidate runs at a single effort, so a result says nothing about which effort to pick. A few points of difference between two candidates are noise. The hard tasks
+below are what measures build work and the effect of an effort, on a handful of tasks.
+
+### The hard tasks
+
+The first calibration could not tell the candidates apart: every valid cell was passed by every candidate, so the cheapest was only the cheapest. Four hard tasks, from merged pull requests of this
+repository, give a weaker candidate, or a lower effort, a real reason to fail. Each changes several source files, asks for a design the ticket does not give, and is graded by hidden specs that read
+behaviour, not one implementation.
+
+| Task                                                     | Kind                 | What makes it hard                                                                                                                                                                                                                                                                                  | The mistake a weaker candidate plausibly makes                                                                                                                                                                 |
+| -------------------------------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #1479 `ci` keys the manifest never holds                 | `multi-file-feature` | Three readers (`ci`, `ci.policy`, `ci.overflow`) must report an unlisted key by its name and never its value, in a set order, and still read the rest of the block; `sf ci policy set` must refuse for it even under `ci.overflow`, which it otherwise ignores.                                     | Reports at one level only, lets the stray key make `to` and `when` unusable, leaks the value of a secret into the message, or forgets that the command writes the block back and must refuse.                  |
+| #1301 a hint for a refused coding-agent name             | `multi-file-feature` | A suggestion from a name against the ids and the display names (case, punctuation, one typo), with a boundary of one edit and four characters, and names that must get none, reaching five call sites with five message shapes.                                                                     | Matches ids only (`KIMI CODE` gets nothing), allows two edits (`kimi-k3` gets a suggestion it must not), fixes the central lookup and misses a call site, or rewrites the old refusal instead of prefixing it. |
+| #1152 the CLAUDE.md migration points at files it removed | `bug-fix`            | Which CLAUDE.md files go is decided for every directory before any section is rewritten (the root names the apps' files); a reference is rewritten only when its target is removed; six kinds of mention stay byte for byte; a line number is the line of the original file, section after section. | Replaces every `CLAUDE.md` (the URL, `~/.claude/CLAUDE.md`, `MYCLAUDE.md`), rewrites a reference to a file that stays, numbers lines from the start of the section, or forgets the sections kept for review.   |
+| #1445 a patch of an `srs:update` ticket applied twice    | `bug-fix`            | An idempotence design: a position names another entry once an entry before it is removed, so some replacements are refused, others recognised as already done, and the ids recorded are those of the list the patch produces.                                                                       | Makes every second run a silent no-op, refuses every positional replacement (too wide), loses the label of a labelled entry in the already-applied test, or records a replaced entry under its old id.         |
+
+Fairness comes first, because an unfair task wastes the money of a run and a replay. Each prompt states every message, name, signature and answer of a stand-in that its hidden specs read, and never
+the design. Each task is proven three ways, all free: the reference fix passes and the tree before the fix fails (`verify`, inside the grading sandbox), and **a second solution, written differently by
+a person, passes** (`verify --alternates`). The second solution is a patch of source files, `tests/bench/alternates/<ticket>.patch`, applied at the commit before the fix and graded as a model's run is
+graded (scope, graded tests twice, type check). The check refuses a patch that is the reference fix again, byte for byte, in every file it changes. A hidden spec that only the reference could satisfy
+fails here, before a model is charged for it.
+
+When a model runs at several efforts, the report sets them side by side, one table per model, in a section named "Efforts of one model, side by side": the pass rate with its interval, the cost per
+passed task, the cost per attempt and the wall-clock time per passed task of each effort, from the lowest to the highest, and one sentence that says only what those numbers support (the best rate, the
+lowest cost per passed task, and whether any effort lies wholly below the best on its 95% interval). Whether an effort is worth its price is for a person to say.
 
 ### Replaying only what was lost
 
@@ -450,7 +479,8 @@ is the same entry only as the same version.
 
 ## Limits
 
-- **A small sample, one trial per cell.** Twelve tasks, one run per task and candidate, split in two kinds. A few points of difference are noise; read the intervals, not the ranks.
+- **A small sample, one trial per cell.** Sixteen tasks, one run per task and candidate, split in three kinds (the four hard tasks are two and two). A few points of difference are noise; read the
+  intervals, not the ranks.
 - **The corpus does not separate the candidates on quality.** When every pass rate lies within the interval of the best one, the report says so and prints the rates it measured. What it adds follows
   from those rates and from nothing else: that every candidate passes at least a given share of the tasks only when the lowest rate is 80 % or more, that no candidate passes more than a given share
   when the highest is 20 % or less, and otherwise only that the sample is too small to tell them apart. It does not show that the cheapest does hard work (a feature across many files, a design, a
@@ -461,8 +491,9 @@ is the same entry only as the same version.
   solution and says nothing of the model. #914 failed a candidate on a file the prompt never said was out of scope. #920 failed a candidate that parsed the JSON the real `gh` prints for
   `gh issue view --json state`, because the stand-in of its tests answers the bare word `OPEN` or `CLOSED` and the prompt never said so. Such a cell does not measure the model: the prompt of the task
   is revised (`promptRevision`), the merge sets the older runs of that task aside, and the cell is replayed.
-- **Build tasks and the effect of effort are not measured.** The corpus has scoped edits and bug fixes; each candidate has one effort. It says nothing about planning, review, long features, other
-  repositories or which effort a model should use.
+- **Build tasks and the effect of effort are measured by a handful of tasks.** The corpus has scoped edits, bug fixes and two multi-file features; a candidate has one effort unless the plan names the
+  same model at several. Tests are not measured. It says nothing about planning, review, long features, other repositories or which effort a model should use: the report sets the efforts of a model
+  side by side and leaves the choice to a person.
 - **The models may know these tickets.** The fixes are public history of this repository. A model that has seen one scores above its skill on it.
 - **Estimates at list price.** A subscription is not billed per token, and list prices drift.
 - **macOS only.** The sandbox is Seatbelt. Seatbelt's `sandbox-exec` is deprecated by Apple and could be removed; the self-test would then fail and the bench would refuse to run.

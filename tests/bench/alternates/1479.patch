@@ -1,0 +1,168 @@
+diff --git a/src/ci/config-issue.ts b/src/ci/config-issue.ts
+index 0005497b..a438a895 100644
+--- a/src/ci/config-issue.ts
++++ b/src/ci/config-issue.ts
+@@ -10,13 +10,31 @@ import { plainText } from '../lines/render'
+  *
+  * `kind` says what the issue is about (#1416). `shape` (the default) is a value that does not hold: it blocks `sf ci policy set`, which would
+  * otherwise write beside it. `state` describes where the recorded placement stands against the constraints (a kind no resource can take, a
+- * recorded value that is no longer what the policy gives): that is what `sf ci policy set` exists to fix, so it never blocks it.
++ * recorded value that is no longer what the policy gives): that is what `sf ci policy set` exists to fix, so it never blocks it. `key` is a key
++ * the manifest never holds where it stands: the command writes the rest of the block back as recorded, so it blocks it wherever the key is.
+  */
+ export interface CiConfigIssue {
+   path: string
+   issue: string
+   remediation: string
+-  kind?: 'shape' | 'state'
++  kind?: 'shape' | 'state' | 'key'
++}
++
++const HOW_TO_REACH = "How to reach a machine (address, user, key, token) stays on your computer, in your SSH configuration or the executor's own configuration, never in the repository."
++
++/**
++ * One issue per key of `value` that `listed` does not name: the key is named, its value never (it may be a secret). The caller reads the object
++ * as if the key were not there. `reach` adds where the way to reach a machine belongs.
++ */
++export function unlistedKeyIssues(value: Record<string, unknown>, listed: readonly string[], path: string, what: string, reach = true): CiConfigIssue[] {
++  return Object.keys(value)
++    .filter((key) => !listed.includes(key))
++    .map((key) => ({
++      path: `${path}.${plainText(key)}`,
++      issue: `${path} carries ${shown(key)}, which the manifest never holds (${what}): the key is ignored.`,
++      remediation: `Remove ${shown(key)} from ${path} in .saasfoundry.json.${reach ? ` ${HOW_TO_REACH}` : ''}`,
++      kind: 'key' as const
++    }))
+ }
+ 
+ export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+diff --git a/src/ci/overflow.ts b/src/ci/overflow.ts
+index 54eea2ec..2fac8913 100644
+--- a/src/ci/overflow.ts
++++ b/src/ci/overflow.ts
+@@ -1,5 +1,5 @@
+ import type { CiOverflow, CiOverflowCondition } from '../types'
+-import { isObject, orList, shown, type CiConfigIssue } from './config-issue'
++import { isObject, orList, shown, unlistedKeyIssues, type CiConfigIssue } from './config-issue'
+ import { CI_MACHINE_LABEL_MAX_LENGTH, CI_MACHINE_LABEL_PATTERN, CI_RESOURCE_GITHUB, CI_RESOURCE_LOCAL, isMachineLabel, readCiResources } from './resources'
+ 
+ /**
+@@ -29,6 +29,9 @@ export const CI_OVERFLOW_TARGET_PATTERN = CI_MACHINE_LABEL_PATTERN
+ /** The longest target, in the schema as in the reader. */
+ export const CI_OVERFLOW_TARGET_MAX_LENGTH = CI_MACHINE_LABEL_MAX_LENGTH
+ 
++/** The only keys of `ci.overflow`; any other is reported by its name and left out of the reading. */
++const OVERFLOW_KEYS: readonly string[] = ['to', 'when']
++
+ /** A hand-edited value the reader could not use: where it is, what is wrong with it, and how to fix it. */
+ export type CiOverflowIssue = CiConfigIssue
+ 
+@@ -72,6 +75,9 @@ export function readCiOverflow(manifest: unknown): CiOverflowReading {
+     return { overflow: null, issues }
+   }
+ 
++  // An unlisted key is told first, and does not make `to` and `when` unusable: they are read as if it were not there.
++  const strays = unlistedKeyIssues(block, OVERFLOW_KEYS, 'ci.overflow', 'an overflow names where the jobs may go and when, it does not locate or unlock a machine')
++
+   const { to, when } = block
+   const unusable = (path: string, issue: string, remediation: string) => issues.push({ path, issue: `${issue}: ${STAYS_LOCAL}.`, remediation })
+ 
+@@ -112,6 +118,6 @@ export function readCiOverflow(manifest: unknown): CiOverflowReading {
+     )
+   }
+ 
+-  if (issues.length > 0) return { overflow: null, issues }
+-  return { overflow: { to: to as string, when: when as CiOverflowCondition }, issues }
++  if (issues.length > 0) return { overflow: null, issues: [...strays, ...issues] }
++  return { overflow: { to: to as string, when: when as CiOverflowCondition }, issues: strays }
+ }
+diff --git a/src/ci/placement.ts b/src/ci/placement.ts
+index 41f9a7f8..b67b7168 100644
+--- a/src/ci/placement.ts
++++ b/src/ci/placement.ts
+@@ -1,7 +1,7 @@
+ import { plainText } from '../lines/render'
+ import type { CiConfig, CiKind, CiKindNeeds, CiOverflow, CiPolicy, CiPolicyMode, CiResourceId } from '../types'
+ import { CI_CONSTRAINTS, type PlacementConstraint, type PlacementContext } from './constraints'
+-import { andList, isObject, orList, shown, type CiConfigIssue } from './config-issue'
++import { andList, isObject, orList, shown, unlistedKeyIssues, type CiConfigIssue } from './config-issue'
+ import { CI_KIND_LABELS, CI_KINDS } from './kinds'
+ import { readCiNeeds } from './needs'
+ import { readCiOverflow } from './overflow'
+@@ -42,6 +42,10 @@ export const DEFAULT_CI_PLACEMENT: Readonly<Record<CiKind, CiResourceId>> = {
+ 
+ export const CI_POLICY_MODES: readonly CiPolicyMode[] = ['fixed', 'auto']
+ 
++/** The only keys of `ci` and of `ci.policy` (and `ci.overflow` has its own list): any other is told by its name, never its value, and read as if it were not there. */
++const BLOCK_KEYS: readonly string[] = ['resources', 'needs', 'policy', 'placement', 'overflow']
++const POLICY_KEYS: readonly string[] = ['mode', 'resource']
++
+ /** The reason a placement is shown with when nobody chose it. */
+ const AS_BEFORE = 'as before the placement existed'
+ 
+@@ -162,6 +166,8 @@ function readPolicy(ci: Record<string, unknown>, declared: readonly string[], is
+     })
+     return { mode: 'fixed' }
+   }
++  // told before any issue about the mode or the resource, whichever way they turn out
++  issues.push(...unlistedKeyIssues(block, POLICY_KEYS, 'ci.policy', 'a policy holds a mode and a resource', false))
+   if (block.mode === 'auto') {
+     issues.push({
+       path: 'ci.policy.mode',
+@@ -279,6 +285,8 @@ function stateIssue(path: string, issue: string, remediation: string): CiConfigI
+ export function readCiPlacement(manifest: unknown, options: CiPlacementOptions = {}): CiPlacementReading {
+   const issues: CiConfigIssue[] = []
+   const ci = isObject(manifest) ? manifest.ci : undefined
++  // what `ci` itself carries that it never holds comes before the issues of the objects inside it
++  if (isObject(ci)) issues.push(...unlistedKeyIssues(ci, BLOCK_KEYS, 'ci', 'the ci block names resources and says where the work runs, it holds no address or credential'))
+   const resources = readCiResources(manifest)
+   issues.push(...resources.issues)
+   const needs = readCiNeeds(manifest)
+diff --git a/src/ci/policy-set.ts b/src/ci/policy-set.ts
+index f25b99dc..f86e373b 100644
+--- a/src/ci/policy-set.ts
++++ b/src/ci/policy-set.ts
+@@ -45,10 +45,12 @@ export type PolicySetOutcome = 'written' | 'unchanged' | 'previewed' | 'declined
+ /**
+  * Why the placement cannot be previewed: a part of the block does not hold. Overflow is left out, which this command does not change, and so is
+  * what describes where the recorded placement stands against the constraints (a kind no resource can take, a recorded value that is no longer what
+- * the policy gives): that is what this command exists to fix.
++ * the policy gives): that is what this command exists to fix. A key that the manifest never holds is the exception to the overflow: the command writes
++ * the rest of the block back as recorded, a secret typed there included, so such a key blocks wherever it stands.
+  */
+ function blockingIssues(reading: ReturnType<typeof readCiPlacement>) {
+-  return reading.issues.filter((issue) => !issue.path.startsWith('ci.overflow') && issue.kind !== 'state')
++  const writtenBack = (issue: { kind?: string }): boolean => issue.kind === 'key'
++  return reading.issues.filter((issue) => writtenBack(issue) || (!issue.path.startsWith('ci.overflow') && issue.kind !== 'state'))
+ }
+ 
+ /**
+diff --git a/src/ci/resources.ts b/src/ci/resources.ts
+index a8481678..74e556c0 100644
+--- a/src/ci/resources.ts
++++ b/src/ci/resources.ts
+@@ -1,6 +1,5 @@
+-import { plainText } from '../lines/render'
+ import type { CiArch, CiCommitment, CiDay, CiGithubResource, CiMachine, CiMachineVia, CiPlatform, CiResourceId, CiWindow } from '../types'
+-import { isObject, shown, type CiConfigIssue } from './config-issue'
++import { isObject, shown, unlistedKeyIssues, type CiConfigIssue } from './config-issue'
+ 
+ /**
+  * `ci.resources` of `.saasfoundry.json` (#1415, FR-CIP-001): where the project's CI can run. Three kinds of resource exist.
+@@ -99,15 +98,7 @@ const isPositiveNumber = (value: unknown): value is number => typeof value === '
+  * message. The key is only reported: the reading never carries it, so the caller reads the object as if it were not there.
+  */
+ export function reportUnlistedKeys(value: Record<string, unknown>, listed: readonly string[], path: string, what: string, issues: CiConfigIssue[], reach = true): void {
+-  for (const key of Object.keys(value).filter((candidate) => !listed.includes(candidate))) {
+-    issues.push({
+-      path: `${path}.${plainText(key)}`,
+-      issue: `${path} carries ${shown(key)}, which the manifest never holds (${what}): the key is ignored.`,
+-      remediation: `Remove ${shown(key)} from ${path} in .saasfoundry.json.${
+-        reach ? " How to reach a machine (address, user, key, token) stays on your computer, in your SSH configuration or the executor's own configuration, never in the repository." : ''
+-      }`
+-    })
+-  }
++  issues.push(...unlistedKeyIssues(value, listed, path, what, reach))
+ }
+ 
+ /** The default reading: GitHub and this computer, nothing lent. */

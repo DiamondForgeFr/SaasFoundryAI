@@ -3,7 +3,8 @@
  * `npm run bench` and is never shipped in the npm package.
  */
 
-export type TaskKind = 'scoped-edit' | 'bug-fix'
+/** The routing kinds the corpus covers: `multi-file-feature` is what the grid sends to its build tier, `bug-fix` to its fix tier, `scoped-edit` to its edit tier. */
+export type TaskKind = 'scoped-edit' | 'bug-fix' | 'multi-file-feature'
 
 export type JestProject = 'unit' | 'integration' | 'e2e'
 
