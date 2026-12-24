@@ -196,6 +196,50 @@ route_to_pr_cli() {
 }
 
 # ───────────────────────────────────────────────────────────────────────────
+# The rules of ticket creation (#1543)
+# ───────────────────────────────────────────────────────────────────────────
+#
+# create-ticket, create-subtask and create-epic are the workflow's, not the board's: rule 8 (the SRS ticket gate and its exempt
+# kinds), what a ticket cannot be (a nature, a type, an option that contradicts another) and the milestone a child inherits apply
+# whatever tool holds the tickets. They are in ticket-rules.sh, next to this script, and are applied here before the command is
+# routed to the adapter, which keeps the board writes. The adapter creates nothing for a call that did not come through here:
+# it asks for SF_WORKFLOW_ROUTED, set below for the adapter alone, and names this script when it is missing. The marker is a
+# convenience for the caller who mistook the adapter for the entry point, not a security boundary: an agent that sets it is refused
+# by the guard hook.
+TICKET_RULES="$SKILL_DIR/ticket-rules.sh"
+
+# Load the rules, or refuse (exit 2): a creation whose rules cannot be read is never let through.
+load_ticket_rules() {
+  local command=$1
+  if [[ ! -f "$TICKET_RULES" ]]; then
+    echo -e "${ERR_RED}✗ ${command} refused: the rules of ticket creation (ticket-rules.sh) are not next to this script.${ERR_NC}" >&2
+    echo "  A guard that cannot be read is never skipped, so nothing was created. Expected: ${TICKET_RULES}. Run: sf update   (it deposits the workflow skill, this file included)." >&2
+    exit 2
+  fi
+  # The file is loaded once in a subshell first: a copy that calls `exit` while loading would end this script with its exit code,
+  # `0` included, and a creation would look as if it had been made, or refused for another reason.
+  local loaded=""
+  loaded=$({ source "$TICKET_RULES" && declare -F apply_ticket_rules >/dev/null && echo loaded; } 2>/dev/null) || loaded=""
+  # shellcheck source=ticket-rules.sh
+  if [[ "$loaded" != "loaded" ]] || ! source "$TICKET_RULES" 2>/dev/null || ! declare -F apply_ticket_rules >/dev/null; then
+    echo -e "${ERR_RED}✗ ${command} refused: the rules of ticket creation (${TICKET_RULES}) cannot be loaded.${ERR_NC}" >&2
+    echo "  A guard that cannot be read is never skipped, so nothing was created. Run: sf update   (it restores the file; a copy you edited is kept, and the new one is written next to it as <file>.saasfoundry.new: merge it)." >&2
+    exit 2
+  fi
+}
+
+# Create a ticket: the rules first, then the adapter, told which creation it is (SF_WORKFLOW_ROUTED) and what the rules decided
+# (the exempt kind the ticket passes as, the milestone a child inherits). All three are set for the adapter's run alone and always
+# set, so that a value of the caller's environment never reaches the adapter as a decision.
+create_through_rules() {
+  local command=$1
+  shift
+  load_ticket_rules "$command"
+  apply_ticket_rules "$command" "$@"
+  SF_WORKFLOW_ROUTED="$command" SF_TICKET_SRS_EXEMPT="$TICKET_SRS_EXEMPT_KIND" SF_TICKET_MILESTONE="$TICKET_INHERITED_MILESTONE" route_to_tool "$WORKFLOW_TOOL" "$command" "$@"
+}
+
+# ───────────────────────────────────────────────────────────────────────────
 # The board adapter contract (#1503)
 # ───────────────────────────────────────────────────────────────────────────
 #
@@ -4239,8 +4283,20 @@ case "$COMMAND" in
     route_to_pr_cli "$COMMAND" "$@"
     ;;
 
+  # The creation of a ticket (#1543): declared by the adapter or refused alone, as the commands below, then the rules of ticket-rules.sh
+  # (rule 8, what a ticket cannot be, the milestone a child inherits), then the adapter, which writes the board
+  create-ticket|create-subtask|create-epic)
+    load_config
+    require_adapter_contract
+    if ! adapter_declares "$WORKFLOW_TOOL" "$COMMAND"; then
+      refuse_undeclared "$WORKFLOW_TOOL" "$COMMAND" "$COMMAND"
+      exit 2
+    fi
+    create_through_rules "$COMMAND" "$@"
+    ;;
+
   # Each is declared by the adapter or refused alone: exit 2, nothing sent to it, whatever else the adapter implements
-  create-ticket|create-subtask|create-epic|list|get-labels|inspect-srs-tickets|link-subtask|unlink-subtask|add-to-project)
+  list|get-labels|inspect-srs-tickets|link-subtask|unlink-subtask|add-to-project)
     load_config
     require_adapter_contract
     if ! adapter_declares "$WORKFLOW_TOOL" "$COMMAND"; then
@@ -4548,18 +4604,21 @@ case "$COMMAND" in
     echo "  bootstrap <ticket>           Empty repository only: commit the setup on the main branch, create the"
     echo "                               working branch, and close the ticket on that root commit"
     echo "  create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
-    echo "                [--internal | --drafting <new|update>]"
+    echo "                [--internal | --drafting <new|update>] [--bypass-srs <reason>]"
     echo "                               Create a top-level ticket on the board in Backlog, typed and labelled"
-    echo "  create-subtask <parent> <title> [body] [--type <t>] [--milestone <m>] [--ui] [--internal | --drafting <new|update>]"
+    echo "  create-subtask <parent> <title> [body] [--type <t>] [--milestone <m>] [--ui] [--internal | --drafting <new|update>] [--bypass-srs <reason>]"
     echo "                               Create a sub-issue/task"
     echo "                               --internal: an internal task; --drafting: a task that drafts the SRS (rule 8 cases)"
+    echo "  The three creation commands (create-ticket, create-subtask, create-epic) apply the rules of ticket-rules.sh first (rule 8,"
+    echo "  what a ticket cannot be, the milestone of a child), whatever tool holds the tickets, then call the adapter, which writes the"
+    echo "  board and refuses a creation that did not come through here"
     echo "  set-ui <ticket>              Mark the ticket as a change of the user interface (label ui)"
     echo "  clear-ui <ticket>            Remove the ui marker"
     echo "  record-ui-validation <ticket> (--mockup <link-or-path> --approved-by <name> | --supplied \"<what>\") [--date <YYYY-MM-DD>]"
     echo "                               Record the developer's mockup validation: update-status refuses a ui ticket without it"
     echo "                               on its way to the developer's review (In review, or Human testing)"
     echo "  get-ui-validation <ticket>   Print the latest validation record as JSON (nothing when there is none)"
-    echo "  create-epic <title> [body]   Create a top-level Epic (no parent)"
+    echo "  create-epic <title> [body] [--bypass-srs <reason>]   Create a top-level Epic (no parent)"
     echo "  update-status <ticket> <status> [--skip-local-ci \"<reason>\"]"
     echo "                               Update ticket status (guarded); a move to Human testing needs the required local CI"
     echo "                               statuses green on the pull request head, --skip-local-ci being the recorded hatch"

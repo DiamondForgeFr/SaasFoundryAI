@@ -53,8 +53,15 @@ const LINE_REWRITE_FILTER = "|*[Gg][Ii][Tt]*'push'*"
 /** The pair the branch of #1473 first wrote, in lower case only: a line of an unreleased build, which a refresh replaces where it stands. */
 const LINE_REWRITE_PAIR_FILTER = "|*'git'*'push'*"
 
-/** A command with the filter the releases up to v1.5.0 had (one `case` on the payload, no ANSI-C pattern), to compare it with the line a release shipped. */
-const withTheFilterOfV150 = (command: string): string => command.replace(FILTER_FUNCTION, 'case "$p" in ').replace(FILTER_CALLS, ') ;; *) exit 0;; esac').replace(`|${ANSI_C_PATTERN}`, '')
+/**
+ * The pattern of the routing marker of a ticket creation (#1543), the second of the filter, right after the bypass variables: v1.5.0 and the releases before it
+ * had none.
+ */
+const ROUTING_MARKER_FILTER = '|*SF_WORKFLOW_ROUTED*'
+
+/** A command with the filter the releases up to v1.5.0 had (one `case` on the payload, no ANSI-C pattern, no routing marker), to compare it with the line a release shipped. */
+const withTheFilterOfV150 = (command: string): string =>
+  command.replace(FILTER_FUNCTION, 'case "$p" in ').replace(FILTER_CALLS, ') ;; *) exit 0;; esac').replace(`|${ANSI_C_PATTERN}`, '').replace(ROUTING_MARKER_FILTER, '')
 
 describe('guardCommand', () => {
   it('is one line for each host, and only the host differs', () => {
@@ -67,7 +74,7 @@ describe('guardCommand', () => {
 
   it('leaves before Node starts unless the payload mentions what a refused call needs', () => {
     expect(CLAUDE_GUARD_COMMAND.startsWith(`p=$(cat); ${FILTER_FUNCTION}`)).toBe(true)
-    for (const word of ['SF_WORKFLOW_BYPASS_', 'skip-local-ci', 'delegation', 'ready', 'merge', 'addLabels']) expect(CLAUDE_GUARD_COMMAND).toContain(`*${word}*`)
+    for (const word of ['SF_WORKFLOW_BYPASS_', 'SF_WORKFLOW_ROUTED', 'skip-local-ci', 'delegation', 'ready', 'merge', 'addLabels']) expect(CLAUDE_GUARD_COMMAND).toContain(`*${word}*`)
     // the nature label is matched whatever its case
     expect(CLAUDE_GUARD_COMMAND).toContain('*[Nn][Aa][Tt][Uu][Rr][Ee]*')
     expect(CLAUDE_GUARD_COMMAND).toContain(`${FILTER_CALLS}; d=`)
@@ -312,6 +319,15 @@ describe('the filter of the hook line lets through every call the guard refuses 
   /** The calls each rule refuses, in the forms an agent writes them: a rule with no sample here is a type error, so a new rule brings its own. */
   const REFUSED: Record<GuardRule, string[]> = {
     'bypass-variable': ['SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1 echo hi', 'SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1 SF_WORKFLOW_BYPASS_REASON="hotfix" git status'],
+    // #1543 — the marker by which workflow-cli.sh tells the board script that the rules of ticket creation ran: set by hand, it is the same call without them
+    'routing-marker': [
+      'SF_WORKFLOW_ROUTED=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task "T"',
+      'SF_WORKFLOW_ROUTED=create-subtask bash .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-subtask 1543 "T"',
+      'export SF_WORKFLOW_ROUTED=create-epic',
+      'env SF_WORKFLOW_ROUTED=create-epic .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-epic "T"',
+      'SF_WORKFLOW_ROUTED+=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task "T"',
+      "bash -c 'SF_WORKFLOW_ROUTED=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task T'"
+    ],
     'skip-local-ci': [
       '.claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Human testing" --skip-local-ci x',
       // #1513 — the pull request commands run through the code-host script, and through the shims the board script keeps
@@ -909,6 +925,8 @@ describe('the filter of the hook line lets through every call the guard refuses 
       ['octal, the program word', "sf $'\\167'orkflow line move 1439 1.8.0", 'line-move'],
       ['octal, a merge', "gh pr $'\\155'erge 12", 'merge'],
       ['hex, a bypass variable', "SF_WORKFLOW_BYPASS_$'\\x58'=1 prog", 'bypass-variable'],
+      ['hex, the routing marker', "SF_WORKFLOW_ROUTE$'\\x44'=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task T", 'routing-marker'],
+      ['octal, the routing marker', "env SF_WORKFLOW_$'\\122'OUTED=create-epic .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-epic T", 'routing-marker'],
       ['octal, npm', "$'\\156\\160\\155' test", 'full-test-run'],
       ['hex, the command of npm', "npm $'\\x74'est", 'full-test-run'],
       ['octal, the script of npm run', "npm run $'\\164'est:pre-push", 'full-test-run'],

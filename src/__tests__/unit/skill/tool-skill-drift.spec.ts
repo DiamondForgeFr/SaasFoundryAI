@@ -30,6 +30,12 @@ const PAIRS = [
     inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/github-pr-cli.sh'),
     scaffolded: path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/github-pr-cli.sh')
   },
+  // The rules of ticket creation (#1543): a copy that drifts would refuse, or let through, another ticket than this repository's does
+  {
+    name: 'sf-workflow ticket-rules.sh',
+    inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/ticket-rules.sh'),
+    scaffolded: path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/ticket-rules.sh')
+  },
   {
     name: 'sf-workflow ui-checklist.md',
     inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/ui-checklist.md'),

@@ -173,7 +173,7 @@ The four level names are not discovered from the directory. They are repeated in
 
 | Place                                                                      | What it fixes                                                                                        |
 | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `github-projects-cli.sh` `set-complexity` and `create-ticket --complexity` | The accepted values (`bug`, `low`, `medium`, `complex`). `retag` goes through this command.          |
+| `set-complexity` (board), `create-ticket --complexity` (`ticket-rules.sh`) | The accepted values (`bug`, `low`, `medium`, `complex`). `retag` runs the first.                     |
 | `workflow-cli.sh` complexity guard and the `sync-pr-review` label check    | The label values the guards recognise.                                                               |
 | `scripts/analyze.sh`, `scripts/plan.sh`                                    | A `case` per level holding the long-form guidance text; any other level prints "Unknown complexity". |
 | `scripts/detect-complexity.sh`                                             | The keyword scoring and the score thresholds that choose `bug`, `low`, `medium` or `complex`.        |
@@ -242,7 +242,7 @@ fewer) for `bug`, `scoped-edit` for `low`, `multi-file-feature` for `medium` and
 **Adding a new level** needs more than a new file, because the names are fixed in code (see the table above):
 
 1. Create `complexity/<name>.yml` from the closest existing profile.
-2. Add the name to the accepted values in `set-complexity` and `create-ticket --complexity` (`github-projects-cli.sh`), and to the label checks in `workflow-cli.sh`.
+2. Add the name to `set-complexity` (`github-projects-cli.sh`) and `create-ticket --complexity` (`ticket-rules.sh`), and to the label checks in `workflow-cli.sh`.
 3. Add a `case` branch to `scripts/analyze.sh` and `scripts/plan.sh`, and a score range to `scripts/detect-complexity.sh` if it should be suggested automatically.
 4. Create the `complexity: <name>` label on the board repository, document the level in the tables of this file and of `SKILL.md`.
 5. Add a test for the new accepted value; a level that exists only as a file is rejected by `retag` and by the guard.

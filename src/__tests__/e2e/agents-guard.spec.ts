@@ -45,6 +45,29 @@ describe('compiled sf agents guard', () => {
     expect(decision.permissionDecisionReason).toContain('SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD')
   })
 
+  // #1543 — the routing marker of a ticket creation is refused on both hosts, in the skills directory of the host, and the reason names the entry point
+  it.each([
+    ['claude-code', '.claude/skills'],
+    ['codex', '.agents/skills']
+  ])('prints the deny decision for the routing marker of a ticket creation (%s)', (host, skills) => {
+    const result = guard(host, event(`SF_WORKFLOW_ROUTED=create-ticket ${skills}/sf-tool-github-projects/github-projects-cli.sh create-ticket task T`))
+
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+    const decision = JSON.parse(result.stdout).hookSpecificOutput
+    expect(decision).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' })
+    expect(decision.permissionDecisionReason).toContain('SF_WORKFLOW_ROUTED')
+    expect(decision.permissionDecisionReason).toContain(`${skills}/sf-workflow/workflow-cli.sh create-ticket | create-subtask | create-epic`)
+  })
+
+  it('refuses the routing marker in the argument vector of a shell tool, and the cmd of an exec_command', () => {
+    const vector = guard('codex', event(['bash', '-lc', 'SF_WORKFLOW_ROUTED=create-epic .agents/skills/sf-tool-github-projects/github-projects-cli.sh create-epic T'], {}, 'Bash'))
+    expect(JSON.parse(vector.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+
+    const exec = guard('codex', JSON.stringify({ hook_event_name: 'PreToolUse', cwd: project, tool_name: 'exec_command', tool_input: { cmd: 'env SF_WORKFLOW_ROUTED=create-epic prog' } }))
+    expect(JSON.parse(exec.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+  })
+
   it('prints the same shape for Codex', () => {
     const result = guard('codex', event('SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog'))
 

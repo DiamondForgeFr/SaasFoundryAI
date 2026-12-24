@@ -28,8 +28,8 @@ The lifecycle of a ticket on GitHub Projects, driven by `.claude/skills/sf-workf
 1. **Read the status.** `workflow-cli.sh status <ticket>` prints the status of the ticket and its document: read all of it and follow it (`workflow-cli.sh next <ticket>` names the next status). Done
    when you can state its exit conditions.
 2. **Settle the complexity** before the ticket leaves Backlog: `workflow-cli.sh detect-complexity <ticket>` suggests a level (`bug`, `low`, `medium`, `complex`), the developer decides, and
-   `workflow-cli.sh retag <ticket> <level>` records it. Done when `get-complexity <ticket>` prints the level. More complexity means more rigor (analysis depth, plan detail, adversarial review, test
-   coverage); each level is a YAML profile in `complexity/`, and [complexity/README.md](complexity/README.md) documents the schema.
+   `workflow-cli.sh retag <ticket> <level>` records it. Done when `get-complexity <ticket>` prints the level. More complexity means more rigor; each level is a YAML profile in `complexity/`, which
+   [complexity/README.md](complexity/README.md) documents.
 3. **Move it** with `workflow-cli.sh update-status <ticket> "<status>"` once the document's exit conditions hold, one status at a time. Relay the `▶ AI` / `⏳ Dev` banner it prints. Done when the CLI
    prints the new status.
 4. **A guard refuses the move?** Satisfy it with the command it names ("Guards"). When you cannot, stop, report the refusal and ask the developer.
@@ -92,9 +92,9 @@ ticket", which is how the agent that holds the ticket works.
 - **Child ticket**: a native sub-issue made with `workflow-cli.sh create-subtask <parent> "<title>"`. A normal child owns its branch and PR; a `nature:bundled-pr` child lands one atomic commit on the
   parent's branch.
 
-Close each child as it lands: a normal child reaches `Done` after its own PR is verified merged, a bundled child after its commit is validated on the parent's branch. Verify
-`gh issue view <child> --json state` prints `CLOSED` before the next sibling, and never batch closures. A parent or an Epic reaches `Done` only when
-`github-projects-cli.sh list-incomplete-children <N>` returns `[]`.
+Close each child as it lands: a normal child reaches `Done` after its own PR is verified merged, a bundled child after its commit is validated on the parent's branch. Check
+`gh issue view <child> --json state` prints `CLOSED` before the next sibling; never batch closures. A parent or an Epic reaches `Done` only when `github-projects-cli.sh list-incomplete-children <N>`
+returns `[]`.
 
 ## One agent per ticket
 
@@ -120,11 +120,11 @@ A ticket labelled `srs:drafting`, `srs:update` or `srs:new` stays in the `In pro
 
 Stories under an SRS Epic come from the spawner, never from hand-written tickets:
 `workflow-cli.sh transition-drafting <parent> spawning --epic <feature> [--version <version>] [--milestone <release>] --reconciliation-plan <path>`. Preview with `--dry-run`, then rerun the same
-command without it. An `srs:update` ticket takes no plan and files one amendment Story. With `tools.srs.backend` set, `create-ticket`, `create-subtask` and `create-epic` exit 2 unless the ticket
-drafts the SRS (`task --drafting <new|update>`) or its kind is exempt (`sf srs ticket-gate`; default: a bug, type `issue` or `--complexity bug`, and a `task --internal`, logged as
-`srs-exempt: <kind>`), both without a hatch, or the developer passes `--bypass-srs <reason>` ([escape-hatches.md](escape-hatches.md)).
+command without it. An `srs:update` ticket takes no plan and files one amendment Story. With `tools.srs.backend` set, the three creation commands exit 2 unless the ticket drafts the SRS
+(`task --drafting <new|update>`) or its kind is exempt (`sf srs ticket-gate`; default: a bug, type `issue` or `--complexity bug`, and a `task --internal`, logged as `srs-exempt: <kind>`), both without
+a hatch, or the developer passes `--bypass-srs <reason>` ([escape-hatches.md](escape-hatches.md)).
 
-A conversation turn that looks like a new requirement, or a change to a Functional Requirement, follows `sf-srs` → "Conversational eval hook".
+A conversation turn that looks like a new or changed requirement follows `sf-srs` → "Conversational eval hook".
 
 ## Draft PR lifecycle
 
@@ -152,16 +152,17 @@ Several tickets in one PR, a stacked PR, a release ticket or the review listener
 
 ## Other commands
 
-- Create a top-level ticket on the board, in Backlog, with its issue type and complexity: `workflow-cli.sh create-ticket task "<title>" --complexity low`. Ticket and board commands route to the tool
-  skill the manifest names (`.claude/skills/sf-tool-github-projects/SKILL.md` for GitHub Projects).
+- Create a ticket on the board, in Backlog, typed and complexity-labelled: `workflow-cli.sh create-ticket task "<title>" --complexity low`, `create-subtask` (above) or `create-epic "<title>"`.
+  `ticket-rules.sh` runs first, whatever the tool (rule 8, what a ticket cannot be, a child's milestone); the board script refuses a creation made without it. Other commands route to the tool skill
+  the manifest names (`.claude/skills/sf-tool-github-projects/SKILL.md`).
 - An empty repository has no branch to start from and no PR to merge: `workflow-cli.sh bootstrap <ticket>` commits the setup on the main branch, creates the working branch and closes that first
   ticket. The Done guard accepts only the ticket the repository's single root commit names.
 - A release scope is a milestone: `workflow-cli.sh milestone create|list|show|scope|assign|associate`. A version is associated to a release, never equal to it: one milestone per release, many SRS
   version pages may point at it. A milestone blocks only its line's freeze or release (`sf workflow line gate`).
-- Before a command expected to take more than ~5 seconds (test suites, builds, commit and push hooks, Docker scenarios), say in one sentence what runs and for how long. Over ~60 seconds, run it in the
-  background and stream its progress markers (`tail -f <log> | grep -E --line-buffered "PASS|FAIL|\[sf-progress\]"`), then report the outcome with numbers.
+- Before a command expected to take more than ~5 seconds (suites, builds, hooks, Docker), say in one sentence what runs and for how long. Over ~60 seconds, run it in the background and stream its
+  progress markers (`tail -f <log> | grep -E --line-buffered "PASS|FAIL|\[sf-progress\]"`), then report the outcome with numbers.
 
 ## Where this sits in a new project
 
-This skill carries phases 5 to 7 (create the tickets, base setup, features) of the zero-to-project flow that the `tool-saasfoundry` skill maps under "The zero-to-project flow". On a resumed session,
-run `tool-saasfoundry`'s `scripts/recap.sh` before assuming a phase: it reads the manifest and the board, never the chat history.
+This skill carries phases 5 to 7 (create the tickets, base setup, features) of the zero-to-project flow that `tool-saasfoundry` maps ("The zero-to-project flow"). On a resumed session, run
+`tool-saasfoundry`'s `scripts/recap.sh` before assuming a phase: it reads the manifest and the board, never the chat history.

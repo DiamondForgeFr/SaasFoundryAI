@@ -5,11 +5,10 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { WORKFLOW_SCRIPT, installCreationScripts } from '../../helpers/creation-scripts'
+
 const execFileP = promisify(execFile)
 
-const REPO_ROOT = path.resolve(__dirname, '../../../..')
-const BOARD_CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
-const WORKFLOW_CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
 const BASH = '/bin/bash'
 
 /**
@@ -18,6 +17,8 @@ const BASH = '/bin/bash'
  * <new|update>` and `--internal` are rule 8 cases of their own, not hatches. The sandbox lays the real board and workflow
  * CLIs out as a project carries them; its `gh` logs every call, creates issue 12 under parent 42, keeps the labels and
  * the body of the issue it created, and gives the labels back to `gh issue view --json labels`.
+ *
+ * #1543 — the rules are the workflow's (ticket-rules.sh): every creation goes through `workflow-cli.sh`.
  */
 async function buildSandbox(srs: object | undefined) {
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-gh-drafting-'))
@@ -61,6 +62,7 @@ case "$1 $2" in
       *milestone*) echo "" ;;
       *) echo "https://github.com/FakeOrg/FakeRepo/issues/12" ;;
     esac ;;
+  "api repos/FakeOrg/FakeRepo/issues/42") echo "" ;;
   "api graphql")
     case "$*" in
       *addSubIssue*) echo '{"data":{"addSubIssue":{"issue":{"number":42,"title":"p"},"subIssue":{"number":12,"title":"c"}}}}' ;;
@@ -71,15 +73,8 @@ esac
 `
   writeFileSync(path.join(binDir, 'gh'), shim)
   chmodSync(path.join(binDir, 'gh'), 0o755)
-  // The workflow CLI routes its tool calls to the board CLI of the project
-  for (const [from, to] of [
-    [BOARD_CLI, '.claude/skills/sf-tool-github-projects/github-projects-cli.sh'],
-    [WORKFLOW_CLI, '.claude/skills/sf-workflow/workflow-cli.sh']
-  ]) {
-    await mkdir(path.dirname(path.join(dir, to)), { recursive: true })
-    writeFileSync(path.join(dir, to), readFileSync(from))
-    chmodSync(path.join(dir, to), 0o755)
-  }
+  // The workflow CLI applies the rules of ticket creation, then routes its tool calls to the board CLI of the project (#1543)
+  installCreationScripts(dir)
   return {
     dir,
     env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, SF_CACHE_DIR: cacheDir, PWD: dir },
@@ -92,7 +87,7 @@ esac
 
 const SRS = { enabled: true, backend: 'notion' }
 
-describe('github-projects-cli.sh — drafting tickets and internal tasks pass rule 8 without a hatch (#1455)', () => {
+describe('workflow-cli.sh — drafting tickets and internal tasks pass rule 8 without a hatch (#1455, #1543)', () => {
   let sandbox: Awaited<ReturnType<typeof buildSandbox>>
 
   afterEach(async () => {
@@ -108,8 +103,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
       return { stdout: e.stdout ?? '', stderr: e.stderr ?? '', code: e.code ?? 1 }
     }
   }
-  const board = (args: string[]) => run('.claude/skills/sf-tool-github-projects/github-projects-cli.sh', args)
-  const workflow = (args: string[]) => run('.claude/skills/sf-workflow/workflow-cli.sh', args)
+  const workflow = (args: string[]) => run(WORKFLOW_SCRIPT, args)
   const created = (): boolean => sandbox.log().some((call) => call.startsWith('issue create'))
   const noHatch = (): boolean => !sandbox.log().some((call) => call.includes('--bypass-srs'))
 
@@ -122,7 +116,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
     ])('creates %j with its %s label and a body that says it drafts the SRS', async (args, label, what) => {
       sandbox = await buildSandbox(SRS)
 
-      const result = await board(args)
+      const result = await workflow(args)
 
       expect(result.code).toBe(0)
       expect(result.stderr).not.toContain('Rule 8')
@@ -138,7 +132,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
     it('passes whatever the exemption list says: the developer narrowed it to nothing', async () => {
       sandbox = await buildSandbox({ ...SRS, ticketGate: { exempt: [] } })
 
-      const result = await board(['create-ticket', 'task', 'Amend the export FRs', '--drafting', 'update'])
+      const result = await workflow(['create-ticket', 'task', 'Amend the export FRs', '--drafting', 'update'])
 
       expect(result.code).toBe(0)
       expect(sandbox.labels()).toEqual(['srs:update'])
@@ -149,7 +143,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
       const bodyFile = path.join(sandbox.dir, 'body.md')
       writeFileSync(bodyFile, '## Objective\n\nRecord the CSV delimiter rule in FR-EXP-004.\n')
 
-      const result = await board(['create-ticket', 'task', 'Amend the export FRs', '--drafting', 'update', '--body-file', bodyFile])
+      const result = await workflow(['create-ticket', 'task', 'Amend the export FRs', '--drafting', 'update', '--body-file', bodyFile])
 
       expect(result.code).toBe(0)
       expect(sandbox.body().startsWith('> SRS drafting ticket (`srs:update`)')).toBe(true)
@@ -159,7 +153,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
     // AC-2 — the label is on the ticket from its creation, so the drafting guard of update-status reads it
     it.each([['AI testing'], ['In review']])('leaves the ticket under the drafting guard: update-status to %s is refused', async (target) => {
       sandbox = await buildSandbox(SRS)
-      expect((await board(['create-ticket', 'task', 'Amend the export FRs', '--drafting', 'update'])).code).toBe(0)
+      expect((await workflow(['create-ticket', 'task', 'Amend the export FRs', '--drafting', 'update'])).code).toBe(0)
 
       const moved = await workflow(['update-status', '12', target])
 
@@ -178,7 +172,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
     ])('refuses %j before creating anything (%s)', async (args, message) => {
       sandbox = await buildSandbox(SRS)
 
-      const result = await board(args)
+      const result = await workflow(args)
 
       expect(result.code).toBe(1)
       expect(result.stderr).toContain(message)
@@ -188,7 +182,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
     it('labels the ticket on a project without an SRS backend too', async () => {
       sandbox = await buildSandbox(undefined)
 
-      const result = await board(['create-ticket', 'task', 'Draft the import feature', '--drafting', 'new'])
+      const result = await workflow(['create-ticket', 'task', 'Draft the import feature', '--drafting', 'new'])
 
       expect(result.code).toBe(0)
       expect(sandbox.labels()).toEqual(['srs:new'])
@@ -204,7 +198,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
       async (args) => {
         sandbox = await buildSandbox(SRS)
 
-        const result = await board(args)
+        const result = await workflow(args)
 
         expect(result.code).toBe(0)
         expect(result.stdout).toContain('(rule 8: srs-exempt: internal-task, no SRS page needed)')
@@ -220,7 +214,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
     it('is refused as today when the developer took internal-task out of the gate, naming sf srs ticket-gate', async () => {
       sandbox = await buildSandbox({ ...SRS, ticketGate: { exempt: ['bug'] } })
 
-      const result = await board(['create-ticket', 'task', 'Bump the harness to 1.6.0', '--internal'])
+      const result = await workflow(['create-ticket', 'task', 'Bump the harness to 1.6.0', '--internal'])
 
       expect(result.code).toBe(2)
       expect(result.stderr).toContain('Rule 8: this project has SRS enabled')
@@ -236,7 +230,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
     ])('refuses %j before creating anything (%s)', async (args, message) => {
       sandbox = await buildSandbox(SRS)
 
-      const result = await board(args)
+      const result = await workflow(args)
 
       expect(result.code).toBe(1)
       expect(result.stderr).toContain(message)
@@ -251,7 +245,7 @@ describe('github-projects-cli.sh — drafting tickets and internal tasks pass ru
       async (args) => {
         sandbox = await buildSandbox(SRS)
 
-        const result = await board(args)
+        const result = await workflow(args)
 
         expect(result.code).toBe(2)
         expect(result.stderr).toContain('Rule 8: this project has SRS enabled (tools.srs.backend=notion)')

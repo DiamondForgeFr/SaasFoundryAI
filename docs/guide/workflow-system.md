@@ -1019,12 +1019,15 @@ session as well as in a delegated agent:
 
 - a `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`, `env`, `bash -c` or `eval` (the reason variable alone is not refused);
 - `--skip-local-ci` given to `workflow-cli.sh`, to `github-pr-cli.sh` (the code-host script the pull request commands run through) or to `github-projects-cli.sh`;
-- `nature:internal` or `nature:bundled-pr` put on a ticket with `gh issue edit` or `gh api`.
+- `nature:internal` or `nature:bundled-pr` put on a ticket with `gh issue edit` or `gh api`;
+- a `SF_WORKFLOW_ROUTED=…` assignment, in the same places as a bypass variable: `workflow-cli.sh create-ticket | create-subtask | create-epic` applies the rules of creation (rule 8 among them) and
+  then hands the board script that one variable for that one call, so that the board script refuses a creation that did not go through them. It is no secret and no security boundary; nobody else sets
+  it.
 
 For a **delegated agent** only (an agent id in the event, or a working directory under `.claude/worktrees/` or `.codex/worktrees/`) it also refuses `sf agents delegation allow|decline|clear`,
-`ready-pr` (whether it is called through `workflow-cli.sh`, `github-pr-cli.sh` or the shim of `github-projects-cli.sh`) and `gh pr ready`, `gh pr merge`, and `create-ticket … --nature internal`. The
-same calls from the primary checkout are allowed. The scripts add a second barrier that does not depend on the hook: `update-status`, `create-pr`, `ready-pr`, `draft-pr` and `local-ci-gate` refuse a
-hatch, `--skip-local-ci` and `ready-pr` themselves when they run in a delegated worktree, each of the three scripts on its own.
+`ready-pr` (whether it is called through `workflow-cli.sh`, `github-pr-cli.sh` or the shim of `github-projects-cli.sh`) and `gh pr ready`, `gh pr merge`, and `create-ticket … --nature internal`
+(through `workflow-cli.sh` or `github-projects-cli.sh`). The same calls from the primary checkout are allowed. The scripts add a second barrier that does not depend on the hook: `update-status`,
+`create-pr`, `ready-pr`, `draft-pr` and `local-ci-gate` refuse a hatch, `--skip-local-ci` and `ready-pr` themselves when they run in a delegated worktree, each of the three scripts on its own.
 
 You apply a hatch from the primary checkout, in either of two ways:
 

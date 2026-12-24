@@ -125,6 +125,10 @@ body line, both of which need D6.
 
 Under D1 these belong to the workflow layer, so that every adapter gets them. Rule 8 is the costly one to duplicate.
 
+_Done in #1543:_ Rule 8, the nature refusals at creation and the milestone a child inherits moved to `ticket-rules.sh`, a file of the workflow skill that `workflow-cli.sh` applies before it routes
+`create-ticket | create-subtask | create-epic` to any adapter; the GitHub adapter keeps its board writes and "Done closes the issue, any other status reopens it", and refuses a creation that did not
+come through `workflow-cli.sh`. A Jira adapter receives the three commands with `SF_TICKET_SRS_EXEMPT` and `SF_TICKET_MILESTONE` already decided, and has nothing to implement for the rules.
+
 ### 2.5 Where the other adapters diverge
 
 - **Notion** (`scaffolds/skills-templates/tools/notion/notion-cli.sh`) exposes only generic page and database commands: `search`, `page`, `page-content`, `create-page`, `update-page`, `archive-page`,

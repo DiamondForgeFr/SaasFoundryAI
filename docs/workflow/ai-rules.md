@@ -59,7 +59,7 @@ child owns its own branch and PR. A bundled child carries `nature:bundled-pr`, c
 **Why:** checkboxes are cosmetic — they don't show up in search, assignees can't be tracked, they don't block parent transitions, and they disappear if someone edits the parent body. Real sub-issues
 participate in the board, respect complexity labels independently, and are visible in the parent's delivery state.
 
-**How to apply:** use `github-projects-cli.sh create-subtask <parent> "<title>"`. The CLI handles the GraphQL `addSubIssue` mutation. Never create subtasks with raw `gh issue create`.
+**How to apply:** use `workflow-cli.sh create-subtask <parent> "<title>"`. The CLI handles the GraphQL `addSubIssue` mutation. Never create subtasks with raw `gh issue create`.
 
 ## 6. Close child tickets as they are delivered
 

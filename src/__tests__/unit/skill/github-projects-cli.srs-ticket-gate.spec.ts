@@ -5,19 +5,26 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { installCreationScripts } from '../../helpers/creation-scripts'
+
 const execFileP = promisify(execFile)
 
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
-const TEMPLATE_CLI = path.resolve(__dirname, '../../../../scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh')
+const REPO_ROOT = path.resolve(__dirname, '../../../..')
+const RULES = path.join(REPO_ROOT, '.claude/skills/sf-workflow/ticket-rules.sh')
+const TEMPLATE_RULES = path.join(REPO_ROOT, 'scaffolds/skills-templates/workflow/ticket-rules.sh')
 const BASH = '/bin/bash'
 
 /**
  * #1380 — the SRS ticket gate (rule 8) refused every ticket of an SRS project, a bug and a harness upgrade included.
  * A ticket that maps to no SRS page now passes when the project exempts its kind (default: bug, internal-task), and
  * the kind is recorded on the ticket. The sandbox's `gh` logs every call and creates issue 12 under parent 42.
+ *
+ * #1543 — the gate is the workflow's: it is applied by `workflow-cli.sh` (ticket-rules.sh) before the board adapter, which records the
+ * kind. The sandbox lays the three real files out as a project carries them, and every creation goes through the workflow script.
  */
-async function buildSandbox(srs: object | undefined): Promise<{ dir: string; env: NodeJS.ProcessEnv; logPath: string; cleanup: () => Promise<void> }> {
+async function buildSandbox(srs: object | undefined): Promise<{ dir: string; env: NodeJS.ProcessEnv; logPath: string; workflow: string; cleanup: () => Promise<void> }> {
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-gh-srs-gate-'))
+  const { workflow } = installCreationScripts(dir)
   const binDir = path.join(dir, 'bin')
   const cacheDir = path.join(dir, 'cache')
   const logPath = path.join(dir, 'gh-calls.log')
@@ -45,6 +52,7 @@ case "$1 $2" in
       *milestone* | *labels*) echo "" ;;
       *) echo "https://github.com/FakeOrg/FakeRepo/issues/12" ;;
     esac ;;
+  "api repos/FakeOrg/FakeRepo/issues/42") echo "" ;;
   "api graphql")
     case "$*" in
       *addSubIssue*) echo '{"data":{"addSubIssue":{"issue":{"number":42,"title":"p"},"subIssue":{"number":12,"title":"c"}}}}' ;;
@@ -59,6 +67,7 @@ esac
     dir,
     env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, SF_CACHE_DIR: cacheDir, PWD: dir },
     logPath,
+    workflow,
     cleanup: () => rm(dir, { recursive: true, force: true })
   }
 }
@@ -66,10 +75,10 @@ esac
 const SRS = { enabled: true, backend: 'notion' }
 
 it('ships the gate in the template and the dogfood copy alike', () => {
-  expect(readFileSync(CLI, 'utf8')).toBe(readFileSync(TEMPLATE_CLI, 'utf8'))
+  expect(readFileSync(RULES, 'utf8')).toBe(readFileSync(TEMPLATE_RULES, 'utf8'))
 })
 
-describe('github-projects-cli.sh — the SRS ticket gate exempts bugs and internal tasks (#1380)', () => {
+describe('workflow-cli.sh — the SRS ticket gate exempts bugs and internal tasks (#1380, #1543)', () => {
   let sandbox: Awaited<ReturnType<typeof buildSandbox>>
 
   afterEach(async () => {
@@ -78,7 +87,7 @@ describe('github-projects-cli.sh — the SRS ticket gate exempts bugs and intern
 
   const run = async (args: string[]) => {
     try {
-      const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: sandbox.dir, env: sandbox.env })
+      const { stdout, stderr } = await execFileP(BASH, [sandbox.workflow, ...args], { cwd: sandbox.dir, env: sandbox.env })
       return { stdout, stderr, code: 0 }
     } catch (error) {
       const e = error as { stdout?: string; stderr?: string; code?: number }

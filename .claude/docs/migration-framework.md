@@ -160,6 +160,14 @@ path still works, and the refresh deposits the new file (a template addition, th
 `github-pr-cli.sh` this way. A split that leaves the old path without a command, renames a file the project calls, or needs a project's own edited copy rewritten is structural: it ships a migration.
 Say in the pull request which of the two it is, and why.
 
+#1543 moved the rules of ticket creation (rule 8, the nature refusals, a child's milestone) from `github-projects-cli.sh` to a new `ticket-rules.sh` that `workflow-cli.sh` applies, and made the
+adapter refuse a creation that did not come through `workflow-cli.sh`. It ships **no migration**, and the pull request says why. The refresh deposits the new file and the two rewritten scripts
+together, each three-way merged, and a call through `workflow-cli.sh` (the path every caller of this repository and every skill already named) keeps its arguments, messages and exit codes. What stops
+working is one path, the adapter called directly for a creation, on purpose: it refuses with exit `2` and prints the `workflow-cli.sh` command to run. A migration could not mend that, since the
+callers that name the old path are the project's own scripts, which a migration never rewrites. The mixed states of a refresh in part never create a ticket without the rule: a project's edited adapter
+keeps its copy beside a `.saasfoundry.new` sidecar and `workflow-cli.sh` applies the rules before calling it; a project's edited `workflow-cli.sh` keeps its copy and the refreshed adapter refuses,
+saying which command to run and where the sidecar is. `update.harness-refresh.spec.ts` ("a refresh behind (#1543)") holds the three cases.
+
 Boundaries to respect:
 
 - The `sf-` prefix under `.claude/skills/` is reserved for deposits — user-authored skills outside it are never tracked nor touched.

@@ -1,6 +1,7 @@
 /**
- * The SRS ticket gate (rule 8 of the workflow skill, #1380). On a project with `tools.srs.backend` set, the board
- * CLI (`create-ticket`, `create-subtask`, `create-epic` of `github-projects-cli.sh`) refuses a ticket that carries a
+ * The SRS ticket gate (rule 8 of the workflow skill, #1380). On a project with `tools.srs.backend` set, the workflow
+ * script (`create-ticket`, `create-subtask`, `create-epic` of `workflow-cli.sh`, which applies `ticket-rules.sh` before it
+ * calls the board adapter, #1543) refuses a ticket that carries a
  * product requirement unless it comes from a drafted SRS page. A ticket that cannot map to an SRS page is one of the
  * kinds below, and the project decides which of them pass without the developer's `--bypass-srs` hatch:
  *
@@ -16,7 +17,7 @@
  * The value lives in `tools.srs.ticketGate.exempt`, written only by `sf srs ticket-gate`; **absence means the default**
  * (`bug`, `internal-task`), so a project that already runs the harness gets the new behaviour through `sf update`
  * without a manifest change. Optional with a default, so it needs no migration (see .claude/docs/migration-framework.md,
- * "When NOT to add a migration"). The bash CLI reads the same field with the same default.
+ * "When NOT to add a migration"). The rules of the workflow skill read the same field with the same default.
  */
 export const SRS_EXEMPT_KINDS = ['bug', 'internal-task', 'task'] as const
 export type SrsExemptKind = (typeof SRS_EXEMPT_KINDS)[number]

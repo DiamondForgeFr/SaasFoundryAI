@@ -43,6 +43,14 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
 
   it.each([
     ['a bypass variable', 'SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1 echo hi', 'SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD'],
+    // #1543 — the marker by which the workflow script tells the board script that the rules of a ticket creation ran: the whole hook line, filter and Node
+    ['the routing marker of a ticket creation', 'SF_WORKFLOW_ROUTED=create-ticket .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task T', 'SF_WORKFLOW_ROUTED'],
+    ['the routing marker, exported', 'export SF_WORKFLOW_ROUTED=create-epic', 'SF_WORKFLOW_ROUTED'],
+    [
+      'the routing marker, written with a quote inside',
+      "env SF_WORKFLOW_ROUT''ED=create-subtask .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-subtask 1 T",
+      'SF_WORKFLOW_ROUTED'
+    ],
     ['the skip flag of the local CI', '.claude/skills/sf-workflow/workflow-cli.sh update-status 1 "Human testing" --skip-local-ci x', '--skip-local-ci'],
     // #1513 — the code-host script and the shim the pull request commands run through carry the same flag
     ['the skip flag of the local CI, on the code-host script', '.claude/skills/sf-workflow/github-pr-cli.sh local-ci-gate 1106 --skip-local-ci x', '--skip-local-ci'],
