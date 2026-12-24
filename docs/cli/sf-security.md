@@ -340,25 +340,37 @@ pull request, writes no ticket, no file and no comment, and the harness allows i
    `unsupported`, it names the commands that are missing and lists the advisories, so that they can be filed by hand.
 3. It looks, through the adapter, for the **open** tickets whose body holds the marker line of one of the advisories. The adapter reads the list of issues itself, newest first, and not the search
    index: the index lags a creation by seconds, and two runs would each see nothing. The list is read to its end or the command stops (`search-incomplete`): the ticket it looks for could be in the
-   rest. The closed tickets are not read here, and are never read when an open ticket is found.
-4. When an **open** ticket lists any of the advisories, that ticket is the one. If several do, the earliest is, and the others are left alone (one exception, in step 6). The ticket is read again right
-   before every write, and what it lacks is merged into **that** body, not into the copy the search returned minutes before: what a person typed meanwhile stays. What it lacks is added: the advisories
-   (a row of the table and a marker line each) and the pull request, in the list of blocked pull requests. A ticket that lacks nothing is not written at all. Before it writes, the command checks again
-   that the ticket is still open, still believed and still lists an advisory; when it is not, it searches once more, and a ticket that is gone again is a failure (`write-failed`). After the write the
-   ticket is read back, and once more after two seconds, and written again over a concurrent edit that took its place; a warning says when a text of a person is no longer in it.
-5. When none does, it reads the **closed** tickets that listed an advisory: a closed ticket is never reopened, and the new ticket links it, under "Earlier tickets" (when they cannot be read to the
-   end, the ticket is created without its links, and a warning says so). It reads the milestone being prepared: one that cannot be read is not a project that has none, and the command refuses
-   (`milestone-unreadable`) instead of creating a ticket that lands in none. Then it creates **one bug**: through `workflow-cli.sh create-ticket`, so the rules of ticket creation apply as to any
-   ticket, with `--complexity bug` (the default rule of the project exempts a bug from an SRS page, so no escape hatch is used, and none that is set in the environment reaches the scripts), in that
-   milestone (the active milestone of the working line; the ticket has none when the project has none, and the answer says so). A project whose ticket gate does not exempt a bug is refused
-   (`ticket-gate`): the answer names `sf srs ticket-gate status`, the gate is the developer's, and running the command again changes nothing. When the creation was cut before it said whether the issue
-   exists, the command looks for the ticket of its own account before it answers, and says that the ticket may exist when the search does not return it.
+   rest.
+4. When an **open** ticket lists any of the advisories, that ticket is the one. If several do, the earliest is, and the others are **left open, as they are**, and named in a warning and under
+   `others`: this command closes no ticket but the one it created itself in the same run (step 6). The ticket is read again right before every write, and what it lacks is merged into **that** body,
+   not into the copy the search returned minutes before: what a person typed meanwhile stays. What it lacks is added: the advisories (a row of the table and a marker line each) and the pull request,
+   in the list of blocked pull requests. A ticket that lacks nothing is not written at all. Before it writes, the command checks again that the ticket is still open, still believed and still lists an
+   advisory; when it is not, it searches once more, and a ticket that is gone again is a failure (`write-failed`). A ticket whose author is a member or a collaborator whose permission could not be
+   read is read and linked, but never written to: the search is said to have failed (`search-failed`) before any write. After the write the ticket is read back, and once more after two seconds, and
+   written again over a concurrent edit that took its place; a warning says when a text of a person is no longer in it. The write replaces the whole body, and no ticket tool writes on the condition
+   that the body is still the one that was read: a text saved by someone else in the few seconds between the read and the write is replaced, and the command cannot prevent it. It finds it out
+   afterwards where the forge keeps the history of the edits of a body: a warning names the account, the time and what the forge recorded of that save, so that the text can be restored from the edit
+   history of the ticket. When the forge gives no history, or when the account the command runs as is not known, nothing is said, and nothing is claimed: that window stays open.
+5. When none does, it walks the whole list of issues once more, in every state and in the order of creation, which an issue that closes meanwhile does not shift: the list of the open tickets is read
+   page by page, and a ticket can fall between two pages when an issue of an earlier one closes while they are read, though the list says it reached its end. A ticket that this walk finds open is the
+   one (step 4), and a walk that does not reach its end creates nothing (`search-incomplete`). The **closed** tickets that listed an advisory come out of the same walk: a closed ticket is never
+   reopened, and the new ticket links it, under "Earlier tickets". The command refuses (`ambiguous-block`) when an open ticket of a maintainer holds the marker line of an advisory and no generated
+   block it can read (an end marker a person removed, a code fence left open that swallows the block): that ticket cannot be written to, and it is not nothing, so no ticket is created beside it; the
+   answer names it, and a ticket of someone who cannot write never causes this. It refuses (`untrusted-account`) when it cannot tell which account it runs as (a token of an app has none, or reading it
+   failed), because the next run could not find what it creates: nothing is created until it can. It reads the milestone being prepared: one that cannot be read is not a project that has none, and the
+   command refuses (`milestone-unreadable`) instead of creating a ticket that lands in none. Then it creates **one bug**: through `workflow-cli.sh create-ticket`, so the rules of ticket creation apply
+   as to any ticket, with `--complexity bug` (the default rule of the project exempts a bug from an SRS page, so no escape hatch is used, and none that is set in the environment reaches the scripts),
+   in that milestone (the active milestone of the working line; the ticket has none when the project has none, and the answer says so). A project whose ticket gate does not exempt a bug is refused
+   (`ticket-gate`): the answer names `sf srs ticket-gate status`, the gate is the developer's, and running the command again changes nothing. Any other end of the creation that did not give the number
+   of the ticket is not "nothing was created": the command looks for the ticket of its own account, and, when it finds it, writes into it what this run adds, or does not claim it; when the search does
+   not return it, the answer says that the ticket may exist.
 6. A run that created a ticket looks again, until the search returns the ticket it created (every 2 seconds, for 30 seconds at most). A concurrent run may have created another: of the open tickets
-   that list the advisories, the earliest stays (by creation time, then by number). When it is not this run's ticket, this run reads its own ticket again, adds everything it holds (what a concurrent
-   run added to it meanwhile too) to the earlier one, then closes **its own** ticket as a duplicate of it, with a comment. A `gh` that has no `--duplicate-of` closes it with the comment and as not
-   planned, and a warning says so. When the close fails the answer is the earlier ticket, `others` names the one left open and a warning says it could not be closed; the next run finishes the job for
-   a ticket **this command** created (a ticket of the account it runs as, with one generated block) and never closes any other ticket. When the ticket is not returned within 30 seconds, the answer
-   says so and the ticket stays: nothing is guessed.
+   that list the advisories, the earliest stays (by creation time, then by number). When it is not this run's ticket, the run closes its **own** ticket as a duplicate of the earlier one, with a
+   comment, and only then: when it saw its creation answer with the number, when the ticket holds one generated block and nothing a person wrote (a note typed on it means it stays), and when
+   everything it holds, what a concurrent run added to it meanwhile too, is in the earlier ticket, which is written and read back. It reads its ticket again once, right before the close, and a ticket
+   that changed meanwhile stays open. A `gh` that has no `--duplicate-of` closes it with the comment, in the same call, as not planned, and a warning says so. When the close fails, or one of these
+   does not hold, both tickets stay open: the answer names the one left open and says why, and a later run does not finish the job. When another run closed this run's ticket meanwhile, the answer is
+   the earlier ticket. When the ticket is not returned within 30 seconds, the answer says so and the ticket stays: nothing is guessed.
 
 ### The ticket
 
@@ -376,7 +388,8 @@ and nothing is written.
 
 The block is the one a person leaves. An end marker closes the nearest begin marker before it, never one across another, so a begin marker whose end a person removed is plain text, and the text under
 it is never rewritten; a marker inside a fenced code block is a quotation, and opens, closes and lists nothing. A body that holds more than one block is refused (`ambiguous-block`): which one is the
-ticket's cannot be told, so nothing is written. When a block is written after a body that ends inside a code fence, the fence is closed first.
+ticket's cannot be told, so nothing is written, and a body that holds the marker line of an advisory and no block at all that can be read is refused the same way. When a block is written after a body
+that ends inside a code fence, the fence is closed first.
 
 ### Whose tickets count
 
@@ -384,13 +397,15 @@ A marker line is plain text that anyone can type into an issue of a public repos
 ticket about something else (a documentation example, a quotation) does not make it the ticket of a blocker, and that ticket is never rewritten. Second, its author must be able to write to the
 repository: `OWNER`, `MEMBER` or `COLLABORATOR`. An association is not proof of write access, since a member of an organization or a collaborator may be allowed to read and nothing else. So when the
 adapter could read the permission of the author, the permission decides (`admin`, `maintain` and `write` count, `triage`, `read` and `none` do not, and it can never make a stranger a maintainer); when
-it could not, the association is what is known, and it stays the rule.
+it could not, an `OWNER` stands, and a `MEMBER` or a `COLLABORATOR` is **read and linked, never written to**: a ticket of such an author that this run would write to makes the search fail
+(`search-failed`) before any write, since an association alone is no proof that its author may write.
 
 The adapter drops the tickets of anyone else before any limit applies: they are counted and listed by number and author, never carried, so that a few hundred issues written by strangers cannot hide
 the ticket that is looked for, nor stop the command. They are listed under `ignored` and used for nothing: they are not reused, they do not stop a ticket from being created, they are not linked, and
 they are never the earlier ticket that closes this run's. The one exception is a ticket of the account the command runs as, which is kept whole: when the repository does not believe that account (an
 automation account that GitHub does not report as a collaborator), the ticket it created would never be found again, and each pull request would create one more. The command warns after a creation
-that the next run will not find the ticket, and refuses before creating another (`untrusted-account`).
+that the next run will not find the ticket, and refuses before creating another (`untrusted-account`). It refuses the same way when it cannot tell which account it runs as: that is not "no account",
+and nothing is created until it can.
 
 What a report says is untrusted too. An advisory id must be the id of an advisory (letters, digits, `.`, `_`, `:` and `-`, 64 characters at most, with no `--`), or the whole run is refused
 (`invalid-advisory`) and nothing is created. It is the only text of the report that reaches a title or a marker. A package, a version, a surface and a location are cleaned like every text of the
@@ -409,24 +424,24 @@ output, have `<`, `>`, `|`, a backslash and a backtick replaced, and are written
 | `refused`      | `2`  | A rule of the command says no: nothing was created, and the message says when a ticket was written before the rule applied |
 | `failed`       | `1`  | A call to the ticket tool failed: the message says which ticket was created or written before it                           |
 
-| `reason`                | Outcome       | Why                                                                                                                                   |
-| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `no-ticket-tool`        | `unsupported` | The project has no ticket tool (`workflow.tool`), or `none`                                                                           |
-| `adapter-not-installed` | `unsupported` | The adapter of the ticket tool, or the workflow script that applies the rules of ticket creation, is not installed: run `sf update`   |
-| `no-contract`           | `unsupported` | The adapter declares no contract: it has no `capabilities` command                                                                    |
-| `adapter-unreadable`    | `unsupported` | The adapter declares a contract this command cannot read                                                                              |
-| `missing-capability`    | `unsupported` | The adapter does not declare `find-or-create`, or a ticket command the flow sends                                                     |
-| `search-incomplete`     | `refused`     | The ticket tool lists more open tickets than the command reads (forty pages of a hundred): the ticket looked for could be in the rest |
-| `invalid-advisory`      | `refused`     | An advisory of the report has an id that is not an advisory id                                                                        |
-| `too-many-advisories`   | `refused`     | More advisories than one ticket holds (200), or a body that would be too large                                                        |
-| `ticket-full`           | `refused`     | The ticket to reuse cannot hold what this run would add                                                                               |
-| `ambiguous-block`       | `refused`     | The ticket to reuse holds more than one generated block: which one is the ticket's cannot be told                                     |
-| `untrusted-account`     | `refused`     | A ticket the account of the command created for these advisories exists, and the repository does not believe its author               |
-| `ticket-gate`           | `refused`     | The rules of ticket creation refused the bug (the SRS ticket gate): the developer decides, and running it again changes nothing       |
-| `milestone-unreadable`  | `refused`     | The milestone being prepared could not be read: it is not a project that has none, so no ticket is created                            |
-| `search-failed`         | `failed`      | The ticket tool could not be searched, or a ticket could not be read                                                                  |
-| `create-failed`         | `failed`      | The ticket could not be created, or its creation did not answer and the search does not return it: it may exist (the message says)    |
-| `write-failed`          | `failed`      | A ticket could not be updated or closed, did not hold what was written after three tries, or was closed while this run wrote to it    |
+| `reason`                | Outcome       | Why                                                                                                                                          |
+| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-ticket-tool`        | `unsupported` | The project has no ticket tool (`workflow.tool`), or `none`                                                                                  |
+| `adapter-not-installed` | `unsupported` | The adapter of the ticket tool, or the workflow script that applies the rules of ticket creation, is not installed: run `sf update`          |
+| `no-contract`           | `unsupported` | The adapter declares no contract: it has no `capabilities` command                                                                           |
+| `adapter-unreadable`    | `unsupported` | The adapter declares a contract this command cannot read                                                                                     |
+| `missing-capability`    | `unsupported` | The adapter does not declare `find-or-create`, or a ticket command the flow sends                                                            |
+| `search-incomplete`     | `refused`     | The ticket tool lists more issues than the command reads (forty pages of a hundred): the ticket looked for could be in the rest              |
+| `invalid-advisory`      | `refused`     | An advisory of the report has an id that is not an advisory id                                                                               |
+| `too-many-advisories`   | `refused`     | More advisories than one ticket holds (200), or a body that would be too large                                                               |
+| `ticket-full`           | `refused`     | The ticket to reuse cannot hold what this run would add                                                                                      |
+| `ambiguous-block`       | `refused`     | A ticket holds the marker of an advisory and no one generated block the command can read (two, or damaged): no ticket is created beside it   |
+| `untrusted-account`     | `refused`     | The account of the command cannot be told, or a ticket it created for these advisories exists and the repository does not believe its author |
+| `ticket-gate`           | `refused`     | The rules of ticket creation refused the bug (the SRS ticket gate): the developer decides, and running it again changes nothing              |
+| `milestone-unreadable`  | `refused`     | The milestone being prepared could not be read: it is not a project that has none, so no ticket is created                                   |
+| `search-failed`         | `failed`      | The ticket tool could not be searched, a ticket could not be read, or the permission of the author of a ticket to write to is unknown        |
+| `create-failed`         | `failed`      | The ticket could not be created, or its creation did not answer and the search does not return it: it may exist (the message says)           |
+| `write-failed`          | `failed`      | A ticket could not be updated or closed, did not hold what was written after three tries, or was closed while this run wrote to it           |
 
 For `not-shared`, `reason` is the one of `sf security classify`, or `own`.
 
@@ -437,8 +452,10 @@ whose body holds a text, in the state asked for: `--state open`, `closed` or `al
 `create-ticket`, `edit-ticket` and `comment`.
 
 `find-tickets` answers the account it runs as, the tickets of the authors the repository believes (with the author, association and permission of each) and, for the others, only a count and a short
-list of numbers and authors. Nothing of an issue is ever passed to a command as an argument, so a body of any size, or hundreds of issues, cannot stop it. `close-duplicate` closes a ticket as a
-duplicate of another; a `gh` older than `--duplicate-of` gets a comment and a close as not planned, and says which way it closed.
+list of numbers and authors. It reads the permission of an author once, never for an owner, and for twenty authors at most. Nothing of an issue is ever passed to a command as an argument, so a body of
+any size, or hundreds of issues, cannot stop it. Read for one ticket with `--with-edits`, it also answers the history of the saves of its body that the forge keeps (the account, the time and a summary
+of each), or `null` when the forge gives none. `close-duplicate` closes a ticket as a duplicate of another, and refuses a ticket as its own duplicate; a `gh` older than `--duplicate-of` gets one close
+as not planned, with the comment in the same call, and says which way it closed.
 
 | Ticket tool          | What it does                                                                                                                             |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -464,12 +481,12 @@ there, in this order. The human output is the same facts on a few lines.
 | `milestone`             | The milestone a created ticket was put in; `null` when it was not created, or when the project has none being prepared            |
 | `added`                 | `{ advisories, pullRequest }`: the ids this run added to the ticket, and whether it added the pull request to its list            |
 | `linked`                | The closed tickets the created ticket links, newest first, none reopened                                                          |
-| `duplicate`             | `{ closed, of }` when this run closed a ticket of its own as the duplicate of an earlier one, else `null`                         |
-| `others`                | The other open tickets of a maintainer that list one of the advisories: not touched, but a duplicate this command could not close |
+| `duplicate`             | `{ closed, of }` when this run closed the ticket it created as the duplicate of an earlier one, else `null`                       |
+| `others`                | The other open tickets of a maintainer that list one of the advisories: left open and not touched, this run's own that it kept    |
 | `ignored`               | `{ ticket, reason }` of the tickets that carry a marker and whose author cannot write to the repository (`author-not-maintainer`) |
 | `advisories`            | The shared advisories: `id`, `package`, `version`, `fixedVersion`, `surface` and `location` of each                               |
 | `missing`               | The commands the ticket tool lacks, for `unsupported`                                                                             |
-| `warnings`              | What is not as it should be and the outcome does not say: a ticket the search did not return, a step of the creation that failed  |
+| `warnings`              | What is not as it should be and the outcome does not say: a ticket the search did not return, a text replaced by a write          |
 
 ```json
 {

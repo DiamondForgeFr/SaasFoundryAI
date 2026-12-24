@@ -191,6 +191,20 @@ export function parseBody(body: string): ParsedBody {
 /** The ids of the advisories a body lists in its generated block, matched exactly: `GHSA-1` is not `GHSA-12`. */
 export const advisoriesOf = (body: string): string[] => parseBody(body).advisories
 
+/**
+ * Does the body hold the marker line of one of these advisories, and no valid generated block at all? That is a ticket this command may have written and a
+ * person damaged (an end marker removed, a fence left open that swallows the block), or a ticket that quotes a marker: either way it is not a ticket this run can
+ * read, or write to, and it is not nothing, so a run that found no other ticket does not create one beside it. A marker line is looked for as it stands, wherever
+ * it is, indented or in a fence: this is a refusal, and it errs on the side of refusing.
+ */
+export function holdsDamagedListing(body: string, wanted: ReadonlySet<string>): boolean {
+  if (parseBody(body).blocks.length > 0) return false
+  return body.split('\n').some((raw) => {
+    const match = MARKER_LINE.exec(stripReturn(raw).trim())
+    return match !== null && wanted.has(match[1])
+  })
+}
+
 export interface BodyAddition {
   advisories: TicketAdvisory[]
   /** Rows of another generated block, as they were written: what a block holds that is folded into another. */
