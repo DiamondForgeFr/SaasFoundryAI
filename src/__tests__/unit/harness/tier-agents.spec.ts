@@ -41,7 +41,7 @@ describe('tier agent rendering (#929)', () => {
       const files = renderTierAgents(['claude-code'])
       expect(files.map((file) => [frontmatter(file.content).model, frontmatter(file.content).effort])).toEqual([
         ['haiku', 'medium'],
-        ['haiku', 'high'],
+        ['sonnet', 'high'],
         ['sonnet', 'xhigh'],
         ['opus', 'medium'],
         ['opus', 'high'],

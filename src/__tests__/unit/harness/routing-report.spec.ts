@@ -459,9 +459,15 @@ describe('sf agents routing report (#1035, AC-3)', () => {
           at: NOW.toISOString(),
           rule: evidence.rule,
           expectedFeatureCost: { from: '1.428572', to: null },
-          estimatedCosts: []
+          estimatedCosts: [],
+          // The recorded candidates are not the ones the tiers run now (FR-AEX-020): the report says so
+          replaced: [
+            { tier: 'build', was: 'a/b', now: 'sonnet/xhigh' },
+            { tier: 'fix', was: 'c/d', now: 'opus/medium' }
+          ]
         }
       ])
+      expect(renderRoutingReport(report)).toContain('Made on other candidates: build ran a/b then and runs sonnet/xhigh now, fix ran c/d then and runs opus/medium now.')
       expect(report.staleTierAgents).toHaveLength(6)
     })
 

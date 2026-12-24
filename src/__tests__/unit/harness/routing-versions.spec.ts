@@ -368,12 +368,13 @@ describe('which version a statistic is about (#1517, FR-AEX-017)', () => {
   // #1516 AC-5: `sf agents route` says next to the alias which version its last run resolved to, from the clone's ledger alone
   describe('the version the last run of a family resolved to (#1516)', () => {
     it('is the version of the latest run of the family, whichever tier that names the alias it ran on, and at whatever effort', () => {
-      const alsoSonnet: RoutingOverrides = { tiers: { edit: { 'claude-code': { model: 'sonnet', effort: 'high' } } } }
       const all = [run({ model: 'claude-sonnet-5-5', minute: 1 }), run({ model: 'claude-sonnet-5-6', minute: 2, tier: 'edit', effort: 'high' })]
-      expect(lastRunVersion(all, alsoSonnet, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
-      expect(lastRunVersion([...all].reverse(), alsoSonnet, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
+      // The shipped edit tier names sonnet (#1520), at another effort than the build tier
+      expect(lastRunVersion(all, undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
+      expect(lastRunVersion([...all].reverse(), undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-6')
       // A tier that names another family's alias is no run of this one, whatever version its run reported
-      expect(lastRunVersion(all, undefined, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-5')
+      const editOnHaiku: RoutingOverrides = { tiers: { edit: { 'claude-code': { model: 'haiku', effort: 'high' } } } }
+      expect(lastRunVersion(all, editOnHaiku, 'claude-code', 'sonnet')).toBe('claude-sonnet-5-5')
     })
 
     it('is not the version in use: it follows the last run, not the three that take a version over', () => {

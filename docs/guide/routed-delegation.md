@@ -15,7 +15,7 @@ Every delegated task has a kind. The shipped grid maps each kind to a tier, and 
 | -------------------- | ---------- | ------------------------ | -------------------------------------------------- |
 | `exploration`        | `light`    | `sf-light`               | `haiku`, effort medium                             |
 | `prose`              | `light`    | `sf-light`               | `haiku`, effort medium                             |
-| `scoped-edit`        | `edit`     | `sf-edit`                | `haiku`, effort high                               |
+| `scoped-edit`        | `edit`     | `sf-edit`                | `sonnet`, effort high                              |
 | `multi-file-feature` | `build`    | `sf-build`               | `sonnet`, effort xhigh                             |
 | `tests`              | `build`    | `sf-build`               | `sonnet`, effort xhigh                             |
 | `bug-fix`            | `fix`      | `sf-fix`                 | `opus`, effort medium                              |
@@ -30,6 +30,12 @@ cloud provider, an organisation's allowlist or a few environment variables can r
 to, on the Anthropic API and on the cloud providers, and which settings change it, is in [`sf agents`](/cli/sf-agents#claude-code-a-family-alias-never-a-version). The Codex and Kimi Code candidates
 are models, and stay pinned.
 
+**Opus thinks, Sonnet executes.** The Claude Code family of a kind follows its role: `planning` and `review` run on `opus`, and `scoped-edit`, `multi-file-feature` and `tests` run on `sonnet`.
+`bug-fix` and `terminal-ci` stay on `opus`, `exploration` and `prose` on `haiku`, until decided. Sonnet for small edits is a decision and not a measurement: it goes against the rule of the grid (the
+cheapest candidate within 5 points of the best measured score) until the replay bench measures it, and the route says `developer decision, not measured`. Every Claude Code effort is provisional for
+the same reason, and the route says `(provisional, bench #934)` next to it; a measured score stays with its entry. In the shipped grid, a kind leaves the family of its role only on a measurement of
+the replay bench.
+
 The table reflects the grid shipped with this release. The grid is versioned and can change, so ask the CLI for the current answer:
 
 ```bash
@@ -38,8 +44,8 @@ sf agents route --task scoped-edit --json
 ```
 
 Each answer names the tier, the candidate as `provider/runtime/model/effort`, and its source: `shipped` for the grid, `project` for an override in `.saasfoundry.json`, or `auto` for a move the
-adjustment made in this clone (see [Bounded adjustment](#bounded-adjustment)). A shipped entry says whether it is `measured` (a public benchmark with a score and a cost per task) or `provisional` (the
-nearest proxy, with no score yet).
+adjustment made in this clone (see [Bounded adjustment](#bounded-adjustment)). A shipped entry says whether it is `measured` (a public benchmark with a score and a cost per task), `provisional` (the
+nearest proxy, with no score yet) or a developer decision (a seed chosen against the rule of the grid, not measured yet).
 
 A project can change the grid in `modules.harness.routing`: `kinds` moves a task kind to another tier, and `tiers` changes a tier's candidate for one agent. The manifest schema validates both, and an
 invalid override makes the command fail instead of silently using the grid. The full syntax is in [`sf agents`](/cli/sf-agents#delegation-routing-sf-agents-route).
@@ -212,6 +218,10 @@ The grid is a prior. The project's own runs correct it, within bounds, and every
   by side, in blocks of three runs or more, change the version in use from time to time and each change starts a new window, so a version that fails often in such a mix may never be acted on and the
   kind mostly holds; the report shows both versions with their failures. And the failures of a version from before it left do not count when it comes back. A tier that pins a model is not concerned.
   Moving a tier from a pinned model to its family changes nothing: the runs already recorded stay those of that version, and no trial or adoption follows.
+
+The role split above is the shipped grid. The adjustment still works on the results of this clone, so it can try Haiku on a small edit, or Sonnet on a review, within the same share and rules. When a
+release gives a tier another candidate (Sonnet replaced Haiku on the `edit` tier), a move made on the former one stays: `sf agents route` and the report say what that tier ran then and runs now, and
+`sf agents routing reset <kind>` undoes the move.
 
 A move is local to the clone and never committed. Two commands act on it:
 

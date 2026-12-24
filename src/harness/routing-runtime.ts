@@ -1,7 +1,7 @@
 import { getAgentProfile } from './agent-registry'
 import { buildRouteRecord, readLedger, repriceLedger, resolveLedgerDir, transact, type Complexity, type LedgerState, type Nature, type ReadPricing } from './delegation-ledger'
 import { readProjectRouting, type ProjectRouting } from './project-routing'
-import { adjustRouting, nextRung, selectTrial, type AdjustContext, type AdjustOutcome, type TrialOffer } from './routing-adjust'
+import { adjustRouting, nextRung, replacedCandidates, selectTrial, type AdjustContext, type AdjustOutcome, type ReplacedCandidate, type TrialOffer } from './routing-adjust'
 import {
   autoKindsFor,
   emptyLocalRouting,
@@ -100,8 +100,8 @@ export interface RoutedKind extends ResolvedRoute {
   trial: boolean
   /** With a trial, the tier the kind is routed to. */
   effectiveTier: string | null
-  /** The automatic move behind an `auto` route. */
-  adjustment: (Pick<LocalAdjustment, 'action' | 'from' | 'at'> & { rule: string }) | null
+  /** The automatic move behind an `auto` route; `replaced` names the tiers of the move that run another candidate since. */
+  adjustment: (Pick<LocalAdjustment, 'action' | 'from' | 'at'> & { rule: string; replaced?: ReplacedCandidate[] }) | null
   /** The route is the retry of an earlier delegation, one tier above it: the id it retries and the tier it left. */
   retry: { of: string; from: string } | null
 }
@@ -129,7 +129,8 @@ export function routeKind(state: RoutingState, kind: TaskKind, provider: Routing
   const shared = state.project.routing
   const route = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider))
   const entry = state.local.kinds[kind]?.[provider]
-  const adjustment = route.source === 'auto' && entry ? { action: entry.action, from: entry.from, at: entry.at, rule: entry.evidence.rule } : null
+  const replaced = route.source === 'auto' && entry ? replacedCandidates(entry, provider, shared) : []
+  const adjustment = route.source === 'auto' && entry ? { action: entry.action, from: entry.from, at: entry.at, rule: entry.evidence.rule, ...(replaced.length ? { replaced } : {}) } : null
   const offer: TrialOffer | undefined = options.trial === false || state.project.decision.differs ? undefined : selectTrial(kind, provider, contextOf(state, options.now))
   if (!offer) return { ...route, ...aliasOf(route), ...versionOf(state, route), trial: false, effectiveTier: null, adjustment, retry: null }
   const sample = resolveRoute(kind, provider, { ...shared, kinds: { ...shared?.kinds, [kind]: { tier: offer.tier } } })

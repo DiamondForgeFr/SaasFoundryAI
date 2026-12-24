@@ -335,6 +335,16 @@ Chaque entrée livrée cite sa preuve. Une entrée `measured` porte le benchmark
 mesuré pour au plus la moitié de son coût, comparé au sein d'une même source. Une entrée `provisional` nomme l'indicateur le plus proche et n'a pas de score : aucun benchmark public ne mesure ce type
 avec un coût, et le banc de rejeu des mainteneurs la remplace par une mesure. Certains types excluent aussi les candidats dont les scores s'effondrent, comme Haiku pour le terminal et la CI.
 
+Les familles Claude Code de la grille livrée suivent le rôle du type de tâche (**Opus réfléchit, Sonnet exécute**) : `planning` et `review` sur `opus` ; `scoped-edit`, `multi-file-feature` et `tests`
+sur `sonnet`. `bug-fix` et `terminal-ci` restent sur `opus`, `exploration` et `prose` sur `haiku`, tant que rien n'est décidé. Une entrée `developer-decision` est une graine que le développeur a
+choisie contre la règle ci-dessus, sans score ni coût : `scoped-edit` sur Sonnet, tant que le banc de rejeu ne l'a pas mesuré. Chaque effort Claude Code est provisoire : son entrée nomme le ticket du
+banc (`effortProvisional`), et la route l'affiche à côté de l'effort, sans retirer un score mesuré (`measuredOn`). Dans la grille livrée, un type de tâche ne quitte la famille de son rôle que sur une
+mesure du banc de rejeu, que son entrée déclare (`measuredBy`).
+
+```text
+scoped-edit → edit (shipped) claude-code: sonnet, effort high (provisional, bench #934) — developer decision, not measured: Sonnet goes against the cheapest-within-5-points rule …
+```
+
 Un projet surcharge la grille dans `.saasfoundry.json` :
 
 ```json
@@ -440,9 +450,9 @@ Les candidats livrés de Claude Code nomment un **alias de famille**, `haiku`, `
 description dit que le palier fait tourner la version de la famille que Claude Code résout, et `sf agents route` affiche l'alias :
 
 ```text
-multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh — measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task
+multi-file-feature → build (shipped) claude-code: sonnet, effort xhigh (provisional, bench #934) — measured on claude-sonnet-5-5: CursorBench 4.0, score 53.1, $2.81 per task
 # dès qu'une exécution d'un palier qui nomme cet alias figure dans le registre du clone, la version qu'elle a fait tourner est dite à côté de l'alias :
-multi-file-feature → build (shipped) claude-code: sonnet (last run on claude-sonnet-5-6), effort xhigh — measured on claude-sonnet-5-5: …
+multi-file-feature → build (shipped) claude-code: sonnet (last run on claude-sonnet-5-6), effort xhigh (provisional, bench #934) — measured on claude-sonnet-5-5: …
 ```
 
 Une nouvelle version d'une famille atteint chaque délégation dès que le Claude Code du développeur résout l'alias vers elle, sans release de ce CLI. Quelle version, c'est la décision de Claude Code et
@@ -989,7 +999,8 @@ Un **nouveau candidat** (un nouveau modèle ou effort dans la grille ou dans un 
 l'échelle. Celui qui apparaît sur un barreau voisin du palier routé est essayé à part dans la même part bornée, sous le palier routé comme pour tout palier moins cher, ou **au-dessus** quand il est
 plus fort, et il est adopté par la même règle de coût attendu, qui l'accepte alors. Un candidat qui en remplace un autre **sous le même nom de palier** prend ce palier aussitôt : un agent de palier ne
 fait tourner qu'un candidat, donc le précédent ne peut pas rester routé. Une mise à jour de la grille conserve l'historique mesuré de tout candidat inchangé et ne rouvre une fenêtre que pour un
-candidat modifié.
+candidat modifié. Un déplacement fait avant le changement reste : quand un de ses paliers fait tourner un autre candidat, `sf agents route` et le rapport le disent
+(`edit ran claude-haiku-5-5/high then and runs sonnet/high now`, `replaced` dans leur JSON), et `sf agents routing reset <kind>` l'annule.
 
 **La version en service.** Pour un palier qui nomme une famille, la version en service se lit dans le registre seul, pour chaque agent de code, famille et effort. Ce n'est pas la version de la
 dernière exécution, et le nombre d'exécutions qu'il faut pour en changer est une constante du CLI, pas un champ du manifeste : il ne dépend pas de `adjust.window`.
