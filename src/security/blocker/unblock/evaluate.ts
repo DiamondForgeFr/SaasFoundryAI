@@ -75,11 +75,15 @@ type Proof = 'yes' | 'no' | 'unreadable'
 
 const UNREADABLE: ReadonlySet<string> = new Set(['not-found', 'gone', 'too-large'])
 
+/** Does the history of `ref` (a commit, or a branch as a path of the API) hold the commit? */
+const holdsCommit = async (context: ScanContext, ref: string, commit: string): Promise<boolean> => (await readMergeBase(context.gh, context.repository, commit, ref)) === commit
+
 /**
  * Is the fix in what an ended run checked out, for a pull request whose head does not hold it? Only a `pull_request` run can say so: its log names the merge
- * commit, that commit must be the merge of this very head, and its other parent, the base it was built on, must hold the fix. Any other event checks out the head.
+ * commit, that commit must be the merge of this very head, its other parent, the base it was built on, must hold the fix, and the branch the pull request goes
+ * into (`target`) must hold that base: retargeted since, nothing scanned it on this one. Any other event checks out the head.
  */
-async function holdsFix(context: ScanContext, scan: ScanRun, head: string, pullRequest: number, fix: string): Promise<Proof> {
+async function holdsFix(context: ScanContext, scan: ScanRun, head: string, pullRequest: number, fix: string, target: string): Promise<Proof> {
   if (scan.run === null || scan.run.event !== 'pull_request' || scan.run.headSha !== head || scan.jobId === null) return 'no'
   try {
     const merge = testedMergeCommit(await readJobLog(context.gh, context.repository, scan.jobId), pullRequest)
@@ -87,7 +91,7 @@ async function holdsFix(context: ScanContext, scan: ScanRun, head: string, pullR
     const parents = await readCommitParents(context.gh, context.repository, merge)
     const base = parents.find((parent) => parent !== head)
     if (parents.length !== 2 || !parents.includes(head) || base === undefined) return 'no'
-    return (await readMergeBase(context.gh, context.repository, fix, base)) === fix ? 'yes' : 'no'
+    return (await holdsCommit(context, base, fix)) && (await holdsCommit(context, target, base)) ? 'yes' : 'no'
   } catch (error) {
     if (error instanceof ForgeFailure && UNREADABLE.has(error.kind)) return 'unreadable'
     throw error
@@ -109,12 +113,14 @@ const says = (state: AfterFix['state'], scan: ScanRun | null = null, extra: Part
  * - the first one proven to hold the fix is the answer;
  * - a newer failing run is never passed over for an older green one: proven not to hold the fix, no older green counts, and with a log that cannot be read
  *   it is `red`;
- * - a newer passing run whose log cannot be read hides no older one proven green; with nothing proven green the check is `unknown`.
+ * - a newer passing run whose log cannot be read hides no older one proven green; with nothing proven green the check is `unknown`;
+ * - a failing run older than a passing one is not the latest word: with a log that cannot be read it is never `red`, and nothing older than it counts.
  */
 async function checkAfterFix(context: ScanContext, runs: ScanRun[], head: string, headHolds: boolean, proofOf: (scan: ScanRun) => Promise<Proof>): Promise<AfterFix> {
   let cancelled: ScanRun | null = null
   let unreadable: ScanRun | null = null
   let failedSince = false
+  let passedSince = false
   for (const scan of runs) {
     const result = resultOf(scan)
     if (result === 'pending') return says('pending', scan)
@@ -124,10 +130,15 @@ async function checkAfterFix(context: ScanContext, runs: ScanRun[], head: string
     }
     const proof = await proofOf(scan)
     if (proof === 'unreadable') {
-      if (result === 'failed') return says('red', scan, { reason: 'log-unreadable' })
+      if (result === 'failed') {
+        if (passedSince) break
+        return says('red', scan, { reason: 'log-unreadable' })
+      }
       unreadable ??= scan
+      passedSince = true
     } else if (proof === 'no') {
       failedSince ||= result === 'failed'
+      passedSince ||= result === 'success'
     } else if (result === 'success') {
       if (failedSince) break
       return says('green', scan)
@@ -152,11 +163,11 @@ export interface AfterFixOfPull extends AfterFix {
 
 /** What the scan says of a pull request after the merge of the fix, from the runs proven to hold it. */
 export async function afterFix(context: ScanContext, pull: { number: number; head: string; base: string }, fix: string): Promise<AfterFixOfPull> {
-  const holds = async (ref: string): Promise<boolean> => (await readMergeBase(context.gh, context.repository, fix, ref)) === fix
-  const headHolds = await holds(pull.head)
-  // a log proves the fix only while the branch the pull request goes into holds it: retargeted since, an old run was built on a base that is no longer its own
-  const baseHolds = !headHolds && (await holds(refPath(pull.base)))
-  const proofOf = async (scan: ScanRun): Promise<Proof> => (headHolds ? 'yes' : baseHolds ? holdsFix(context, scan, pull.head, pull.number, fix) : 'no')
+  const headHolds = await holdsCommit(context, pull.head, fix)
+  const target = refPath(pull.base)
+  // on a branch that lacks the fix no log can prove it, so none is read
+  const baseHolds = !headHolds && (await holdsCommit(context, target, fix))
+  const proofOf = async (scan: ScanRun): Promise<Proof> => (headHolds ? 'yes' : baseHolds ? holdsFix(context, scan, pull.head, pull.number, fix, target) : 'no')
 
   const runs = await readScanRuns(context.gh, context.repository, context.checks, pull.head)
   const unrun = unrunChecks(context.checks, runs)

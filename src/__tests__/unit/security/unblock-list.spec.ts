@@ -53,7 +53,9 @@ describe('sf security unblock list: the merge message (AC-1)', () => {
     ['pushed while it was read', { fix: { later: { head: sha('9') } } }, 'head-moved'],
     ['turned back into a draft while it was read', { fix: { later: { draft: true } } }, 'fix-draft'],
     ['closed while it was read', { fix: { later: { state: 'closed' as const } } }, 'fix-closed'],
-    ['retargeted while it was read', { fix: { later: { base: 'stream/x' } } }, 'base-changed']
+    ['retargeted while it was read', { fix: { later: { base: 'stream/x' } } }, 'base-changed'],
+    ['in conflict with its base once it was read', { fix: { later: { mergeable: false } } }, 'fix-conflicting'],
+    ['one GitHub no longer says it can merge once it was read', { fix: { later: { mergeable: null } } }, 'mergeability-unknown']
   ])('gives no merge message for a fix pull request that is %s', async (_label, extra, reason) => {
     const { deps } = fixture(state(extra))
     const answer = await listUnblock(list, deps)
@@ -81,11 +83,15 @@ describe('sf security unblock list: the merge message (AC-1)', () => {
     deps.scan = TWO_CHECKS
     const answer = await listUnblock(list, deps)
     expect(answer).toMatchObject({ outcome: 'not-ready', reason: 'scan-not-run', unblocks: [] })
-    expect(answer.message).toContain('Audit / audit')
+    expect(answer.message).toContain('A declared check of the dependency scan has no verdict')
+    expect(answer.message).toContain('If `Audit / audit` does not run on every pull request, correct `security.scan.checks`.')
   })
 
-  it('reads again a mergeability GitHub had not computed yet', async () => {
-    const { deps } = fixture(state({ fix: { mergeable: [null, true] } }))
+  it.each([
+    ['at the first read', [null, true]],
+    ['at the last one', [true, null, true]]
+  ])('reads again a mergeability GitHub had not computed yet, %s', async (_label, mergeable) => {
+    const { deps } = fixture(state({ fix: { mergeable } }))
     expect(await listUnblock(list, deps)).toMatchObject({ outcome: 'ready' })
   })
 
@@ -140,6 +146,8 @@ describe('sf security unblock list: what the merge does not unblock (AC-2)', () 
     expect(answer.message).toBe('merge #20, it unblocks #14.')
     expect(answer.pullRequests[0]).toMatchObject({ pullRequest: 12, state: 'no-verdict' })
     expect(answer.pullRequests[0].needs).toContain(missing)
+    // only a check with no run at all may be one that never runs on this pull request
+    expect(answer.pullRequests[0].needs?.includes('correct `security.scan.checks`')).toBe(missing.startsWith('no run'))
   })
 
   it('counts a pull request only when every declared check has a verdict, a passing one included', async () => {
@@ -171,6 +179,7 @@ describe('sf security unblock list: what the merge does not unblock (AC-2)', () 
     expect(answer.unblocks).toEqual([14])
     expect(answer.pullRequests[0]).toMatchObject({ state: 'own-advisories', advisories: [ADVISORY] })
     expect(answer.pullRequests[0].needs).toContain(`${ADVISORY} (${named})`)
+    expect(answer.pullRequests[0].needs).toContain('run `sf security classify` again on #12')
   })
 
   it('takes an advisory whose row a person removed from the ticket by its id alone', async () => {

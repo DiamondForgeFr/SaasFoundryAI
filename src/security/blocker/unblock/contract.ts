@@ -131,7 +131,7 @@ export const UNBLOCK_REASON_SENTENCES: Record<UnblockReason, string> = {
   'fix-draft': 'The fix pull request is still a draft: run ready-pr first.',
   'fix-conflicting': 'The fix pull request conflicts with its base: GitHub runs nothing on it until the conflicts are resolved.',
   'mergeability-unknown': 'GitHub has not yet said whether the fix pull request can be merged: run this again in a moment.',
-  'scan-not-run': 'No run of the dependency scan gives a verdict on the head of the fix pull request.',
+  'scan-not-run': 'A declared check of the dependency scan has no verdict on the head of the fix pull request.',
   'scan-pending': 'The dependency scan is still running on the head of the fix pull request.',
   'scan-red': 'The dependency scan fails on the head of the fix pull request.',
   'gate-red': 'The check that ready-pr applies is not green on the head of the fix pull request.',

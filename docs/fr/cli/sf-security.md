@@ -604,8 +604,8 @@ qu'elle ne vient pas d'un fork. `verify` écrit dans le ticket. Aucune des deux 
 ### Avant le merge
 
 `list` ne répond `ready` que lorsque le correctif est ouvert, sorti du brouillon et fusionnable, que chaque check de contrôle déclaré a un run qui passe sur sa tête, et que la vérification qu'applique
-`ready-pr` est verte sur cette tête (`local-ci-gate`, qui ne change rien). Le correctif est relu à la fin : il doit toujours être ouvert et sorti du brouillon, à la même tête et vers la même base.
-Sinon la réponse est `not-ready`, avec la raison.
+`ready-pr` est verte sur cette tête (`local-ci-gate`, qui ne change rien). Le correctif est relu à la fin : il doit toujours être ouvert, sorti du brouillon et fusionnable, à la même tête et vers la
+même base. Sinon la réponse est `not-ready`, avec la raison.
 
 Quand il est prêt, `message` est ce que la session dit au développeur : `merge #20, it unblocks #12, #14.`, les pull requests étant celles que le ticket liste. Un check en échec n'est le blocage du
 ticket que si le ticket liste ce qui le bloque : l'avis, pour le même paquet, la même version et le même emplacement. Une pull request dont le dernier rapport ne peut pas être lu reste dans le
@@ -633,15 +633,17 @@ relancer un run reprend le même commit : une relance n'apporte jamais le correc
 - la tête de la pull request contient le merge du correctif : alors tout run sur cette tête le contient, y compris un run `workflow_dispatch` sur la branche (la façon dont un projet lance ses checks
   tant qu'une pull request est en brouillon) ;
 - le journal d'un run `pull_request` nomme le commit de merge qu'il a extrait (`+<sha>:refs/remotes/pull/<n>/merge`), ce commit est le merge de la tête actuelle dans une base qui contient le
-  correctif, et la branche que vise la pull request le contient à présent : redirigée depuis, un ancien run a été construit sur une autre base.
+  correctif, et la branche que vise la pull request contient cette base : redirigée depuis, rien ne l'a contrôlée sur la nouvelle, même si celle-ci contient aussi le correctif.
 
 Tout le reste ne compte pour rien, un run vert compris. Une pull request sans un tel run est `needs-new-run` : sa branche reprend la base (`gh pr update-branch <n>`), ce qui démarre un nouveau run.
-`verify` ne le fait pas : une branche que la session ne livre pas est celle de quelqu'un d'autre, on demande donc d'abord au développeur, et un fork est mis à jour par son auteur.
+`verify` ne le fait pas : une branche que la session ne livre pas est celle de quelqu'un d'autre, on demande donc d'abord au développeur, et un fork est mis à jour par son auteur. Une pull request en
+conflit avec sa base ne peut pas être mise à jour ainsi, et `needs` le dit.
 
 Chaque check de contrôle déclaré doit le montrer : un check sans run sur la tête laisse la pull request non `green`. Les runs d'un check sont lus du plus récent au plus ancien. Un run encore en cours
 est la réponse (`pending`), un run annulé ou sauté est passé, et le premier dont il est prouvé qu'il contient le correctif est la réponse. Un run en échec plus récent n'est jamais passé au profit d'un
 ancien run vert : s'il n'est pas prouvé qu'il contient le correctif, aucun ancien vert ne compte, et si son journal ne peut être lu il est `red`. Un run réussi plus récent dont le journal ne peut être
-lu ne masque aucun ancien run vert prouvé.
+lu ne masque aucun ancien run vert prouvé. Un run en échec plus ancien qu'un run réussi n'a pas le dernier mot : si son journal ne peut être lu il n'est jamais `red`, et le check est `unknown` ou
+`needs-new-run`.
 
 | État            | Débloquée | Signification                                                                               |
 | --------------- | --------- | ------------------------------------------------------------------------------------------- |
@@ -701,7 +703,7 @@ Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write 
 | `fix-draft`             | `not-ready`   | Le correctif est encore en brouillon : `ready-pr` vient d'abord                                       |
 | `fix-conflicting`       | `not-ready`   | Le correctif est en conflit avec sa base                                                              |
 | `mergeability-unknown`  | `not-ready`   | GitHub n'a pas encore calculé s'il peut être mergé : relancez la commande                             |
-| `scan-not-run`          | `not-ready`   | Un check de contrôle déclaré n'a aucun run qui donne un verdict sur sa tête                           |
+| `scan-not-run`          | `not-ready`   | Un check de contrôle déclaré n'a aucun verdict sur sa tête                                            |
 | `scan-pending`          | `not-ready`   | Le contrôle tourne encore sur sa tête                                                                 |
 | `scan-red`              | `not-ready`   | Le contrôle échoue sur sa tête                                                                        |
 | `gate-red`              | `not-ready`   | La vérification qu'applique `ready-pr` n'est pas verte : `workflow-cli.sh local-ci-gate` dit pourquoi |
@@ -829,6 +831,10 @@ sur la sortie d'erreur.
 
 La forme est celle du `ci.security` de MoltenTerm. `report.format` vaut `moltenterm`, `govulncheck`, `npm-audit` ou `osv`. La commande vérifie une déclaration comme MoltenTerm le fait : elle n'écrit
 donc jamais un bloc que MoltenTerm refuse.
+
+Chaque entrée de `checks` doit tourner sur chaque pull request. `sf security unblock` attend un verdict de chaque check déclaré : un check qu'un filtre de chemins ou une condition de branche écarte
+d'une pull request ne lui en donne aucun, `list` ne donne donc pas de message de merge pour un tel correctif et `verify` ne compte pas cette pull request comme débloquée. Corrigez alors la
+déclaration.
 
 ## Exemples
 

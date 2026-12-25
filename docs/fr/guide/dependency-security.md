@@ -111,7 +111,8 @@ MoltenTerm :
 }
 ```
 
-- `checks` nomme le check que produit le workflow installé, `<nom du workflow> / <nom du job>`, tel qu'une pull request le liste.
+- `checks` nomme le check que produit le workflow installé, `<nom du workflow> / <nom du job>`, tel qu'une pull request le liste. Un check nommé ici doit tourner sur chaque pull request :
+  `sf security unblock` attend un verdict de chacun.
 - `report` dit où une exécution en échec laisse son rapport : l'artefact (un glob, car son nom porte le numéro d'exécution), le fichier qu'il contient et son format.
 - `dependencyfiles` sont les fichiers, en plus des manifestes et lockfiles habituels, dont le changement compte comme un changement de dépendances : la politique, et le script et le module de règles
   qui la lisent.

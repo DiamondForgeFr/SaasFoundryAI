@@ -180,6 +180,9 @@ function unsaid({ latest, unrun }: LatestRuns): string[] {
   ]
 }
 
+/** A declared check with no run at all may be one that never runs on this pull request: then it is the declaration that is wrong. */
+const correction = (unrun: readonly string[]): string => (unrun.length === 0 ? '' : ` If ${unrun.map(checkName).join(', ')} does not run on every pull request, correct \`security.scan.checks\`.`)
+
 /** A finding the ticket does not list, as a person tells it apart: its id alone, or with where it is when the ticket has that id elsewhere. */
 function namedFinding(finding: BlockingAdvisory, listed: ReadonlySet<string>): string {
   if (!listed.has(finding.id)) return finding.id
@@ -213,13 +216,14 @@ async function beforeMerge(number: number, opened: Opened, deps: UnblockDeps): P
         state: 'own-advisories',
         run,
         advisories: [...new Set(others.map((finding) => finding.id))],
-        needs: `Also blocked by ${named}, which the ticket does not list: it stays after the merge.`
+        needs: `Also blocked by ${named}, which the ticket does not list: run \`sf security classify\` again on #${number}, which says whose it is.`
       })
     }
     // a check that has not spoken may hold a blocker of its own: nothing is announced for it
     const missing = unsaid(scan)
     if (missing.length > 0) {
-      return entry({ state: 'no-verdict', run, needs: `No verdict yet on this head: ${missing.join(', ')}. Whether something of its own blocks it cannot be told: run this again once it has one.` })
+      const needs = `No verdict yet on this head: ${missing.join(', ')}. Whether something of its own blocks it cannot be told: run this again once it has one.`
+      return entry({ state: 'no-verdict', run, needs: `${needs}${correction(scan.unrun)}` })
     }
     if (failing.length === 0) return entry({ state: 'already-green', run, needs: 'Its latest scan run passes already.' })
     return entry({ state: 'will-unblock', run, reason: blocking.find((read) => read.reason !== null)?.reason ?? null })
@@ -268,19 +272,21 @@ export async function listUnblock(input: UnblockInput, deps: UnblockDeps): Promi
     if (scan.latest.some(({ result }) => result === 'failed')) throw notReady('scan-red')
     if (scan.latest.some(({ result }) => result === 'pending')) throw notReady('scan-pending')
     const missing = unsaid(scan)
-    if (missing.length > 0) throw notReady('scan-not-run', ` Missing: ${missing.join(', ')}.`)
+    if (missing.length > 0) throw notReady('scan-not-run', ` Missing: ${missing.join(', ')}.${correction(scan.unrun)}`)
     const gate = await deps.gate(input.ticket, input.fix)
     if (gate !== 'green') throw notReady(gate === 'red' ? 'gate-red' : 'gate-unavailable', ` \`workflow-cli.sh local-ci-gate ${input.ticket} --pr ${input.fix}\` says why.`)
 
     const entries: UnblockEntry[] = []
     for (const number of opened.listed) entries.push(await beforeMerge(number, opened, deps))
-    // what was found green is the fix as it was read first: pushed, closed, turned into a draft or retargeted since, it is not the one to merge
-    const again = await readPullRequest(deps.gh, context.repository, input.fix)
+    // what was found green is the fix as it was read first: pushed, closed, turned into a draft, retargeted or in conflict since, it is not the one to merge
+    const again = await readSettled(deps, context.repository, input.fix)
     if (again.merged === true) return mergedAlready()
     if (!again.open) throw notReady('fix-closed')
     if (again.draft !== false) throw notReady('fix-draft')
     if (again.headSha !== fix.headSha) throw notReady('head-moved')
     if (again.base !== fix.base) throw notReady('base-changed')
+    if (again.mergeable === false) throw notReady('fix-conflicting')
+    if (again.mergeable === null) throw notReady('mergeability-unknown')
     return answerOf('list', input, {
       ...about,
       outcome: 'ready',
@@ -297,6 +303,7 @@ export async function listUnblock(input: UnblockInput, deps: UnblockDeps): Promi
 /** How a pull request whose head does not hold the fix gets a run that does. */
 function newRunOf(number: number, facts: PullRequestFacts): string {
   const base = clean(facts.base, 200)
+  if (facts.mergeable === false) return `it conflicts with ${base}, and GitHub runs no pull_request workflow on it until the conflicts are resolved; then run verify again.`
   const act = facts.fork
     ? `its author takes ${base} into their branch`
     : `take ${base} into its branch (\`gh pr update-branch ${number}\`; ask the developer first for a branch the session does not deliver)`
@@ -309,7 +316,7 @@ function needsOf(state: VerifyState, number: number, facts: PullRequestFacts, sa
   switch (state) {
     case 'needs-new-run': {
       const none = absent === '' ? '' : `There is no run of ${absent} on its head. `
-      return `${none}Not every scan check has a run proven to hold the fix, and re-running a run reuses the commit it ran: ${newRunOf(number, facts)}`
+      return `${none}A declared scan check has no verdict proven to hold the fix, and re-running a run reuses the commit it ran: ${newRunOf(number, facts)}${correction(said.unrun)}`
     }
     case 'unknown':
       return `The log of its latest passing run cannot be read, so nothing proves that run held the fix: ${newRunOf(number, facts)}`
@@ -339,11 +346,14 @@ async function afterMerge(number: number, opened: Opened, commit: string, deps: 
     if (settled !== null) return entry({ state: settled, needs: SETTLED_NEEDS[settled] })
     const result = await afterFix(context, { number, head: facts.headSha, base: facts.base }, commit)
     if (result.state !== 'unproven') {
+      // what a log that cannot be read asks for is a new run, so an update of the branch: GitHub has to be able to make it
+      if (result.reason === 'log-unreadable') facts = { ...facts, mergeable: (await readSettled(deps, context.repository, number)).mergeable }
       return entry({ state: result.state, run: result.run, advisories: result.advisories, reason: result.reason, needs: needsOf(result.state, number, facts, result) })
     }
+    // every run on a head that holds the fix does: what is left unproven is a declared check with no run
     if (result.headHolds) {
-      const missing = result.unrun.length === 0 ? 'no scan run on it gives a verdict yet' : `there is no run of ${result.unrun.map(checkName).join(', ')} on it`
-      return entry({ state: 'needs-new-run', needs: `Its head holds the fix and ${missing}: wait for one, or start one, then run verify again.` })
+      const missing = result.unrun.map(checkName).join(', ')
+      return entry({ state: 'needs-new-run', needs: `Its head holds the fix and there is no run of ${missing} on it: wait for one, or start one, then run verify again.${correction(result.unrun)}` })
     }
     const base = clean(facts.base, 200)
     // another base that has not taken the fix in: no run of this pull request can hold it, and what blocked it still does
