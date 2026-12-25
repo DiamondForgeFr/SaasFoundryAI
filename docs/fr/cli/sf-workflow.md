@@ -209,17 +209,19 @@ La commande change tout ceci ensemble, ou rien du tout :
 - les phrases que la CLI a écrites dans `AGENTS.md` et `README.md` sur le format des commits ;
 - le garde-fou de branche, `.husky/workflow-branch-guard.mjs`, quand une version antérieure l'a généré.
 
-Un fichier généré que vous avez modifié est conservé, et la nouvelle version est posée à côté sous le nom `<fichier>.saasfoundry.new`. Une configuration commitlint que la CLI n'a pas générée n'est pas
-écrite : la commande la nomme et dit quoi y changer. Terminez d'abord le travail ouvert : une branche ou une pull request nommée d'après un ticket écrit de l'autre façon n'est plus reconnue. Dans un
-projet multirepo, lancez la commande à la racine du projet.
+Un fichier généré que vous avez modifié est conservé, et la nouvelle version est posée à côté sous le nom `<fichier>.saasfoundry.new`. Un fichier que la CLI n'a pas généré, ou qu'elle atteint par un
+lien, n'est pas écrit : la commande le nomme et dit quoi y changer. Terminez d'abord le travail ouvert : une branche ou une pull request nommée d'après un ticket écrit de l'autre façon n'est plus
+reconnue. Dans un projet multirepo, lancez la commande à la racine du projet.
+
+Si une exécution est interrompue, ou si le champ a été posé à la main, relancez la commande avec l'un ou l'autre style : elle compare les fichiers à ce style et termine le changement.
 
 `sf workflow use` avec un modèle GitHub Projects ramène un projet à clés aux numéros d'issue, dans les mêmes fichiers. Tout autre modèle garde la clé.
 
-| Code de sortie | Signification                                                                                                                                                |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `0`            | Le projet est comme demandé (changé maintenant, ou déjà)                                                                                                     |
-| `2`            | Refus, et rien n'a été écrit : une valeur qui n'est pas une clé de projet, des clés avec GitHub Projects, pas de workflow, ou une application d'un multirepo |
-| `1`            | Une étape a échoué et chaque fichier a été remis comme il était. Si l'un n'a pas pu l'être, ou si le contrôle final du manifeste a échoué, le message le dit |
+| Code de sortie | Signification                                                                                                                                                                                                               |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`            | Le projet est comme demandé (changé maintenant, ou déjà). La commande nomme chaque fichier qui vous reste à changer                                                                                                         |
+| `2`            | Refus, et rien n'a été écrit : une valeur qui n'est pas une clé de projet, des clés avec GitHub Projects, pas de workflow, un manifeste illisible, un `.saasfoundry.new` qui est un lien, ou une application d'un multirepo |
+| `1`            | Une étape a échoué et chaque fichier a été remis comme il était. Si l'un n'a pas pu l'être, ou si le contrôle final du manifeste a échoué, le message le dit                                                                |
 
 ### Trouver les lignes (`line list`)
 

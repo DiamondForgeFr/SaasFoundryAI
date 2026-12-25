@@ -1,12 +1,21 @@
-import { lstat, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { access, chmod, constants, lstat, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import { mutateProjectManifestSafe, readManifestFileSafe, replaceManifestFileSafe, type ManifestFileSnapshot } from '../manifest-file'
-import { writeMigratedFile } from '../migrations/module/conflict'
 import { overlaysPath, type SaaSFoundryManifest } from '../types'
 import { hashFileContent } from '../utils'
-import { COMMIT_FORMAT_TEXTS, COMMITLINT_CONFIG_NAMES, SHIPPED_COMMITLINT_CONFIG, commitPatternInStyle, commitSentencesInStyle, renderCommitlintConfig } from './commitlint-config'
+import {
+  COMMIT_FORMAT_TEXTS,
+  COMMITLINT_CONFIG_NAMES,
+  SHIPPED_COMMITLINT_CONFIG,
+  commitlintKeys,
+  commitPatternInStyle,
+  commitSentencesInStyle,
+  holdsKeySentence,
+  renderCommitlintConfig
+} from './commitlint-config'
 import { readTicketKey, type TicketKeyStyle } from './ticket-key'
 
 type ManifestWorkflow = NonNullable<SaaSFoundryManifest['workflow']>
@@ -25,13 +34,13 @@ export class TicketKeyRefusal extends Error {
 export interface TicketKeyChange {
   manifest: SaaSFoundryManifest
   key: TicketKeyStyle
-  /** Whether tickets were written another way before. */
+  /** Whether the manifest wrote tickets another way before. False with something `written`: an interrupted switch was finished. */
   switched: boolean
-  /** Every file written, relative to the project root, manifests included. Empty: the project already was as asked. */
+  /** Every file written, relative to the project root, manifests included. Empty: nothing had to change. */
   written: string[]
   /** Generated files the project edited: left as they are, with what the CLI proposes in `<file>.saasfoundry.new`. */
   sidecars: string[]
-  /** Files of the project the CLI does not track: never written, to change by hand. */
+  /** Files that are not in the style and that this command does not write (untracked, or reached through a link): to change by hand. */
   byHand: string[]
   /** `workflow.commitFormat.pattern`, when it holds no ticket this command recognises: left as it is. */
   patternLeft?: string
@@ -49,13 +58,32 @@ const GUARD_NAME = '.husky/workflow-branch-guard.mjs'
 const SHIPPED_GUARD = resolve(overlaysPath, 'monorepo/root', GUARD_NAME)
 const UNTRACKED_COMMITLINT = /^(?:commitlint\.config\.[cm]?[jt]s|\.commitlintrc(?:\.(?:json|ya?ml|[cm]?[jt]s))?)$/
 const SECTION = /## Workflow System[\s\S]*?(?=\n## |$)/
+const SIDECAR = '.saasfoundry.new'
+
+/** One file to write (or to remove, with no `after`), as it was when the change was planned. */
+interface PlannedWrite {
+  path: string
+  before: string | undefined
+  after: string | undefined
+}
+
+/** Everything a change does beside the manifest of the root, read and checked before the first write. */
+interface Plan {
+  root: string
+  manifest: SaaSFoundryManifest
+  next: TicketKeyStyle
+  switched: boolean
+  writes: PlannedWrite[]
+  sidecars: string[]
+  byHand: string[]
+}
 
 /** The bytes of the files about to be written, to put them back if a later step fails. */
 class WriteJournal {
   private readonly before = new Map<string, Buffer | undefined>()
 
-  async remember(...paths: string[]): Promise<void> {
-    for (const path of paths) if (!this.before.has(path)) this.before.set(path, await bytesOf(path))
+  async remember(path: string): Promise<void> {
+    if (!this.before.has(path)) this.before.set(path, await bytesOf(path))
   }
 
   /** Puts everything back; the paths it could not. */
@@ -66,7 +94,7 @@ class WriteJournal {
         const now = await bytesOf(path)
         if (bytes === undefined) {
           if (now !== undefined) await rm(path)
-        } else if (!now?.equals(bytes)) await writeFile(path, bytes)
+        } else if (!now?.equals(bytes)) await replaceFile(path, bytes)
       } catch {
         lost.push(path)
       }
@@ -82,10 +110,30 @@ async function bytesOf(path: string): Promise<Buffer | undefined> {
   })
 }
 
+/** Writes a file whole or not at all, a run cut short included: a temporary file beside it, then a rename. The mode stays. */
+async function replaceFile(path: string, content: string | Buffer): Promise<void> {
+  const mode = await stat(path).then(
+    (found) => found.mode & 0o777,
+    () => undefined
+  )
+  const temporary = `${path}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temporary, content, { flag: 'wx' })
+    if (mode !== undefined) await chmod(temporary, mode)
+    await rename(temporary, path)
+  } catch (error) {
+    await rm(temporary, { force: true })
+    throw error
+  }
+}
+
 /**
  * Sets how the tickets of a project are written (#1575): `workflow.ticketKey`, `workflow.commitFormat.pattern`, and what the CLI generated from them, that
  * is commitlint, the branch guard and the sentences that show a commit. It writes everything or nothing: the manifest goes last, under its lock, and a
  * failure before that puts every other file back.
+ *
+ * The files are compared with the style even when the manifest already has it, so a switch that was killed midway, or a field set by hand, is finished by
+ * asking for either style. With numbers, only a file that holds what the key style writes is touched: a project that never switched sees no change.
  *
  * A generated file is written only when `fileHashes` tracks it. An edited one is kept and gets a sidecar. A multirepo app has a manifest of its own, which its
  * hooks read first, so what changes in the root's workflow follows there.
@@ -103,21 +151,34 @@ export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, 
       const styleBefore = readTicketKey(before)
       await also?.(manifest)
       if (!manifest.workflow) throw new TicketKeyRefusal('No workflow is configured in .saasfoundry.json', 'Configure one with `sf workflow use <template>`, then set the ticket key.')
+      refuseMalformed(manifest.workflow, '.saasfoundry.json')
       refuseInApp(manifest, await rootAround(root))
       const altered = alteredKeys(before.workflow, manifest.workflow)
-      setTicketKey(manifest, next)
-      change.patternLeft = unreadPattern(manifest.workflow.commitFormat?.pattern, next)
+      const hadNumbers = styleBefore.ok && styleBefore.key.style === 'number'
+      setTicketKey(manifest, next, hadNumbers)
       change.switched = !styleBefore.ok || !isDeepStrictEqual(styleBefore.key, next)
+      if (change.switched || next.style === 'key') change.patternLeft = unreadPattern(manifest.workflow.commitFormat?.pattern, next)
 
       // Everything is read and checked before the first write
-      const apps = await planApps(root, before, manifest, altered, next)
+      const plan: Plan = { root, manifest, next, switched: change.switched, writes: [], sidecars: change.sidecars, byHand: change.byHand }
       const directories = ['.', ...(await appDirectories(root))]
-      if (change.switched) {
-        await writeGeneratedFiles(root, manifest, next, journal, change)
-        await writeSentences(root, directories, { before, manifest, next, journal, change })
+      const apps = await planApps(plan, altered, hadNumbers)
+      const generated = await planGeneratedFiles(plan)
+      const sentences = await planSentences(plan, directories, before, change.switched || generated.keyed || apps.keyed)
+      await planUntrackedCommitlint(plan, directories)
+      // Back to numbers, commitlint goes last: it is what tells a switch that was cut short
+      plan.writes = next.style === 'key' ? [...generated.writes, ...sentences] : [...sentences, ...generated.writes]
+      await checkWrites(plan)
+
+      for (const write of plan.writes) {
+        const full = join(root, write.path)
+        await journal.remember(full)
+        if ((await bytesOf(full))?.toString('utf8') !== write.before) throw new Error(`${write.path} changed during the update; retry the command`)
+        if (write.after === undefined) await rm(full)
+        else await replaceFile(full, write.after)
+        if (!write.path.endsWith(SIDECAR)) change.written.push(write.path)
       }
-      change.byHand = await untrackedCommitlint(root, directories, manifest)
-      for (const app of apps) {
+      for (const app of apps.writes) {
         await journal.remember(app.snapshot.path)
         await replaceManifestFileSafe(app.snapshot, app.bytes)
         change.written.push(app.path)
@@ -138,6 +199,7 @@ export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, 
       throw error
     }
   }
+  change.byHand = [...new Set(change.byHand)].sort()
   return { ...change, manifest: result! }
 }
 
@@ -152,13 +214,25 @@ async function holds(path: string, manifest: SaaSFoundryManifest): Promise<boole
   return bytes?.toString('utf8') === `${JSON.stringify(manifest, null, 2)}\n`
 }
 
-/** The style, the pattern and the check of both against the tool, in one manifest. */
-function setTicketKey(manifest: SaaSFoundryManifest, next: TicketKeyStyle, where = ''): void {
+/** A workflow whose shape this command cannot change: refused, instead of an error of the language. */
+function refuseMalformed(workflow: unknown, where: string): void {
+  if (typeof workflow !== 'object' || workflow === null || Array.isArray(workflow)) {
+    throw new TicketKeyRefusal(`workflow is not an object in ${where}`, 'Fix it, or configure one with `sf workflow use <template>`.')
+  }
+  const format = (workflow as { commitFormat?: { pattern?: unknown } | null }).commitFormat
+  if (format?.pattern !== undefined && typeof format.pattern !== 'string') {
+    throw new TicketKeyRefusal(`workflow.commitFormat.pattern is not a text in ${where}`, 'Write a pattern such as "type(#N): description", or remove the field.')
+  }
+}
+
+/** The style, the pattern and the check of both against the tool, in one manifest. Numbers on a project that has them change nothing. */
+function setTicketKey(manifest: SaaSFoundryManifest, next: TicketKeyStyle, hadNumbers: boolean, where = ''): void {
   const workflow = manifest.workflow!
   if (next.style === 'key') workflow.ticketKey = { style: 'key', projectKey: next.projectKey }
-  // Absent is number style: the field goes, unless the project wrote exactly that
-  else if (!isDeepStrictEqual(workflow.ticketKey, { style: 'number' })) delete workflow.ticketKey
-  if (typeof workflow.commitFormat?.pattern === 'string') workflow.commitFormat.pattern = commitPatternInStyle(workflow.commitFormat.pattern, next.style)
+  else if (!hadNumbers) delete workflow.ticketKey
+  if (typeof workflow.commitFormat?.pattern === 'string' && (next.style === 'key' || !hadNumbers)) {
+    workflow.commitFormat.pattern = commitPatternInStyle(workflow.commitFormat.pattern, next.style)
+  }
   const read = readTicketKey(manifest)
   if (!read.ok) throw new TicketKeyRefusal(`${where}${read.issue}`, read.remediation)
 }
@@ -176,23 +250,33 @@ function alteredKeys(before: ManifestWorkflow | undefined, after: ManifestWorkfl
   return [...keys].filter((key) => !isDeepStrictEqual(before?.[key], after[key]))
 }
 
-interface PlannedApp {
-  path: string
-  snapshot: ManifestFileSnapshot
-  bytes: Buffer
+interface PlannedApps {
+  writes: { path: string; snapshot: ManifestFileSnapshot; bytes: Buffer }[]
+  /** Whether an app does not write its tickets as numbers. */
+  keyed: boolean
 }
 
 /** The manifests of the multirepo apps, with what changed in the workflow of the root. Those that change nothing are left out. */
-async function planApps(root: string, before: SaaSFoundryManifest, manifest: SaaSFoundryManifest, altered: (keyof ManifestWorkflow)[], next: TicketKeyStyle): Promise<PlannedApp[]> {
-  if (manifest.structure !== 'multirepo') return []
-  const planned: PlannedApp[] = []
+async function planApps({ root, manifest, next, byHand }: Plan, altered: (keyof ManifestWorkflow)[], rootHadNumbers: boolean): Promise<PlannedApps> {
+  const planned: PlannedApps = { writes: [], keyed: false }
+  if (manifest.structure !== 'multirepo') return planned
   for (const app of ['api', 'web']) {
     const path = `apps/${manifest.projectName}-${app}/.saasfoundry.json`
-    if (!(await isOwnFile(root, path))) continue
+    const own = await isOwnFile(root, path)
+    const text = (await bytesOf(join(root, path)))?.toString('utf8')
+    if (text === undefined) continue
+    const child = parseManifest(text)
+    if (!child) throw new TicketKeyRefusal(`${path} is not valid JSON`, 'Fix it first: the hooks of that app read it.')
+    if (child.workflow === undefined || child.workflow === null) continue
+    refuseMalformed(child.workflow, path)
+    const childStyle = readTicketKey(child)
+    const childHadNumbers = childStyle.ok && childStyle.key.style === 'number'
+    if (!own) {
+      if (!childStyle.ok || !isDeepStrictEqual(childStyle.key, next)) byHand.push(path)
+      continue
+    }
+    if (!childHadNumbers) planned.keyed = true
     const snapshot = await readManifestFileSafe(join(root, path))
-    const text = snapshot.bytes.toString('utf8')
-    const child = JSON.parse(text) as SaaSFoundryManifest
-    if (!child.workflow) continue
     const childBefore = clone(child)
     // A key needs the tool that holds it: an app whose copy of the tool is behind follows the root
     const follow = new Set(next.style === 'key' && child.workflow.tool !== manifest.workflow!.tool ? [...altered, 'tool' as const, 'projectUrl' as const] : altered)
@@ -200,22 +284,26 @@ async function planApps(root: string, before: SaaSFoundryManifest, manifest: Saa
       if (manifest.workflow![key] === undefined) delete child.workflow[key]
       else Object.assign(child.workflow, { [key]: clone(manifest.workflow![key]) })
     }
-    // A manifest already in number style stays as it is: only a project that had keys, or has them now, is rewritten
-    if (next.style === 'key' || child.workflow.ticketKey !== undefined || before.workflow?.ticketKey !== undefined) setTicketKey(child, next, `${path}: `)
+    setTicketKey(child, next, rootHadNumbers && childHadNumbers, `${path}: `)
     if (isDeepStrictEqual(child, childBefore)) continue
-    planned.push({ path, snapshot, bytes: Buffer.from(`${JSON.stringify(child, null, 2)}${text.endsWith('\n') ? '\n' : ''}`) })
+    planned.writes.push({ path, snapshot, bytes: Buffer.from(`${JSON.stringify(child, null, 2)}${text.endsWith('\n') ? '\n' : ''}`) })
   }
   return planned
+}
+
+function parseManifest(text: string): SaaSFoundryManifest | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text)
+    return typeof parsed === 'object' && parsed !== null ? (parsed as SaaSFoundryManifest) : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** The project root a multirepo app sits in, when this folder is such an app and the root is there. */
 async function rootAround(root: string): Promise<SaaSFoundryManifest | undefined> {
   const bytes = await bytesOf(resolve(root, '../../.saasfoundry.json')).catch(() => undefined)
-  try {
-    return bytes === undefined ? undefined : (JSON.parse(bytes.toString('utf8')) as SaaSFoundryManifest)
-  } catch {
-    return undefined
-  }
+  return bytes === undefined ? undefined : parseManifest(bytes.toString('utf8'))
 }
 
 /** In a multirepo app beside its root, the key is the root's to set: it tracks commitlint and the other app follows it. */
@@ -228,74 +316,154 @@ function refuseInApp(manifest: SaaSFoundryManifest, around: SaaSFoundryManifest 
 async function isOwnFile(root: string, path: string): Promise<boolean> {
   const full = resolve(root, path)
   if (!full.startsWith(`${root}${sep}`)) return false
-  const stat = await lstat(full).catch(() => undefined)
-  if (!stat?.isFile()) return false
+  const found = await lstat(full).catch(() => undefined)
+  if (!found?.isFile()) return false
   return join(await realpath(dirname(full)), full.slice(dirname(full).length + 1)) === join(await realpath(root), full.slice(root.length + 1))
 }
 
+/** The text of a file, through a link too, or undefined when there is none to read. */
+async function textOf(path: string): Promise<string | undefined> {
+  return readFile(path, 'utf8').catch(() => undefined)
+}
+
+/** Whether a commitlint configuration reads the tickets of the style. One that holds no key at all is taken for numbers. */
+function commitlintReads(text: string, next: TicketKeyStyle): boolean {
+  const keys = commitlintKeys(text)
+  return next.style === 'key' ? keys.length === 2 && keys.every((key) => key === next.projectKey) : keys.length === 0
+}
+
+/** Whether a text is, to the byte, a configuration this CLI renders: nobody edited it, whatever the baseline says. */
+function isRendered(text: string, shipped: string): boolean {
+  const [projectKey] = commitlintKeys(text)
+  return text === (projectKey === undefined ? shipped : renderCommitlintConfig(shipped, { style: 'key', projectKey }))
+}
+
 /** commitlint, and with keys the branch guard: a guard of an earlier CLI reads numbers only and would refuse every ticket branch. */
-async function writeGeneratedFiles(root: string, manifest: SaaSFoundryManifest, next: TicketKeyStyle, journal: WriteJournal, change: Omit<TicketKeyChange, 'manifest'>): Promise<void> {
-  const commitlint = renderCommitlintConfig(await readFile(SHIPPED_COMMITLINT_CONFIG, 'utf8'), next)
-  const guard = next.style === 'key' ? await readFile(SHIPPED_GUARD, 'utf8') : undefined
+async function planGeneratedFiles({ root, manifest, next, switched, sidecars, byHand }: Plan): Promise<{ writes: PlannedWrite[]; keyed: boolean }> {
+  const shipped = await readFile(SHIPPED_COMMITLINT_CONFIG, 'utf8')
+  const guard = await readFile(SHIPPED_GUARD, 'utf8')
+  const commitlint = renderCommitlintConfig(shipped, next)
+  const writes: PlannedWrite[] = []
+  let keyed = false
   for (const path of Object.keys(manifest.fileHashes ?? {}).sort()) {
     const posix = path.replaceAll('\\', '/')
-    const content = (COMMITLINT_CONFIG_NAMES as readonly string[]).includes(posix.split('/').pop()!) ? commitlint : `/${posix}`.endsWith(`/${GUARD_NAME}`) ? guard : undefined
+    const isCommitlint = (COMMITLINT_CONFIG_NAMES as readonly string[]).includes(posix.split('/').pop()!)
+    if (!isCommitlint && !(next.style === 'key' && `/${posix}`.endsWith(`/${GUARD_NAME}`))) continue
+    const text = await textOf(join(root, path))
     // A file the project deleted stays deleted
-    if (content === undefined || !(await isOwnFile(root, path))) continue
-    const full = join(root, path)
-    if ((await readFile(full, 'utf8')) !== content) {
-      await journal.remember(full, `${full}.saasfoundry.new`)
-      if ((await writeMigratedFile(root, path, content, manifest)) === 'sidecar') {
-        change.sidecars.push(path)
-        continue
+    if (text === undefined) continue
+    const target = isCommitlint ? commitlint : guard
+    // On a switch back, one the project made read its keys in a way of its own shows no number either
+    const reads = isCommitlint ? commitlintReads(text, next) && (!switched || next.style === 'key' || text.includes('\\(#(\\d')) : text.includes('ticketKey')
+    if (isCommitlint && commitlintKeys(text).length > 0) keyed = true
+    if (!(await isOwnFile(root, path))) {
+      if (!reads) byHand.push(path)
+      continue
+    }
+
+    const sidecar = `${path}${SIDECAR}`
+    const proposed = await textOf(join(root, sidecar))
+    if (reads) {
+      // A project that never switched keeps its baselines: this file may be the template of another release
+      if (text === target && (switched || next.style === 'key')) manifest.fileHashes![path] = hashFileContent(target)
+      // What an earlier switch proposed, in the style the project leaves
+      if (isCommitlint && proposed !== undefined && !commitlintReads(proposed, next) && isRendered(proposed, shipped)) {
+        if (commitlintKeys(proposed).length > 0) keyed = true
+        writes.push({ path: sidecar, before: proposed, after: undefined })
       }
-      change.written.push(path)
+      continue
     }
-    manifest.fileHashes![path] = hashFileContent(content)
+
+    const baseline = manifest.fileHashes![path]
+    if (hashFileContent(text) === baseline || (isCommitlint && isRendered(text, shipped))) {
+      writes.push({ path, before: text, after: target })
+      manifest.fileHashes![path] = hashFileContent(target)
+    } else if (hashFileContent(target) === baseline) {
+      // The proposal would be what the project already edited from: it says nothing
+      byHand.push(path)
+    } else {
+      sidecars.push(path)
+      if (proposed !== target) writes.push({ path: sidecar, before: proposed, after: target })
+    }
   }
+  return { writes, keyed }
 }
 
-interface SentenceContext {
-  before: SaaSFoundryManifest
-  manifest: SaaSFoundryManifest
-  next: TicketKeyStyle
-  journal: WriteJournal
-  change: Omit<TicketKeyChange, 'manifest'>
-}
+/**
+ * The sentences the CLI wrote, wherever they still stand; the rest of the file is the project's. A baseline follows only an unedited file. With numbers, a
+ * sentence in key form is the project's own words unless something says a switch was cut short (`keyed`, or the file itself).
+ */
+async function planSentences({ root, manifest, next, byHand }: Plan, directories: string[], before: SaaSFoundryManifest, keyed: boolean): Promise<PlannedWrite[]> {
+  const pattern = manifest.workflow?.commitFormat?.pattern
+  const other = next.style === 'key' ? 'number' : 'key'
+  const earlier = pattern === undefined ? [] : [before.workflow?.commitFormat?.pattern, commitPatternInStyle(pattern, other)].filter((each) => each !== undefined && each !== pattern)
+  const inPattern = (text: string): string =>
+    text.replace(SECTION, (section) => earlier.reduce<string>((result, each) => result.split(`Pattern: \`${each}\``).join(`Pattern: \`${pattern}\``), section))
 
-/** The sentences the CLI wrote, wherever they still stand; the rest of the file is the project's. A baseline follows only an unedited file. */
-async function writeSentences(root: string, directories: string[], { before, manifest, next, journal, change }: SentenceContext): Promise<void> {
-  const [patternBefore, patternAfter] = [before.workflow?.commitFormat?.pattern, manifest.workflow?.commitFormat?.pattern]
+  const writes: PlannedWrite[] = []
   for (const path of directories.flatMap((directory) => [...COMMIT_FORMAT_TEXTS, 'CLAUDE.md'].map((name) => (directory === '.' ? name : `${directory}/${name}`)))) {
-    if (!(await isOwnFile(root, path))) continue
-    const full = join(root, path)
-    const text = await readFile(full, 'utf8')
-    let written = commitSentencesInStyle(text, next.style)
-    if (patternBefore !== undefined && patternAfter !== undefined) {
-      written = written.replace(SECTION, (section) => section.split(`Pattern: \`${patternBefore}\``).join(`Pattern: \`${patternAfter}\``))
+    const text = await textOf(join(root, path))
+    if (text === undefined) continue
+    const baseline = manifest.fileHashes?.[path]
+    const numbered = commitSentencesInStyle(text, 'number')
+    const ours = next.style === 'key' || keyed || holdsKeySentence(text) || baseline === hashFileContent(numbered)
+    const written = inPattern(ours ? commitSentencesInStyle(text, next.style) : text)
+    if (written !== text) {
+      if (await isOwnFile(root, path)) writes.push({ path, before: text, after: written })
+      // CLAUDE.md is often a link to the AGENTS.md beside it, which is written
+      else if (!(await linksToSibling(root, path))) byHand.push(path)
     }
-    if (written === text) continue
-    await journal.remember(full)
-    await writeFile(full, written)
-    change.written.push(path)
-    if (manifest.fileHashes?.[path] === hashFileContent(text)) manifest.fileHashes[path] = hashFileContent(written)
+    // An unedited file, or one a switch that was cut short left in this style with the baseline of the other
+    const left = commitSentencesInStyle(written, other)
+    const leftWithPattern = earlier.map((each) => left.replace(SECTION, (section) => section.split(`Pattern: \`${pattern}\``).join(`Pattern: \`${each}\``)))
+    if (baseline !== undefined && [text, left, ...leftWithPattern].some((each) => hashFileContent(each) === baseline)) manifest.fileHashes![path] = hashFileContent(written)
   }
+  return writes
 }
 
-/** The folders under `apps/`, each a workspace or a repository of the project. */
+/** A link to one of the files this command writes in the same folder. */
+async function linksToSibling(root: string, path: string): Promise<boolean> {
+  const target = await realpath(join(root, path)).catch(() => undefined)
+  for (const name of COMMIT_FORMAT_TEXTS) {
+    const sibling = join(dirname(path), name)
+    if ((await isOwnFile(root, sibling)) && target === (await realpath(join(root, sibling)))) return true
+  }
+  return false
+}
+
+/** The folders under `apps/`, each a workspace or a repository of the project. A linked one is read, and never written. */
 async function appDirectories(root: string): Promise<string[]> {
-  const entries = await readdir(join(root, 'apps'), { withFileTypes: true }).catch(() => [])
-  return entries.flatMap((entry) => (entry.isDirectory() ? [`apps/${entry.name}`] : [])).sort()
-}
-
-async function untrackedCommitlint(root: string, directories: string[], manifest: SaaSFoundryManifest): Promise<string[]> {
+  const names = await readdir(join(root, 'apps')).catch(() => [])
   const found: string[] = []
-  for (const directory of directories) {
-    const names = await readdir(join(root, directory)).catch(() => [])
-    for (const name of names.filter((candidate) => UNTRACKED_COMMITLINT.test(candidate)).sort()) {
-      const path = directory === '.' ? name : `${directory}/${name}`
-      if (manifest.fileHashes?.[path] === undefined) found.push(path)
-    }
+  for (const name of names.sort()) {
+    if ((await stat(join(root, 'apps', name)).catch(() => undefined))?.isDirectory()) found.push(`apps/${name}`)
   }
   return found
+}
+
+async function planUntrackedCommitlint({ root, manifest, next, switched, byHand }: Plan, directories: string[]): Promise<void> {
+  for (const directory of directories) {
+    const names = await readdir(join(root, directory)).catch(() => [])
+    for (const name of names.filter((candidate) => UNTRACKED_COMMITLINT.test(candidate))) {
+      const path = directory === '.' ? name : `${directory}/${name}`
+      if (manifest.fileHashes?.[path] !== undefined) continue
+      const text = (await textOf(join(root, path))) ?? ''
+      // Written by the project, it can read a key in its own way; with numbers, only a switch makes an unknown one worth a look
+      const reads = next.style === 'key' ? text.includes(`${next.projectKey}-`) : commitlintKeys(text).length === 0 && !switched
+      if (!reads) byHand.push(path)
+    }
+  }
+}
+
+/** Refused before the first write: a sidecar that is a link, which would lead the write elsewhere. A file that cannot be written fails here too. */
+async function checkWrites({ root, writes }: Plan): Promise<void> {
+  for (const { path } of writes) {
+    const full = join(root, path)
+    const found = await lstat(full).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (found && !found.isFile()) throw new TicketKeyRefusal(`${path} is not a regular file`, 'Remove it, then run the command again.')
+    if (found) await access(full, constants.W_OK)
+  }
 }

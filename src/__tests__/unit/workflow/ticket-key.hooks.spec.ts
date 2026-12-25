@@ -154,9 +154,12 @@ describe('the commit pattern of the manifest', () => {
     expect(commitPatternInStyle(number, 'number')).toBe(number)
   })
 
-  it.each(['type(scope): description', '#N type: description', 'type(#N): x (#N)', ''])('leaves %j, where the ticket is not told apart', (pattern) => {
-    expect([commitPatternInStyle(pattern, 'key'), commitPatternInStyle(pattern, 'number')]).toEqual([pattern, pattern])
-  })
+  it.each(['type(scope): description', '#N type: description', 'type(#N): x (#N)', 'type(#N): x (#45)', 'type(#TICKET): x', '(#ID) x', '(#{ticketNumber}) x', '(#issue) x', '(#123) x', ''])(
+    'leaves %j, where the ticket is not told apart',
+    (pattern) => {
+      expect([commitPatternInStyle(pattern, 'key'), commitPatternInStyle(pattern, 'number')]).toEqual([pattern, pattern])
+    }
+  )
 })
 
 describe('the sentences that show a commit', () => {
@@ -171,5 +174,13 @@ describe('the sentences that show a commit', () => {
     expect(key).not.toMatch(/\(#<|with the ticket number/)
     expect(commitSentencesInStyle(key, 'number')).toBe(shipped)
     expect(commitSentencesInStyle(shipped, 'number')).toBe(shipped)
+  })
+
+  it('has no numbered commit left in the examples of the web README, and comes back', () => {
+    const shipped = readFileSync(path.join(ROOT, 'scaffolds/blueprints/web/README.md'), 'utf8')
+    expect(shipped.match(/commit -m "\w+\(#\d+\)/g)).toHaveLength(3)
+    const key = commitSentencesInStyle(shipped, 'key')
+    expect(key).not.toMatch(/\(#\d+\)/)
+    expect(commitSentencesInStyle(key, 'number')).toBe(shipped)
   })
 })

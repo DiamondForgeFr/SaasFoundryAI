@@ -250,9 +250,9 @@ The report of \`sf status --agent-friendly --no-network\` states facts. Act on t
 export const TICKET_FIRST_INSTRUCTIONS = `## Ticket first, and an unreachable tool
 
 The ticket exists before the first line of code: create it in the configured ticket tool, or
-ask the developer for it, then name its branch and every commit after its number
+ask the developer for it, then name its branch and every commit after it
 (\`.saasfoundry.json\` → \`workflow.branchNaming\` and \`workflow.commitFormat\`). A placeholder such
-as \`#TBD\` or \`#XXX\`, or a branch without the ticket number, is no ticket; the project's commit
+as \`#TBD\` or \`#XXX\`, or a branch that names no ticket, is no ticket; the project's commit
 hooks refuse both where it has them.
 
 When the ticket tool or the remote is unreachable (an expired token, no network, a refused
