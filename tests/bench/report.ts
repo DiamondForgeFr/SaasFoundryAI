@@ -45,6 +45,10 @@ export interface CandidateStats {
   passed: number
   /** Graded runs the scope rule turned from a fail into a pass: the verdict the ledger holds is a fail, the verdict counted is a pass. */
   regraded: number
+  /** The tasks this candidate attempted (graded or cut off), sorted: two efforts are compared like for like only on the same tasks. */
+  tickets: number[]
+  /** Attempts that reported no cost: their money is unknown, never zero. */
+  unpricedAttempts: number
   /** Graded runs that updated documentation outside the scope of their task: extra work, never carried. */
   docsUpdated: number
   /** Graded runs that wrote a spec of their own or changed a test outside the scope of their task: extra work, never carried. */
@@ -99,7 +103,7 @@ export interface Proposal {
    */
   separates: boolean
   completeTasks: boolean
-  evidence: { candidate: string; passRate: number | null; costPerPassedUsd: string | null; wallClockPerPassedMs: number | null; attempts: number; passed: number }[]
+  evidence: { candidate: string; passRate: number | null; costPerPassedUsd: string | null; wallClockPerPassedMs: number | null; attempts: number; passed: number; regraded: number }[]
   reason: string
 }
 
@@ -196,6 +200,8 @@ export function statsOf(candidate: string, records: LedgerRecord[]): CandidateSt
     attempts,
     passed,
     regraded: verdicts.filter((verdict) => verdict?.regraded).length,
+    tickets: [...new Set([...graded, ...cutOff].map((record) => record.ticket))].sort((a, b) => a - b),
+    unpricedAttempts: [...graded, ...cutOff].filter((record) => record.cost === null).length,
     docsUpdated: verdicts.filter((verdict) => (verdict?.extra.docs.length ?? 0) > 0).length,
     testsWritten: verdicts.filter((verdict) => (verdict?.extra.tests.length ?? 0) > 0).length,
     errors: measured.filter((record) => INFRASTRUCTURE_STATUSES.includes(record.status)).length,
@@ -314,7 +320,8 @@ function propose(kind: TaskKind, allRecords: LedgerRecord[], grid: GridSnapshot 
     costPerPassedUsd: stat.costPerPassed ? text(stat.costPerPassed) : null,
     wallClockPerPassedMs: stat.wallClockPerPassedMs,
     attempts: stat.attempts,
-    passed: stat.passed
+    passed: stat.passed,
+    regraded: stat.regraded
   }))
   const scored = stats.filter((stat) => stat.passRate !== null && stat.passed > 0)
   const separated = separates(stats)
@@ -380,6 +387,9 @@ export function buildProposals(benchId: string, records: LedgerRecord[], grid: G
   }
 }
 
+/** The passes of a candidate, with how many of them the scope rule gave (`regrade.ts`): a count that includes regraded passes always says so. */
+const passedOf = (stat: Pick<CandidateStats, 'passed' | 'regraded'>): string => (stat.regraded > 0 ? `${stat.passed} (${stat.regraded} regraded)` : String(stat.passed))
+
 const percent = (value: number | null): string => (value === null ? 'n/a' : `${Math.round(value * 100)}%`)
 const seconds = (ms: number | null): string => (ms === null ? 'n/a' : `${(ms / 1000).toFixed(0)} s`)
 
@@ -437,21 +447,33 @@ export function whatTheEffortsSay(efforts: readonly CandidateStats[]): string {
   const attempted = efforts.filter((stat) => stat.attempts > 0)
   if (attempted.length < 2) return 'Fewer than two of these efforts have an attempt, so there is nothing to set side by side.'
   const sentences: string[] = []
-  if (new Set(attempted.map((stat) => stat.attempts)).size > 1)
-    sentences.push('The efforts did not attempt the same number of tasks, so their rates are not over the same sample: read them with care.')
+  // Like for like means the same tasks, not the same number of them: two efforts that each attempted three tasks, not the same three, are not over one sample.
+  const sets = new Set(attempted.map((stat) => stat.tickets.join(',')))
+  if (sets.size > 1) {
+    const everyone = attempted.map((stat) => stat.tickets).reduce((common, tickets) => common.filter((ticket) => tickets.includes(ticket)))
+    sentences.push(
+      `The efforts did not attempt the same tasks (${attempted.map((stat) => `${stat.effort}: ${stat.attempts}`).join(', ')}; ${everyone.length} in common), so their rates are not over the same sample: read them with care.`
+    )
+  }
   const best = Math.max(...attempted.map((stat) => stat.passRate as number))
   const top = attempted.filter((stat) => stat.passRate === best).map((stat) => stat.effort)
   sentences.push(top.length === attempted.length ? `Every effort has the same pass rate, ${percent(best)}.` : `The best pass rate, ${percent(best)}, is that of ${joined(top)}.`)
-  const priced = attempted.filter((stat): stat is CandidateStats & { costPerPassed: Usd } => stat.costPerPassed !== null)
-  if (priced.length === 0) sentences.push('No effort passed a task, so none has a cost per passed task.')
-  else {
-    const cheapest = priced.reduce((least, stat) => (compare(stat.costPerPassed, least.costPerPassed) < 0 ? stat : least))
-    sentences.push(`The lowest cost per passed task is ${cheapest.effort}'s, ${display(cheapest.costPerPassed)}.`)
+  // A cost per passed task needs a pass and a cost for every attempt: an attempt that reported none has an unknown cost, which is never $0.
+  const unknown = attempted.filter((stat) => stat.unpricedAttempts > 0)
+  const priced = attempted.filter((stat): stat is CandidateStats & { costPerPassed: Usd } => stat.costPerPassed !== null && stat.unpricedAttempts === 0)
+  if (unknown.length > 0) sentences.push(`The cost of ${joined(unknown.map((stat) => stat.effort))} is unknown (an attempt reported none), and it is not counted as $0.`)
+  if (priced.length === 0) {
+    if (unknown.length === 0) sentences.push('No effort passed a task, so none has a cost per passed task.')
+  } else {
+    const lowest = priced.reduce((least, stat) => (compare(stat.costPerPassed, least) < 0 ? stat.costPerPassed : least), priced[0].costPerPassed)
+    const tied = priced.filter((stat) => compare(stat.costPerPassed, lowest) === 0).map((stat) => stat.effort)
+    sentences.push(`The lowest cost per passed task is ${joined(tied.map((effort) => `${effort}'s`))}, ${display(lowest)}${tied.length > 1 ? ' (a tie)' : ''}.`)
   }
+  const apart = separates([...attempted])
   sentences.push(
-    separates([...attempted])
+    apart
       ? 'At least one effort lies wholly below the best one on its 95% interval: the sample tells these efforts apart on quality.'
-      : 'No effort lies wholly below the best one on its 95% interval: this sample does not tell the efforts apart on quality, and the cheapest one is only the cheapest.'
+      : `No effort lies wholly below the best one on its 95% interval: this sample does not tell the efforts apart on quality${priced.length > 0 ? ', and the cheapest one is only the cheapest' : ''}.`
   )
   return sentences.join(' ')
 }
@@ -537,7 +559,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
   for (const stat of stats) {
     const interval = stat.interval ? ` (${percent(stat.interval[0])} to ${percent(stat.interval[1])})` : ''
     lines.push(
-      `| ${stat.candidate} | ${stat.answeredModels.join(', ') || 'n/a'} | ${stat.attempts}${stat.cutOff ? ` (${stat.cutOff} cut off)` : ''} | ${stat.passed} | ${percent(stat.passRate)}${interval} | ${display(stat.spent)} | ${stat.setAside > 0 ? `${display(stat.setAsideSpent)} (${stat.setAside} run${stat.setAside === 1 ? '' : 's'})` : 'none'} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
+      `| ${stat.candidate} | ${stat.answeredModels.join(', ') || 'n/a'} | ${stat.attempts}${stat.cutOff ? ` (${stat.cutOff} cut off)` : ''} | ${passedOf(stat)} | ${percent(stat.passRate)}${interval} | ${display(stat.spent)} | ${stat.setAside > 0 ? `${display(stat.setAsideSpent)} (${stat.setAside} run${stat.setAside === 1 ? '' : 's'})` : 'none'} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
     )
   }
   const kinds = [...new Set(records.map((record) => record.kind))].sort()
@@ -547,12 +569,13 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     for (const candidate of candidates) {
       const stat = statsOf(candidate, inKind)
       lines.push(
-        `| ${candidate} | ${stat.attempts} | ${stat.passed} | ${percent(stat.passRate)} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${seconds(stat.wallClockPerPassedMs)} |`
+        `| ${candidate} | ${stat.attempts} | ${passedOf(stat)} | ${percent(stat.passRate)} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${seconds(stat.wallClockPerPassedMs)} |`
       )
     }
   }
   // A model that ran at several efforts: its efforts side by side, over everything it attempted (the per-kind tables above hold each candidate by kind).
-  const models = effortsByModel(stats)
+  // Only what was attempted: an effort whose runs were all skipped or lost has nothing to set against another, and measures nothing.
+  const models = effortsByModel(stats.filter((stat) => stat.attempts > 0))
   if (models.length > 0) {
     lines.push(
       '',
@@ -569,7 +592,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
       for (const stat of group.efforts) {
         const interval = stat.interval ? ` (${percent(stat.interval[0])} to ${percent(stat.interval[1])})` : ''
         lines.push(
-          `| ${stat.effort} | ${stat.attempts}${stat.cutOff ? ` (${stat.cutOff} cut off)` : ''} | ${stat.passed} | ${percent(stat.passRate)}${interval} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
+          `| ${stat.effort} | ${stat.attempts}${stat.cutOff ? ` (${stat.cutOff} cut off)` : ''} | ${passedOf(stat)} | ${percent(stat.passRate)}${interval} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
         )
       }
       lines.push('', whatTheEffortsSay(group.efforts))
@@ -747,7 +770,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
         ]
       : []
   // What the kinds and the efforts of this report let it say: the default is the corpus of scoped edits and bug fixes with one effort per candidate, which measures neither build work nor effort.
-  const featureTasks = new Set(records.filter((record) => record.kind === 'multi-file-feature').map((record) => record.ticket)).size
+  const featureTasks = new Set(measured.filter((record) => record.kind === 'multi-file-feature' && isAttemptRecord(record)).map((record) => record.ticket)).size
   const kindsLimit =
     featureTasks === 0 && models.length === 0
       ? '- **Two kinds, one effort per candidate.** The corpus has scoped edits and bug fixes of one project. **Build tasks (multi-file features, tests) are not measured, and neither is the effect of the effort setting**: each candidate runs at one effort. The report says nothing about planning, review, long features or other codebases, and nothing about which effort a model should use.'
@@ -771,7 +794,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     kindsLimit,
     '- **Cut-off runs count as failures.** A run that reached its deadline, its cost cap or its turn limit is a failed attempt with its cost; only an infrastructure error (a refused edit of a file the task needs included) or a run set aside is left out of the rates.',
     "- **A pass is a pass once its diff is read, and a fail counts against a model once its reason is read.** The report prints each pass with its diff, and each fail with the notes of its grading and its diff: read them before holding a fail against a model. A fail can be the corpus's: a stand-in of the tests that answers otherwise than the real tool, or an expectation or a limit the prompt never states, fails a correct solution (#920 failed a model that parsed the JSON the real `gh` prints, where the stand-in answered a bare word the prompt never mentioned; #914 failed one on a file the prompt never said was out of scope). That cell does not measure the model: the task's prompt is revised, the merge sets the run aside, and the cell is replayed.",
-    `- **The scope rule was changed after runs were seen.** The first reading failed a run for any file outside the files its task concerns. Opus 5.6 then failed 4 of its first 5 runs of the hard tasks (#1445 and #1152, bench 20261224T130018-13d5) while its graded tests passed every time: the only failing check was the scope, for the documentation of the command it changed (\`docs/cli/*.md\`, \`docs/fr/cli/*.md\`) and a test script (\`tests/docker/update-previous-release.ts\`). The prompt never excludes them (it says "change only what the ticket needs") and a careful maintainer of this repository updates the docs with the behaviour, so a model that does more of the asked job must not fail for it. Documentation and tests outside the scope are now extra work and do not fail a run; any other file outside it still does. The rule was written after those runs were seen, to fit their failure, and it applies to every candidate and every task, the first calibration's included; it is applied when a report is made and the ledger is never rewritten, so each run it changed is named above with both verdicts. ${changedRuns.length} run(s) of this report changed verdict.`,
+    `- **The scope rule was changed after runs were seen.** The first reading failed a run for any file outside the files its task concerns. Opus 5.6 then failed 4 of its first 5 runs of the hard tasks (#1445 and #1152, bench 20261224T130018-13d5) while its graded tests passed every time: the only failing check was the scope, for the documentation of the command it changed (\`docs/cli/*.md\`, \`docs/fr/cli/*.md\`) and a test script (\`tests/docker/update-previous-release.ts\`). The prompt never excludes them (it says "change only what the ticket needs") and a careful maintainer of this repository updates the docs with the behaviour, so a model that does more of the asked job must not fail for it. Documentation and tests outside the scope are now extra work and do not fail a run; any other file outside it still does. The rule was written after those runs were seen, to fit their failure, and it applies to every candidate and every task, the first calibration's included; it is applied when a report is made and the ledger is never rewritten, so each run it changed is named above with both verdicts. ${changedRuns.length} run(s) of this report changed verdict. A ledger written before the grading recorded a link outside the scope as rejected holds it as a bare path, so for those older ledgers the rule cannot tell a link named like a page of documentation from the page.`,
     '- **A proposal is not a decision.** It compares candidates inside this bench only, with the rule of the grid; a person weighs it against the grid before any change.',
     ''
   )

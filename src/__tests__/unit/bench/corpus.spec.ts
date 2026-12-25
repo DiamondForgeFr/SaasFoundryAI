@@ -2,7 +2,7 @@ import { execFileSync } from '../../helpers/bounded-child'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import { loadCorpus, renderPrompt, selectTasks, taskIssues } from '../../../../tests/bench/corpus'
+import { loadCorpus, promptDigestFor, renderPrompt, selectTasks, taskIssues } from '../../../../tests/bench/corpus'
 import { globToRegExp } from '../../../../tests/bench/grade'
 import { neededFiles } from '../../../../tests/bench/protected'
 import type { BenchTask } from '../../../../tests/bench/types'
@@ -169,6 +169,42 @@ describe('the replay corpus', () => {
       const tests = task.fixFiles.map((file) => git('show', `${task.fix}:${file}`)).join('\n')
       for (const pinned of task.pinned) expect(tests).toContain(pinned)
     }
+  })
+})
+
+// The prompt of a task that runs have been made with is part of what those runs measured: a run is merged with another only when both were asked the same thing. The twelve
+// tasks of the first corpus keep the digest of the prompt their runs were asked; changing one of those prompts means bumping its `promptRevision`, and this pin then moves
+// with it, in the same commit, on purpose. The four hard tasks have no run yet and are not pinned.
+const HARD_TASKS = [1152, 1301, 1445, 1479]
+const PINNED_PROMPTS: Record<number, { sandboxed: string; none: string }> = {
+  562: { sandboxed: '8a7142523504dd8a', none: 'b02818afdea6ff5a' },
+  834: { sandboxed: '64afd21ee8672d2e', none: '43bf26c7007824d6' },
+  838: { sandboxed: '2d699062c7c1834f', none: 'fc26990210aa458e' },
+  839: { sandboxed: 'd22d963dff471e96', none: '100476ec0157d25d' },
+  866: { sandboxed: 'b78ea13545d10a9e', none: 'a91f9ac176757b33' },
+  882: { sandboxed: '073a21ba4091187f', none: '45b50e4df2134ef8' },
+  890: { sandboxed: '6f7fe08e9a6908f5', none: '6e35163069a45182' },
+  895: { sandboxed: 'ff6a79ba10057dda', none: '89458fe61e469826' },
+  903: { sandboxed: 'f7e27222e5262273', none: '8f7c4a50335856df' },
+  913: { sandboxed: '9e7e0c660da65046', none: 'eccd3b8152130ce2' },
+  914: { sandboxed: '69e5776f43a90699', none: 'e65b572667254d5c' },
+  920: { sandboxed: 'c81acd075d328b00', none: 'c4035df5d27a1329' }
+}
+
+describe('the prompts of the tasks that runs were made with', () => {
+  const earlier = loadCorpus().filter((task) => !HARD_TASKS.includes(task.ticket))
+
+  it('pins the twelve earlier tasks, and no more', () => {
+    expect(earlier.map((task) => task.ticket).sort((a, b) => a - b)).toEqual(
+      Object.keys(PINNED_PROMPTS)
+        .map(Number)
+        .sort((a, b) => a - b)
+    )
+  })
+
+  it('fails when the prompt of an earlier task changes without its pin', () => {
+    const actual = Object.fromEntries(earlier.map((task) => [task.ticket, { sandboxed: promptDigestFor(task, 'sandboxed'), none: promptDigestFor(task, 'none') }]))
+    expect(actual).toEqual(PINNED_PROMPTS)
   })
 })
 

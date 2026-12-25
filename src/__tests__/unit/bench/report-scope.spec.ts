@@ -19,6 +19,10 @@ interface RecordInput {
   specs?: string[]
   tests?: CheckVerdict
   rejected?: string[]
+  /** A run the budget never started: no cost, no grade. */
+  skipped?: boolean
+  /** An attempt that reported no cost. */
+  noCost?: boolean
 }
 
 let sequence = 0
@@ -36,10 +40,10 @@ const record = (input: RecordInput): LedgerRecord => {
     ticket: input.ticket,
     kind: input.kind ?? 'bug-fix',
     candidate: { ...candidate, id: candidateId(candidate) },
-    status: 'graded',
+    status: input.skipped ? 'skipped-budget' : 'graded',
     answeredModels: [input.model],
     helperModels: [],
-    cost: { estimateUsd: input.cost ?? '0.40', priceBasis: ['list'], capUsd: '2.00', overshootUsd: '0' },
+    cost: input.skipped || input.noCost ? null : { estimateUsd: input.cost ?? '0.40', priceBasis: ['list'], capUsd: '2.00', overshootUsd: '0' },
     wallClockMs: 60_000,
     apiDurationMs: 50_000,
     numTurns: 8,
@@ -47,17 +51,19 @@ const record = (input: RecordInput): LedgerRecord => {
     cliVersion: '2.1.357',
     apiKeySource: 'none',
     usage: {},
-    grade: {
-      passed: input.passed,
-      checks: { tests: input.tests ?? 'pass', scope: outOfScope.length + rejected.length > 0 ? 'fail' : 'pass', mirrors: 'skipped', typecheck: 'pass', lint: 'pass' },
-      executed: 5,
-      failedTests: 0,
-      changedFiles: [...outOfScope, ...(input.specs ?? [])],
-      outOfScope,
-      rejected,
-      notCarried: (input.specs ?? []).map((path) => `${path} (a spec of the model's own: the graded ones are the fix's)`),
-      notes: []
-    },
+    grade: input.skipped
+      ? null
+      : {
+          passed: input.passed,
+          checks: { tests: input.tests ?? 'pass', scope: outOfScope.length + rejected.length > 0 ? 'fail' : 'pass', mirrors: 'skipped', typecheck: 'pass', lint: 'pass' },
+          executed: 5,
+          failedTests: 0,
+          changedFiles: [...outOfScope, ...(input.specs ?? [])],
+          outOfScope,
+          rejected,
+          notCarried: (input.specs ?? []).map((path) => `${path} (a spec of the model's own: the graded ones are the fix's)`),
+          notes: []
+        },
     transcript: null,
     notes: []
   }
@@ -141,7 +147,7 @@ describe('a run that failed only for the documentation and the tests it wrote', 
     expect(proposal.proposed).toMatchObject({ model: 'sonnet' })
     expect(proposal.evidence.find((row) => row.candidate === id('sonnet'))).toMatchObject({ attempts: 2, passed: 2, passRate: 1 })
     const markdown = report(rows)
-    expect(tableRow(markdown, 'Candidates', id('sonnet'))).toMatchObject({ Passed: '2', 'Cost per passed task': '$0.40' })
+    expect(tableRow(markdown, 'Candidates', id('sonnet'))).toMatchObject({ Passed: '2 (2 regraded)', 'Cost per passed task': '$0.40' })
   })
 })
 
