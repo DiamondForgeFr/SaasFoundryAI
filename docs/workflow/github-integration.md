@@ -655,8 +655,12 @@ script itself in a delegated worktree.
 - **Which delivery ticket `go` may create** follows the [SRS ticket gate](/cli/sf-srs) of the project: by default a bug (`--ticket issue`) or an internal task (`--ticket task --internal`). Any other
   kind is refused, and the refusal names the drafting ticket. A project with no SRS takes any kind.
 - **The two tickets name each other**: the new one says which spike and which revision it comes from, and the record of the spike names the new ticket.
-- **An interruption loses nothing.** The decision is recorded first, then the ticket is created, then the spike is closed or moved. The message says what was done and gives the `--finish` command. A
-  second run looks for the ticket the first one created before it creates any, and creates none when it cannot be sure.
+- **An interruption loses nothing.** The decision is recorded first, then the ticket is created, then the spike is closed or moved. The message says what was done and gives the `--finish` command.
+  Every run looks for the ticket of the decision before it creates one, and creates none when it cannot be sure. A ticket whose creation was cut short gets the place on the board, the type and the
+  complexity it lacks.
+- **A decision holds for the brainstorm it was taken on.** When the record changed since, the same command asks for the current token, and `--finish` is refused: decide again. A `go` whose ticket
+  already exists is the exception, and can always be finished.
+- **Two runs at the same instant** can each create a ticket, since a board has no lock. The command then names both, closes nothing and says which line to take out of the one you do not keep.
 - **A spike that delivered something is not closed**: `decide` refuses one that has a pull request, or a child that is not Done.
 - **To decide again**, a parked spike takes any decision. A closed one is reopened first (`update-status <ticket> "In progress"`). A `go` that created its ticket is final.
 - A text can also come from a file or from stdin: `--reason-file`, `--answer-file`, `--evidence-file`.

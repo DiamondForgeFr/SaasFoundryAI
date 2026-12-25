@@ -1078,6 +1078,7 @@ check_ui_mockup_guard() {
 # project board. The adapter returns non-Done (including unverifiable) children.
 # A bundled-PR ticket can skip its own PR only if GitHub verifies its native
 # parent relation. Both adapter calls return structured JSON and fail closed.
+# Returns 1 when a child is not Done, 2 when the children could not be read.
 
 check_incomplete_children_guard() {
   local ticket=$1 target=$2 payload count children
@@ -1087,11 +1088,11 @@ check_incomplete_children_guard() {
   payload=$(route_to_tool "$WORKFLOW_TOOL" list-incomplete-children "$ticket" 2>/dev/null) || {
     echo "Error: unable to verify child issue statuses; no status transition was made." >&2
     explain_unread list-incomplete-children
-    return 1
+    return 2
   }
   children=$(printf '%s' "$payload" | jq -ce 'if type == "array" then . else error("Expected child issue array") end') || {
     echo "Error: invalid child-status response; no status transition was made." >&2
-    return 1
+    return 2
   }
   count=$(printf '%s' "$children" | jq 'length')
   [[ "$count" -eq 0 ]] && return 0
@@ -1566,7 +1567,12 @@ spike_show() {
   } >&2
 }
 
-# take_spike_text <file|-> <option> <what> <dest>: a text given for the record, cleaned, into <dest>
+# jq reads UTF-8 and nothing else, whatever the locale: a byte that is not comes out changed
+spike_is_utf8() {
+  LC_ALL=C tr -d '\000' <"$1" | jq -nj --rawfile text /dev/stdin '$text' | cmp -s - <(LC_ALL=C tr -d '\000' <"$1")
+}
+
+# take_spike_text <file|-> <option> <what> <dest>:a text given for the record, cleaned, into <dest>
 take_spike_text() {
   local file=$1 option=$2 what=$3 dest=$4
   if [[ "$file" == - ]]; then
@@ -1575,8 +1581,7 @@ take_spike_text() {
     echo -e "${ERR_RED}✗ ${option} could not be read. Nothing was recorded.${ERR_NC}" >&2
     return 1
   fi
-  # jq reads UTF-8 and nothing else, whatever the locale: a byte that is not comes out changed
-  if ! LC_ALL=C tr -d '\000' <"$SPIKE_TMP/given.md" | jq -nj --rawfile text /dev/stdin '$text' | cmp -s - <(LC_ALL=C tr -d '\000' <"$SPIKE_TMP/given.md"); then
+  if ! spike_is_utf8 "$SPIKE_TMP/given.md"; then
     echo -e "${ERR_RED}✗ The ${what} is not valid UTF-8. Save the file in UTF-8, then record it again. Nothing was recorded.${ERR_NC}" >&2
     return 1
   fi
@@ -1709,6 +1714,10 @@ spike_command() {
   # `#12` is a number as a message writes it; a key has no such form (#1575)
   [[ "$TICKET_KEY_STYLE" == key ]] || ticket=${ticket#\#}
   [[ -n "$ticket" && "$ticket" != -* ]] || spike_usage
+  if [[ "$ticket" =~ ^0[0-9]*$ ]]; then
+    echo -e "${ERR_RED}✗ '${ticket}' is not a ticket number: write it without the leading zero.${ERR_NC}" >&2
+    exit 1
+  fi
   shift 2
   load_config
   case "$action" in
@@ -1729,15 +1738,19 @@ spike_command() {
 #   1. a revision whose Decision section holds the decision;
 #   2. go: the ticket is created, then a second revision names it;
 #   3. go, answered and drop close the spike with their reason, then move it to Done; park moves it to Backlog.
-# The same command again, or `decide <ticket> <decision> --finish`, reads what is recorded and does the rest. A ticket made by step 2 and
-# not yet named is found by the line it holds (decide_marker), and never created twice. Two first runs at the same instant are not
-# kept apart: no tool of the contract can lock a ticket.
+# The same command again, or `decide <ticket> <decision> --finish`, reads what is recorded and does the rest, as long as the brainstorm has
+# not changed since: a decision taken on an earlier text is asked for again. Every creation looks first for the line a ticket made by
+# step 2 holds (decide_marker), so an interruption never leads to a second one. Two runs at the same instant are not kept apart, since no
+# tool of the contract can lock a ticket: the search after the creation says that there are two, and nothing is closed.
 #
 # The Decision section opens with one line for each field, `- <Name>: <value>`, up to the first empty line, then holds the text under
 # `#### Reason`, `#### Answer` and `#### Evidence`. The fields, for those that read them (#1531):
 #   Decision: go | answered | park | drop      Date: YYYY-MM-DD      Recorded in: revision <n>
 #   Creates: task --drafting <new|update>, or <type> [--internal] [--complexity <c>]      Title: …      Ticket: <ticket>       (go)
 #   Wake up: date <YYYY-MM-DD> | milestone <name> | ticket <ticket>                                                 (park, optional)
+# The first revision of a go says DECIDE_NO_TICKET as its Ticket. It is longer than a ticket: a comment as long as the tool takes is
+# refused at that revision, before anything is created, and never at the one that names the ticket.
+DECIDE_NO_TICKET="none yet, this decision is not finished"
 
 DECIDE_USAGE='Usage: workflow-cli.sh decide <ticket> <go|answered|park|drop> … : the decision of the developer on a spike
 
@@ -1757,7 +1770,7 @@ DECIDE_USAGE='Usage: workflow-cli.sh decide <ticket> <go|answered|park|drop> …
   <token> names the revision of the brainstorm that was decided on: workflow-cli.sh spike show <ticket>'
 
 # What the decision being run is made of, for the functions below
-DECIDE_TICKET="" DECIDE_WORD="" DECIDE_CREATES="" DECIDE_TITLE="" DECIDE_WAKE=""
+DECIDE_TICKET="" DECIDE_WORD="" DECIDE_CREATES="" DECIDE_TITLE="" DECIDE_WAKE="" DECIDE_MISSING=""
 
 decide_usage() {
   [[ -z "${1:-}" ]] || echo -e "${ERR_RED}✗ $1${ERR_NC}" >&2
@@ -1781,10 +1794,11 @@ decide_unfinished() {
   return 1
 }
 
-# The one place that reads a ticket given as an argument, and the one that writes a ticket in a text
+# The one place that reads a ticket given as an argument, and the one that writes a ticket in a text. 012 is refused: a tool may read it as
+# 12, and the line that ties a ticket to its spike would then have two forms.
 decide_ticket_arg() {
   local ticket=${1#\#}
-  [[ "$ticket" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || return 1
+  [[ "$ticket" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ && ! "$ticket" =~ ^0[0-9]*$ ]] || return 1
   printf '%s' "$ticket"
 }
 decide_ref() {
@@ -1806,7 +1820,7 @@ render_decision() {
   local name title
   printf -- '- Decision: %s\n- Date: %s\n- Recorded in: revision %s\n' "$DECIDE_WORD" "$1" "$2"
   [[ -z "$DECIDE_CREATES" ]] || printf -- '- Creates: %s\n- Title: %s\n' "$DECIDE_CREATES" "$DECIDE_TITLE"
-  [[ -z "$3" ]] || printf -- '- Ticket: %s\n' "$(decide_ref "$3")"
+  [[ -z "$DECIDE_CREATES" ]] || printf -- '- Ticket: %s\n' "$(if [[ -n "$3" ]]; then decide_ref "$3"; else echo "$DECIDE_NO_TICKET"; fi)"
   [[ -z "$DECIDE_WAKE" ]] || printf -- '- Wake up: %s\n' "$DECIDE_WAKE"
   for name in reason answer evidence; do
     [[ -f "$SPIKE_TMP/text-$name.md" ]] || continue
@@ -1893,28 +1907,45 @@ check_decide_creation() {
 check_decide_closing() {
   local open merged
   announce_bypasses "$DECIDE_TICKET" Done
-  check_incomplete_children_guard "$DECIDE_TICKET" Done || decide_refuse 2 "Spike $(decide_ref "$DECIDE_TICKET") cannot be closed."
+  # 1: a child is not Done, which is a refusal. 2: the children could not be read
+  check_incomplete_children_guard "$DECIDE_TICKET" Done || decide_refuse "$((3 - $?))" "Spike $(decide_ref "$DECIDE_TICKET") cannot be closed."
   code_host_is_github || return 0
   open=$(get_open_prs_for_ticket "$DECIDE_TICKET") && merged=$(get_merged_pr_for_ticket "$DECIDE_TICKET") ||
     decide_refuse 1 "The pull requests of $(decide_ref "$DECIDE_TICKET") could not be read."
   [[ -z "$open$merged" ]] || decide_refuse 2 "$(decide_ref "$DECIDE_TICKET") has a pull request: it delivers something, so it is not a spike." "Give it its real type, or take the pull request off it."
 }
 
-# Looks for the ticket the decision of revision $1, dated $2, created: prints it, or nothing when there is none. Returns 1 when that
-# is not known: the search failed, did not reach its end, or found several.
-find_decided_ticket() {
-  local marker since found
+# The tickets that say they come from revision $1 of this spike, one on each line. $2 is the date of the decision, so that a long list is
+# not read to its end; without it every ticket is looked through. Returns 1 when the answer is not known: the search failed, or did
+# not reach its end.
+decided_tickets() {
+  local marker found since=()
   marker=$(decide_marker "$1")
-  since=$(jq -nr --arg d "$2" '"\($d)T00:00:00Z" | fromdateiso8601 - 86400 | todateiso8601' 2>/dev/null) || since=""
-  [[ -n "$since" ]] || { echo -e "${ERR_RED}✗ The date of the decision cannot be read from the record.${ERR_NC}" >&2; return 1; }
+  if [[ -n "$2" ]]; then
+    found=$(jq -nr --arg d "$2" '"\($d)T00:00:00Z" | fromdateiso8601 - 86400 | todateiso8601' 2>/dev/null) && [[ -n "$found" ]] || return 1
+    since=(--since "$found")
+  fi
   # An answer with nothing in it is no answer: it would read as "not created"
-  found=$(route_to_tool "$WORKFLOW_TOOL" find-tickets --contains "$marker" --state all --since "$since" </dev/null) &&
-    found=$(jq -rs --arg marker "$marker" 'if length != 1 or .[0].complete != true then error("incomplete") else .[0].tickets[] | select((.body // "") | gsub("\r"; "") | split("\n") | any(.[]; . == $marker)) | .number | tostring end' <<<"$found" 2>/dev/null) || {
+  found=$(route_to_tool "$WORKFLOW_TOOL" find-tickets --contains "$marker" --state all ${since[@]+"${since[@]}"} </dev/null) &&
+    found=$(jq -rs --arg marker "$marker" 'if length != 1 or .[0].complete != true then error("incomplete") else .[0].tickets[] | select((.body // "") | gsub("\r"; "") | split("\n") | any(.[]; . == $marker)) | .number | tostring end' <<<"$found" 2>/dev/null) || return 1
+  printf '%s' "$found"
+}
+
+# The ticket the decision of revision $1, dated $2, created: prints it, or nothing when there is none. Returns 1 when that is not known,
+# or when several say so. Without a date, a decision about to be recorded: a list too long to be read whole is read from yesterday on.
+find_decided_ticket() {
+  local found
+  if [[ -n "$2" ]]; then
+    found=$(decided_tickets "$1" "$2") || found="?"
+  else
+    found=$(decided_tickets "$1" "" 2>/dev/null) || found=$(decided_tickets "$1" "$(date +%Y-%m-%d)") || found="?"
+  fi
+  if [[ "$found" == "?" ]]; then
     echo -e "${ERR_RED}✗ It is not known whether the ticket was already created: the search failed, or did not reach its end.${ERR_NC}" >&2
     return 1
-  }
+  fi
   if [[ "$found" == *$'\n'* ]]; then
-    echo -e "${ERR_RED}✗ Several tickets say they come from this decision: $(paste -sd ' ' - <<<"$found"). Take the line \"${marker}\" out of the ones that do not.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Several tickets say they come from this decision: $(paste -sd ' ' - <<<"$found"). Take the line \"$(decide_marker "$1")\" out of the ones that do not.${ERR_NC}" >&2
     return 1
   fi
   printf '%s' "$found"
@@ -1923,7 +1954,7 @@ find_decided_ticket() {
 # Creates the ticket of a go and prints its number on descriptor 3; what the creation says is shown as it comes. Returns 0 with a number
 # when it exists, 1 with one when a late step of the creation failed, 1 without one when none is known to exist.
 create_decided_ticket() {
-  local revision=$1 status created
+  local revision=$1 status=0 created
   {
     decide_marker "$revision"
     printf '\n## Objective\n\n'
@@ -1935,15 +1966,43 @@ create_decided_ticket() {
     [[ ! -f "$SPIKE_TMP/text-reason.md" ]] || printf '\n## Reason\n\n%s\n' "$(cat "$SPIKE_TMP/text-reason.md")"
     printf '\n## Brainstorm\n\nThe problem, the options and what was ruled out are in the record of the spike: `workflow-cli.sh spike show %s`.\n' "$DECIDE_TICKET"
   } >"$SPIKE_TMP/body.md"
-  if "$0" create-ticket "${DECIDE_ARGS[@]}" --body-file "$SPIKE_TMP/body.md" </dev/null | tee "$SPIKE_TMP/created.txt"; then
-    status=${PIPESTATUS[0]}
-  else
-    status=${PIPESTATUS[0]}
-  fi
+  # With --json (#1575) stdout is one object and the lines go to stderr. An adapter that ignores the option prints its lines on stdout.
+  "$0" create-ticket "${DECIDE_ARGS[@]}" --json --body-file "$SPIKE_TMP/body.md" </dev/null >"$SPIKE_TMP/created.txt" || status=$?
+  jq -es 'length == 1' "$SPIKE_TMP/created.txt" >/dev/null 2>&1 || cat "$SPIKE_TMP/created.txt"
   created=$(created_ticket_of "$SPIKE_TMP/created.txt")
   [[ "$created" != *$'\n'* && "$created" != "$DECIDE_TICKET" ]] || created=""
   printf '%s' "$created" >&3
   [[ -n "$created" && "$status" -eq 0 ]]
+}
+
+# The steps that follow the creation of ticket $1, for the ones it lacks: an interrupted creation leaves a ticket off the board, or with
+# no type or complexity. Only what is absent is written: a type or a level somebody chose since stays. Its label is there, since the
+# creation itself sets it, and a decision gives no milestone. Returns 1 with the missing ones in DECIDE_MISSING.
+complete_decided_ticket() {
+  local ticket=$1 found type level=""
+  DECIDE_MISSING=""
+  type="sf-${DECIDE_CREATES%% *}"
+  [[ "$DECIDE_CREATES" != *--complexity* ]] || level=${DECIDE_CREATES##* }
+  found=$(route_to_tool "$WORKFLOW_TOOL" get-ticket "$ticket" --json </dev/null 2>/dev/null) &&
+    found=$(jq -ers 'if length == 1 and (.[0].labels | type) == "array" then .[0] | [(if (.boardStatus // "") == "" then "off" else "on" end), (if any(.labels[]; startswith("complexity: ")) then "level" else "none" end)] | join(" ") else error("unreadable") end' <<<"$found" 2>/dev/null) ||
+    found=""
+  if [[ -z "$found" ]] || ! decide_creation_args; then
+    DECIDE_MISSING="it could not be read back"
+    return 1
+  fi
+  if [[ "$found" == off* ]]; then
+    decide_step add-to-project "$ticket" || DECIDE_MISSING="its place on the board"
+  fi
+  if [[ "$(jq -r '(.workflow.issueTypes // []) | length' .saasfoundry.json 2>/dev/null)" != 0 ]] && ! get_ticket_issue_type "$ticket" >/dev/null 2>&1; then
+    decide_step assign-type "$ticket" "$type" || DECIDE_MISSING="${DECIDE_MISSING:+${DECIDE_MISSING}, }its type ${type}"
+  fi
+  if [[ -n "$level" && "$found" == *none ]]; then
+    decide_step set-complexity "$ticket" "$level" || DECIDE_MISSING="${DECIDE_MISSING:+${DECIDE_MISSING}, }its complexity ${level}"
+  fi
+  [[ -z "$DECIDE_MISSING" ]]
+}
+decide_step() {
+  adapter_declares "$WORKFLOW_TOOL" "$1" && route_to_tool "$WORKFLOW_TOOL" "$@" </dev/null
 }
 
 # Posts $SPIKE_TMP/section.md as the Decision section of the next revision; every other section is kept
@@ -1953,9 +2012,9 @@ post_decision() {
 }
 
 decide_command() {
-  local from="" finish=0 kind="" drafting="" internal="" complexity="" title="" option name recorded="" date="" revision="" created="" state board resumed=0 late=0
+  local from="" finish=0 kind="" drafting="" internal="" complexity="" title="" option name recorded="" date="" revision="" created="" named="" others state board current changed=0 resumed=0 whole=0
   local -a DECIDE_ARGS=()
-  DECIDE_TICKET=$(decide_ticket_arg "${1:-}") || decide_usage
+  DECIDE_TICKET=$(decide_ticket_arg "${1:-}") || decide_usage ${1:+"'$1' is not a ticket."}
   DECIDE_WORD=${2:-}
   case "$DECIDE_WORD" in go | answered | park | drop) ;; *) decide_usage ;; esac
   shift 2
@@ -1980,7 +2039,11 @@ decide_command() {
       "go --drafting") [[ "$2" == new || "$2" == update ]] || decide_usage "--drafting is new or update."; drafting=$2 ;;
       "go --ticket") [[ "$2" =~ ^(story|task|issue)$ ]] || decide_usage "--ticket is story, task or issue."; kind=$2 ;;
       "go --complexity") [[ "$2" =~ ^(bug|low|medium|complex)$ ]] || decide_usage "--complexity is bug, low, medium or complex."; complexity=" --complexity $2" ;;
-      "go --title") title=$2 ;;
+      "go --title")
+        title=$2
+        printf '%s' "$title" >"$SPIKE_TMP/title.txt"
+        spike_is_utf8 "$SPIKE_TMP/title.txt" || decide_refuse 1 "The title is not valid UTF-8."
+        ;;
       "park --until" | "park --until-milestone" | "park --until-ticket") decide_condition "$option" "$2" ;;
       "go --reason" | "park --reason" | "drop --reason" | "answered --answer" | "answered --evidence")
         printf '%s\n' "$2" >"$SPIKE_TMP/inline.md"
@@ -2024,10 +2087,15 @@ decide_command() {
   revision=$(decide_field "Recorded in")
   revision=${revision#revision }
   created=$(decide_field Ticket)
+  if [[ "$created" == "$DECIDE_NO_TICKET" ]]; then created=""; fi
   created=${created#\#}
+  named=$created
   if [[ -n "$recorded" ]]; then
     [[ "$recorded" =~ ^(go|answered|park|drop)$ && "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$revision" =~ ^[0-9]{1,6}$ ]] && { [[ -z "$created" ]] || decide_ticket_arg "$created" >/dev/null; } ||
       decide_refuse 1 "The recorded decision of $(decide_ref "$DECIDE_TICKET") was edited by hand and cannot be read." "Read it, and put its first lines back: workflow-cli.sh spike show ${DECIDE_TICKET}"
+    # A decision holds for the text it was taken on: the revision that records it, then for a go the next one, which names its ticket
+    current=${SPIKE_TOKEN%%-*} revision=$((10#$revision))
+    [[ "$current" -eq "$revision" || (-n "$named" && "$current" -eq $((revision + 1))) ]] || changed=1
   fi
 
   if [[ "$DECIDE_WORD" == go && "$finish" -eq 0 ]]; then
@@ -2052,8 +2120,17 @@ decide_command() {
     DECIDE_TITLE=$(decide_field Title)
     # The body of the ticket of a go gives its reason
     if grep -qx '#### Reason' "$SPIKE_TMP/decided.md"; then sed '1,/^#### Reason$/d' "$SPIKE_TMP/decided.md" | sed '/[^[:space:]]/,$!d' >"$SPIKE_TMP/text-reason.md"; fi
+    if [[ "$changed" -eq 1 ]]; then
+      # A go whose ticket exists has only one end: naming it and closing the spike
+      if [[ "$DECIDE_WORD" == go && -z "$created" ]]; then
+        created=$(find_decided_ticket "$revision" "$date") || decide_refuse 1 "The recorded go cannot be finished until that is known."
+      fi
+      [[ -n "$created" ]] || decide_refuse 2 "The brainstorm of $(decide_ref "$DECIDE_TICKET") changed after this decision (revision ${revision}, now ${current})." \
+        "Read it: workflow-cli.sh spike show ${DECIDE_TICKET}" \
+        "Then ask the developer again, and record the answer as a new decision, with the token it gives: workflow-cli.sh decide ${DECIDE_TICKET} <go|answered|park|drop> … --from <token>"
+    fi
     resumed=1
-  elif [[ "$recorded" == "$DECIDE_WORD" ]] && [[ "$(render_decision "$date" "$revision" "$created")" == "$(cat "$SPIKE_TMP/decided.md")" ]]; then
+  elif [[ "$recorded" == "$DECIDE_WORD" && "$changed" -eq 0 ]] && [[ "$(render_decision "$date" "$revision" "$created")" == "$(cat "$SPIKE_TMP/decided.md")" ]]; then
     resumed=1
   fi
 
@@ -2076,6 +2153,13 @@ decide_command() {
       "Read it, and ask the developer again if it changes the decision: workflow-cli.sh spike show ${DECIDE_TICKET}"
     date=$(date +%Y-%m-%d)
     revision=$(next_spike_revision)
+    if [[ "$DECIDE_WORD" == go ]]; then
+      # A go whose revision was deleted from the ticket has the number this one would get, and its ticket is still there
+      created=$(find_decided_ticket "$revision" "") || decide_refuse 1 "No ticket is created until that is known."
+      [[ -z "$created" ]] || decide_refuse 2 "$(decide_ref "$created") says it comes from revision ${revision} of this brainstorm, which is no longer on $(decide_ref "$DECIDE_TICKET")." \
+        "If it is what this spike leads to, keep it and close the spike with: workflow-cli.sh decide ${DECIDE_TICKET} answered …" \
+        "If it is not, take the line \"$(decide_marker "$revision")\" out of it, then decide again."
+    fi
     render_decision "$date" "$revision" "" >"$SPIKE_TMP/section.md"
     post_decision || {
       state=$?
@@ -2084,26 +2168,36 @@ decide_command() {
     }
   fi
 
-  if [[ "$DECIDE_WORD" == go && -z "$created" ]]; then
-    if [[ "$resumed" -eq 1 ]]; then
+  if [[ "$DECIDE_WORD" == go && -z "$named" ]]; then
+    if [[ "$resumed" -eq 1 && -z "$created" ]]; then
       created=$(find_decided_ticket "$revision" "$date") || decide_unfinished "No ticket was created by this run." || exit 1
     fi
     if [[ -n "$created" ]]; then
       echo "$(decide_ref "$created") was already created by this decision."
     else
-      # Shown as it comes on stdout, and its number kept apart
-      create_decided_ticket "$revision" 3>"$SPIKE_TMP/number" || late=1
+      # What it says is shown as it comes, and its number kept apart
+      if create_decided_ticket "$revision" 3>"$SPIKE_TMP/number"; then whole=1; fi
       created=$(cat "$SPIKE_TMP/number")
       [[ -n "$created" ]] || decide_unfinished "No ticket is known to have been created. The next run looks for it first." || exit 1
+      # Another run may have looked before this ticket existed, and created its own: the last of the two to look here sees both
+      if others=$(decided_tickets "$revision" "$date"); then
+        others=$(printf '%s\n' "$created" "$others" | sed '/^$/d' | sort -u)
+        [[ "$others" != *$'\n'* ]] ||
+          decide_unfinished "Two runs created a ticket for this decision: $(while read -r name; do decide_ref "$name"; printf ' '; done <<<"$others")- both are kept, and nothing was closed. Close the one that is too many, and take the line \"$(decide_marker "$revision")\" out of it." || exit 1
+      else
+        echo "⚠ It could not be checked that no other run created a ticket for this decision at the same time." >&2
+      fi
     fi
     # The section as it stands, with the ticket after its title: the texts of a --finish are only there
     if [[ "$resumed" -eq 1 ]]; then
-      awk -v line="- Ticket: $(decide_ref "$created")" '{ print } !done && index($0, "- Title: ") == 1 { print line; done = 1 }' "$SPIKE_TMP/decided.md" >"$SPIKE_TMP/section.md"
+      awk -v line="- Ticket: $(decide_ref "$created")" '$0 == "" { text = 1 } text || index($0, "- Ticket: ") != 1 { print } !text && index($0, "- Title: ") == 1 { print line }' "$SPIKE_TMP/decided.md" >"$SPIKE_TMP/section.md"
     else
       render_decision "$date" "$revision" "$created" >"$SPIKE_TMP/section.md"
     fi
     post_decision || decide_unfinished "$(decide_ref "$created") exists, but the record of the spike does not name it." || exit 1
   fi
+  # A ticket this run did not create to its end may lack the steps that follow
+  if [[ "$DECIDE_WORD" == go && "$whole" -eq 0 ]] && complete_decided_ticket "$created"; then whole=1; fi
 
   if [[ "$DECIDE_WORD" == park ]]; then
     if [[ "$board" == backlog ]]; then
@@ -2124,10 +2218,7 @@ decide_command() {
     fi
   fi
   echo -e "${GREEN}✓ $(decide_ref "$DECIDE_TICKET"): ${DECIDE_WORD}${created:+, which led to $(decide_ref "$created")}${NC}"
-  if [[ "$late" -eq 1 ]]; then
-    echo -e "${ERR_RED}✗ $(decide_ref "$created") exists, but a step of its creation failed: see above, and finish it by hand.${ERR_NC}" >&2
-    exit 1
-  fi
+  [[ "$DECIDE_WORD" != go || "$whole" -eq 1 ]] || decide_unfinished "$(decide_ref "$created") exists, but its creation is not complete: ${DECIDE_MISSING}." || exit 1
 }
 
 check_bundled_pr_parent_guard() {

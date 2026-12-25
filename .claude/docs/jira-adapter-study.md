@@ -35,7 +35,9 @@ The decision on a spike (#1530) asks three more things of the adapter:
   planned.
 - `update-status <K> Done` right after it leaves the resolution as it is, and `update-status <K> Backlog` opens the issue.
 - `find-tickets --contains <line> --state all --since <time>`: the ticket a `go` created is found by a whole line of its description. JQL `text ~` matches words and not lines, and its index lags a
-  creation, so the adapter reads the issues created since that time and compares their text itself; it says `complete: false` when it did not reach the end.
+  creation, so the adapter reads the issues created since that time and compares their text itself; it says `complete: false` when it did not reach the end. A first `go` leaves `--since` out, then
+  gives it when the whole list was too long.
+- `add-to-project`, `assign-type` and `set-complexity`, sent only when `get-ticket --json` and `get-issue-type` show that an interrupted creation left one out.
 
 - **D5** `jira-cli.sh` in bash, curl and jq, with the commands and output of `github-projects-cli.sh`; the token comes from the OS keychain or a parsed credentials file, never the manifest or the
   command line.

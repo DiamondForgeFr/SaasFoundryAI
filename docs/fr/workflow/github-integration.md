@@ -675,7 +675,12 @@ installé, et par le script lui-même dans un worktree délégué.
   Tout autre genre est refusé, et le refus nomme le ticket de rédaction. Un projet sans SRS accepte tous les genres.
 - **Les deux tickets se nomment l'un l'autre** : le nouveau dit de quel spike et de quelle révision il vient, et la fiche du spike nomme le nouveau ticket.
 - **Une interruption ne perd rien.** La décision est enregistrée d'abord, puis le ticket est créé, puis le spike est fermé ou déplacé. Le message dit ce qui est fait et donne la commande `--finish`.
-  Un second passage cherche le ticket créé par le premier avant d'en créer un, et n'en crée pas quand il ne peut pas en être sûr.
+  Chaque passage cherche le ticket de la décision avant d'en créer un, et n'en crée pas quand il ne peut pas en être sûr. Un ticket dont la création a été coupée reçoit la place sur le tableau, le
+  type et la complexité qui lui manquent.
+- **Une décision vaut pour le brainstorm sur lequel elle a été prise.** Si la fiche a changé depuis, la même commande demande le jeton actuel, et `--finish` est refusé : décidez à nouveau. Un `go`
+  dont le ticket existe déjà fait exception, et peut toujours être terminé.
+- **Deux passages au même instant** peuvent créer chacun un ticket, car un tableau n'a pas de verrou. La commande nomme alors les deux, ne ferme rien et dit quelle ligne retirer de celui que vous ne
+  gardez pas.
 - **Un spike qui a livré quelque chose n'est pas fermé** : `decide` refuse celui qui a une pull request, ou un enfant qui n'est pas Done.
 - **Pour décider à nouveau**, un spike mis de côté (`park`) accepte toute décision. Un spike fermé est d'abord rouvert (`update-status <ticket> "In progress"`). Un `go` qui a créé son ticket est
   définitif.
