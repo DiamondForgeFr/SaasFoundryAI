@@ -7,7 +7,8 @@
 #
 # Everything here only reads. The one POST, `workflows/preview`, writes nothing: it gives each type its statuses, its transitions and its start status.
 # An answer holds names, emails and hosts: only its cut is kept, and an answer that is not the promised shape gives no data, so it is never a pass.
-# A name comes from `rawName`, which Jira does not translate; it is shown and never compared. Works with bash 3.2 and jq 1.7.
+# A status name comes from `rawName`, which Jira does not translate. A type has a translated name only. Both are shown and never compared, and one that looks
+# like a site, an email or a token is left out. Works with bash 3.2 and jq 1.7.
 { set +x +v; } 2>/dev/null
 
 JIRA_FACT_JQ="$JIRA_NAME_JQ"'
@@ -35,8 +36,9 @@ jira_read_project() {
     {
       id: (.id | id),
       kind: (if .style == "next-gen" then "team-managed" elif .style == "classic" then "company-managed" else error("shape") end),
-      archived: (.archived == true),
-      types: [.issueTypes | shape("array")[] | {id: (.id | id), level: (.hierarchyLevel | shape("number"))}],
+      # Absent on a live project. Anything else than a boolean cannot be judged
+      archived: (if has("archived") then .archived | shape("boolean") else false end),
+      types: [.issueTypes | shape("array")[] | {id: (.id | id), level: (.hierarchyLevel | shape("number")), translatedName: (.name | if is_shown then . else null end)}],
       openVersions: ([.versions | shape("array")[] | select(.archived != true)] | length)
     }' GET "/rest/api/3/project/$1"
   JIRA_PROJECT_FACT="$JIRA_FACT"
@@ -51,7 +53,7 @@ JIRA_WORKFLOWS_JQ='
   (.statuses | shape("array") | map({key: (.statusReference | shape("string")), value: (.id | id)}) | from_entries) as $ids
   | def status_id: $ids[shape("string")] // error("shape");
   {
-    statuses: [.statuses[] | {id, name: (.rawName | if is_label then . else null end),
+    statuses: [.statuses[] | {id, name: (.rawName | if is_shown then . else null end),
       category: (.statusCategory | if IN("TODO", "IN_PROGRESS", "DONE") then . else error("shape") end)}],
     workflows: [.workflows | shape("array")[] | {
       typeIds: [.queryContext | shape("array")[] | select((.project | tostring) == $project) | .issueTypes | shape("array")[] | id],
@@ -66,13 +68,19 @@ JIRA_WORKFLOWS_JQ='
     }]
   }'
 
+# The types of one workflow can come in two answers: the same workflow is listed once. One of another project, or of no type asked for, is left out.
+# shellcheck disable=SC2016
+JIRA_MERGED_JQ='
+  def merged: reduce (.[] | select(.typeIds | length > 0)) as $one ([]; (map(del(.typeIds)) | index([$one | del(.typeIds)])) as $at
+    | if $at then .[$at].typeIds |= (. + $one.typeIds | unique) else . + [$one | .typeIds |= unique] end);'
+
 jira_read_workflows() {
   local ids="$1" body status=200 all='{"statuses":[],"workflows":[]}'
   # 25 types at most in a call
   while IFS= read -r body; do
     [[ -n "$body" ]] || continue
     jira_fact "$JIRA_WORKFLOWS_JQ" POST /rest/api/3/workflows/preview "$body"
-    all="$(printf '%s\n%s' "$all" "$JIRA_FACT" | jq -sc '.[0] as $all | .[1].data | if . == null then empty else {statuses: ($all.statuses + .statuses | unique_by(.id)), workflows: ($all.workflows + .workflows)} end')"
+    all="$(printf '%s\n%s' "$all" "$JIRA_FACT" | jq -sc "$JIRA_MERGED_JQ"'.[0] as $all | .[1].data | if . == null then empty else {statuses: ($all.statuses + .statuses | unique_by(.id)), workflows: ($all.workflows + .workflows | merged)} end')"
     status="$JIRA_STATUS"
     [[ -n "$all" ]] || break
   done < <(printf '%s' "$ids" | jq -c --arg project "$JIRA_PROJECT_ID" '. as $ids | range(0; length; 25) as $from | {projectId: $project, issueTypeIds: $ids[$from:$from + 25]}')
@@ -113,7 +121,7 @@ JIRA_FINDINGS_JQ="$JIRA_NAME_JQ"'
 # The key the manifest declares, in key style and well formed, or nothing.
 jira_declared_key() {
   # shellcheck disable=SC2016
-  jq -r '.workflow? | objects | .ticketKey | objects | select(.style == "key") | .projectKey | strings | select(test("\\A[A-Z][A-Z0-9_]+\\z"))' "$JIRA_MANIFEST" 2>/dev/null
+  jq -r "$JIRA_NAME_JQ"'.workflow? | objects | .ticketKey | objects | select(.style == "key") | .projectKey | strings | select(is_shown and test("\\A[A-Z][A-Z0-9_]+\\z"))' "$JIRA_MANIFEST" 2>/dev/null
 }
 
 # --manifest <file>: another manifest than the one of the project, a candidate `sf workflow use` has not written yet.
@@ -161,12 +169,19 @@ jira_describe() {
     return 2
   fi
   # shellcheck disable=SC2016
+  if printf '%s' "$facts" | jq -e '[.workflows.data.workflows[].typeIds[]] | length != (unique | length)' >/dev/null; then
+    printf '%s' "$facts" | jira_refuse 'finding("fail"; "unreadable"; "Jira gave more than one workflow for an issue type of project " + .key; "Check in Jira that each issue type has one workflow, then run the command again.")'
+    return 2
+  fi
+  [[ "$JIRA_PROJECT_FACT" != *'"archived":true'* ]] || printf '! project %s is archived: restore it in Jira, or name another one in workflow.ticketKey.projectKey.\n' "$key" >&2
+  # shellcheck disable=SC2016
   printf '%s' "$facts" | jq '
     .workflows.data.statuses as $statuses
     | {
         describeVersion: 1,
         project: .key,
         kind: .project.data.kind,
+        archived: .project.data.archived,
         types: .project.data.types,
         workflows: [.workflows.data.workflows[] | {
           typeIds,

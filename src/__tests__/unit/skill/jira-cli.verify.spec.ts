@@ -122,7 +122,7 @@ describe('a project that carries the workflow', () => {
     const site = siteOf('company-managed', 'solo')
     site.workflows.main.transitions = site.workflows.main.transitions.filter(({ to }) => to !== '10003')
     const { report } = await verify(site, manifest)
-    expect(check(report, 'transitions').details).toContain('AI testing -> In progress: no transition from "Checking" (10004) to "Doing" (10003) for sf-epic, sf-story, sf-task, sf-issue, subtaskType')
+    expect(check(report, 'transitions').details).toContain('AI testing -> In progress: no transition from "Checking" (10004) to "Doing" (10003) for sf-epic, sf-issue, sf-story, sf-task, subtaskType')
   })
 })
 
@@ -194,7 +194,7 @@ const ROWS: Row[] = [
     'a status the project does not have at all',
     (_site, manifest) => (block(manifest).statuses['AI Testing'].id = '10098'),
     { 'workflow-statuses': 'fail missing', transitions: 'fail blocked', 'done-category': 'fail blocked', 'board-columns': 'warn missing' },
-    ['Add 10098 to the workflow of sf-epic, sf-story, sf-task, sf-issue, subtaskType']
+    ['Add 10098 to the workflow of sf-epic, sf-issue, sf-story, sf-task, subtaskType']
   ],
   [
     'a transition from another status only (break 3)',
@@ -259,6 +259,25 @@ const ROWS: Row[] = [
     ['Turn on Releases in the features of the project.'],
     'team-managed'
   ],
+  [
+    'Releases in a state that is neither on nor off',
+    (site) => (site.releases = 'COMING_SOON'),
+    { 'fix-versions': 'fail missing' },
+    ['Turn on Releases in the features of the project.'],
+    'team-managed'
+  ],
+  [
+    'a second start status that is not the first one',
+    (site) => site.workflows.main.transitions.push({ type: 'INITIAL', to: '10003' }),
+    { 'initial-status': 'fail wrong' },
+    ['start in "Doing" (10003)']
+  ],
+  [
+    'a required field that does not say whether it has a default',
+    (site) => type(site, '10012').fields.push({ fieldId: 'customfield_10042', required: true } as (typeof site.types)[number]['fields'][number]),
+    { 'required-fields': 'fail wrong' },
+    ['customfield_10042 is required for sf-task']
+  ],
   ['a status in no column', (site) => (site.boards[0].columns[2] = []), { 'board-columns': 'warn missing' }, ['AI Testing: "Checking" (10004) is in no column of board 7']],
   ['columns out of order', (site) => site.boards[0].columns.reverse(), { 'board-columns': 'warn wrong' }, ['Order the columns as Backlog, In Progress']],
   ['no board', (site) => (site.boards = []), { 'board-columns': 'warn missing' }, ['the project has no board']]
@@ -290,8 +309,8 @@ describe('one change makes its own check answer, and leaves the others alone (AC
       name: 'transitions',
       status: 'fail',
       reason: 'missing',
-      details: ['In Review -> AI Testing: no transition from "Reading" (10006) to "Checking" (10004) for sf-epic, sf-story, sf-task, sf-issue, subtaskType'],
-      remediation: 'In the workflow of sf-epic, sf-story, sf-task, sf-issue, subtaskType, add a transition to "Checking" (10004) from "Reading" (10006), or from any status.'
+      details: ['In Review -> AI Testing: no transition from "Reading" (10006) to "Checking" (10004) for sf-epic, sf-issue, sf-story, sf-task, subtaskType'],
+      remediation: 'In the workflow of sf-epic, sf-issue, sf-story, sf-task, subtaskType, add a transition to "Checking" (10004) from "Reading" (10006), or from any status.'
     })
   })
 
@@ -310,6 +329,66 @@ describe('one change makes its own check answer, and leaves the others alone (AC
     const site = siteOf('company-managed', 'solo')
     site.workflows.main.transitions.push({ type: 'GLOBAL', to: '10004', validators: [{ ruleKey: 'x' }] })
     expect(verdicts((await verify(site, manifestOf('solo'))).report)).toEqual({})
+  })
+
+  it('does not warn of the rules of a move from a status the workflow does not have', async () => {
+    const site = siteOf('company-managed', 'solo')
+    const own = ownWorkflow(site, '10014')
+    own.statuses = own.statuses.filter((id) => id !== '10004')
+    // Any status can go to Doing, with a rule: the workflow of this type has no Checking to come from
+    own.transitions = [own.transitions[0], ...own.statuses.map((to): (typeof own.transitions)[number] => ({ type: 'GLOBAL', to, validators: [{ ruleKey: 'x' }] }))]
+    const { report } = await verify(site, manifestOf('solo'))
+    expect(check(report, 'transition-rules').details.length).toBeGreaterThan(0)
+    expect(check(report, 'transition-rules').details.filter((detail) => detail.includes('AI Testing'))).toEqual([])
+  })
+
+  describe('which status is Done', () => {
+    const ending = (last: string) => {
+      const site = siteOf('team-managed', 'solo')
+      const manifest = manifestOf('solo')
+      site.statuses.push({ id: '10020', name: 'Annulé', rawName: 'Dropped', category: 'DONE' })
+      site.workflows.main.statuses.push('10020')
+      site.workflows.main.transitions.push({ type: 'GLOBAL', to: '10020' })
+      site.boards[0].columns.push(['10020'])
+      manifest.workflow.statuses.push({ name: last })
+      block(manifest).statuses[last] = { id: '10020' }
+      return { site, manifest }
+    }
+
+    it('is the one named Done, as the workflow scripts tell it: a status after it may close a ticket, or not', async () => {
+      const { site, manifest } = ending('Cancelled')
+      expect(verdicts((await verify(site, manifest)).report)).toEqual({})
+      status(site, '10020').category = 'IN_PROGRESS'
+      expect(verdicts((await verify(site, manifest)).report)).toEqual({})
+      status(site, '10007').category = 'IN_PROGRESS'
+      expect(check((await verify(site, manifest)).report, 'done-category').details).toEqual(['Done: "Closed" (10007) is not in the Done category'])
+    })
+
+    it('is the last one when none has that name', async () => {
+      const { site, manifest } = ending('Shipped')
+      manifest.workflow.statuses[4].name = 'Merged'
+      block(manifest).statuses = Object.fromEntries(Object.entries(block(manifest).statuses).map(([name, entry]) => [name === 'Done' ? 'Merged' : name, entry]))
+      expect(check((await verify(site, manifest)).report, 'done-category').details).toEqual(['Merged: "Closed" (10007) is in the Done category'])
+    })
+  })
+
+  it.each([
+    ['a long run of characters', 'canary-0123456789-0123456789-0123456789'],
+    ['a token as the project key', 'ATATT3XCANARY']
+  ])('does not repeat %s of the manifest', async (_name, secret) => {
+    const manifest = manifestOf('solo')
+    if (secret.startsWith('ATATT')) manifest.workflow.ticketKey!.projectKey = secret
+    else {
+      manifest.workflow.statuses[1].name = secret
+      block(manifest).statuses = Object.fromEntries(Object.entries(block(manifest).statuses).map(([name, entry]) => [name === 'In Progress' ? secret : name, entry]))
+      block(manifest).types[secret] = { id: '10098' }
+    }
+    const site = siteOf('team-managed', 'solo')
+    status(site, '10003').category = 'DONE'
+    const run = await verify(site, manifest)
+    expect(run.code).toBe(2)
+    expect(run.stdout.toLowerCase()).not.toContain('canary')
+    expect(run.requests.join('\n').toLowerCase()).not.toContain('canary')
   })
 
   it('says that an unmapped status of the Done category closes a ticket, and passes', async () => {
@@ -374,7 +453,7 @@ describe('a fact that cannot be read is never a pass (AC-4)', () => {
     type(site, '10013').workflow = 'nowhere'
     const { report } = await verify(site, manifestOf('solo'))
     expect(verdicts(report)).toEqual(all(WORKFLOW_CHECKS, 'fail unreadable'))
-    expect(check(report, 'transitions').details).toEqual(['Jira gave nothing for sf-issue'])
+    expect(check(report, 'transitions').details).toEqual(['Jira gave no workflow for sf-issue'])
   })
 
   it.each([
@@ -402,6 +481,87 @@ describe('a fact that cannot be read is never a pass (AC-4)', () => {
     const site = siteOf('company-managed', 'solo')
     site.answers = { 'GET /rest/api/3/issue/createmeta/PROJ/issuetypes/10011': { body: { startAt: 0, total: 60, fields: [] } } }
     expect(verdicts((await verify(site, manifestOf('solo'))).report)).toEqual({ 'required-fields': 'fail unreadable', 'fix-versions': 'fail unreadable' })
+  })
+
+  const UNREAD_FIELDS = { 'required-fields': 'fail unreadable', 'fix-versions': 'fail unreadable' }
+  const SCREEN = 'GET /rest/api/3/issue/createmeta/PROJ/issuetypes/10011'
+  const fieldsOf = (site: Site) => type(site, '10011').fields
+
+  it.each([
+    ['lowers its total', () => ({ startAt: 5, total: 5, fields: [] })],
+    ['repeats the first one', (site: Site) => ({ startAt: 0, total: 9, fields: fieldsOf(site).slice(0, 5) })],
+    ['does not say which one it is', (site: Site) => ({ total: 9, fields: fieldsOf(site).slice(5) })],
+    ['has a field with no `required`', () => ({ startAt: 5, total: 9, fields: Array(4).fill({ fieldId: 'x', hasDefaultValue: false }) })],
+    ['is refused', () => undefined]
+  ])('refuses a second page that %s: its required field would be lost', async (_name, second) => {
+    const site = siteOf('company-managed', 'solo')
+    site.pageSize = 5
+    fieldsOf(site).push({ fieldId: 'customfield_30000', required: true, hasDefaultValue: false })
+    const body = second(site)
+    site.answers = { [`${SCREEN}?startAt=5`]: body ? { body } : 404 }
+    expect(verdicts((await verify(site, manifestOf('solo'))).report)).toEqual(UNREAD_FIELDS)
+  })
+
+  it.each(KINDS)('refuses create screens with no summary, and no open version changes that (%s)', async (kind) => {
+    const site = siteOf(kind, 'solo')
+    site.versions = []
+    site.types.forEach((entry) => (entry.fields = []))
+    const { report } = await verify(site, manifestOf('solo'))
+    expect(verdicts(report)).toEqual(UNREAD_FIELDS)
+    expect(check(report, 'required-fields').details).toEqual(['Jira gave no create screen with a summary for sf-epic, sf-issue, sf-story, sf-task, subtaskType'])
+  })
+
+  it('refuses a type found in two workflows, and takes the same workflow given twice', async () => {
+    const site = siteOf('team-managed', 'solo')
+    site.workflows.again = { ...site.workflows.main, types: ['10011'] }
+    expect(verdicts((await verify(site, manifestOf('solo'))).report)).toEqual({})
+
+    site.workflows.again = { statuses: ['10001'], transitions: [{ type: 'INITIAL', to: '10001' }], types: ['10011'] }
+    const { report } = await verify(site, manifestOf('solo'))
+    expect(verdicts(report)).toEqual(all(WORKFLOW_CHECKS, 'fail unreadable'))
+    expect(check(report, 'transitions').details).toEqual(['Jira gave more than one workflow for sf-story'])
+  })
+
+  it('leaves out a workflow of another project', async () => {
+    const site = siteOf('team-managed', 'solo')
+    site.workflows = { other: { statuses: ['10001'], transitions: [], project: '10999', types: site.types.map(({ id }) => id) }, ...site.workflows }
+    expect(verdicts((await verify(site, manifestOf('solo'))).report)).toEqual({})
+  })
+
+  const PROJECT = 'GET /rest/api/3/project/PROJ'
+  const project = (change: object) => ({
+    id: '10100',
+    style: 'classic',
+    issueTypes: siteOf('company-managed', 'solo').types.map(({ id, level }) => ({ id, hierarchyLevel: level })),
+    versions: [],
+    ...change
+  })
+  it.each([
+    ['archived as a text', { archived: 'true' }],
+    ['archived as null', { archived: null }],
+    ['an unknown style', { style: 'simplified' }]
+  ])('refuses a project with %s', async (_name, change) => {
+    const site = siteOf('company-managed', 'solo')
+    site.answers = { [PROJECT]: { body: project({}) } }
+    // The same answer without the change is a project that can be read
+    expect(check((await verify(site, manifestOf('solo'))).report, 'project').status).toBe('pass')
+    site.answers = { [PROJECT]: { body: project(change) } }
+    expect(check((await verify(site, manifestOf('solo'))).report, 'project')).toMatchObject({ status: 'fail', reason: 'unreadable' })
+  })
+
+  it('refuses permissions of which one is missing', async () => {
+    const site = siteOf('team-managed', 'solo')
+    const held = Object.fromEntries(['BROWSE_PROJECTS', 'CREATE_ISSUES', 'EDIT_ISSUES', 'ADD_COMMENTS'].map((name) => [name, { havePermission: true }]))
+    site.answers = { 'GET /rest/api/3/mypermissions?projectKey': { body: { permissions: held } } }
+    expect(verdicts((await verify(site, manifestOf('solo'))).report)).toEqual({ permissions: 'fail unreadable' })
+  })
+
+  it.each([7.5, -1, 1e30])('only warns of a board whose id is %d', async (id) => {
+    const site = siteOf('team-managed', 'solo')
+    site.answers = { 'GET /rest/agile/1.0/board?': { body: { values: [{ id }] } } }
+    const { report, requests } = await verify(site, manifestOf('solo'))
+    expect(verdicts(report)).toEqual({ 'board-columns': 'warn unreadable' })
+    expect(requests.filter((request) => request.includes('/configuration'))).toEqual([])
   })
 })
 
@@ -459,6 +619,13 @@ describe('--manifest and the text report', () => {
     expect((await runOnSite(sandbox, siteOf('team-managed', 'solo'), bare, args, {})).stderr).toContain('sf tools add atlassian candidate-account')
   })
 
+  it('does not repeat a token written as the account label', async () => {
+    const run = await runOnSite(sandbox, siteOf('team-managed', 'solo'), { ...manifestOf('solo'), skillsAccounts: { jira: 'ATATT3xFf-canary' } }, ['verify'], {})
+    expect(run).toMatchObject({ code: 1, stdout: '', requests: [] })
+    expect(run.stderr).toContain('and not a token')
+    expect(run.stderr).not.toContain('canary')
+  })
+
   it('is not redirected by the environment', async () => {
     const env = { ...CLASSIC, JIRA_MANIFEST: candidate(manifestOf('solo')) }
     const run = await runOnSite(sandbox, siteOf('team-managed', 'solo'), { workflow: { tool: 'jira' } }, ['verify', '--json'], env)
@@ -498,6 +665,14 @@ describe('--manifest and the text report', () => {
     expect(run.code).toBe(2)
     return run.stdout.trimEnd().split('\n')
   }
+
+  it('writes one remediation on a line', async () => {
+    const lines = await text((site) => {
+      status(site, '10007').category = 'TODO'
+      status(site, '10006').category = 'DONE'
+    })
+    expect(lines.filter((line) => line.includes('->'))).toEqual(['      -> Map In Review to a status outside the Done category.', '      -> Map Done to a status of the Done category.'])
+  })
 
   it('groups the checks that wait for the mapping in one line, and counts them apart from the failure', async () => {
     const lines = await text((_site, manifest) => (block(manifest).statuses.Done.id = '10001'))

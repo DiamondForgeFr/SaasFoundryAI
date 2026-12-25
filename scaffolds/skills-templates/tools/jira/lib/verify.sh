@@ -33,7 +33,9 @@ JIRA_MOVES_JQ='
 # shellcheck disable=SC2016
 JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
   . as $facts
-  | ($facts.mapping.mapping) as $mapping
+  # A name of the manifest is repeated under the rule of `shown`; a long one is never one the moves look for
+  | def told: if is_shown then . else "(a name that is not shown)" end;
+  ($facts.mapping.mapping | if . == null then null else .statuses[].logical |= told | .types[].logical |= told end) as $mapping
   | ($facts.project.data) as $project
   | ($facts.workflows.data) as $workflows
   | ($facts.token) as $token
@@ -43,9 +45,11 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
         (map(.id) | index($type.id)) as $at | if $at then .[$at].names += [$type.logical] else . + [{id: $type.id, names: [$type.logical]}] end)
       | map(.id as $id | . + {
           level: (first($project.types[]? | select(.id == $id) | .level) // null),
-          flow: (first($workflows.workflows[]? | select(.typeIds | index($id))) // null),
-          fields: ($facts.fields.data[$id]? // null)
-        })
+          # Two workflows for one type: which of them holds cannot be told
+          flows: [$workflows.workflows[]? | select(.typeIds | index($id))],
+          # Every create screen of Jira has the summary: one without it was not read whole
+          fields: ($facts.fields.data[$id]? | if any(.[]?; .id == "summary") then . else null end)
+        } | .flow = (if (.flows | length) == 1 then .flows[0] else null end))
     end) as $types
   # `by` names the check to fix first
   | def blocked($level; $check): finding($level; "blocked"; "not checked: the " + $check + " check has to pass first"; "Fix the " + $check + " check, then run verify again.") + {by: $check};
@@ -62,7 +66,10 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
         else findings,
           ([$types[] | select(.level == null)] | select(length > 0) | finding("fail"; "blocked"; "not checked for " + named + ": the types check has to pass first"; "Fix the types check, then run verify again.") + {by: "types"}),
           ([$types[] | select(.level != null) | select(present | not)] | select(length > 0)
-            | finding("fail"; "unreadable"; "Jira gave nothing for " + named; "Check in Jira that these issue types have a workflow and a create screen, then run verify again."))
+            | (map(select($what == "workflows" and (.flows | length) > 1)) | select(length > 0)
+                | finding("fail"; "unreadable"; "Jira gave more than one workflow for " + named; "Check in Jira that each of these issue types has one workflow, then run verify again.")),
+              (map(select($what != "workflows" or (.flows | length) == 0)) | select(length > 0)
+                | finding("fail"; "unreadable"; "Jira gave " + (if $what == "workflows" then "no workflow" else "no create screen with a summary" end) + " for " + named; "Check in Jira that these issue types have a workflow and a create screen, then run verify again.")))
         end));
     def on_workflows(findings): on_types("workflows"; .flow != null; findings; workflows_unreadable($facts.workflows; $facts.access; $token));
     def on_fields(findings): on_types("fields"; .fields != null; findings; unreadable("fail"; $facts.fields; $token; "the create fields"; "`read:jira-work`"));
@@ -142,8 +149,9 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
 
     def check_done_category:
       on_workflows(
-        ($mapping.statuses | length - 1) as $last
-        | (range(0; $last + 1) as $i | $mapping.statuses[$i] as $status | category($status.id) as $category
+        # The status named Done, as the workflow scripts tell it; without one, the last. What comes after it may close a ticket too.
+        ($mapping.statuses | (map(.logical | ascii_downcase | gsub("^ +| +$"; "")) | index("done")) // (length - 1)) as $last
+        | (range(0; $mapping.statuses | length) as $i | $mapping.statuses[$i] as $status | category($status.id) as $category
             | if $category == null then blocked("fail"; "workflow-statuses")
               elif $i == $last and $category != "DONE" then finding("fail"; "wrong"; $status.logical + ": " + jira($status.id) + " is not in the Done category"; "Map " + $status.logical + " to a status of the Done category.")
               elif $i < $last and $category == "DONE" then finding("fail"; "wrong"; $status.logical + ": " + jira($status.id) + " is in the Done category"; "Map " + $status.logical + " to a status outside the Done category.")
@@ -154,7 +162,7 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
     def check_transition_rules:
       on_workflows(
         ($mapping.statuses | moves | .[]) as $move
-        | [flows | select(ways($move) | length > 0 and all(.[]; .rules))] | select(length > 0) | named
+        | [flows | select(travels($move)) | select(ways($move) | length > 0 and all(.[]; .rules))] | select(length > 0) | named
         | finding("warn"; "wrong"; $move.from.logical + " -> " + $move.to.logical + ": the transition has a condition, a validator or a screen for " + .;
             "Jira may refuse a move whose transition has a rule: remove the rule, or expect it."));
 
@@ -200,7 +208,7 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
         + (if $status == "pass" then {} else ([$all[] | select(.level == $status) | .reason] | {reason: (map(select(. != "blocked")) + .)[0]}) end)
         + {details: [$all[].detail]}
         + (if any($all[]; .by) then {blockedBy: ([$all[].by | strings] | unique)} else {} end)
-        + (if $status == "pass" then {} else {remediation: (reduce ($all[].remediation | strings) as $text ([]; if index($text) then . else . + [$text] end) | join(" "))} end);
+        + (if $status == "pass" then {} else {remediation: (reduce ($all[].remediation | strings) as $text ([]; if index($text) then . else . + [$text] end) | join("\n"))} end);
 
     [
       result("mapping"; check_mapping),
@@ -232,14 +240,16 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
 
 # The fields of the create screen of each type, page after page. One type that cannot be read is enough: the fact has no data.
 jira_read_fields() {
-  local id start page all='{}'
+  local id start total page all='{}'
   while IFS= read -r id; do
     [[ -n "$id" ]] || continue
-    start=0
+    start=0 total=null
     while :; do
       # shellcheck disable=SC2016
       jira_fact '
         {
+          # With none, the answer is the first page, whatever was asked
+          startAt: (if has("startAt") then .startAt | shape("number") else 0 end),
           total: (.total | shape("number")),
           fields: [.fields | shape("array")[] | {
             id: (.fieldId | if type == "string" and test("\\A[A-Za-z0-9_.-]+\\z") then . else error("shape") end),
@@ -247,7 +257,9 @@ jira_read_fields() {
             hasDefault: (.hasDefaultValue == true)
           }]
         }' GET "/rest/api/3/issue/createmeta/$1/issuetypes/$id?startAt=$start&maxResults=200"
-      page="$(printf '%s' "$JIRA_FACT" | jq -r --argjson start "$start" '.data | if . == null then "unread" else ($start + (.fields | length)) as $next
+      # The page asked for, of the same list: a page that answers for another one would hide a field
+      page="$(printf '%s' "$JIRA_FACT" | jq -r --argjson start "$start" --argjson total "$total" '.data
+        | if . == null or .startAt != $start or .total != ($total // .total) then "unread" else ($start + (.fields | length)) as $next
         | if $next >= .total then "last" elif $next == $start then "unread" else $next end end')"
       if [[ "$page" == unread ]]; then
         JIRA_FIELDS_FACT="{\"status\":$JIRA_STATUS}"
@@ -255,7 +267,7 @@ jira_read_fields() {
       fi
       all="$(printf '%s\n%s' "$all" "$JIRA_FACT" | jq -sc --arg id "$id" '.[1].data.fields as $fields | .[0] | .[$id] += $fields')"
       [[ "$page" != last ]] || break
-      start="$page"
+      start="$page" total="$(printf '%s' "$JIRA_FACT" | jq .data.total)"
     done
   done < <(printf '%s' "$2" | jq -r '.[]')
   JIRA_FIELDS_FACT="{\"status\":200,\"data\":$all}"
@@ -266,7 +278,11 @@ jira_read_board() {
   jira_fact '{board: (.values | shape("array") | if length == 0 then null else .[0].id | shape("number") end)}' GET "/rest/agile/1.0/board?projectKeyOrId=$1"
   JIRA_BOARD_FACT="$JIRA_FACT"
   board="$(printf '%s' "$JIRA_FACT" | jq -r '.data.board // empty')"
-  [[ "$board" =~ ^[0-9]+$ ]] || return 0
+  [[ -n "$board" ]] || return 0
+  if [[ ! "$board" =~ ^[0-9]+$ ]]; then
+    JIRA_BOARD_FACT="{\"status\":$JIRA_STATUS}"
+    return 0
+  fi
   jira_fact '{board: '"$board"', columns: [.columnConfig.columns | shape("array")[] | [.statuses | shape("array")[] | .id | id]]}' GET "/rest/agile/1.0/board/$board/configuration"
   JIRA_BOARD_FACT="$JIRA_FACT"
 }
@@ -331,7 +347,7 @@ jira_verify() {
       (.checks[] | select(waits | not)
         | .status + "  " + .name + (if .reason then " (" + .reason + ")" else "" end),
           (.details[] | "      " + .),
-          (.remediation // empty | "      -> " + .)),
+          (.remediation // empty | split("\n")[] | "      -> " + .)),
       (reduce (.checks[] | select(waits)) as $check ([]; (map(.by) | index([$check.blockedBy])) as $at
           | if $at then .[$at].names += [$check.name] else . + [{by: $check.blockedBy, names: [$check.name]}] end)
         | .[] | "not checked  " + (.names | join(", ")) + " (fix " + (.by | join(", ")) + " first)"),

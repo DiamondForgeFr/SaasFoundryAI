@@ -265,6 +265,11 @@ Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s
 .claude/skills/sf-tool-jira/jira-cli.sh verify     # ajoutez --json pour un rapport lisible par un programme
 ```
 
+`describe` donne à chaque type de ticket son `translatedName`, le nom que Jira affiche, dans la langue où il l'affiche. Il aide à distinguer une story d'une tâche, et aucune commande ne le compare.
+
+Le statut Done est celui du workflow qui s'appelle `Done`, ou le dernier si aucun ne porte ce nom. Il doit être dans la catégorie Terminé de Jira, et les statuts qui le précèdent ne doivent pas y
+être. Un statut placé après lui, comme `Cancelled`, peut y être ou non.
+
 `verify` contrôle les permissions du compte, les types de tickets et leur niveau, la présence de chaque statut associé dans le workflow de chaque type associé, l'existence d'une transition pour chaque
 passage du workflow, le statut de départ, la catégorie Terminé, les champs obligatoires, les versions de correction et les colonnes du tableau. Chaque contrôle réussit, avertit ou échoue, et dit quoi
 changer dans Jira. Une information que Jira refuse de donner est un échec. La commande sort avec `0` si aucun contrôle n'échoue, `2` si l'un d'eux échoue et `1` si elle n'a pas pu s'exécuter.

@@ -27,12 +27,13 @@ describe('jira-cli.sh describe', () => {
       describeVersion: 1,
       project: 'PROJ',
       kind,
+      archived: false,
       types: [
-        { id: '10010', level: 1 },
-        { id: '10011', level: 0 },
-        { id: '10012', level: 0 },
-        { id: '10013', level: 0 },
-        { id: '10014', level: -1 }
+        { id: '10010', level: 1, translatedName: 'Type français 10010' },
+        { id: '10011', level: 0, translatedName: 'Type français 10011' },
+        { id: '10012', level: 0, translatedName: 'Type français 10012' },
+        { id: '10013', level: 0, translatedName: 'Type français 10013' },
+        { id: '10014', level: -1, translatedName: 'Type français 10014' }
       ],
       workflows: [
         {
@@ -67,6 +68,59 @@ describe('jira-cli.sh describe', () => {
     const asked = run.bodies.map((body) => (JSON.parse(JSON.parse(body) as string) as { issueTypeIds: string[] }).issueTypeIds)
     expect(asked.map(({ length }) => length)).toEqual([25, 25, 10])
     expect(asked.flat()).toEqual(site.types.map(({ id }) => id))
+  })
+
+  it('keeps the statuses of every call, and lists a workflow once when its types come in two', async () => {
+    const site = siteOf('company-managed', 'solo')
+    while (site.types.length < 30) site.types.push({ id: String(20000 + site.types.length), level: 0, workflow: 'main', fields: [] })
+    site.types[29].workflow = 'late'
+    site.types[0].workflow = 'early'
+    site.statuses.push({ id: '10020', name: 'Tôt', rawName: 'Early', category: 'TODO' })
+    site.workflows.early = { statuses: ['10020'], transitions: [{ type: 'INITIAL', to: '10020' }] }
+    site.workflows.late = { statuses: ['10001'], transitions: [{ type: 'INITIAL', to: '10001' }] }
+    const ids = site.types.map(({ id }) => id)
+    site.previewCalls = [ids.slice(0, 25), ids.slice(25)]
+
+    const run = await describeProject(site)
+
+    expect(run.code).toBe(0)
+    const { workflows } = JSON.parse(run.stdout) as { workflows: { typeIds: string[]; statuses: { name: string }[] }[] }
+    expect(workflows).toHaveLength(3)
+    expect(workflows.find(({ typeIds }) => typeIds.includes(ids[0]))?.statuses).toEqual([{ id: '10020', name: 'Early', category: 'TODO' }])
+    expect(workflows.find(({ typeIds }) => typeIds.includes(ids[1]))?.typeIds).toEqual(ids.slice(1, 29))
+  })
+
+  it('leaves out a name that looks like a site, an email or a token', async () => {
+    const site = siteOf('team-managed', 'solo')
+    site.types[1].name = 'canary.example.com'
+    site.types[2].name = 'canary@example.org'
+    site.types[3].name = 'ATATT3xFf-canary'
+    site.statuses[1].rawName = 'canary-0123456789-0123456789-0123456789'
+    const run = await describeProject(site)
+    expect(run.code).toBe(0)
+    expect(run.stdout).not.toContain('canary')
+    expect((JSON.parse(run.stdout) as { types: { translatedName: string | null }[] }).types.map(({ translatedName }) => translatedName)).toEqual([
+      'Type français 10010',
+      null,
+      null,
+      null,
+      'Type français 10014'
+    ])
+  })
+
+  it('says that the project is archived', async () => {
+    const run = await describeProject({ ...siteOf('company-managed', 'solo'), archived: true })
+    expect(run.code).toBe(0)
+    expect(JSON.parse(run.stdout)).toMatchObject({ archived: true })
+    expect(run.stderr).toContain('project PROJ is archived')
+  })
+
+  it('exits 2 when Jira gives two workflows for one type', async () => {
+    const site = siteOf('team-managed', 'solo')
+    site.workflows.again = { statuses: ['10001'], transitions: [], types: ['10011'] }
+    const run = await describeProject(site)
+    expect(run).toMatchObject({ code: 2, stdout: '' })
+    expect(run.stderr).toContain('more than one workflow')
   })
 
   it.each([

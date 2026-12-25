@@ -40,8 +40,9 @@ jira_account_label() {
   _jira_account=''
   [[ -f "$manifest" ]] || return 0
   _jira_account="$(jq -r '.skillsAccounts.jira? // empty | tostring' "$manifest" 2>/dev/null)" || jira_die "cannot read .saasfoundry.json"
-  if [[ -n "$_jira_account" && ! "$_jira_account" =~ ^[A-Za-z0-9_-]+$ ]]; then
-    jira_die "skillsAccounts.jira of .saasfoundry.json must be a label of letters, digits, - and _ (an email is refused)"
+  # The label is repeated in messages and in arguments: a token pasted there is refused first
+  if [[ -n "$_jira_account" && (! "$_jira_account" =~ ^[A-Za-z0-9_-]+$ || "$_jira_account" == *[Aa][Tt][Aa][Tt][Tt]*) ]]; then
+    jira_die "skillsAccounts.jira of .saasfoundry.json must be a label of letters, digits, - and _ (an email is refused), and not a token"
   fi
 }
 

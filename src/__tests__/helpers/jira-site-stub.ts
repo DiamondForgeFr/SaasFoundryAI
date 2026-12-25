@@ -57,10 +57,13 @@ export interface Site {
   kind: Kind
   archived?: boolean
   versions: { id: string; archived: boolean }[]
-  types: { id: string; level: number; workflow: string; fields: SiteField[] }[]
+  types: { id: string; name?: string; level: number; workflow: string; fields: SiteField[] }[]
   /** `name` is what a French user sees. */
   statuses: { id: string; name: string; rawName?: string; category: string }[]
-  workflows: Record<string, { statuses: string[]; transitions: SiteTransition[] }>
+  /** `project` and `types` say for which project and types Jira gives it, when it is not this project and the types that name it. */
+  workflows: Record<string, { statuses: string[]; transitions: SiteTransition[]; project?: string; types?: string[] }>
+  /** The types of each preview call, in order: each is then answered for its own types only. Otherwise every call gets the whole answer. */
+  previewCalls?: string[][]
   permissions: Record<string, boolean>
   releases: string
   boards: { id: number; columns: string[][] }[]
@@ -237,28 +240,33 @@ function projectAnswer(site: Site): unknown {
     name: 'Projet factice',
     style: site.kind === 'team-managed' ? 'next-gen' : 'classic',
     ...(site.archived === undefined ? {} : { archived: site.archived }),
-    issueTypes: site.types.map(({ id, level }) => ({ id, name: `Type français ${id}`, hierarchyLevel: level, subtask: level === -1 })),
+    issueTypes: site.types.map(({ id, level, name }) => ({ id, name: name ?? `Type français ${id}`, hierarchyLevel: level, subtask: level === -1 })),
     versions: site.versions
   }
 }
 
-function previewAnswer(site: Site): unknown {
+function previewAnswer(site: Site, asked = site.types.map(({ id }) => id)): unknown {
   const team = site.kind === 'team-managed'
+  const typesOf = (name: string): string[] => site.workflows[name].types ?? site.types.filter(({ id, workflow }) => workflow === name && asked.includes(id)).map(({ id }) => id)
+  const given = Object.entries(site.workflows).filter(([name]) => site.previewCalls === undefined || typesOf(name).length > 0)
+  const used = new Set(given.flatMap(([, { statuses }]) => statuses))
   return {
     ...PERSONAL,
-    statuses: site.statuses.map(({ id, name, rawName, category }) => ({
-      description: '',
-      id,
-      name,
-      ...(rawName === undefined ? {} : { rawName }),
-      scope: team ? { type: 'PROJECT', project: { id: PROJECT_ID } } : { type: 'GLOBAL' },
-      statusCategory: category,
-      statusReference: reference(id)
-    })),
-    workflows: Object.entries(site.workflows).map(([name, { statuses, transitions }]) => ({
+    statuses: site.statuses
+      .filter(({ id }) => site.previewCalls === undefined || used.has(id))
+      .map(({ id, name, rawName, category }) => ({
+        description: '',
+        id,
+        name,
+        ...(rawName === undefined ? {} : { rawName }),
+        scope: team ? { type: 'PROJECT', project: { id: PROJECT_ID } } : { type: 'GLOBAL' },
+        statusCategory: category,
+        statusReference: reference(id)
+      })),
+    workflows: given.map(([name, { statuses, transitions, project }]) => ({
       id: `workflow-${name}`,
       name: `Flux ${name}`,
-      queryContext: [{ project: PROJECT_ID, issueTypes: site.types.filter(({ workflow }) => workflow === name).map(({ id }) => id) }],
+      queryContext: [{ project: project ?? PROJECT_ID, issueTypes: typesOf(name) }],
       statuses: statuses.map((id) => ({ deprecated: false, statusReference: reference(id) })),
       transitions: transitions.map(({ type, to, from, ...rules }, index) => ({
         actions: [],
@@ -310,6 +318,7 @@ export async function buildSandbox(): Promise<Sandbox> {
     // AC-3: a GET, or the one POST that only reads
     `case "$method $at" in "GET "* | "POST /rest/api/3/workflows/preview") ;; *) echo "$method $at" >> "${s.log}/forbidden" ;; esac`,
     `name="$method $at"; name="\${name//[^A-Za-z0-9.-]/_}"`,
+    `if [ "$method" = POST ]; then call="$(grep -c "^POST " "${s.log}/requests")"; [ ! -f "${dir}/site/$name.$call" ] || name="$name.$call"; fi`,
     `[ -f "${dir}/site/$name" ] || name=not-found`,
     `cat "${dir}/site/$name"`
   ])
@@ -340,6 +349,7 @@ async function publish(s: Sandbox, site: Site): Promise<void> {
   answer(`GET /rest/api/3/mypermissions?projectKey=PROJ&permissions=${needed.join(',')}`, permission(needed))
   answer(`GET /rest/api/3/mypermissions?projectId=${PROJECT_ID}&permissions=${access.join(',')}`, permission(access))
   answer('POST /rest/api/3/workflows/preview', previewAnswer(site))
+  site.previewCalls?.forEach((ids, index) => answer(`POST /rest/api/3/workflows/preview.${index + 1}`, previewAnswer(site, ids)))
   answer('GET /rest/api/3/project/PROJ/features', { features: [{ projectId: 1, state: site.releases, feature: 'jsw.agility.releases', localisedName: 'Versions factices' }] })
   for (const { id, fields } of site.types) {
     for (let start = 0; start === 0 || start < fields.length; start += site.pageSize) {
@@ -384,7 +394,9 @@ export async function runOnSite(s: Sandbox, site: Site, manifest: unknown, args:
   expect(lines(path.join(s.log, 'forbidden'))).toEqual([])
   const argv = lines(path.join(s.log, 'argv')).join('\n')
   for (const value of [...PRIVATE, ...FRENCH_NAMES, 'factice', 'Type français']) {
-    for (const [place, text] of Object.entries({ stdout: run.stdout, stderr: run.stderr, argv })) expect([place, value, text.includes(value)]).toEqual([place, value, false])
+    // `describe` is the one command that gives the translated names of the types
+    const stdout = args[0] === 'describe' && value === 'Type français' ? '' : run.stdout
+    for (const [place, text] of Object.entries({ stdout, stderr: run.stderr, argv })) expect([place, value, text.includes(value)]).toEqual([place, value, false])
   }
   // A body is on stdin, never an argument: no reference and no field of an answer is in one
   expect(argv).not.toMatch(/ref-100|havePermission":|statusReference":/)
