@@ -421,6 +421,8 @@ function normalizeNpmAudit({ output, lock, lockRoot, policy }) {
     }
     if (byVersion.size === 0) byVersion.set('', [])
     const packageFix = vulnerability.fixAvailable && typeof vulnerability.fixAvailable === 'object' && vulnerability.fixAvailable.name === name ? stripV(vulnerability.fixAvailable.version) : undefined
+    // npm can have a fix it names no version of this package for: a transitive one, fixed by a parent or by the lockfile
+    const fixAvailable = vulnerability.fixAvailable ? true : undefined
 
     for (const via of Array.isArray(vulnerability.via) ? vulnerability.via : []) {
       if (via === null || typeof via !== 'object') continue // a package that is only vulnerable through another one: the finding is on that one
@@ -434,6 +436,7 @@ function normalizeNpmAudit({ output, lock, lockRoot, policy }) {
           package: name,
           version: version || undefined,
           fixed: fixedFromRange(via.range) ?? packageFix,
+          fixAvailable,
           severity: normalizeSeverity(via.severity ?? vulnerability.severity),
           summary: cleanLine(via.title ?? ''),
           url: typeof via.url === 'string' && via.url.startsWith('https://') ? via.url : undefined,
@@ -570,11 +573,23 @@ function classifyFinding(finding, policy) {
   return { blocking: true, why: `runtime-${finding.severity}` }
 }
 
+/** The packages a review accepts although they can be fixed: at a version the scanner names, or through a fix npm says it has. */
+function fixablePackages(evaluated, advisory) {
+  const covered = evaluated.filter((finding) => finding.disposition === 'reviewed' && (finding.fixed || finding.fixAvailable) && [finding.id, ...(finding.aliases ?? [])].includes(advisory))
+  return [...new Set(covered.map((finding) => `${finding.package} (${finding.fixed ? `fixed in ${finding.fixed}` : 'npm has a fix'})`))]
+}
+
+/** A few of them by name and the rest by count: a note of the report stays under its length, whatever an advisory reaches. */
+function listed(items, limit = 3) {
+  const shown = items.slice(0, limit).join(', ')
+  return items.length > limit ? `${shown} and ${items.length - limit} more` : shown
+}
+
 /**
  * Apply the policy to the findings: which block, which are reported, which a review accepts. Returns the findings with their
  * `disposition` (`blocking`, `reviewed` or `reported`) and the `why` of it, the counts, the reasons a status needs and the
- * notes about the policy itself (a review nothing needs any more, a review about to expire). A scan that did not run
- * everything (`complete: false`) cannot tell that a review is unused, so it says nothing of it.
+ * notes about the policy itself (a review nothing needs any more, expired or about to expire, running past the limit, or
+ * accepting an advisory that has a fix). A scan that did not run everything (`complete: false`) cannot tell that a review is unused, so it says nothing of it.
  */
 function evaluatePolicy(findings, policy, now = new Date(), { complete = true } = {}) {
   const today = isoDay(now)
@@ -622,9 +637,9 @@ function evaluatePolicy(findings, policy, now = new Date(), { complete = true } 
       const ahead = Date.parse(`${review.expires}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)
       if (ahead > REVIEW_LIMIT_DAYS * DAY_MS) notes.push(`the review of ${review.advisory} runs until ${review.expires}, more than ${REVIEW_LIMIT_DAYS} days ahead: shorten it`)
       else if (ahead <= EXPIRY_WARNING_DAYS * DAY_MS) notes.push(`the review of ${review.advisory} expires on ${review.expires}`)
-      // A review is for what cannot be bumped: with a fixed version, only a bump that breaks the build justifies it, which no scan can tell
-      const fixable = evaluated.find((finding) => finding.disposition === 'reviewed' && finding.fixed && [finding.id, ...(finding.aliases ?? [])].includes(review.advisory))
-      if (fixable) notes.push(`the review of ${review.advisory} covers ${fixable.package}, fixed in ${fixable.fixed}: bump it, unless the bump breaks the build and the reason says so`)
+      const fixable = fixablePackages(evaluated, review.advisory)
+      // A review is for what cannot be bumped: with a fix, only a bump that breaks the build justifies it, which no scan can tell
+      if (fixable.length > 0) notes.push(`the review of ${review.advisory} covers ${listed(fixable)}: bump, unless the bump breaks the build and the reason says so`)
     }
   }
 

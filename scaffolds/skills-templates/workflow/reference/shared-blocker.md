@@ -17,11 +17,14 @@ A check red for advisories a pull request did not bring blocks everybody. What a
 
 Per advisory:
 
-- **Bump** to the fixed version or later: the dependency, or for the standard library the `go` or `toolchain` line of `go.mod`. Build and test; the scan of the fix goes green.
-- **Review** only with no fixed version, or a bump that breaks the build: a `reviewed` entry of `security/dependencies.json` (`advisory`; `reason`: why it does not apply, or what breaks; `expires`, at
-  most 90 days ahead).
+- **Bump** to the fixed version or later: the dependency, or for the standard library the `go` or `toolchain` line of the root `go.mod`. A transitive one: update its parent or refresh the lockfile, an
+  override as a last resort. Bump wherever it can be: the review names the location that cannot. With no root `go.mod` the scan uses the latest stable Go, which no line changes. Build and test; the
+  scan of the fix goes green.
+- **Review** only with no fix, or a bump that breaks the build: a `reviewed` entry of `security/dependencies.json` (`advisory`; `reason`: why it does not apply, or what breaks; `expires`, at most 90
+  days ahead).
 
-Never review an advisory whose fixed version the project can take. Comment on the ticket, one line per advisory: the version bumped to, or the review, its expiry and why no bump.
+No fixed version in the report is no proof: read the advisory, or ask whether npm has a fix. Never review an advisory whose fixed version the project can take. One line per advisory, in a ticket
+comment and in the description of the fix's pull request: the version bumped to, or the review, its expiry and why no bump.
 
 ## The base of the fix
 

@@ -63,7 +63,7 @@
     },
     "notes": {
       "type": "array",
-      "description": "What to know about the policy itself: a review that matches no finding, a review that expires soon.",
+      "description": "What to know about the policy itself: a review that matches no finding, that expired or expires soon, that runs past the 90-day limit, or that accepts an advisory with a fix.",
       "items": { "type": "string", "maxLength": 1000 }
     },
     "raw": {

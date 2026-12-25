@@ -13,8 +13,7 @@ change warrants it. Make that review effortless: a clear PR description, a compl
 ## Ticket type
 
 - **`nature:bundled-pr` child**: never enters In Review; it goes AI Testing → Done.
-- **Release ticket**: enters when its RC pull request is ready. Late, once the RC is merged and its branch deleted, the guard accepts the verified merge in place of an open PR
-  ([pull-requests.md](../reference/pull-requests.md), "A release ticket").
+- **Release ticket**: [pull-requests.md](../reference/pull-requests.md), "A release ticket".
 - **Story / Task / Issue with its own PR**: the steps below, one PR per ticket.
 
 ## Steps
@@ -35,4 +34,3 @@ change warrants it. Make that review effortless: a clear PR description, a compl
 
 The `→ In Review` guard and the `→ Done` PR-merged guard match branches by the ticket number, as `.saasfoundry.json` → `workflow.branchNaming` declares it (`feature/{N}-{description}`,
 `fix/{N}-{description}`). A branch without the `{N}` prefix (such as `fix/some-name`) silently fails both and forces an escape hatch on every ticket: realign `branchNaming`, never "fix" the regex.
-Quick check (the exit code should be 0): `echo "fix/32-detection-dropdown" | grep -Eq '^(feature|fix)/32(-|$)'`.

@@ -11,6 +11,7 @@ export interface Finding {
   package: string
   version?: string
   fixed?: string
+  fixAvailable?: boolean
   severity: string
   summary: string
   published?: string

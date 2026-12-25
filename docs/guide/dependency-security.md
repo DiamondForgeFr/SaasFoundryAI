@@ -261,14 +261,19 @@ the finding, do not silence it: the reason is what the next reader sees.
 
 ### Bump first, review otherwise
 
-A blocking finding is fixed by moving the dependency to its fixed version or later; for the Go standard library, the `go` or `toolchain` line of `go.mod`. A review is for what cannot be bumped: no
-fixed version exists, or the bump breaks the build. Its `reason` says why the finding does not apply or what breaks, and its `expires` is at most **90 days** ahead. In the fix of a shared blocker, the
-agent follows the same rule and comments on the ticket, for each advisory, which of the two it did.
+A blocking finding is fixed by moving the dependency to its fixed version or later. For a transitive dependency, update the parent that asks for it or refresh the lockfile, and use an `overrides`
+entry only as a last resort. For the Go standard library, change the `go` or `toolchain` line of the root `go.mod`; a project with no root `go.mod` is scanned with the latest stable Go (see
+[Known gaps](#known-gaps)), so no such line changes the result. When a bump works in some places and not in others, bump wherever it can be and name in the review the location that cannot.
+
+A review is for what cannot be bumped: there is no fix, or the bump breaks the build. **A report with no fixed version is no proof that there is no fix**: npm can have one for a range that names no
+version, typically for a transitive package. Read the advisory, or ask whether npm has a fix, before you review. The `reason` of a review says why the finding does not apply or what breaks, and its
+`expires` is at most **90 days** ahead. In the fix of a shared blocker, the agent follows the same rule and says for each advisory which of the two it did, in a comment on the ticket and in the
+description of the fix's pull request.
 
 The scan does not refuse a review that breaks this rule, so a policy a project already has keeps working. It adds a note to the report for:
 
 - a review that runs more than 90 days ahead;
-- a review that accepts a blocking finding with a fixed version. No scan can tell whether that bump breaks the build, so read the reason.
+- a review that accepts a blocking finding with a fixed version, or one npm says it has a fix for. The note names the packages. No scan can tell whether that bump breaks the build, so read the reason.
 
 A review without a `reason` or an `expires` date is an invalid policy (exit 2).
 
