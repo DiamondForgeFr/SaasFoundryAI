@@ -4390,7 +4390,7 @@ exports[`number style: ticket arguments get-ticket #42 1`] = `
 "$ workflow-cli get-ticket #42
 exit 0
 [stdout]
-{\\}
+{}
 [calls]
 tool get-ticket #42
 "
@@ -4400,7 +4400,7 @@ exports[`number style: ticket arguments get-ticket --draft 1`] = `
 "$ workflow-cli get-ticket --draft
 exit 0
 [stdout]
-{\\}
+{}
 [calls]
 tool get-ticket --draft
 "
@@ -4410,7 +4410,7 @@ exports[`number style: ticket arguments get-ticket 0 1`] = `
 "$ workflow-cli get-ticket 0
 exit 0
 [stdout]
-{\\}
+{}
 [calls]
 tool get-ticket 0
 "
@@ -4420,7 +4420,7 @@ exports[`number style: ticket arguments get-ticket 042 1`] = `
 "$ workflow-cli get-ticket 042
 exit 0
 [stdout]
-{\\}
+{}
 [calls]
 tool get-ticket 042
 "
@@ -4430,7 +4430,7 @@ exports[`number style: ticket arguments get-ticket 42 1`] = `
 "$ workflow-cli get-ticket 42
 exit 0
 [stdout]
-{\\}
+{}
 [calls]
 tool get-ticket 42
 "
@@ -4440,7 +4440,7 @@ exports[`number style: ticket arguments get-ticket PROJ-12 1`] = `
 "$ workflow-cli get-ticket PROJ-12
 exit 0
 [stdout]
-{\\}
+{}
 [calls]
 tool get-ticket PROJ-12
 "
@@ -4450,7 +4450,7 @@ exports[`number style: ticket arguments get-ticket abc 1`] = `
 "$ workflow-cli get-ticket abc
 exit 0
 [stdout]
-{\\}
+{}
 [calls]
 tool get-ticket abc
 "
@@ -5199,12 +5199,9 @@ Usage: workflow-cli.sh ticket-facts <ticket-number>
 
 exports[`number style: ticket arguments ticket-facts 42 1`] = `
 "$ workflow-cli ticket-facts 42
-exit 1
-[stderr]
-jq: invalid JSON text passed to --argjson
-Use jq --help for help with command-line options,
-or see the jq manpage
-Error: the facts of #42 could not be put together.
+exit 0
+[stdout]
+{"ticket":{"number":"null","title":"","state":"","status":null,"issueType":"sf-story","milestone":null,"labels":[]},"openPullRequests":[],"mergedPullRequests":[],"children":[]}
 [calls]
 tool get-ticket 42 --json
 tool milestone of 42
