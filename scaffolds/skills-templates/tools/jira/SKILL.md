@@ -22,7 +22,7 @@ tell the developer.
 `verify` and `describe` write nothing in Jira. `verify` reads the mapping `workflow.jira` of `.saasfoundry.json` (which Jira status and issue type, by id, stand for each logical one) and checks the
 project against it: permissions, issue types, statuses, transitions, start status, Done category, required fields, Fix versions, board. Each check is `pass`, `warn` or `fail` with what to do. It exits
 `0` when none fails, `2` when one does, `1` when it could not run. Show the developer the failed checks and their remediation. A mapping is their choice: propose ids from `describe`, never fill it in
-alone, and never change the Jira project yourself.
+alone, and never change the Jira project yourself. The `translatedName` of an issue type is in the language of the project: show it to the developer, never compare it, and never write it in the manifest.
 
 `whoami` reads the project key from `workflow.ticketKey.projectKey` of `.saasfoundry.json`; without it, it only checks that the credentials sign in. Run it from the project root.
 

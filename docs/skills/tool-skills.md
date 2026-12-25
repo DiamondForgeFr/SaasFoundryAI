@@ -258,6 +258,11 @@ have been applied.
 .claude/skills/sf-tool-jira/jira-cli.sh verify     # add --json for a report a program reads
 ```
 
+`describe` gives each issue type its `translatedName`, the name Jira shows, in whatever language that is. It helps you tell a story from a task, and no command compares it.
+
+Done is the status of the workflow named `Done`, or the last one when none has that name. It must be in the Done category of Jira, and the statuses before it must not. A status after it, such as
+`Cancelled`, may be in that category or not.
+
 `verify` checks the permissions of the account, the issue types and their level, that every mapped status is in the workflow of every mapped type, that every move of the workflow has a transition, the
 start status, the Done category, the required fields, Fix versions and the board columns. Each check passes, warns or fails, and says what to change in Jira. A fact Jira refuses to give is a failure.
 It exits `0` when no check fails, `2` when one does and `1` when it could not run.
