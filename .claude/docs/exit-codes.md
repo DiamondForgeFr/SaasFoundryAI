@@ -179,9 +179,10 @@ without its record, naming the command that posts it. An update that changes not
 
 `workflow-cli.sh decide` (#1530) exits `2` when it says no on purpose, and nothing was done: the adapter lacks a command the decision needs, the ticket is not a spike, the decision was taken on
 another revision than the current one, a `go` asks for a delivery ticket the SRS ticket gate does not exempt, the spike has a pull request or a child that is not `Done`, it is closed, it already led
-to a ticket, `--finish` names another decision than the recorded one, or it runs in a delegated worktree. It exits `1` for a call that cannot be used (its options, an empty text, a condition that
-cannot wake the spike up), for a read that failed, and for a decision that is recorded and not carried out to its end: the message then says what was done and names the `--finish` command. A decision
-that was already carried out exits `0`.
+to a ticket or a ticket says it comes from this very decision, `--finish` names another decision than the recorded one or the brainstorm changed after it, the decision is longer than a comment may be,
+or it runs in a delegated worktree. It exits `1` for a call that cannot be used (its options, an empty text, a condition that cannot wake the spike up), for a read that failed, and for a decision that
+is recorded and not carried out to its end (a created ticket that still lacks its board place, type or complexity, or two runs that each created one, included): the message then says what was done and
+names the `--finish` command. A decision that was already carried out exits `0`.
 
 ## Rules for new CLIs
 
