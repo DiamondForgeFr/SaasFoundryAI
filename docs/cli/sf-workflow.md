@@ -124,7 +124,7 @@ everywhere. That the pull requests from a fork have nowhere to run is a finding 
 
 - `template`, `statuses` and `issueTypes`, taken from the preset;
 - `validated`, reset to `false`;
-- `projectUrl`, when `--project-url` or `--create-board` attaches another board, or when the tool changes.
+- `projectUrl`, when `--project-url` or `--create-board` attaches another board, or when the tool changes. A Jira project has none: it is reached by its project key and its mapping.
 
 Every other field the project declares survives the switch, in particular `workingBranch`, `prTargetBranch`, `releaseBranch`, `localCi.requiredStatuses`, `requireCodeReview`, `branchNaming`, `lines`
 and `commitFormat`. A saved template (`sf workflow save`) also replaces the tool and the branch, review and commit conventions it recorded; it never removes a field it does not carry. Its

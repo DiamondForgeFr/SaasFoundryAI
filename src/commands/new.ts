@@ -14,6 +14,7 @@ import { emailInstallerMeta } from '../installers/email.installer'
 import { computeHarnessFileHashes, harnessInstallerMeta, installHarness } from '../installers/harness.installer'
 import { describeBranchProvision, ensureWorkingBranch, provisionWorkflowLabels } from '../installers/harness-provisioning'
 import { missingBoardWarning } from '../utils/workflow-board'
+import { boardUrlOf } from '../workflow/jira-url'
 import { pwaInstallerMeta } from '../installers/pwa.installer'
 import { installSkills } from '../installers/skills.installer'
 import { installSelectedAgentInstructions, writeMultirepoAgentManifests } from '../installers/agent-topology'
@@ -460,14 +461,15 @@ export async function newCommand(opts: NewCommandOptions = {}) {
         // This ensures the frontend is the active tab at the end
 
         // 1. Open GitHub Project board first if configured
-        if (!nonInteractive && startProjectAnswers.workflow?.projectUrl) {
+        const attachedBoard = boardUrlOf(startProjectAnswers.workflow)
+        if (!nonInteractive && attachedBoard) {
           try {
-            const boardUrl = `${startProjectAnswers.workflow.projectUrl}?layout=board`
+            const boardUrl = `${attachedBoard}?layout=board`
             console.log(chalk.blue('Opening GitHub Project board in browser...'))
             const openCommand = process.platform === 'win32' ? 'start' : process.platform === 'darwin' ? 'open' : 'xdg-open'
             execSync(`${openCommand} "${boardUrl}"`)
           } catch {
-            console.warn(chalk.yellow(`Could not open GitHub Project automatically. Please navigate to ${startProjectAnswers.workflow.projectUrl}?layout=board`))
+            console.warn(chalk.yellow(`Could not open GitHub Project automatically. Please navigate to ${attachedBoard}?layout=board`))
           }
         }
 
@@ -634,7 +636,7 @@ export async function newCommand(opts: NewCommandOptions = {}) {
     mailCatcherUp: mailUp,
     dbSetup: startProjectAnswers.dbSetup,
     dbCredentials: startProjectAnswers.dbCredentials,
-    projectUrl: startProjectAnswers.workflow?.projectUrl,
+    projectUrl: boardUrlOf(startProjectAnswers.workflow),
     // Omitted when nothing was attempted: no liveness was observed, so none is claimed.
     apps: appsRequested === 'none' && !apiUp && !webUp ? undefined : { requested: appsRequested, apiUp, webUp }
   })

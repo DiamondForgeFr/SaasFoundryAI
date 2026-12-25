@@ -5,6 +5,7 @@ import { assertGitBranchName } from '../run'
 import { findTool, ToolCategory, toolsByCategory } from '../tools/catalogue'
 import { Answers, DbCredentials, HarnessAgent, S3Credentials } from '../types'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
+import { createBoardRefusal } from '../utils/workflow-board'
 import { parseWorkflowFlag } from './workflow-flag'
 
 export interface NewCommandOptions {
@@ -184,7 +185,7 @@ export function registerNewCommandOptions(command: Command): Command {
       .option('--no-workflow', 'Skip workflow configuration entirely')
       .option('--working-branch <branch>', 'Working branch: feature branches start from it and pull requests target it (default: develop)')
       .option('--pr-target-branch <branch>', 'Branch pull requests target (default: the working branch)')
-      .option('--project-url <url>', 'Attach an existing board to the workflow (GitHub Projects, Jira, Notion or Linear URL)')
+      .option('--project-url <url>', 'Attach an existing board to the workflow (GitHub Projects, Notion or Linear URL)')
       .option('--create-board', 'Create the GitHub Projects board, owned by the account of the git remote, without prompting')
       // Post-setup behavior
       .option('--start-services', 'Start dev services automatically (DB + MinIO)')
@@ -344,7 +345,7 @@ export function buildPrefillFromOptions(opts: NewCommandOptions, env: NodeJS.Pro
       throw new Error(`${opts.createBoard ? '--create-board' : '--project-url'} configures a workflow: pass --workflow solo or --workflow saasfoundry with it.`)
     }
     if (opts.createBoard === true && opts.tracker !== undefined && opts.tracker !== 'github-projects') {
-      throw new Error(`--create-board creates a GitHub Projects board, not a ${opts.tracker} one: pass --project-url <url> for an existing ${opts.tracker} board.`)
+      throw new Error(createBoardRefusal(opts.tracker, `pass --project-url <url> for an existing ${opts.tracker} board.`))
     }
     prefill.workflowBoard = opts.createBoard === true ? { create: true } : { projectUrl: opts.projectUrl }
   }

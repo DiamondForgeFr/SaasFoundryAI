@@ -126,7 +126,7 @@ fork n'aient nulle part où tourner est une constatation de `sf ci placement` se
 
 - `template`, `statuses` et `issueTypes`, repris du preset ;
 - `validated`, remis à `false` ;
-- `projectUrl`, quand `--project-url` ou `--create-board` rattache un autre board, ou quand l'outil change.
+- `projectUrl`, quand `--project-url` ou `--create-board` rattache un autre board, ou quand l'outil change. Un projet Jira n'en a pas : il est désigné par sa clé de projet et sa correspondance.
 
 Tous les autres champs que le projet déclare sont conservés, en particulier `workingBranch`, `prTargetBranch`, `releaseBranch`, `localCi.requiredStatuses`, `requireCodeReview`, `branchNaming`, `lines`
 et `commitFormat`. Un modèle enregistré (`sf workflow save`) remplace aussi l'outil et les conventions de branche, de revue et de commit qu'il contient ; il ne retire jamais un champ qu'il ne porte

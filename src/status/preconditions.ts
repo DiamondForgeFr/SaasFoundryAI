@@ -7,7 +7,8 @@ import { hookCliText } from '../harness/hook-cli'
 import { BOOTSTRAP_COMMAND } from '../installers/harness-provisioning'
 import { srsTicketGateOf, srsTicketGateSummary } from '../srs/ticket-gate'
 import { boardAdapterStanding, supportedBoardTools } from '../utils/board-adapter-contract'
-import { boardRemediation, isMissingBoard } from '../utils/workflow-board'
+import { boardRemediation, missingBoardDetail } from '../utils/workflow-board'
+import { holdsJiraSite } from '../workflow/jira-url'
 import { appPaths, type StatusReport } from './collect'
 import { CODEX_INSTRUCTION_LIMIT, compareCliVersions, compareVersions, MIN_CLAUDE_CODE_VERSION } from './instruction-diagnostics'
 import { checkPersonalSkills } from './personal-skills'
@@ -95,12 +96,13 @@ function checkWorkflow(report: StatusReport): Precondition {
       remediation: `${REFRESH_ADAPTER} The adapter and the workflow skill must come from one release.`
     }
   }
-  if (isMissingBoard(workflow)) {
+  const missingBoard = missingBoardDetail(workflow)
+  if (missingBoard) {
     return {
       name: 'workflow',
       description: 'Workflow configured',
       status: 'warn',
-      details: `tool: ${workflow.tool}, no board attached (workflow.projectUrl is empty)`,
+      details: `tool: ${workflow.tool}, ${missingBoard}`,
       remediation: boardRemediation(workflow)
     }
   }
@@ -125,6 +127,23 @@ function checkWorkflow(report: StatusReport): Precondition {
   // The text of an adapter that builds its declaration at run time does not say what it declares, and this check never runs it
   const unverified = standing.state === 'unverified' ? ', whose adapter declares a contract that is only known once it runs (this check reads text and never runs it)' : ''
   return { name: 'workflow', description: 'Workflow configured', status: 'ok', details: `tool: ${workflow.tool}${unverified}` }
+}
+
+/**
+ * A Jira manifest written before #1577 may still hold the URL of the site. A check of its own: the `fail` of an unsupported adapter would hide a warning
+ * placed in `checkWorkflow`. It says that a site is there and never which one.
+ */
+function checkJiraSite(report: StatusReport): Precondition | undefined {
+  const workflow = report.manifest?.workflow
+  if (workflow?.tool !== 'jira') return undefined
+  const check = { name: 'jira-site', description: 'Manifest holds no Jira site' }
+  if (!holdsJiraSite(workflow)) return { ...check, status: 'ok' }
+  return {
+    ...check,
+    status: 'warn',
+    details: 'workflow.projectUrl holds the URL of a Jira project, and the site belongs outside the repository, with the token',
+    remediation: 'Remove `workflow.projectUrl` from `.saasfoundry.json`. The project key goes in `workflow.ticketKey`: `{"style":"key","projectKey":"PROJ"}`.'
+  }
 }
 
 function checkSrs(report: StatusReport): Precondition {
@@ -684,9 +703,11 @@ export function evaluatePreconditions(report: StatusReport): Precondition[] {
   const cliRelease = checkCliRelease(report)
   const cliBuild = checkCliBuild(report)
   const personalSkills = checkPersonalSkills(report)
+  const jiraSite = checkJiraSite(report)
   return [
     checkManifest(report),
     checkWorkflow(report),
+    ...(jiraSite ? [jiraSite] : []),
     checkSrs(report),
     checkGit(report),
     ...(ghRepository ? [ghRepository] : []),
