@@ -448,7 +448,7 @@
           "type": "string"
         },
         "ticketKey": {
-          "type": "object",
+          "type": ["object", "null"],
           "description": "How a ticket is written (#1575): `number` (`#12`, a GitHub issue) or `key` (`PROJ-12`, one project key per repository, as Jira numbers its issues). Absent means number style, so a manifest written before it keeps validating and needs no migration. `key` requires `projectKey` and cannot be used with the tool `github-projects`.",
           "required": ["style"],
           "additionalProperties": false,

@@ -107,7 +107,9 @@ describe('jq of the GitHub runner in the local CI (#1308)', () => {
 
     expect(specs).toEqual(expect.arrayContaining(['src/__tests__/unit/skill/github-projects-cli.ui-marker.spec.ts', 'src/__tests__/unit/skill/workflow-cli.ui-mockup-guard.spec.ts']))
     // The golden recording of the workflow scripts (#1575) names them in a comment only: it must stay in the lane
-    expect(specs).toEqual(expect.arrayContaining(['arguments', 'guards', 'delivery', 'boards'].map((part) => `src/__tests__/unit/skill/number-style.golden.${part}.spec.ts`)))
+    expect(specs).toEqual(
+      expect.arrayContaining(['arguments', 'guards', 'delivery', 'boards', 'edges', 'board-arguments'].map((part) => `src/__tests__/unit/skill/number-style.golden.${part}.spec.ts`))
+    )
     expect(specs).not.toContain('src/__tests__/unit/ci/commit-scoped-validation.spec.ts')
     expect(specs.every((spec) => spec.startsWith('src/__tests__/unit/') && spec.endsWith('.spec.ts'))).toBe(true)
   })

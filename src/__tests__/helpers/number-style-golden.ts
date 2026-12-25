@@ -1,5 +1,5 @@
 import { scenarioGroups } from './number-style-scenarios'
-import { NumberStyleWorld } from './number-style-world'
+import { NumberStyleWorld, SCENARIO_LIMIT_MS } from './number-style-world'
 
 /**
  * What the workflow, pull request and board scripts print and ask of `gh` and of the board adapter in number style (#1575, AC-1).
@@ -20,8 +20,15 @@ export function describeNumberStyle(groups: string[]): void {
   if (recorded.length !== groups.length) throw new Error(`Unknown group of number style scenarios among: ${groups.join(', ')}`)
 
   describe.each(recorded)('number style: %s', (_group, scenarios) => {
-    it.each(scenarios.map((scenario) => [scenario.name, scenario] as const))('%s', async (_name, scenario) => {
-      expect(await world.run(scenario)).toMatchSnapshot()
-    })
+    it.each(scenarios.map((scenario) => [scenario.name, scenario] as const))(
+      '%s',
+      async (_name, scenario) => {
+        const own = expect.getState().currentTestName
+        const transcript = await world.run(scenario)
+        // A test that ran out of time goes on by itself: its assertion would be counted by the test running then, and fail that one too
+        if (expect.getState().currentTestName === own) expect(transcript).toMatchSnapshot()
+      },
+      SCENARIO_LIMIT_MS
+    )
   })
 }

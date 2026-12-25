@@ -79,6 +79,7 @@
     { "name": "number style", "manifest": { "workflow": { "ticketKey": { "style": "number" } } }, "key": "number" },
     { "name": "number style with a stray key", "manifest": { "workflow": { "tool": "github-projects", "ticketKey": { "style": "number", "projectKey": "bad" } } }, "key": "number" },
     { "name": "key style", "manifest": { "workflow": { "tool": "jira", "ticketKey": { "style": "key", "projectKey": "PROJ" } } }, "key": "PROJ" },
+    { "name": "key style with no tool", "manifest": { "workflow": { "ticketKey": { "style": "key", "projectKey": "PROJ" } } }, "key": "PROJ" },
     { "name": "key style with digits and underscore", "manifest": { "workflow": { "tool": "none", "ticketKey": { "style": "key", "projectKey": "AB_1" } } }, "key": "AB_1" },
     { "name": "field not an object", "manifest": { "workflow": { "ticketKey": "PROJ" } }, "refused": "shape" },
     { "name": "field an array", "manifest": { "workflow": { "ticketKey": [] } }, "refused": "shape" },

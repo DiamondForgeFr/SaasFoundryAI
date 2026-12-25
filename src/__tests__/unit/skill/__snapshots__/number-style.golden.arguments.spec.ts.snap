@@ -321,6 +321,160 @@ tool get-issue-type abc
 "
 `;
 
+exports[`number style: ticket arguments detect-complexity #42 1`] = `
+"$ workflow-cli detect-complexity #42
+exit 0
+[stdout]
+Analyzing ticket ##42...
+
+Title: Delivery of the thing
+
+Analysis:
+
+Suggested Complexity: 🟢 Low Complexity
+
+What this means: Simple task, oneshot-style implementation
+
+
+JSON Output:
+{"suggested": "low", "label": "🟢 Low Complexity", "score": 0}
+[calls]
+tool get-ticket #42
+"
+`;
+
+exports[`number style: ticket arguments detect-complexity --draft 1`] = `
+"$ workflow-cli detect-complexity --draft
+exit 0
+[stdout]
+Analyzing ticket #--draft...
+
+Title: Delivery of the thing
+
+Analysis:
+
+Suggested Complexity: 🟢 Low Complexity
+
+What this means: Simple task, oneshot-style implementation
+
+
+JSON Output:
+{"suggested": "low", "label": "🟢 Low Complexity", "score": 0}
+[calls]
+tool get-ticket --draft
+"
+`;
+
+exports[`number style: ticket arguments detect-complexity 0 1`] = `
+"$ workflow-cli detect-complexity 0
+exit 0
+[stdout]
+Analyzing ticket #0...
+
+Title: Delivery of the thing
+
+Analysis:
+
+Suggested Complexity: 🟢 Low Complexity
+
+What this means: Simple task, oneshot-style implementation
+
+
+JSON Output:
+{"suggested": "low", "label": "🟢 Low Complexity", "score": 0}
+[calls]
+tool get-ticket 0
+"
+`;
+
+exports[`number style: ticket arguments detect-complexity 042 1`] = `
+"$ workflow-cli detect-complexity 042
+exit 0
+[stdout]
+Analyzing ticket #042...
+
+Title: Delivery of the thing
+
+Analysis:
+
+Suggested Complexity: 🟢 Low Complexity
+
+What this means: Simple task, oneshot-style implementation
+
+
+JSON Output:
+{"suggested": "low", "label": "🟢 Low Complexity", "score": 0}
+[calls]
+tool get-ticket 042
+"
+`;
+
+exports[`number style: ticket arguments detect-complexity 42 1`] = `
+"$ workflow-cli detect-complexity 42
+exit 0
+[stdout]
+Analyzing ticket #42...
+
+Title: Delivery of the thing
+
+Analysis:
+
+Suggested Complexity: 🟢 Low Complexity
+
+What this means: Simple task, oneshot-style implementation
+
+
+JSON Output:
+{"suggested": "low", "label": "🟢 Low Complexity", "score": 0}
+[calls]
+tool get-ticket 42
+"
+`;
+
+exports[`number style: ticket arguments detect-complexity PROJ-12 1`] = `
+"$ workflow-cli detect-complexity PROJ-12
+exit 0
+[stdout]
+Analyzing ticket #PROJ-12...
+
+Title: Delivery of the thing
+
+Analysis:
+
+Suggested Complexity: 🟢 Low Complexity
+
+What this means: Simple task, oneshot-style implementation
+
+
+JSON Output:
+{"suggested": "low", "label": "🟢 Low Complexity", "score": 0}
+[calls]
+tool get-ticket PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments detect-complexity abc 1`] = `
+"$ workflow-cli detect-complexity abc
+exit 0
+[stdout]
+Analyzing ticket #abc...
+
+Title: Delivery of the thing
+
+Analysis:
+
+Suggested Complexity: 🟢 Low Complexity
+
+What this means: Simple task, oneshot-style implementation
+
+
+JSON Output:
+{"suggested": "low", "label": "🟢 Low Complexity", "score": 0}
+[calls]
+tool get-ticket abc
+"
+`;
+
 exports[`number style: ticket arguments draft-pr #42 1`] = `
 "$ workflow-cli draft-pr #42
 exit 1
@@ -466,7 +620,11 @@ exports[`number style: ticket arguments get-ticket #42 1`] = `
 "$ workflow-cli get-ticket #42
 exit 0
 [stdout]
-{}
+Title: Delivery of the thing
+State: OPEN
+
+Description:
+Body
 [calls]
 tool get-ticket #42
 "
@@ -476,7 +634,11 @@ exports[`number style: ticket arguments get-ticket --draft 1`] = `
 "$ workflow-cli get-ticket --draft
 exit 0
 [stdout]
-{}
+Title: Delivery of the thing
+State: OPEN
+
+Description:
+Body
 [calls]
 tool get-ticket --draft
 "
@@ -486,7 +648,11 @@ exports[`number style: ticket arguments get-ticket 0 1`] = `
 "$ workflow-cli get-ticket 0
 exit 0
 [stdout]
-{}
+Title: Delivery of the thing
+State: OPEN
+
+Description:
+Body
 [calls]
 tool get-ticket 0
 "
@@ -496,7 +662,11 @@ exports[`number style: ticket arguments get-ticket 042 1`] = `
 "$ workflow-cli get-ticket 042
 exit 0
 [stdout]
-{}
+Title: Delivery of the thing
+State: OPEN
+
+Description:
+Body
 [calls]
 tool get-ticket 042
 "
@@ -506,7 +676,11 @@ exports[`number style: ticket arguments get-ticket 42 1`] = `
 "$ workflow-cli get-ticket 42
 exit 0
 [stdout]
-{}
+Title: Delivery of the thing
+State: OPEN
+
+Description:
+Body
 [calls]
 tool get-ticket 42
 "
@@ -516,7 +690,11 @@ exports[`number style: ticket arguments get-ticket PROJ-12 1`] = `
 "$ workflow-cli get-ticket PROJ-12
 exit 0
 [stdout]
-{}
+Title: Delivery of the thing
+State: OPEN
+
+Description:
+Body
 [calls]
 tool get-ticket PROJ-12
 "
@@ -526,7 +704,11 @@ exports[`number style: ticket arguments get-ticket abc 1`] = `
 "$ workflow-cli get-ticket abc
 exit 0
 [stdout]
-{}
+Title: Delivery of the thing
+State: OPEN
+
+Description:
+Body
 [calls]
 tool get-ticket abc
 "
@@ -1277,7 +1459,7 @@ exports[`number style: ticket arguments ticket-facts 42 1`] = `
 "$ workflow-cli ticket-facts 42
 exit 0
 [stdout]
-{"ticket":{"number":"null","title":"","state":"","status":null,"issueType":"sf-story","milestone":null,"labels":[]},"openPullRequests":[],"mergedPullRequests":[],"children":[]}
+{"ticket":{"number":"42","title":"Delivery","state":"open","status":"In progress","issueType":"sf-story","milestone":null,"labels":[]},"openPullRequests":[],"mergedPullRequests":[],"children":[]}
 [calls]
 tool get-ticket 42 --json
 tool milestone of 42
@@ -1378,6 +1560,76 @@ exit 2
   Apply 'srs:drafting' (or srs:update / srs:new) before running this command.
 [calls]
 tool get-labels abc
+"
+`;
+
+exports[`number style: ticket arguments unlink-subtask #42 1`] = `
+"$ workflow-cli unlink-subtask #42 43
+exit 0
+[stdout]
+ok: unlink-subtask #42 43
+[calls]
+tool unlink-subtask #42 43
+"
+`;
+
+exports[`number style: ticket arguments unlink-subtask --draft 1`] = `
+"$ workflow-cli unlink-subtask --draft 43
+exit 0
+[stdout]
+ok: unlink-subtask --draft 43
+[calls]
+tool unlink-subtask --draft 43
+"
+`;
+
+exports[`number style: ticket arguments unlink-subtask 0 1`] = `
+"$ workflow-cli unlink-subtask 0 43
+exit 0
+[stdout]
+ok: unlink-subtask 0 43
+[calls]
+tool unlink-subtask 0 43
+"
+`;
+
+exports[`number style: ticket arguments unlink-subtask 042 1`] = `
+"$ workflow-cli unlink-subtask 042 43
+exit 0
+[stdout]
+ok: unlink-subtask 042 43
+[calls]
+tool unlink-subtask 042 43
+"
+`;
+
+exports[`number style: ticket arguments unlink-subtask 42 1`] = `
+"$ workflow-cli unlink-subtask 42 43
+exit 0
+[stdout]
+ok: unlink-subtask 42 43
+[calls]
+tool unlink-subtask 42 43
+"
+`;
+
+exports[`number style: ticket arguments unlink-subtask PROJ-12 1`] = `
+"$ workflow-cli unlink-subtask PROJ-12 43
+exit 0
+[stdout]
+ok: unlink-subtask PROJ-12 43
+[calls]
+tool unlink-subtask PROJ-12 43
+"
+`;
+
+exports[`number style: ticket arguments unlink-subtask abc 1`] = `
+"$ workflow-cli unlink-subtask abc 43
+exit 0
+[stdout]
+ok: unlink-subtask abc 43
+[calls]
+tool unlink-subtask abc 43
 "
 `;
 
