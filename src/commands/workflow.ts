@@ -26,14 +26,17 @@ import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, moltenPublishesToGithub, moltenStatusContexts } from '../local-ci-gate'
 import { readLineSettings } from '../lines/settings'
+import { applyTicketKey } from '../workflow/apply-ticket-key'
+import { commitPatternInStyle } from '../workflow/commitlint-config'
 import { readJiraMapping } from '../workflow/jira-mapping'
 import { boardUrlOf } from '../workflow/jira-url'
-import { readTicketKey } from '../workflow/ticket-key'
+import { expectedForm, readTicketKey, type TicketKeyStyle } from '../workflow/ticket-key'
 import { definitionsStatus } from '../ci/generate'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { localPlatformOf, readRepositoryFacts } from '../ci/repo-context'
 import { workflowLine } from './workflow-line'
+import { reportTicketKeyChange, setTicketKeyCommand } from './workflow-ticket-key'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import { workflowStatusNames } from '../status/render'
 import type { AIRules, SaaSFoundryManifest, WorkflowStatus, WorkflowTemplate } from '../types'
@@ -53,8 +56,8 @@ export async function workflowCommand(subcommand?: string, ...args: string[]) {
     return
   }
 
-  // Options reach the subcommands as arguments; only `use`, `set-local-ci` and `line` take any (#821, #1104, #1433)
-  const stray = subcommand === 'use' || subcommand === 'set-local-ci' || subcommand === 'line' ? undefined : args.find((arg) => arg.startsWith('-'))
+  // Options reach the subcommands as arguments; only these take any (#821, #1104, #1433, #1575)
+  const stray = ['use', 'set-local-ci', 'set-ticket-key', 'line'].includes(subcommand) ? undefined : args.find((arg) => arg.startsWith('-'))
   if (stray) {
     console.error(chalk.red(`\n❌ Unknown option for \`sf workflow ${subcommand}\`: ${stray}\n`))
     showUsage()
@@ -89,6 +92,9 @@ export async function workflowCommand(subcommand?: string, ...args: string[]) {
       break
     case 'set-local-ci':
       await setLocalCi(manifest!, args)
+      break
+    case 'set-ticket-key':
+      await setTicketKeyCommand(process.cwd(), args)
       break
     case 'set-ai-rules':
       await setAIRules(manifest!)
@@ -134,6 +140,8 @@ function showUsage() {
   console.log('  set-pr-target-branch <branch> Change the branch pull requests target')
   console.log('  set-local-ci <context...>   Record the commit statuses that must be green before review (local CI gate)')
   console.log('      [--from-molten | --none | --clear]  From the jobs of .molten/project.json, "no local CI", or back to the derived list')
+  console.log('  set-ticket-key <KEY>        Write tickets as keys (PROJ-12): the manifest, commitlint and the branch guard follow (exit 0, 2 refused, 1 failed and put back)')
+  console.log('      [--number]              Back to issue numbers (#12), instead of a key')
   console.log('  set-ai-rules                Modify AI development rules')
   console.log('  validate                    Validate workflow configuration')
   console.log('  line list                   List the release line, the working branch, the milestone lines and the streams, in release order')
@@ -183,6 +191,10 @@ function showWorkflowConfig(manifest: SaaSFoundryManifest) {
     const ticketKey = readTicketKey(manifest)
     console.log(chalk.bold('Project key:'), ticketKey.ok && ticketKey.key.style === 'key' ? ticketKey.key.projectKey : chalk.yellow('not set'))
   }
+  // Number style is what a project has without the field, so only another style is worth a line (#1575)
+  const ticketKey = readTicketKey(manifest)
+  if (!ticketKey.ok) console.log(chalk.bold('Tickets:'), chalk.red(ticketKey.issue))
+  else if (ticketKey.key.style === 'key') console.log(chalk.bold('Tickets:'), expectedForm(ticketKey.key))
   console.log(chalk.bold('Working branch:'), chalk.cyan(workflow.workingBranch))
   console.log(chalk.bold('PR target branch:'), workflow.prTargetBranch)
   console.log(chalk.bold('Require code review:'), workflow.requireCodeReview ? 'Yes' : 'No')
@@ -308,10 +320,17 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
   const projectUrl = await resolveUseBoard(manifest, template, options)
   const appliedTemplate = template
 
-  const appliedManifest = await mutateProjectManifestSafe(process.cwd(), (current) => {
+  const applyTemplate = (current: SaaSFoundryManifest): void => {
     current.workflow = workflowAfterUse(current.workflow, appliedTemplate, templateName, projectUrl)
     if (appliedTemplate.aiRules !== undefined) current.aiRules = appliedTemplate.aiRules
-  })
+  }
+  let appliedManifest: SaaSFoundryManifest
+  if (appliedTemplate.tool === 'github-projects' && !hasNumberTickets(manifest.workflow)) {
+    // The tickets become GitHub issues (#1575): commitlint and the files that show a commit follow in the same write
+    const change = await applyTicketKey(process.cwd(), { style: 'number' }, { also: applyTemplate })
+    reportTicketKeyChange(change)
+    appliedManifest = change.manifest
+  } else appliedManifest = await mutateProjectManifestSafe(process.cwd(), applyTemplate)
   await updateWorkflowHistory(templateName)
 
   // Regenerate the workflow skill so SKILL.md and the statuses/ docs match
@@ -388,6 +407,9 @@ export async function switchWorkflowSkill(targetPath: string, previous: Manifest
  * construction, which a list of copied fields could not promise. The branch patterns are merged key by key: a template
  * recorded before the milestone and stream patterns (#1432) carries no such key, and must not take the project's away.
  * A Jira workflow keeps no URL (#1577).
+ *
+ * `ticketKey` survives like the rest, except on GitHub Projects, whose tickets are issue numbers (#1575). A template records its commit pattern
+ * with numbers: a project with keys gets it without the `#`.
  */
 export function workflowAfterUse(current: ManifestWorkflow | undefined, template: WorkflowTemplate, templateName: string, projectUrl: string | undefined): ManifestWorkflow {
   const conventions: Partial<ManifestWorkflow> = {}
@@ -398,7 +420,7 @@ export function workflowAfterUse(current: ManifestWorkflow | undefined, template
     const recorded = Object.fromEntries(Object.entries(template.branchNaming).filter(([, pattern]) => pattern !== undefined))
     conventions.branchNaming = { ...current?.branchNaming, ...recorded }
   }
-  return {
+  const applied: ManifestWorkflow = {
     ...current,
     ...conventions,
     tool: template.tool,
@@ -408,6 +430,20 @@ export function workflowAfterUse(current: ManifestWorkflow | undefined, template
     issueTypes: template.issueTypes,
     validated: false
   }
+  if (hasNumberTickets(current)) return applied
+  if (template.tool === 'github-projects') delete applied.ticketKey
+  else if (readTicketKey({ workflow: applied }).ok) applied.commitFormat = commitFormatInStyle(applied.commitFormat, 'key')
+  return applied
+}
+
+/** Whether tickets are issue numbers. A `ticketKey` that does not hold is not: nothing reads it as numbers. */
+function hasNumberTickets(workflow: ManifestWorkflow | undefined): boolean {
+  const read = readTicketKey({ workflow: { ticketKey: workflow?.ticketKey } })
+  return read.ok && read.key.style === 'number'
+}
+
+function commitFormatInStyle(commitFormat: ManifestWorkflow['commitFormat'], style: TicketKeyStyle['style']): ManifestWorkflow['commitFormat'] {
+  return commitFormat?.pattern === undefined ? commitFormat : { ...commitFormat, pattern: commitPatternInStyle(commitFormat.pattern, style) }
 }
 
 /**
@@ -669,6 +705,8 @@ async function saveAsTemplate(manifest: SaaSFoundryManifest, templateName?: stri
     console.error(chalk.red('\n❌ No workflow configured in this project\n'))
     process.exit(1)
   }
+  // A template serves projects of both styles (#1575): recorded with numbers, written for keys when it is applied to a project that has them
+  const recordedCommitFormat = hasNumberTickets(manifest.workflow) ? manifest.workflow.commitFormat : commitFormatInStyle(manifest.workflow.commitFormat, 'number')
 
   if (!templateName) {
     const { name, description } = await inquirer.prompt([
@@ -702,7 +740,7 @@ async function saveAsTemplate(manifest: SaaSFoundryManifest, templateName?: stri
       statuses: manifest.workflow.statuses,
       issueTypes: manifest.workflow.issueTypes,
       branchNaming: manifest.workflow.branchNaming,
-      commitFormat: manifest.workflow.commitFormat,
+      commitFormat: recordedCommitFormat,
       aiRules: manifest.aiRules || {
         alwaysCreateBranchFromWorking: false,
         alwaysCreateTicketBeforeCode: false,
@@ -722,7 +760,7 @@ async function saveAsTemplate(manifest: SaaSFoundryManifest, templateName?: stri
       statuses: manifest.workflow.statuses,
       issueTypes: manifest.workflow.issueTypes,
       branchNaming: manifest.workflow.branchNaming,
-      commitFormat: manifest.workflow.commitFormat,
+      commitFormat: recordedCommitFormat,
       aiRules: manifest.aiRules || {
         alwaysCreateBranchFromWorking: false,
         alwaysCreateTicketBeforeCode: false,
