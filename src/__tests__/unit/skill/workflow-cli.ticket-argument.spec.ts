@@ -54,6 +54,9 @@ const COMMANDS: Array<[string, (ticket: string) => string[]]> = [
   ['inspect-srs-tickets', (t) => ['inspect-srs-tickets', t, '--fr', 'FR-A-001=https://example.test/fr']],
   ['update-status', (t) => ['update-status', t, 'In progress']],
   ['update-status, after an option', (t) => ['update-status', '--skip-local-ci', 'PROJ-42', t, 'Human testing']],
+  ['update-status, after an option given twice', (t) => ['update-status', '--skip-local-ci', 'PROJ-42', '--skip-local-ci', 'PROJ-42', t, 'Human testing']],
+  ['create-subtask, after --drafting', (t) => ['create-subtask', '--drafting', 'PROJ-42', t, 'Child']],
+  ['transition-drafting, the second --ticket', (t) => ['transition-drafting', 'PROJ-42', 'spawning', '--ticket', 'PROJ-43', '--ticket', t]],
   ['create-subtask', (t) => ['create-subtask', t, 'Child', '--bypass-srs', 'why']],
   ['create-subtask, after options', (t) => ['create-subtask', '--ui', '--type', 'PROJ-42', '--milestone=v1', t, 'Child']],
   ['transition-drafting', (t) => ['transition-drafting', t, 'ai-draft']],
@@ -104,6 +107,15 @@ describe('a value that is not a ticket of the project', () => {
     expect(pr).toContain('\nexit 2\n')
     expect(pr).toContain(EXPECTED)
     expect(pr).not.toContain('[calls]')
+  })
+
+  // A control character in a refusal would write on the terminal, or on the log of a CI, what the value says
+  it('is shown quoted, never as it is', async () => {
+    for (const scenario of [{ argv: ['status', 'PROJ-1\u001b[31m\r\nPWNED'] }, { argv: ['ready-pr', 'PROJ-1\u001b[31m\r\nPWNED'], script: 'pr' as const }]) {
+      const refusal = (await run(scenario.argv, scenario)).split('[stderr]\n')[1]
+      expect(refusal).toContain('is not a ticket of this project')
+      expect(refusal).not.toMatch(/[\u001b\r]|^PWNED/m)
+    }
   })
 
   it.each([['status'], ['update-status'], ['create-pr'], ['link-subtask', 'PROJ-42'], ['milestone', 'progress'], ['transition-drafting', 'PROJ-42', 'spawning', '--ticket']])(
@@ -177,6 +189,9 @@ describe('the commands of the dispatcher', () => {
 
 describe('how the project writes a ticket cannot be read', () => {
   const HELPER = '.claude/skills/sf-workflow/lib/ticket-key.sh'
+  const GRAMMAR = readFileSync(path.join(ROOT, HELPER), 'utf8')
+  /** The grammar with its text up to one of its functions: a copy that was cut there still loads. */
+  const without = (name: string): string => GRAMMAR.slice(0, GRAMMAR.indexOf(`\n${name}() {`) + 1)
   const STATUS = ['update-status', 'PROJ-42', 'In progress']
   const refused = (transcript: string): void => {
     expect(transcript).toContain('\nexit 2\n')
@@ -198,6 +213,33 @@ describe('how the project writes a ticket cannot be read', () => {
     refused(await run(['ready-pr', '42'], { script: 'pr', workflow: { ticketKey } }))
   })
 
+  it('a manifest that holds two documents refuses the command', async () => {
+    const manifest = JSON.stringify({ workflow: { tool: 'jira', ticketKey: { style: 'key', projectKey: 'PROJ' } } })
+    const transcript = await run(STATUS, {
+      files: { 'two.json': `${manifest}\n${manifest}\n` },
+      git: [
+        ['add', 'two.json'],
+        ['mv', '-f', 'two.json', '.saasfoundry.json']
+      ]
+    })
+    refused(transcript)
+    expect(transcript).toContain('update-status refused: how this project writes a ticket cannot be read')
+  })
+
+  it('stops detect-complexity called by itself too', async () => {
+    const detect = '.claude/skills/sf-workflow/scripts/detect-complexity.sh'
+    const analyze = (files: Record<string, string>): Promise<string> => run(['detect-complexity', 'PROJ-42'], { files })
+    expect(await analyze({})).toContain('Analyzing ticket PROJ-42...')
+    // The workflow script refuses such a grammar first, so it hands over to the other script here
+    const direct = { '.claude/skills/sf-workflow/workflow-cli.sh': `exec bash ${detect} PROJ-42\n` }
+    for (const grammar of ['exit 0\n', '# nothing\n']) {
+      const transcript = await analyze({ ...direct, [HELPER]: grammar })
+      refused(transcript)
+      expect(transcript).toContain('how this project writes a ticket cannot be read')
+      expect(transcript).not.toContain('Analyzing')
+    }
+  })
+
   it('keys on a board of GitHub issues refuse the command', async () => {
     const transcript = await run(STATUS, { workflow: { tool: 'github-projects' } })
     refused(transcript)
@@ -208,6 +250,8 @@ describe('how the project writes a ticket cannot be read', () => {
     ['cannot be parsed', 'if then'],
     ['ends the shell', 'exit 0\n'],
     ['holds none of its functions', '# nothing\n'],
+    ['was cut before ticket_is_valid', without('ticket_is_valid')],
+    ['was cut before ticket_expected_form', without('ticket_expected_form')],
     ['is missing', undefined]
   ])('a grammar that %s refuses, and names sf update', async (_name, content) => {
     const setup: Partial<Scenario> = content === undefined ? { git: [['clean', '-fdxq', path.dirname(HELPER)]] } : { files: { [HELPER]: content } }

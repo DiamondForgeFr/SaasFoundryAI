@@ -71,8 +71,8 @@ export function keyed(scenario: Scenario): Scenario {
 }
 
 /**
- * A transcript with its tickets, its commit ids and the name of its tool written the same way in both styles. Two things that differ by design are
- * written alike too: why GitHub links no ticket, and where create-pr reads the title (an issue of GitHub, or the board).
+ * A transcript with its tickets, its commit ids and the name of its tool written the same way in both styles, and without what differs by design in every
+ * create-pr: where it reads the title (an issue of GitHub, or the board).
  */
 export function canonical(transcript: string): string {
   const text = transcript
@@ -81,7 +81,6 @@ export function canonical(transcript: string): string {
     // The two bootstrap scenarios are the only ones on tickets 1 and 2
     .replace(/(?<=(?:update-status|status|get-[a-z-]+|list-incomplete-children|progress|of) )(?=[12](?!\w|\.\w))/g, '#')
     .replace(/#<ticket>/g, '<ticket>')
-    .replace(/targets "[^"]*", not the default branch, so GitHub links no ticket:|links no ticket, since GitHub knows none of this project:/g, '<GitHub links no ticket>:')
     .replace(/\b[0-9a-f]{40}\b/g, '<sha>')
     .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,8}\b/g, '<sha>')
     .replace(/\bjira\b/g, 'github-projects')
