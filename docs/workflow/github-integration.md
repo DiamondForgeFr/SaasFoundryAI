@@ -628,7 +628,9 @@ A spike is worth what is left of its discussion. Each one carries a record with 
 - **An update cannot change the Decision section**: the decision is the developer's.
 - **Not every comment counts.** On a public repository anyone can comment, so a revision written by someone who is not an owner, a member or a collaborator is left out, and `spike show` says it was.
 - **A damaged revision stops everything.** When someone edits the first lines of a revision by hand, `spike show` and `spike record` stop with exit 2, name the comment and say which lines to put back.
-  `--revision <n>` still prints the intact ones. To quote a record in a comment, start each line with `> `.
+  `--revision <n>` still prints the intact ones. To quote a record in a comment, start each line with `> ` or put it in a code block. An ordinary note that has the headings of a record can be taken
+  for a damaged one: reword its headings.
+- **A deleted revision is reported** by `spike show` when the numbers have a gap. The deletion of the last one leaves none, so it goes unnoticed.
 - **A revision is announced only once its text is read back** on the ticket.
 - **An empty section holds one line**, `_Nothing recorded yet: …_`, which a search can leave out.
 - **A failed read is never an empty record.** `spike show` says either that the comments could not be read, or that it read them and there is no record.

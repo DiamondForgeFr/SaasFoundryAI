@@ -173,6 +173,67 @@ describe('workflow-cli.sh: the brainstorm record of a spike', () => {
       expect(records()).toHaveLength(1)
     })
 
+    describe('with --json (#1575)', () => {
+      const OBJECT = '{"ticket":"12","url":"https://github.com/FakeOrg/FakeRepo/issues/12"}\n'
+
+      // The creation as the GitHub script answers it once it knows the option: the object alone on stdout, as soon as the ticket exists, and
+      // every other line on stderr. FAKE_JSON=ignored is an adapter that does not know it. The other commands stay the real ones.
+      beforeEach(() => {
+        const skill = path.join(dir, '.claude/skills/sf-tool-github-projects')
+        const cli = path.join(skill, 'github-projects-cli.sh')
+        writeFileSync(path.join(skill, 'real.sh'), readFileSync(cli))
+        chmodSync(path.join(skill, 'real.sh'), 0o755)
+        writeFileSync(
+          cli,
+          `#!/bin/bash
+[ "$1" = create-ticket ] || exec "$(dirname "$0")/real.sh" "$@"
+[ -z "$FAKE_CREATE_FAILS" ] || { echo "✗ Could not create the issue" >&2; exit 1; }
+case " $* " in *" --json "*) [ "$FAKE_JSON" = ignored ] || { exec 3>&1 1>&2; printf '%s' '${OBJECT}' >&3; } ;; esac
+echo "✓ Ticket #12 created"
+echo "Issue URL: https://github.com/FakeOrg/FakeRepo/issues/12"
+exit "\${FAKE_LATE_EXIT:-0}"
+`
+        )
+        const rules = path.join(dir, '.claude/skills/sf-workflow/ticket-rules.sh')
+        writeFileSync(rules, readFileSync(rules, 'utf8').replace(/^ {6}--ui\)$/gm, '      --ui | --json)'))
+      })
+
+      it.each([[['spike', 'Idea', '--json']], [['--json', 'spike', 'Idea']]])('posts the record and keeps stdout to the object: %j', async (args) => {
+        const res = await run(['create-ticket', ...args])
+        expect(res).toMatchObject({ code: 0, stdout: OBJECT })
+        expect(res.stderr).toContain('✓ Ticket #12 created')
+        expect(res.stderr).toContain('Empty brainstorm record posted on #12')
+        expect(records()).toHaveLength(1)
+      })
+
+      it('keeps the exit code of a late step, with the object and the record', async () => {
+        expect(await run(['create-ticket', 'spike', 'Idea', '--json'], { FAKE_LATE_EXIT: '1' })).toMatchObject({ code: 1, stdout: OBJECT })
+        expect(records()).toHaveLength(1)
+      })
+
+      it('says on stderr alone that the record could not be posted', async () => {
+        const res = await run(['create-ticket', 'spike', 'Idea', '--json'], { FAKE_COMMENT_FAILS: '1' })
+        expect(res).toMatchObject({ code: 1, stdout: OBJECT })
+        expect(res.stderr).toContain('spike record 12 --empty')
+      })
+
+      it('prints nothing on stdout when no ticket was created', async () => {
+        expect(await run(['create-ticket', 'spike', 'Idea', '--json'], { FAKE_CREATE_FAILS: '1' })).toMatchObject({ code: 1, stdout: '' })
+        expect(comments()).toEqual([])
+      })
+
+      it.each([
+        ['without the option', ['spike', 'Idea'], {}],
+        ['with an adapter that ignores it', ['spike', 'Idea', '--json'], { FAKE_JSON: 'ignored' }]
+      ])('reads the line of the adapter %s', async (_what, args, env) => {
+        const res = await run(['create-ticket', ...args], env)
+        expect(res.code).toBe(0)
+        expect(res.stdout).toContain('✓ Ticket #12 created')
+        expect(res.stdout).toContain('Empty brainstorm record posted on #12')
+        expect(records()).toHaveLength(1)
+      })
+    })
+
     it('keeps the failure of another step, and still posts the record', async () => {
       const res = await run(['create-ticket', 'spike', 'Offline mode'], { FAKE_ASSIGN_FAILS: '1' })
       expect(res.code).toBe(1)
@@ -335,11 +396,28 @@ describe('workflow-cli.sh: the brainstorm record of a spike', () => {
 
     // A revision whose first lines were edited is still a revision: taken for a plain comment, it would vanish and the next update
     // would be built on the one before it.
+    const HEADER = /^[\s\S]*?(?=### Problem)/
     const DAMAGES: Array<[string, (body: string) => string]> = [
       ['a line above its heading', (body) => `Note from me\n\n${body}`],
+      ['a line above its heading, with CRLF', (body) => `Note\r\n${body.replace(/\n/g, '\r\n')}`],
       ['another heading', (body) => body.replace('## Brainstorm', '## Brainstorm (draft)')],
+      ['no heading', (body) => body.replace('## Brainstorm\n\n', '')],
+      ['a heading of another level', (body) => body.replace('## Brainstorm', '# Brainstorm')],
+      ['a translated heading', (body) => body.replace('## Brainstorm', '## Remue-méninges')],
       ['its revision line in bold', (body) => body.replace(/Revision (\d), /, '**Revision $1**, ')],
-      ['neither of its first lines', (body) => body.replace(/^[\s\S]*?(?=### Problem)/, '')]
+      ['no revision line', (body) => body.replace(/Revision \d[^\n]*\n/, '')],
+      ['a revision line with no number', (body) => body.replace(/Revision \d, /, 'Revision , ')],
+      ['a number of seven digits', (body) => body.replace(/Revision \d, /, 'Revision 1234567, ')],
+      ['a date written another way', (body) => body.replace(/\d{4}-\d{2}-\d{2}/, '25/12/2026')],
+      ['neither of its first lines', (body) => body.replace(HEADER, '')],
+      ['its first lines at the end', (body) => `${body.replace(HEADER, '')}\n${HEADER.exec(body)?.[0]}`],
+      ['a <details> around it', (body) => `<details>\n\n${body}\n</details>`],
+      ['a byte order mark', (body) => `\ufeff${body}`],
+      ['a no-break space in its heading', (body) => body.replace('## Brainstorm', '##\u00a0Brainstorm')],
+      ['a title and a line above, and its sections in bold', (body) => `Note\n\n${body.replace(/^### (.+)$/gm, '**$1**')}`],
+      ['its revision line and two sections left', (body) => `Note\n\n${/Revision \d[^\n]*/.exec(body)?.[0]}\n\n### Options\n\nOPTION A\n\n### Ruled out\n\nx`],
+      ['no heading, and a code block left open above it', (body) => `\`\`\`\n${body.replace('## Brainstorm\n\n', '')}`],
+      ['no heading, and a closed code block in it', (body) => `~~~\nx\n~~~\n${body.replace('## Brainstorm\n\n', '')}`]
     ]
     it.each(DAMAGES)('stops on a revision that has %s, and says how to repair it', async (_what, damage) => {
       await update('### Options\n\nOPTION A\n')
@@ -351,7 +429,8 @@ describe('workflow-cli.sh: the brainstorm record of a spike', () => {
       expect(shown.code).toBe(2)
       expect(shown.stdout).toBe('')
       expect(shown.stderr).toContain('comment 2 of 2')
-      expect(shown.stderr).toContain('## Brainstorm')
+      expect(shown.stderr).toContain('    ## Brainstorm\n')
+      expect(shown.stderr).toContain('If it is not a revision, reword its headings')
       expect(shown.stderr).not.toContain('--from')
       for (const args of [['--empty'], ['--from', '1-000000000000', '--body-file', '-']]) {
         const res = await run(['spike', 'record', '12', ...args], {}, '### Size\n\nSmall\n')
@@ -373,10 +452,55 @@ describe('workflow-cli.sh: the brainstorm record of a spike', () => {
       expect(res.stderr).not.toContain('--empty')
     })
 
-    it('is not stopped by a quote of a record, nor by the damaged one of a stranger', async () => {
-      const [first] = records()
-      writeIssue([...comments(), { body: `As said:\n\n${first.replace(/^/gm, '> ')}`, authorAssociation: 'OWNER' }, { body: `As said:\n\n${first}`, authorAssociation: 'NONE' }])
+    const ORDINARY: Array<[string, (record: string) => string, string?]> = [
+      ['a quote of a record', (record) => `As said:\n\n${record.replace(/^/gm, '> ')}`],
+      ['the damaged record of a stranger', (record) => `As said:\n\n${record}`, 'NONE'],
+      ['a mention', () => 'Looks good, see the Brainstorm above, Revision 3'],
+      ['a record in a code block', (record) => `As it was:\n\n\`\`\`md\n${record}\n\`\`\``],
+      ['a record in a longer ~~~ block', (record) => `As it was:\n\n~~~~\n~~~\n${record}\n~~~~\n\nI agree`],
+      ['a code block with the heading only', () => '```md\n## Brainstorm\n```'],
+      ['the notes of a brainstorm', () => '## Brainstorm notes of Tuesday\n\nWe met.'],
+      ['a heading that starts alike', () => '## Brainstorming\n\n## Problem\n\n## Options'],
+      ['three generic headings', () => '## Problem\nx\n## Options\ny\n## Decision\nz'],
+      ['an analysis with generic headings', () => '## Problem\nx\n## Options\ny\n## Links\nz\n## Size\ns\n## Decision\nd'],
+      ['generic headings and the revision of a document', () => '## Problem\nx\n## Options\ny\n\nRevision 2 of the PRD says no.'],
+      ['a heading about the brainstorm', () => '### Questions about the brainstorm\nx'],
+      ['one heading of a record', () => '### Open questions\n\nRevision 2 or 3?']
+    ]
+    it.each(ORDINARY)('is not stopped by %s', async (_what, write, authorAssociation = 'OWNER') => {
+      await update('### Options\n\nOPTION A\n')
+      writeIssue([...comments(), { body: write(records()[1]), authorAssociation }])
+      const shown = await run(['spike', 'show', '12'])
+      expect(shown.code).toBe(0)
+      expect(shown.stdout).toContain('OPTION A')
+      expect((await run(['spike', 'record', '12', '--empty'])).code).toBe(0)
       expect((await update('### Size\n\nSmall\n')).code).toBe(0)
+      expect(section(comments()[3].body, 'Options')).toBe('OPTION A')
+    })
+
+    it.each<[string, (body: string) => string]>([
+      ['CRLF', (body) => body.replace(/\n/g, '\r\n')],
+      ['blank lines above it', (body) => `\n\n${body}`]
+    ])('still reads a revision with %s', async (_what, change) => {
+      await update('### Options\n\nOPTION A\n')
+      writeIssue(comments().map((comment) => ({ ...comment, body: change(comment.body) })))
+      const shown = await run(['spike', 'show', '12'])
+      expect(shown.code).toBe(0)
+      expect(shown.stdout).toContain('OPTION A')
+      expect(shown.stderr).not.toContain('Not on #12')
+    })
+
+    it('warns of a revision that is no longer on the ticket', async () => {
+      await update('### Options\n\nOPTION A\n')
+      await update('### Size\n\nSmall\n')
+      const [first, , third] = comments()
+      writeIssue([first, third])
+      const shown = await run(['spike', 'show', '12'])
+      expect(shown.code).toBe(0)
+      expect(shown.stderr).toContain('Not on #12: revision 2.')
+
+      writeIssue([first, { ...third, body: third.body.replace('Revision 3, ', 'Revision 999999, ') }])
+      expect((await run(['spike', 'show', '12'])).stderr).toContain('Not on #12: revision 2, 3, 4, 5, 6, and others.')
     })
 
     it('refuses a changed Decision with exit 2', async () => {

@@ -1297,20 +1297,36 @@ make_spike_tmp() {
 # that a comment edited by hand gives another one); both are empty when there is none. Returns 1 when the ticket cannot be read: that is
 # never "no record"; 2 when the tool does not say who wrote a revision.
 #
-# `damaged` is what stops a revision from vanishing: a comment that no longer opens as one, and still has a "Brainstorm" heading, its
-# revision line with two sections, or four of the sections. Quoted lines (`> `) count for nothing. The caller refuses to go on from it.
+# `damaged` is what stops a revision from vanishing: a comment that no longer opens as one, and still has either a "Brainstorm" heading
+# with its revision line or two sections, or a section only a record has ("For whom", "Ruled out", "Open questions") among four, or among
+# two with its revision line. One sign alone is an ordinary comment. Quoted lines (`> `) and code blocks count for nothing, except from a
+# block that is never closed. The caller refuses to go on from a damaged one.
 SPIKE_RECORDS_JQ='
-  def heading($names): [split("\n")[] | capture("^ {0,3}#{1,6}[ \t]+(?<s>\($names))[ \t:]*$"; "i")? | .s | ascii_downcase] | unique | length;
+  def headings($names): [split("\n")[] | capture("^ {0,3}#{1,6}[ \t]+(?<s>\($names))[ \t:]*$"; "i")? | .s | ascii_downcase] | unique;
+  def prose: . as $text
+    | [foreach split("\n")[] as $line ({ open: "" };
+        (($line | capture("^ {0,3}(?<mark>`{3,}|~{3,})(?<rest>.*)$"))? // { mark: "", rest: "" }) as $fence
+        | .open as $open
+        | if $open == "" then
+            if $fence.mark != "" and (($fence.mark | startswith("~")) or ($fence.rest | contains("`") | not)) then { open: $fence.mark, line: "" } else { open: "", line: $line } end
+          elif ($fence.mark | startswith($open)) and ($fence.rest | test("^[ \t]*$")) then { open: "", line: "" }
+          else { open: $open, line: "" } end)]
+    | if .[-1].open == "" then map(.line) | join("\n") else $text end;
   if length != 1 or (.[0] | type) != "object" or (.[0].comments | type) != "array" or any(.[0].comments[]; (.body | type) != "string") then error("not a ticket")
   else (.[0].comments | length) as $of
   | [ .[0].comments | to_entries[] | .key as $key | .value
     | ((.authorAssociation // "") | ascii_upcase) as $who
     | (.body | gsub("\r"; "")) as $body
     | ([$body | capture("\\A\\s*## Brainstorm[ \t]*\n\\s*Revision (?<n>[0-9]{1,6}), [0-9]{4}-[0-9]{2}-[0-9]{2}(?:, replaces revision [0-9]{1,6})?\\.")] | first // null) as $header
-    | ($body | heading($sections)) as $known
     | if $header != null then { revision: ($header.n | tonumber) }
-      elif $known >= 4 or ($body | test("(?:\\A|\n) {0,3}#{1,6}[ \t]+Brainstorm(?![A-Za-z])"; "i")) or ($known >= 2 and ($body | test("(?:\\A|\n)[ \t*_#]*Revision[ \t]+[0-9]"; "i"))) then { revision: null }
-      else empty end
+      else ($body | prose) as $prose
+      | ($prose | headings($sections)) as $found
+      | ($found | length) as $known
+      | (($found - ["for whom", "ruled out", "open questions"] | length) < $known) as $own
+      | ($prose | test("(?:\\A|\n) {0,3}#{1,6}[ \t]+Brainstorm(?![A-Za-z])"; "i")) as $title
+      | ($prose | test("(?:\\A|\n)[ \t*_#]*Revision[ \t]+[0-9]"; "i")) as $line
+      | if ($title and ($line or $known >= 2)) or ($own and ($known >= 4 or ($known >= 2 and $line))) then { revision: null } else empty end
+      end
     | . + { body: $body, at: ($key + 1), attributed: ($who != ""), believed: ($who == "OWNER" or $who == "MEMBER" or $who == "COLLABORATOR") } ]
   | { revisions: map(select(.believed and .revision != null) | {revision, body}),
       ignored: (map(select(.attributed and (.believed | not) and .revision != null)) | length),
@@ -1347,13 +1363,15 @@ check_spike_damage() {
   local ticket=$1
   [[ "$(jq '.damaged | length' <<<"$SPIKE_RECORDS")" != 0 ]] || return 0
   {
-    echo -e "${ERR_RED}✗ The brainstorm record of #${ticket} has a comment that reads as a revision and no longer opens as one: it was edited by hand. Which revision is the current one is not known.${ERR_NC}"
+    echo -e "${ERR_RED}✗ The brainstorm record of #${ticket} has a comment that looks like a revision and does not open as one. Until that is settled, which revision is the current one is not known.${ERR_NC}"
     jq -r '.damaged[] | "    comment \(.at) of \(.of), which starts with: \(.first)"' <<<"$SPIKE_RECORDS" | spike_clean
-    echo "  To repair it, edit that comment on the ticket so that these lines open it, with its own number and date and nothing above them:"
+    echo "  Read that comment first. If it is not a revision, reword its headings; if it quotes a record, start each quoted line with \"> \"."
+    echo "  Never give it the lines below: it would become the current revision."
+    echo "  Only if it is a revision that was edited by hand, put back the lines that opened it, with the number and date it had and nothing above them:"
     echo "    ## Brainstorm"
     echo ""
     echo "    Revision <n>, <YYYY-MM-DD>."
-    echo "  If it only quotes a record, start each quoted line with \"> \". Then read it again: workflow-cli.sh spike show ${ticket}"
+    echo "  Then read it again: workflow-cli.sh spike show ${ticket}"
   } >&2
   return 2
 }
@@ -1391,7 +1409,7 @@ post_empty_spike_record() {
 # record that could not be posted is a failed step, with the command that finishes it. The output of the adapter is shown as it comes, so
 # that an interruption does not hide the number. Only its own line, whole, gives that number: a title or a reason may hold the same words.
 create_spike() {
-  local status ticket
+  local status ticket="" said=1
   require_spike_record_commands get-ticket comment get-issue-type
   make_spike_tmp
   if SF_WORKFLOW_ROUTED=create-ticket SF_TICKET_SRS_EXEMPT="$TICKET_SRS_EXEMPT_KIND" SF_TICKET_MILESTONE="" route_to_tool "$WORKFLOW_TOOL" create-ticket "$@" | tee "$SPIKE_TMP/created.txt"; then
@@ -1399,14 +1417,21 @@ create_spike() {
   else
     status=${PIPESTATUS[0]}
   fi
-  ticket=$(sed -E $'s/\033\\[[0-9;]*m//g' "$SPIKE_TMP/created.txt" | sed -nE 's/^✓ Ticket #?([A-Za-z0-9_-]+) created$/\1/p' | sort -u)
+  # With --json (#1575) stdout is one object, {"ticket":"12","url":"…"}, and stays that: what is said here then goes to stderr. An
+  # adapter that ignores the option prints its line as without it.
+  if [[ " $* " == *" --json "* ]]; then
+    ticket=$(jq -rs 'if length == 1 then .[0].ticket | strings | select(test("\\A[A-Za-z0-9_-]+\\z")) else empty end' "$SPIKE_TMP/created.txt" 2>/dev/null) || ticket=""
+    [[ -z "$ticket" ]] || said=2
+  fi
+  [[ -n "$ticket" ]] || ticket=$(sed -E $'s/\033\\[[0-9;]*m//g' "$SPIKE_TMP/created.txt" | sed -nE 's/^✓ Ticket #?([A-Za-z0-9_-]+) created$/\1/p' | sort -u)
   if [[ -z "$ticket" || "$ticket" == *$'\n'* ]]; then
     [[ -n "$ticket" || "$status" -eq 0 ]] || return "$status"
     echo -e "${ERR_RED}✗ The number of the new spike could not be read, so it has no brainstorm record. Post it with:${ERR_NC}" >&2
     echo "    workflow-cli.sh spike record <ticket> --empty" >&2
     return 1
   fi
-  if ! post_empty_spike_record "$ticket"; then
+  [[ "$said" -eq 1 ]] || GREEN=$ERR_GREEN NC=$ERR_NC
+  if ! post_empty_spike_record "$ticket" >&"$said"; then
     echo -e "${ERR_RED}✗ Spike #${ticket} exists, but its brainstorm record could not be posted, or not checked. Finish it with:${ERR_NC}" >&2
     echo "    workflow-cli.sh spike record ${ticket} --empty" >&2
     return 1
@@ -1423,7 +1448,7 @@ spike_usage() {
 
 # spike show <ticket> [--revision <n>]: the record on stdout, what to know about it on stderr
 spike_show() {
-  local ticket=$1 revision="" shown count ignored
+  local ticket=$1 revision="" shown count ignored missing
   shift
   if [[ $# -gt 0 ]]; then
     [[ $# -eq 2 && "$1" == --revision && "$2" =~ ^[0-9]{1,6}$ ]] || spike_usage
@@ -1451,8 +1476,11 @@ spike_show() {
     spike_clean <<<"$shown"
   fi
   count=$(jq -r '[.revisions[].revision | tostring] | join(", ")' <<<"$SPIKE_RECORDS")
+  # The last revision leaves no gap when it is deleted: that one cannot be told
+  missing=$(jq -r 'select(.damaged == []) | [.revisions[].revision] | [range(1; max)] - . | if length > 5 then .[:5] + ["and others"] else . end | map(tostring) | join(", ")' <<<"$SPIKE_RECORDS")
   {
     echo ""
+    [[ -z "$missing" ]] || echo "⚠ Not on #${ticket}: revision ${missing}. A comment was deleted, or a number was changed by hand."
     echo "Revisions of #${ticket}: ${count}. Read one with --revision <n>."
     # The token goes only with the text it stands for: an update must not start from a revision nobody read
     if [[ -z "$revision" ]]; then

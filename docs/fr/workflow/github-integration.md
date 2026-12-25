@@ -646,7 +646,9 @@ autre machine ou avec un autre agent, reprend à partir du seul numéro de ticke
 - **Tous les commentaires ne comptent pas.** Sur un dépôt public, n'importe qui peut commenter : une révision écrite par quelqu'un qui n'est ni propriétaire, ni membre, ni collaborateur est écartée,
   et `spike show` le signale.
 - **Une révision abîmée arrête tout.** Si quelqu'un modifie à la main les premières lignes d'une révision, `spike show` et `spike record` s'arrêtent avec le code 2, nomment le commentaire et disent
-  quelles lignes remettre. `--revision <n>` imprime toujours celles qui sont intactes. Pour citer une fiche dans un commentaire, commencez chaque ligne par `> `.
+  quelles lignes remettre. `--revision <n>` imprime toujours celles qui sont intactes. Pour citer une fiche dans un commentaire, commencez chaque ligne par `> ` ou mettez-la dans un bloc de code. Une
+  note ordinaire qui porte les titres d'une fiche peut être prise pour une révision abîmée : reformulez ses titres.
+- **Une révision supprimée est signalée** par `spike show` quand il y a un trou dans les numéros. La suppression de la dernière n'en laisse pas : elle passe inaperçue.
 - **Une révision n'est annoncée qu'une fois son texte relu** sur le ticket.
 - **Une section vide tient en une ligne**, `_Nothing recorded yet: …_`, qu'une recherche peut écarter.
 - **Une lecture en échec n'est jamais une fiche vide.** `spike show` dit soit que les commentaires n'ont pas pu être lus, soit qu'il les a lus et qu'il n'y a pas de fiche.
