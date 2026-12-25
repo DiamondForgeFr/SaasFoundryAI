@@ -80,6 +80,24 @@ describe.each(RED_CHECK_DOCUMENTS)('the shared-blocker guidance — %s', (_label
     expect(reference).toContain('then run `verify` again.')
   })
 
+  // FR-WORKFLOW-13 (#1526): bump first, review otherwise, within the limit the scan reads, and the ticket says which
+  it('has the fix bump each dependency, or the Go toolchain, to its fixed version (#1526, AC-1)', () => {
+    expect(reference).toContain('**Bump** to the fixed version or later: the dependency, or for the standard library the `go` or `toolchain` line of `go.mod`.')
+    expect(reference).toContain('the scan of the fix goes green')
+  })
+
+  it('has a review only where no bump is possible, with an id, a reason and an expiry within the limit of the scan (#1526, AC-2 and AC-4)', () => {
+    const { REVIEW_LIMIT_DAYS } = jest.requireActual(path.join(REPO_ROOT, 'scaffolds/shared/security/dependency-policy.cjs'))
+    expect(reference).toContain('**Review** only with no fixed version, or a bump that breaks the build')
+    expect(reference).toContain('`security/dependencies.json`')
+    expect(reference).toContain(`\`expires\`, at most ${REVIEW_LIMIT_DAYS} days ahead`)
+    expect(reference).toContain('Never review an advisory whose fixed version the project can take.')
+  })
+
+  it('has the ticket say which of the two was done, per advisory (#1526, AC-3)', () => {
+    expect(reference).toContain('Comment on the ticket, one line per advisory: the version bumped to, or the review, its expiry and why no bump.')
+  })
+
   it('sends the session from the hand-backs of the delegation reference to it', () => {
     expect(read(skillDir, 'reference/delegation.md')).toContain('A `blocker=<ticket>`: [shared-blocker.md](shared-blocker.md).')
   })

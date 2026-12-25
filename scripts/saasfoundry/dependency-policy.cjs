@@ -44,6 +44,8 @@ const GOVULNCHECK_PIN = /^v\d+\.\d+\.\d+$/
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/
 const MAX_REASON = 300
 const EXPIRY_WARNING_DAYS = 14
+/** How far ahead a review may expire (#1526). A longer one is noted, never refused: a project's policy may already hold one. */
+const REVIEW_LIMIT_DAYS = 90
 const DAY_MS = 24 * 60 * 60 * 1000
 
 /** A scan that could not give a verdict: the exit code 2, never 0. `code` is a stable name for the cause. */
@@ -616,7 +618,14 @@ function evaluatePolicy(findings, policy, now = new Date(), { complete = true } 
     if (!matched.has(review.advisory)) {
       if (complete) notes.push(`the review of ${review.advisory} matches no finding: remove it from security/dependencies.json`)
     } else if (review.expires < today) notes.push(`the review of ${review.advisory} expired on ${review.expires}`)
-    else if (Date.parse(`${review.expires}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`) <= EXPIRY_WARNING_DAYS * DAY_MS) notes.push(`the review of ${review.advisory} expires on ${review.expires}`)
+    else {
+      const ahead = Date.parse(`${review.expires}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)
+      if (ahead > REVIEW_LIMIT_DAYS * DAY_MS) notes.push(`the review of ${review.advisory} runs until ${review.expires}, more than ${REVIEW_LIMIT_DAYS} days ahead: shorten it`)
+      else if (ahead <= EXPIRY_WARNING_DAYS * DAY_MS) notes.push(`the review of ${review.advisory} expires on ${review.expires}`)
+      // A review is for what cannot be bumped: with a fixed version, only a bump that breaks the build justifies it, which no scan can tell
+      const fixable = evaluated.find((finding) => finding.disposition === 'reviewed' && finding.fixed && [finding.id, ...(finding.aliases ?? [])].includes(review.advisory))
+      if (fixable) notes.push(`the review of ${review.advisory} covers ${fixable.package}, fixed in ${fixable.fixed}: bump it, unless the bump breaks the build and the reason says so`)
+    }
   }
 
   const counts = {
@@ -689,6 +698,7 @@ function buildReport({ policy, coverage, failures, findings, tools, now = new Da
 module.exports = {
   EXIT_CODES,
   FAIL_ON,
+  REVIEW_LIMIT_DAYS,
   SEVERITIES,
   STATUS,
   SURFACES,

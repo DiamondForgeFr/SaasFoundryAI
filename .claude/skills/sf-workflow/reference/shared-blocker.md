@@ -13,6 +13,16 @@ A check red for advisories a pull request did not bring blocks everybody. What a
 5. **The fix is green:** the session runs `ready-pr`, then `sf security unblock list --ticket <ticket> --fix <pr>`, and on `ready` tells the developer its `message`; it never merges. After the merge,
    `verify`, same options, records each pull request in the ticket: do what each `needs` (ask first for a branch you do not deliver), then run `verify` again.
 
+## Bump first, else review
+
+Per advisory:
+
+- **Bump** to the fixed version or later: the dependency, or for the standard library the `go` or `toolchain` line of `go.mod`. Build and test; the scan of the fix goes green.
+- **Review** only with no fixed version, or a bump that breaks the build: a `reviewed` entry of `security/dependencies.json` (`advisory`; `reason`: why it does not apply, or what breaks; `expires`, at
+  most 90 days ahead).
+
+Never review an advisory whose fixed version the project can take. Comment on the ticket, one line per advisory: the version bumped to, or the review, its expiry and why no bump.
+
 ## The base of the fix
 
 The blocked pull request's `head.base` (`classify --json`); of a release pull request (into the release branch), its head branch (`gh pr view <n> --json headRefName`).

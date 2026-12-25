@@ -7,8 +7,7 @@ next_status: Human Testing (default; the PR stays a draft) | In Review (nature:i
 
 # STATUS: AI Testing
 
-The first automated validation and the test plan. The route after it depends on the ticket's nature ("Nature axis" in `SKILL.md`). Aggregate Epics never enter it; they stay `In progress` until their
-last child is `Done`.
+The first automated validation and the test plan. The route after it depends on the ticket's nature ("Nature axis" in `SKILL.md`).
 
 ## Steps
 
@@ -54,9 +53,6 @@ last child is `Done`.
     - `nature:internal` (the developer labels it): no Human Testing, so the session takes the PR out of draft: `workflow-cli.sh ready-pr <ticket>`, then → **In Review** directly (see "Nature axis" in
       `SKILL.md`). The workflow guard enforces the transition.
     - `nature:bundled-pr`: → **Done** after validation; no individual draft or ready PR. The delivery parent owns the branch, the PR and the human validation.
-
-When the ticket comes back from review and needs human retesting, `workflow-cli.sh draft-pr <ticket>` returns its PR to draft before the ticket returns to Human Testing (`create-pr --draft` reuses a
-PR without changing its state).
 
 Done when every automated test passes, the test plan is executed, no Critical or High finding is left (complex only), the code is pushed, the pull-request-ready check is green on the PR head (the
 local CI guard checks it), and the `## Test report` comment is posted: it is the reviewer's map.

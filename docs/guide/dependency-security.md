@@ -259,6 +259,19 @@ A tool that reads these reports needs nothing from the project but this: the art
 A review accepts the finding through its `expires` date, and the finding blocks again the next day (UTC). The scan notes a review that matches no finding and one that expires within two weeks. Review
 the finding, do not silence it: the reason is what the next reader sees.
 
+### Bump first, review otherwise
+
+A blocking finding is fixed by moving the dependency to its fixed version or later; for the Go standard library, the `go` or `toolchain` line of `go.mod`. A review is for what cannot be bumped: no
+fixed version exists, or the bump breaks the build. Its `reason` says why the finding does not apply or what breaks, and its `expires` is at most **90 days** ahead. In the fix of a shared blocker, the
+agent follows the same rule and comments on the ticket, for each advisory, which of the two it did.
+
+The scan does not refuse a review that breaks this rule, so a policy a project already has keeps working. It adds a note to the report for:
+
+- a review that runs more than 90 days ahead;
+- a review that accepts a blocking finding with a fixed version. No scan can tell whether that bump breaks the build, so read the reason.
+
+A review without a `reason` or an `expires` date is an invalid policy (exit 2).
+
 The scan skips `node_modules`, `vendor`, `testdata`, `dist`, `coverage`, hidden directories and symbolic links.
 
 ## Network

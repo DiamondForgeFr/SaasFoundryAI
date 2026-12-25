@@ -8,7 +8,7 @@ next_status: In Review (you mark the PR ready) | Done (nature:bundled-pr Subs on
 # STATUS: AI Testing
 
 Automated validation and the test plan. In the solo workflow this is the only testing status: the developer validates during PR review, so the test report gives them everything they need to review
-efficiently. Aggregate Epics never enter it; they stay `In progress` until their last child is `Done`.
+efficiently.
 
 ## Steps
 

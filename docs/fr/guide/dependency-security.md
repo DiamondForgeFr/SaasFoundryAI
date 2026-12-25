@@ -270,6 +270,19 @@ Un outil qui lit ces rapports n'a besoin de rien d'autre du projet : le nom de l
 Une revue accepte le constat jusqu'à sa date `expires`, et le constat bloque de nouveau le lendemain (UTC). Le contrôle signale une revue qui ne correspond à aucun constat et une revue qui expire dans
 les deux semaines. Revoyez le constat, ne le faites pas taire : la raison est ce que le lecteur suivant verra.
 
+### Monter de version d'abord, revoir sinon
+
+Un constat bloquant se corrige en montant la dépendance à sa version corrigée ou au-delà ; pour la bibliothèque standard de Go, c'est la ligne `go` ou `toolchain` de `go.mod`. Une revue sert à ce qui
+ne peut pas être monté : aucune version corrigée n'existe, ou la montée casse le build. Sa `reason` dit pourquoi le constat ne s'applique pas ou ce qui casse, et son `expires` est au plus à **90
+jours**. Dans la correction d'un blocage partagé, l'agent suit la même règle et indique en commentaire du ticket, pour chaque avis, laquelle des deux actions il a faite.
+
+Le contrôle ne refuse pas une revue qui enfreint cette règle : une politique qu'un projet a déjà continue donc de fonctionner. Il ajoute une note au rapport pour :
+
+- une revue qui court à plus de 90 jours ;
+- une revue qui accepte un constat bloquant ayant une version corrigée. Aucun contrôle ne peut dire si cette montée casse le build : lisez la raison.
+
+Une revue sans `reason` ou sans date `expires` rend la politique invalide (code 2).
+
 Le contrôle ignore `node_modules`, `vendor`, `testdata`, `dist`, `coverage`, les dossiers cachés et les liens symboliques.
 
 ## Réseau
