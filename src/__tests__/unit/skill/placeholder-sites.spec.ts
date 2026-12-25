@@ -9,7 +9,8 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const SHIPPED = ['scaffolds', 'docs', '.claude/skills', '.claude/docs', '.agents/skills']
 const SKIPPED_FOLDERS = new Set(['node_modules', 'dist', 'cache'])
 
-const SITE = /([A-Za-z0-9-]+)\.atlassian\.net/g
+// A shell variable is not a name: `$site.atlassian.net` (#1589). In `${site}.atlassian.net` the brace already ends the match.
+const SITE = /(?<!\$\w*)([A-Za-z0-9-]+)\.atlassian\.net/g
 
 function realSitesIn(text: string): string[] {
   return [...text.matchAll(SITE)].map((match) => match[1]).filter((name) => !PLACEHOLDERS.has(name.toLowerCase()))
@@ -28,6 +29,17 @@ describe('Atlassian site names in what the CLI ships', () => {
     expect(realSitesIn('https://your-domain.atlassian.net/browse/PROJ-1')).toEqual([])
     expect(realSitesIn('https://some-client.atlassian.net/browse/PROJ-1')).toEqual(['some-client'])
   })
+
+  it.each(['$site.atlassian.net', '"$_jira_site.atlassian.net"', '${site}.atlassian.net', 'https://$SITE.atlassian.net/x'])('reads no name in the variable of %s', (text) => {
+    expect(realSitesIn(text)).toEqual([])
+  })
+
+  it.each(['some-client.atlassian.net', 'SITE="some-client.atlassian.net"', 'SITE=some-client.atlassian.net', '_some-client.atlassian.net_', '$scheme://some-client.atlassian.net'])(
+    'still refuses the name in %s',
+    (text) => {
+      expect(realSitesIn(text)).toEqual(['some-client'])
+    }
+  )
 
   it.each(SHIPPED)('%s names placeholder sites only', (folder) => {
     const files = filesUnder(path.join(REPO_ROOT, folder))
