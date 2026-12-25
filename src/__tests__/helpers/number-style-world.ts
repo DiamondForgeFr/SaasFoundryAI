@@ -95,7 +95,8 @@ case "$1" in
   milestone)
     if [ "$2" = of ]; then key=$(printf '%s' "$3" | tr -c 'A-Za-z0-9_' '_'); of MILESTONE; echo; else echo "milestone $*"; fi ;;
   get-ui-validation) of UI_RECORD; echo ;;
-  get-ticket) t=$(of TICKET_JSON); echo "\${t:-{\\}}" ;;
+  # No brace inside a \${…:-default}: bash 3.2 and 5 do not read it alike
+  get-ticket) t=$(of TICKET_JSON); [ -n "$t" ] || t='{}'; echo "$t" ;;
   comment) if [ "$3" = - ]; then sed 's/^/  | /' >> "$SF_CALLS"; fi; echo "✓ Comment recorded on #$2" ;;
   *) echo "ok: $*" ;;
 esac
@@ -283,7 +284,6 @@ export class NumberStyleWorld {
         .replace(/[^\s@='"]*\/tmp\.[A-Za-z0-9]{6,}/g, '<tmp>')
         .replace(/: line \d+: /g, ': line <n>: ')
         .replace(/^jq: error \(at [^)]*\)/gm, 'jq: error (at <input>)')
-        .replace(/^or see the jq manpage.*$/gm, 'or see the jq manpage')
     const block = (label: string, text: string): string => (text === '' ? '' : `[${label}]\n${normalize(text).replace(/\n$/, '')}\n`)
     return [
       `$ ${scenario.script ?? 'workflow'}-cli ${scenario.argv.map((arg) => (/^[\w./:#-]+$/.test(arg) ? arg : JSON.stringify(arg))).join(' ')}\n`,
