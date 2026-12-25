@@ -4371,7 +4371,7 @@ ticket_args() {
       while [[ $# -gt 0 ]]; do
         case "$1" in
           --type | --milestone | --drafting | --bypass-srs) if [[ $# -gt 1 ]]; then shift 2; else shift; fi ;;
-          --ui | --internal | --type=* | --milestone=* | --bypass-srs=*) shift ;;
+          --ui | --internal | --json | --type=* | --milestone=* | --bypass-srs=*) shift ;;
           *) break ;;
         esac
       done
