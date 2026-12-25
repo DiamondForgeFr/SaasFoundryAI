@@ -61,9 +61,11 @@ export function ticketSource(key: TicketKeyStyle, numberSource: string): string 
   return key.style === 'number' ? numberSource : `${key.projectKey}-${TICKET_NUMBER}`
 }
 
-/** A ticket argument in the style of the project, or undefined: a key takes its own project, its case, no `#` and no leading zero. */
-export function parseTicket(value: string, key: TicketKeyStyle): string | undefined {
-  return new RegExp(`^(?:${ticketSource(key, TICKET_NUMBER)})$`).test(value) ? value : undefined
+/** A ticket argument in the style of the project, as a record holds it (a number, or the key), or undefined: a key takes its own project, its case, no `#` and no leading zero. */
+export function parseTicket(value: string, key: TicketKeyStyle): TicketRef | undefined {
+  if (!new RegExp(`^(?:${ticketSource(key, TICKET_NUMBER)})$`).test(value)) return undefined
+  const ticket = key.style === 'number' ? Number(value) : value
+  return isTicketRef(ticket) ? ticket : undefined
 }
 
 /** A ticket as messages write it: `#12`, or the key as it is. */

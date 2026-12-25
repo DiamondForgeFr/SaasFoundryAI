@@ -1,15 +1,18 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+
+import Ajv from 'ajv'
 
 import { expectedForm, isTicketRef, parseTicket, readTicketKey, showTicket, ticketSource, type TicketKeyStyle } from '../../../workflow/ticket-key'
 import { spawnSync } from '../../helpers/bounded-child'
 import table from '../../fixtures/ticket-key/cases.json'
 
 /**
- * One ticket key grammar (#1575): the table of cases/ticket-key runs through `src/workflow/ticket-key.ts`, through `lib/ticket-key.sh` of the workflow
- * skill (bash `[[ =~ ]]`, `sed -E` and its jq definitions) and through the manifest schema, which must all answer the same. The bash is /bin/bash, 3.2 on
- * macOS and 5 on Linux; `npm run test:jq-compat` runs this file again under the jq of the GitHub runner.
+ * One ticket key grammar (#1575): the table of cases of fixtures/ticket-key runs through `lib/ticket-key.sh` of the workflow skill (bash `[[ =~ ]]`,
+ * `sed -E` and its jq definitions) and, for what `src/workflow/ticket-key.ts` reads, through it too: a ticket argument, the identifier in a branch, the
+ * manifest field. TypeScript reads no commit header, title or body, so those cases are the shell's alone. The manifest schema takes what both readers
+ * take. The bash is /bin/bash, 3.2 on macOS and 5 on Linux; `npm run test:jq-compat` runs this file again under the jq of the GitHub runner.
  */
 const ROOT = path.resolve(__dirname, '../../../..')
 const HELPER = path.join(ROOT, 'scaffolds/skills-templates/workflow/lib/ticket-key.sh')
@@ -111,7 +114,10 @@ describe('the ticket key grammar, case by case', () => {
   it.each(tickets.filter((row) => row.position === 'argument').map((row) => [row.style, JSON.stringify(row.input), row] as const))(
     'parseTicket, %s style, answers the same for %s',
     (_style, _shown, row) => {
-      expect(parseTicket(row.input, styles[row.style]) ?? null).toBe(row.ticket)
+      const ticket = parseTicket(row.input, styles[row.style])
+      expect(ticket === undefined ? null : String(ticket)).toBe(row.ticket)
+      // What an argument gives is what a record holds
+      expect(ticket === undefined || isTicketRef(ticket)).toBe(true)
     }
   )
 
@@ -132,6 +138,87 @@ describe('the ticket key grammar, case by case', () => {
 
   it('tells a title that names a ticket from one that names another', () => {
     expect(jq('key', '. as $pr | [("PROJ-12", "PROJ-1") as $t | $pr | title_names_ticket($t)] | join(",")', { title: '[PROJ-12] x' })).toBe('true,false')
+  })
+})
+
+/** The delivery, release and title definitions the workflow scripts hold today, as number style must keep them. */
+const TODAY = readFileSync(path.join(ROOT, 'src/__tests__/fixtures/ticket-key/number-style-today.jq'), 'utf8')
+
+const METACHARACTERS = '\\.^$|?*+()[]{}'
+const NAMINGS: unknown[] = [
+  'feature/{N}-{description}',
+  'fix/{N}-{description}',
+  'feature/{ticket}-{name}',
+  'story/{number}',
+  'fix/{issue-number}',
+  'fix.{N}',
+  '{N}',
+  'a+b(c)/{N}[x]^$|*?\\.{description}',
+  'feature/{N}-{ticket}',
+  'feature/{name}',
+  'feature/{N}-{name}-{description}',
+  'feature/{description}-{N}',
+  12,
+  'rc-{version}',
+  'release/{version}/x',
+  '{version}-{version}',
+  'rc',
+  'r.c+{version}'
+]
+const PROBE = `[.[] | {
+  usable: [usable], delivery: [ticket_pattern("12")], any: [any_ticket_pattern], capture: [ticket_capture_pattern], release: [release_pattern]
+}]`
+const TITLES: unknown[] = ['[#12] x', '[#12]x', '[#12]', 'chore(#12): x', 'fix(#12)!: x', 'feat.a_b-c(#12): x', 'chore(#123): x', '(#12): x', 'x [#12]', null, 12]
+
+describe('the shell definitions against those of the scripts today', () => {
+  const today = (program: string, input: unknown): unknown => {
+    const result = spawnSync('jq', ['-c', `${TODAY}${program}`], { encoding: 'utf8', input: JSON.stringify(input) })
+    expect(result.stderr).toBe('')
+    return JSON.parse(result.stdout)
+  }
+  const helper = (program: string, input: unknown): unknown => {
+    const result = shell(manifestFile('number'), 'jq -c "${TICKET_JQ_DEFS}${1}"', [program], JSON.stringify(input))
+    expect(result.stderr).toBe('')
+    return JSON.parse(result.stdout)
+  }
+
+  it('escapes every metacharacter', () => {
+    const escaped = [...METACHARACTERS].map((character) => `\\${character}`).join('')
+    expect(helper('literal', METACHARACTERS)).toBe(escaped)
+    expect(today('literal', METACHARACTERS)).toBe(escaped)
+    expect(helper('. as $text | literal as $re | $text | test("^" + $re + "$")', METACHARACTERS)).toBe(true)
+  })
+
+  it.each(NAMINGS.map((naming) => [JSON.stringify(naming), naming] as const))('reads the naming %s alike', (_shown, naming) => {
+    expect(helper(PROBE, [naming])).toEqual(today(PROBE, [naming]))
+  })
+
+  it('takes one ticket placeholder of any spelling, at most one description, and one version', () => {
+    const read = (naming: unknown): unknown => helper('[[ticket_pattern("12")], [release_pattern]]', naming)
+    expect(['feature/{N}', 'feature/{ticket}', 'feature/{number}', 'feature/{issue-number}'].map((naming) => (read(naming) as string[][])[0])).toEqual(Array(4).fill(['^feature/12$']))
+    expect(['feature/{N}-{ticket}', 'feature/{name}', 'feature/{N}-{name}-{description}'].map((naming) => (read(naming) as string[][])[0])).toEqual([[], [], []])
+    expect(['rc-{version}', 'rc', '{version}-{version}'].map((naming) => (read(naming) as string[][])[1])).toEqual([['^rc-.+$'], [], []])
+  })
+
+  it.each(TITLES.map((title) => [JSON.stringify(title), title] as const))('reads the title %s alike', (_shown, title) => {
+    const program = '[title_names_ticket("12")]'
+    expect(helper(program, { title })).toEqual(today(program, { title }))
+  })
+
+  it('names a ticket by a bracket or by the scope of a header', () => {
+    expect(TITLES.slice(0, 7).map((title) => helper('title_names_ticket("12")', { title }))).toEqual([true, false, true, true, true, true, false])
+  })
+
+  it('has the {ticket} alias in key style too', () => {
+    expect(jq('key', '"feature/{ticket}-{name}" | ticket_capture_pattern', null)).toBe('^feature/(?<ticket>PROJ-[1-9][0-9]*)-.+$')
+    expect(jq('key', 'title_names_ticket("PROJ-12")', { title: 'chore(PROJ-12): x' })).toBe('true')
+  })
+
+  // Slice 2 puts the definitions of the helper in the script: this test and the frozen copy are what it then no longer needs to compare
+  it('compares with the definitions workflow-cli.sh holds', () => {
+    const script = readFileSync(path.join(ROOT, 'scaffolds/skills-templates/workflow/workflow-cli.sh'), 'utf8')
+    const held = ['DELIVERY_BRANCH_JQ_DEFS', 'RELEASE_TIE_JQ_DEFS'].map((name) => new RegExp(`^${name}='\\n([\\s\\S]*?)^'\\n`, 'm').exec(script)?.[1])
+    expect(held.join('')).toBe(TODAY)
   })
 })
 
@@ -158,6 +245,14 @@ describe('number style is what the scripts write today', () => {
 
   it('reads a manifest that is not there as number style', () => {
     expect(shell(path.join(dir, 'absent.json'), 'printf %s "$TICKET_KEY_STYLE"')).toMatchObject({ status: 0, stdout: 'number' })
+  })
+
+  it('refuses a manifest that is a link to nothing', () => {
+    const link = path.join(dir, 'dangling.json')
+    symlinkSync(path.join(dir, 'gone.json'), link)
+    const result = shell(link, 'echo loaded')
+    expect(result).toMatchObject({ status: 2, stdout: '' })
+    expect(result.stderr).toContain('could not be read')
   })
 
   it.each([
@@ -196,6 +291,15 @@ describe('the manifest field', () => {
     }
   })
 
+  it.each(fields.filter((row) => row.refused !== 'unreadable').map((row) => [row.name, row] as const))('the schema takes the field as the readers do: %s', (_name, row) => {
+    const workflow = row.manifest.workflow as { ticketKey?: unknown } | undefined | null
+    if (workflow?.ticketKey === undefined) return
+    const validate = new Ajv({ strict: false }).compile(field)
+    // The tool is another field, and the number style ignores a project key the schema still reads: the readers' own refusals
+    const readersOnly = row.refused === 'tool' || row.name === 'number style with a stray key'
+    expect(validate(workflow.ticketKey)).toBe(readersOnly ? row.refused === 'tool' : row.refused === undefined)
+  })
+
   it('has the same project key pattern in the schema as in the code', () => {
     const pattern = new RegExp(field.properties.projectKey.pattern)
     for (const row of fields.filter((candidate) => candidate.refused === 'projectKey')) {
@@ -214,8 +318,12 @@ describe('the TypeScript side', () => {
   })
 
   it('knows a ticket of a record, of any project, whatever the manifest says', () => {
-    expect([12, 'PROJ-12', 'OTHER-1'].every(isTicketRef)).toBe(true)
+    expect([12, 'PROJ-12', 'OTHER-1', 'AB_1-2', 'A1-30'].every(isTicketRef)).toBe(true)
     expect([0, -1, 1.5, '12', '#12', 'proj-1', 'PROJ-0', 'PROJ-01', 'PROJ-1\n', '', null, undefined].some(isTicketRef)).toBe(false)
+  })
+
+  it('gives a number for a number and a key as it is, and nothing past the safe integers', () => {
+    expect([parseTicket('12', styles.number), parseTicket('PROJ-12', styles.key), parseTicket('99999999999999999999', styles.number)]).toEqual([12, 'PROJ-12', undefined])
   })
 
   it('returns the source it is given for numbers', () => {

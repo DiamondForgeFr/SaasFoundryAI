@@ -93,7 +93,8 @@ ticket_key_refuse() {
 ticket_key_load() {
   local manifest=${1:-.saasfoundry.json} verdict="number" scan
   TICKET_KEY_STYLE="" TICKET_PROJECT_KEY="" TICKET_REF="" TICKET_ERE="" TICKET_JQ_DEFS=""
-  if [ -e "$manifest" ]; then
+  # A link to nothing is a manifest that cannot be read, not one that is absent
+  if [ -e "$manifest" ] || [ -L "$manifest" ]; then
     verdict=$(jq -r "$TICKET_KEY_READ_JQ" "$manifest" 2>/dev/null) || verdict="unreadable"
   fi
   case "$verdict" in

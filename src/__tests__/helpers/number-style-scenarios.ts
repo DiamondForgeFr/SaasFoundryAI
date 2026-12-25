@@ -1,7 +1,7 @@
 import { ISSUES_URL, REPO, type FakePr, type GhRule, type NumberStyleWorld, type Scenario } from './number-style-world'
 
 /**
- * What number-style.golden.spec.ts records (#1575): every command of the workflow dispatcher that takes a ticket, the guards with their refusals, the
+ * What the number-style.golden specs record (#1575): every command of the workflow dispatcher that takes a ticket, the guards with their refusals, the
  * matching of branches and titles, the pull request commands, the review and merge syncs and the board commands.
  */
 const run = (name: string, argv: string[], rest: Partial<Scenario> = {}): Scenario => ({ name, argv, ...rest })
@@ -41,7 +41,9 @@ function argumentScenarios(): Scenario[] {
     ['set-ui', (t) => ['set-ui', t]],
     ['get-labels', (t) => ['get-labels', t]],
     ['comment', (t) => ['comment', t, 'README.md']],
-    ['milestone-of', (t) => ['milestone', 'of', t]]
+    ['milestone-of', (t) => ['milestone', 'of', t]],
+    ['detect-complexity', (t) => ['detect-complexity', t]],
+    ['unlink-subtask', (t) => ['unlink-subtask', t, '43']]
   ]
   return commands.flatMap(([command, argv]) => ARGUMENTS.map((ticket) => run(`${command} ${ticket}`, argv(ticket))))
 }
@@ -320,10 +322,10 @@ function pullRequestCommands(): Scenario[] {
   ]
 }
 
-function syncs(world: NumberStyleWorld): Scenario[] {
+function syncBuilders(world: NumberStyleWorld) {
   const head = world.sha('feature/42-work')
   const base = world.sha('develop')
-  const review = (name: string, live: Partial<FakePr> = {}, rest: Partial<Scenario> = {}, event: { action?: string; defaultBranch?: string; draft?: boolean } = {}): Scenario => {
+  const review = (name: string, live: Partial<FakePr> = {}, rest: Partial<Scenario> = {}, event: { action?: string; defaultBranch?: string; draft?: boolean; body?: string } = {}): Scenario => {
     const request: FakePr = pr({ closes: [42], headRefOid: head, ...live })
     return run(`sync review, ${name}`, ['sync-pr-review', '100'], {
       prs: [request],
@@ -337,7 +339,7 @@ function syncs(world: NumberStyleWorld): Scenario[] {
           title: request.title ?? '[#42] Delivery',
           state: 'open',
           draft: event.draft ?? false,
-          body: request.body ?? 'Resolves #42',
+          body: event.body ?? request.body ?? 'Resolves #42',
           head: { ref: request.headRefName, sha: head, repo: { full_name: REPO } },
           base: { ref: request.baseRefName ?? 'develop', sha: base, repo: { full_name: REPO } }
         }
@@ -365,9 +367,15 @@ function syncs(world: NumberStyleWorld): Scenario[] {
       ...rest
     })
   }
-  const nonDefault = { defaultBranch: 'master' }
-  const release = { headRefName: 'rc-1.0.0', baseRefName: 'master', title: rcTitle, body: 'Release\n\nCloses #42', closes: [] }
-  const lines = { workflow: { lines: { streams: [{ name: 'ui', label: 'stream:ui' }] } } }
+  return { review, mergeSync }
+}
+
+const nonDefault = { defaultBranch: 'master' }
+const releaseSync = { headRefName: 'rc-1.0.0', baseRefName: 'master', title: rcTitle, body: 'Release\n\nCloses #42', closes: [] }
+const lines = { workflow: { lines: { streams: [{ name: 'ui', label: 'stream:ui' }] } } }
+
+function syncs(world: NumberStyleWorld): Scenario[] {
+  const { review, mergeSync } = syncBuilders(world)
   return [
     review('branch ticket'),
     review('internal, team', {}, { statuses: 'team', env: { STATUS: 'AI testing', LABELS: 'complexity: low\nnature:internal' } }),
@@ -389,10 +397,10 @@ function syncs(world: NumberStyleWorld): Scenario[] {
     review('opened ready', {}, {}, { action: 'opened' }),
     review('edited', {}, {}, { action: 'edited' }),
     review('another base', { baseRefName: 'feature/7-base' }),
-    review('release', release),
-    review('release without closes', { ...release, body: 'Release' }),
-    review('release with two closes', { ...release, body: 'Closes #42\nCloses #43' }),
-    review('release title without the ticket', { ...release, title: 'release' }),
+    review('release', releaseSync),
+    review('release without closes', { ...releaseSync, body: 'Release' }),
+    review('release with two closes', { ...releaseSync, body: 'Closes #42\nCloses #43' }),
+    review('release title without the ticket', { ...releaseSync, title: 'release' }),
     review('synchronization', { headRefName: 'master', baseRefName: 'develop', body: 'sync', closes: [] }),
     review('synchronization that closes', { headRefName: 'master', baseRefName: 'develop', body: 'Closes #3', closes: [] }),
     review('landing', { headRefName: 'stream/ui', baseRefName: 'develop', body: 'land', closes: [] }, lines),
@@ -525,6 +533,151 @@ function boardCommands(): Scenario[] {
   ]
 }
 
+/**
+ * The places where a guard could widen or narrow without any scenario above moving (#1575): leading zeros, the forms of a title and of a body line,
+ * closing references of elsewhere, a live pull request that differs from its event, unusable release naming.
+ */
+function edgeScenarios(world: NumberStyleWorld): Scenario[] {
+  const { review, mergeSync } = syncBuilders(world)
+  const primary = [['checkout', '-q', 'develop']]
+  const green = { rules: [statuses('success'), ISSUE], files: local() }
+  const ai = (name: string, rest: Partial<Scenario> = {}, ticket = '42'): Scenario => move(`edge, pushed guard, ${name}`, 'AI testing', rest, ticket)
+  const inReview = (name: string, prs: FakePr[], rest: Partial<Scenario> = {}): Scenario => move(`edge, PR guard, ${name}`, 'In review', { prs, ...rest })
+  const done = (name: string, prs: FakePr[], rest: Partial<Scenario> = {}): Scenario => move(`edge, merged guard, ${name}`, 'Done', { prs, ...rest })
+  const ready = (name: string, argv: string[], rest: Partial<Scenario>): Scenario => run(`edge, ready-pr, ${name}`, ['ready-pr', ...argv], { ...green, ...rest })
+  const naming = (branchNaming: Record<string, string>): Partial<Scenario> => ({ workflow: { branchNaming: { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{description}', ...branchNaming } } })
+  const checkout = (branch: string): string[][] => [['checkout', '-q', '-b', branch]]
+  const rcOnly = (subject: string): Partial<Scenario> => ({ git: [noOwnBranch, ...rcBranch(subject)] })
+  const rcBy = (rest: Partial<FakePr>): Partial<Scenario> => ({ git: [noOwnBranch, ...rcBranch('chore: bump')], prs: [rcPr(rest)] })
+  const twoReleases = (title: string): FakePr[] => [rcPr({ title }), rcPr({ number: 201, headRefName: 'rc-1.1.0', title: 'chore: release' })]
+  const twoCloses = 'Release\n\nCloses #42\nCloses #43'
+  const releaseDone = (name: string, message: string, prs: FakePr[] = [shippedRelease, syncPr()]): Scenario => done(`release, ${name}`, prs, { rules: releaseRules(message) })
+  const resolvesElsewhere = (name: string, rest: Partial<FakePr>, scenario: Partial<Scenario> = {}): Scenario =>
+    ready(name, ['43'], { prs: [pr({ isDraft: true, ...rest })], git: primary, ...scenario })
+  const tooMany = { headRefName: 'feature/44-x-45', body: 'Resolves #43' }
+
+  return [
+    // A branch with a leading zero names no ticket
+    mergeSync('branch with a leading zero', { headRefName: 'feature/042-x' }),
+    review('branch with a leading zero', { headRefName: 'feature/042-x' }),
+    ai('resolved by a branch with a leading zero', { git: [['push', '-q', 'origin', `${OWN}:feature/042-x`]], prs: [pr({ headRefName: 'feature/042-x', body: 'Resolves #43' })] }, '43'),
+    ai('on a branch with a leading zero', { git: checkout('feature/042-x') }),
+    // ... nor does one that names two
+    ai('resolved by a branch naming two tickets', { git: [['push', '-q', 'origin', `${OWN}:feature/44-x-45`]], prs: [pr(tooMany)], ...naming({ fix: 'feature/{description}-{N}' }) }, '43'),
+
+    // Titles and commit subjects
+    inReview('release title bracket without space', twoReleases('[#42]x')),
+    inReview('release title with a bang', twoReleases('chore(#42)!: release')),
+    review('release title bracket without space', { ...releaseSync, title: '[#42]x' }),
+    review('release title with a bang', { ...releaseSync, title: 'chore(#42)!: release' }),
+    ready('release title bracket without space', ['42', '--pr', '200'], { git: rcBranch('chore(#42): bump'), prs: [rcPr({ isDraft: true, title: '[#42]x' })] }),
+    ready('release title with a bang', ['42', '--pr', '200'], { git: rcBranch('chore(#42): bump'), prs: [rcPr({ isDraft: true, title: 'chore(#42)!: release' })] }),
+    ai('tie by a bracket title alone', rcBy({ title: '[#42] release', body: 'Release' })),
+    ai('tie by a bracket title without space', rcBy({ title: '[#42]x', body: 'Release' })),
+    ai('tie by a bang title', rcBy({ title: 'chore(#42)!: release', body: 'Release' })),
+    ai('tie by a resolves line', rcBy({ title: 'chore: release', body: 'Resolves #42' })),
+    ai('tie with a resolves line of another', rcBy({ title: 'chore: release', body: 'Closes #42\nResolves #5' })),
+    ai('tie by a bang commit', rcOnly('fix(#42)!: bump')),
+    ai('tie by a bracket commit without space', rcOnly('[#42]x')),
+
+    // Body lines
+    review('resolves another ticket only', { closes: [], body: 'Resolves #43' }, {}, nonDefault),
+    mergeSync('resolves another ticket only', { body: 'Resolves #43' }),
+    review('part of beside resolves', { closes: [], body: 'Part of #42\nResolves #43' }, {}, nonDefault),
+    mergeSync('part of beside resolves', { body: 'Part of #42\nResolves #43' }),
+    review('part of another ticket', { closes: [], body: 'Part of #43' }, {}, nonDefault),
+    mergeSync('part of another ticket', { body: 'Part of #43' }),
+    resolvesElsewhere('resolves line with a summary', { body: 'Resolves #43 — summary' }),
+    resolvesElsewhere('resolved by closing reference', { body: '', closes: [43] }),
+    resolvesElsewhere('closing reference of another repository', { body: '', closesElsewhere: [43] }),
+
+    // Two closing lines on a release
+    releaseDone('two closes', canonical, [rcPr({ ...shippedRelease, body: twoCloses }), syncPr()]),
+    inReview('release with two closes', [rcPr({ body: twoCloses })]),
+    ai('release with two closes', rcBy({ body: twoCloses })),
+    ready('release with two closes', ['42', '--pr', '200'], { git: rcBranch('chore(#42): bump'), prs: [rcPr({ isDraft: true, body: twoCloses })] }),
+    ready('release with two closes, by head', ['42', '--head', 'rc-1.0.0'], { git: [...rcBranch('chore(#42): bump'), ...primary], prs: [rcPr({ isDraft: true, body: twoCloses })] }),
+
+    // Every closing verb, and the repository form
+    review('synchronization with close', { headRefName: 'master', baseRefName: 'develop', body: 'Close #3', closes: [] }),
+    review('synchronization with fixed', { headRefName: 'master', baseRefName: 'develop', body: 'Fixed #3', closes: [] }),
+    review('landing with resolve', { headRefName: 'stream/ui', baseRefName: 'develop', body: 'resolve #3', closes: [] }, lines),
+    releaseDone('closing directive, fixed', `${canonical}\n\nFixed #3`),
+    releaseDone('closing directive, close with repository', `${canonical}\n\nClose ${REPO}#3`),
+    releaseDone('synchronization closes with repository', canonical, [shippedRelease, syncPr({ body: 'Closed: other/repo#3' })]),
+
+    // Closing references of another repository
+    mergeSync('closing reference of elsewhere on the default branch', { closes: [42], closesElsewhere: [43] }, {}, 'develop'),
+    mergeSync('only closing reference of elsewhere', { body: '', closesElsewhere: [42] }, {}, 'develop'),
+    review('closing reference of elsewhere beside its own', { closes: [42], closesElsewhere: [43] }),
+    review('only closing reference of elsewhere', { closes: [], closesElsewhere: [42], body: '' }),
+
+    // The live pull request is not the one of the event
+    review('live resolves added', { closes: [], body: 'Resolves #42\nResolves #43' }, {}, { ...nonDefault, body: 'Resolves #42' }),
+    review('live resolves changed', { closes: [], body: 'Resolves #43' }, {}, { ...nonDefault, body: 'Resolves #42' }),
+    review('live part of gains resolves', { closes: [], body: 'Part of #42\nResolves #42' }, {}, { ...nonDefault, body: 'Part of #42' }),
+    review('live closes changed', { ...releaseSync, body: 'Closes #43' }, {}, { body: 'Closes #42' }),
+    review('live synchronization body changed', { headRefName: 'master', baseRefName: 'develop', body: 'sync again', closes: [] }, {}, { body: 'sync' }),
+
+    // A release branch that goes to the working branch
+    review('rc into develop', { ...releaseSync, baseRefName: 'develop' }),
+
+    // Release naming that cannot be used
+    inReview('release naming without a version', [rcPr()], naming({ release: 'rc' })),
+    inReview('release naming with two versions', [rcPr({ headRefName: 'rc-1-2' })], naming({ release: 'rc-{version}-{version}' })),
+    done('release naming without a version', [shippedRelease], { rules: releaseRules(canonical), ...naming({ release: 'rc' }) }),
+    done('release naming with two versions', [shippedRelease], { rules: releaseRules(canonical), ...naming({ release: 'rc-{version}-{version}' }) }),
+    ai('release naming without a version', { git: checkout('rc'), ...naming({ release: 'rc' }) }),
+    ai('release naming with two versions', { git: checkout('rc-1-2'), ...naming({ release: 'rc-{version}-{version}' }) }),
+    run('edge, create-pr, two descriptions', ['create-pr', '42', '--draft'], { rules: [ISSUE], ...naming({ feature: 'feature/{N}-{name}-{description}' }) }),
+
+    // The parent of a ticket
+    run('edge, subtask of a spike written with a hash', ['create-subtask', '#7', 'Child', '--bypass-srs', 'why'], { workflow: { issueTypes: [{ name: 'sf-spike' }] }, env: { TYPE_7: 'sf-spike' } }),
+    run('edge, link under a spike written with a hash', ['link-subtask', '#7', '43'], { workflow: { issueTypes: [{ name: 'sf-spike' }] }, env: { TYPE_7: 'sf-spike' } }),
+    move('edge, bundled, parent number as text', 'Done', { env: { LABELS: 'complexity: low\nnature:bundled-pr', PARENT: '{"number":"7"}' } }),
+
+    // --pr with a leading zero
+    ready('--pr with a leading zero', ['42', '--pr', '0100'], { prs: [pr({ isDraft: true })], git: primary }),
+    run('edge, local-ci-gate, --pr with a leading zero', ['local-ci-gate', '42', '--pr', '042'], { prs: [pr()], rules: [statuses('success')], git: primary }),
+
+    // The status event of the ledger
+    ...['42', '042', '#42'].map((ticket) => move(`edge, status event of ${ticket}`, 'In progress', { cli: 'exit 0' }, ticket))
+  ]
+}
+
+/** The spellings the real adapter takes or refuses, command by command. */
+function boardArgumentScenarios(): Scenario[] {
+  const commands: Array<[string, (ticket: string) => string[]]> = [
+    ['status', (t) => ['status', t]],
+    ['get-ticket', (t) => ['get-ticket', t]],
+    ['comment', (t) => ['comment', t, 'README.md']],
+    ['set-ui', (t) => ['set-ui', t]],
+    ['clear-ui', (t) => ['clear-ui', t]],
+    ['record-ui-validation', (t) => ['record-ui-validation', t, '--mockup', 'm.html', '--approved-by', 'Dev', '--date', '2026-01-01']],
+    ['get-ui-validation', (t) => ['get-ui-validation', t]],
+    ['edit-ticket', (t) => ['edit-ticket', t, '--title', 'New']],
+    ['link-subtask', (t) => ['link-subtask', '7', t]],
+    ['unlink-subtask', (t) => ['unlink-subtask', '7', t]],
+    ['milestone assign', (t) => ['milestone', 'assign', t, 'v1.0.0']],
+    ['milestone assign, wrong order', (t) => ['milestone', 'assign', 'v1.0.0', t]],
+    ['milestone of', (t) => ['milestone', 'of', t]],
+    ['milestone progress', (t) => ['milestone', 'progress', t]]
+  ]
+  const unnumbered: GhRule[] = [{ on: '^issue create', out: 'created' }, ...BOARD_RULES]
+  const zeroed: GhRule[] = [{ on: '^issue create', out: `${ISSUES_URL}102` }, ...BOARD_RULES]
+  // Every spelling has a parent and a milestone to answer for it, as 42 has: a command that goes on past its argument check says so
+  const spelled: GhRule[] = [
+    { on: 'issues/(0|042|#42|PROJ-12)/parent', out: { number: 7, title: 'parent' } },
+    { on: '^api repos/\\S+/issues/(0?42)( |$)', out: { id: 5, number: 42, milestone: { number: 3, title: 'v1.0.0', open_issues: 1, closed_issues: 3 } } },
+    ...BOARD_RULES
+  ]
+  return [
+    ...commands.flatMap(([command, argv]) => ['42', '#42', '042', '0', 'PROJ-12'].map((ticket) => run(`board argument, ${command} ${ticket}`, argv(ticket), board({ rules: spelled })))),
+    run('board argument, subtask whose number cannot be read', ['create-subtask', '42', 'Child', '--bypass-srs', 'why'], { board: 'real', rules: unnumbered }),
+    run('board argument, subtask numbered with a zero', ['create-subtask', '42', 'Child', '--bypass-srs', 'why'], { board: 'real', rules: zeroed })
+  ]
+}
+
 export function scenarioGroups(world: NumberStyleWorld): Array<[string, Scenario[]]> {
   return [
     ['usage', usage],
@@ -537,6 +690,8 @@ export function scenarioGroups(world: NumberStyleWorld): Array<[string, Scenario
     ['content, lines and facts', facts(world)],
     ['pull request commands', pullRequestCommands()],
     ['review and merge syncs', syncs(world)],
-    ['board and creation', boardCommands()]
+    ['board and creation', boardCommands()],
+    ['guard edges', edgeScenarios(world)],
+    ['board arguments', boardArgumentScenarios()]
   ]
 }

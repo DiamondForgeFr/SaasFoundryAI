@@ -1,0 +1,1018 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`number style: guard edges edge, PR guard, release naming with two versions 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+jq: error (at <input>): Release branch pattern must contain exactly one {version}
+Error: invalid PR response; no status transition was made.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, PR guard, release naming without a version 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+jq: error (at <input>): Release branch pattern must contain exactly one {version}
+Error: invalid PR response; no status transition was made.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, PR guard, release title bracket without space 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+Error: ambiguous release pull requests: #200 (rc-1.0.0), #201 (rc-1.1.0) all close ticket #42, and a release ticket ships one; no status transition was made.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, PR guard, release title with a bang 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: guard edges edge, PR guard, release with two closes 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+✗ Ticket #42 has no open PR — cannot transition to 'In Review'.
+  Open a draft with workflow-cli.sh create-pr 42 --draft for Human Testing.
+  Delivered by another ticket's PR: add a body line to that PR that reads exactly 'Resolves #42'.
+  After the developer's approval (Ready for review, or workflow-cli.sh ready-pr 42 from the session on a route without Human Testing), the PR is ready for In Review.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR existence guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, bundled, parent number as text 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+jq: error (at <input>): Expected parent issue
+Error: unable to verify that bundled-PR ticket #42 is a native child issue.
+  If it has no parent yet, link it to its delivery parent:
+    .claude/skills/sf-workflow/workflow-cli.sh link-subtask <parent> 42
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Bundled-PR parent guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-parent 42
+"
+`;
+
+exports[`number style: guard edges edge, create-pr, two descriptions 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 1
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+jq: error (at <input>): delivery branch pattern allows at most one description placeholder
+Error: invalid workflow.branchNaming contract: feature/fix require exactly one ticket placeholder and at most one description placeholder; release requires exactly one {version}.
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: guard edges edge, link under a spike written with a hash 1`] = `
+"$ workflow-cli link-subtask #7 43
+exit 2
+[stderr]
+Error: spike #7 takes no child ticket: it delivers nothing, so what it leads to is a ticket of its own.
+[calls]
+tool get-issue-type 7
+"
+`;
+
+exports[`number style: guard edges edge, local-ci-gate, --pr with a leading zero 1`] = `
+"$ workflow-cli local-ci-gate 42 --pr 042
+exit 1
+[stderr]
+Error: --pr requires the number of the ticket's open pull request
+[calls]
+tool get-issue-type 42
+"
+`;
+
+exports[`number style: guard edges edge, merged guard, release naming with two versions 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+jq: error (at <input>): Release branch pattern must contain exactly one {version}
+Error: unable to verify open PR state; no status transition was made.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, merged guard, release naming without a version 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+jq: error (at <input>): Release branch pattern must contain exactly one {version}
+Error: unable to verify open PR state; no status transition was made.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, merged guard, release, closing directive, close with repository 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Release PR body and immutable merge title do not agree on ticket #42 — cannot transition to 'Done'.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+"
+`;
+
+exports[`number style: guard edges edge, merged guard, release, closing directive, fixed 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Release PR body and immutable merge title do not agree on ticket #42 — cannot transition to 'Done'.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+"
+`;
+
+exports[`number style: guard edges edge, merged guard, release, synchronization closes with repository 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ No unique clean master → develop synchronization PR preserves release commit cccccccccccccccccccccccccccccccccccccccc — cannot transition to 'Done'.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+gh pr list --state merged --base develop --head master --limit 100 --json number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,body,closingIssuesReferences,isCrossRepository
+"
+`;
+
+exports[`number style: guard edges edge, merged guard, release, two closes 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Ticket #42 has no verified merged PR into its configured working or release branch, or into its line — cannot transition to 'Done'.
+  Open and merge the ticket PR before marking the ticket Done.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR merged guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, on a branch with a leading zero 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, release naming with two versions 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, release naming without a version 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, release with two closes 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': this checkout is on the RC branch rc-1.0.0, which is tied to #42, #43 and not to #42 alone, and no worktree of this repository holds a branch of #42.
+  An RC branch belongs to the ticket that its pull request into master names (title and \`Closes #<ticket>\`), or, with no pull request, that its own commits name.
+  Switch to the branch of #42, or run the command from the checkout that holds it.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, resolved by a branch naming two tickets 1`] = `
+"$ workflow-cli update-status 43 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #43 cannot enter 'AI Testing': this checkout is on feature/42-work, which delivers another ticket (the commits of #43 are on its own branch), and no worktree of this repository holds a branch of #43.
+  Switch to the branch of #43, or run the command from the checkout that holds it.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 43
+tool get-issue-type 43
+tool get-labels 43
+tool get-issue-type 43
+tool status 43 --json
+tool get-labels 43
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, resolved by a branch with a leading zero 1`] = `
+"$ workflow-cli update-status 43 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #43 cannot enter 'AI Testing': this checkout is on feature/42-work, which delivers another ticket (the commits of #43 are on its own branch), and no worktree of this repository holds a branch of #43.
+  Switch to the branch of #43, or run the command from the checkout that holds it.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 43
+tool get-issue-type 43
+tool get-labels 43
+tool get-issue-type 43
+tool status 43 --json
+tool get-labels 43
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, tie by a bang commit 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, tie by a bang title 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, tie by a bracket commit without space 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': this checkout is on the RC branch rc-1.0.0, which is tied to no ticket and not to #42 alone, and no worktree of this repository holds a branch of #42.
+  An RC branch belongs to the ticket that its pull request into master names (title and \`Closes #<ticket>\`), or, with no pull request, that its own commits name.
+  Switch to the branch of #42, or run the command from the checkout that holds it.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, tie by a bracket title alone 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, tie by a bracket title without space 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': this checkout is on the RC branch rc-1.0.0, which is tied to no ticket and not to #42 alone, and no worktree of this repository holds a branch of #42.
+  An RC branch belongs to the ticket that its pull request into master names (title and \`Closes #<ticket>\`), or, with no pull request, that its own commits name.
+  Switch to the branch of #42, or run the command from the checkout that holds it.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, tie by a resolves line 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': this checkout is on the RC branch rc-1.0.0, which is tied to no ticket and not to #42 alone, and no worktree of this repository holds a branch of #42.
+  An RC branch belongs to the ticket that its pull request into master names (title and \`Closes #<ticket>\`), or, with no pull request, that its own commits name.
+  Switch to the branch of #42, or run the command from the checkout that holds it.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+"
+`;
+
+exports[`number style: guard edges edge, pushed guard, tie with a resolves line of another 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: guard edges edge, ready-pr, --pr with a leading zero 1`] = `
+"$ workflow-cli ready-pr 42 --pr 0100
+exit 1
+[stderr]
+Error: --pr requires the number of the ticket's open pull request
+[calls]
+tool get-issue-type 42
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+"
+`;
+
+exports[`number style: guard edges edge, ready-pr, closing reference of another repository 1`] = `
+"$ workflow-cli ready-pr 43
+exit 0
+[stdout]
+→ This checkout is on develop: using origin/feature/42-work, the head of open pull request #100, which resolves ticket #43.
+✓ Local CI green on 4241e355: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub)
+  where each ran, as its publisher states (not verified):
+    AI testing / Local CI: this computer (not stated)
+✓ Pull request #100 is ready for review.
+https://github.com/FakeOrg/FakeRepo/pull/100
+[calls]
+tool get-issue-type 43
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+gh pr ready 100
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, ready-pr, release title bracket without space 1`] = `
+"$ workflow-cli ready-pr 42 --pr 200
+exit 1
+[stdout]
+→ This checkout is on rc-1.0.0: using origin/rc-1.0.0, the head of ticket #42's open pull request #200.
+[stderr]
+⚠ The milestone gate was not run: no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH). Run it before the release goes out: sf workflow line gate release rc-1.0.0 --ticket 42
+Error: release PR must target master, use a [#42] or type(#42): title, and contain exactly 'Closes #42'.
+[calls]
+tool get-issue-type 42
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head rc-1.0.0 --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, ready-pr, release title with a bang 1`] = `
+"$ workflow-cli ready-pr 42 --pr 200
+exit 0
+[stdout]
+→ This checkout is on rc-1.0.0: using origin/rc-1.0.0, the head of ticket #42's open pull request #200.
+✓ Local CI green on 41920c5e: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub)
+  where each ran, as its publisher states (not verified):
+    AI testing / Local CI: this computer (not stated)
+✓ Pull request #200 is ready for review.
+https://github.com/FakeOrg/FakeRepo/pull/200
+[stderr]
+⚠ The milestone gate was not run: no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH). Run it before the release goes out: sf workflow line gate release rc-1.0.0 --ticket 42
+[calls]
+tool get-issue-type 42
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head rc-1.0.0 --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/41920c5e90693685f5060b9d05367e90e3d83f3e/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+gh pr ready 200
+gh pr list --head rc-1.0.0 --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, ready-pr, release with two closes 1`] = `
+"$ workflow-cli ready-pr 42 --pr 200
+exit 1
+[stdout]
+→ This checkout is on rc-1.0.0: using origin/rc-1.0.0, the head of ticket #42's open pull request #200.
+[stderr]
+Error: release PR must target master, use a [#42] or type(#42): title, and contain exactly 'Closes #42'.
+[calls]
+tool get-issue-type 42
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head rc-1.0.0 --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, ready-pr, release with two closes, by head 1`] = `
+"$ workflow-cli ready-pr 42 --head rc-1.0.0
+exit 1
+[stdout]
+→ This checkout is on develop: using origin/rc-1.0.0, the head of ticket #42's open pull request #200.
+[stderr]
+Error: release PR must target master, use a [#42] or type(#42): title, and contain exactly 'Closes #42'.
+[calls]
+tool get-issue-type 42
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head rc-1.0.0 --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, ready-pr, resolved by closing reference 1`] = `
+"$ workflow-cli ready-pr 43
+exit 0
+[stdout]
+→ This checkout is on develop: using origin/feature/42-work, the head of open pull request #100, which resolves ticket #43.
+✓ Local CI green on 4241e355: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub)
+  where each ran, as its publisher states (not verified):
+    AI testing / Local CI: this computer (not stated)
+✓ Pull request #100 is ready for review.
+https://github.com/FakeOrg/FakeRepo/pull/100
+[calls]
+tool get-issue-type 43
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+gh pr ready 100
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, ready-pr, resolves line with a summary 1`] = `
+"$ workflow-cli ready-pr 43
+exit 1
+[stderr]
+Error: this checkout is on develop, and no open pull request of this repository has a head branch that follows ticket #43's configured branch naming. Open it first with create-pr 43 --draft, or name it with --pr <number>.
+[calls]
+tool get-issue-type 43
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges edge, status event of #42 1`] = `
+"$ workflow-cli update-status #42 "In progress"
+exit 0
+[stdout]
+✓ Ticket ##42 → In progress
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels #42
+tool status #42 --json
+tool update-status #42 In progress
+tool get-parent #42
+"
+`;
+
+exports[`number style: guard edges edge, status event of 042 1`] = `
+"$ workflow-cli update-status 042 "In progress"
+exit 0
+[stdout]
+✓ Ticket #042 → In progress
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels 042
+tool status 042 --json
+tool update-status 042 In progress
+tool get-parent 042
+cli agents outcome status-event 042 In progress
+"
+`;
+
+exports[`number style: guard edges edge, status event of 42 1`] = `
+"$ workflow-cli update-status 42 "In progress"
+exit 0
+[stdout]
+✓ Ticket #42 → In progress
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool update-status 42 In progress
+tool get-parent 42
+cli agents outcome status-event 42 In progress
+"
+`;
+
+exports[`number style: guard edges edge, subtask of a spike written with a hash 1`] = `
+"$ workflow-cli create-subtask #7 Child --bypass-srs why
+exit 2
+[stderr]
+Error: spike #7 takes no child ticket: it delivers nothing, so what it leads to is a ticket of its own.
+[calls]
+tool milestone of 7
+tool get-issue-type 7
+"
+`;
+
+exports[`number style: guard edges sync merge, branch with a leading zero 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: the merged branch does not identify exactly one ticket under the configured branch naming; no ticket changed.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync merge, closing reference of elsewhere on the default branch 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+tool get-labels 42
+tool status 42 --json
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: guard edges sync merge, only closing reference of elsewhere 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+tool get-labels 42
+tool status 42 --json
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: guard edges sync merge, part of another ticket 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: the merged pull request has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\`.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync merge, part of beside resolves 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: the merged pull request has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\`.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync merge, resolves another ticket only 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: the merged pull request has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\`.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, branch with a leading zero 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+::notice::feature/042-x names no ticket under workflow.branchNaming: nothing to sync.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, closing reference of elsewhere beside its own 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: guard edges sync review, landing with resolve 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: pull request #100 lands the line "stream/ui" on "develop": a landing delivers no ticket, so its body must hold no closing line (\`Closes\`, \`Fixes\` or \`Resolves #<ticket>\`; found 1); no ticket changed.
+"
+`;
+
+exports[`number style: guard edges sync review, live closes changed 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Skipped stale ready event: live PR state, repository or target branch changed; no ticket changed.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, live part of gains resolves 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Skipped stale ready event: live PR state, repository or target branch changed; no ticket changed.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, live resolves added 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Skipped stale ready event: live PR state, repository or target branch changed; no ticket changed.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, live resolves changed 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Skipped stale ready event: live PR state, repository or target branch changed; no ticket changed.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, live synchronization body changed 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Skipped stale ready event: live PR state, repository or target branch changed; no ticket changed.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, only closing reference of elsewhere 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: PR has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\` and has no \`Resolves\` line.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, part of another ticket 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: PR has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\` and has no \`Resolves\` line.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, part of beside resolves 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: PR has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\` and has no \`Resolves\` line.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, rc into develop 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: PR does not identify exactly one verified ticket under the configured branch or release rules.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, release title bracket without space 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: PR has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\` and has no \`Resolves\` line.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, release title with a bang 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: guard edges sync review, resolves another ticket only 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: PR has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\` and has no \`Resolves\` line.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: guard edges sync review, synchronization with close 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: the event could not be validated (malformed or stale payload); no ticket changed.
+"
+`;
+
+exports[`number style: guard edges sync review, synchronization with fixed 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: the event could not be validated (malformed or stale payload); no ticket changed.
+"
+`;

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -23,6 +23,10 @@ const GH_SCRIPT = path.join(__dirname, 'number-style-gh.cjs')
 export const REPO = 'FakeOrg/FakeRepo'
 export const ISSUES_URL = `https://github.com/${REPO}/issues/`
 
+/** How long a script may run before it is killed. The test that asks for it has more (SCENARIO_LIMIT_MS), so a slow scenario fails as itself. */
+export const SCRIPT_LIMIT_MS = 90_000
+export const SCENARIO_LIMIT_MS = 2 * SCRIPT_LIMIT_MS
+
 const FIXED_DATE = '2026-01-01T00:00:00Z'
 const gitEnv = (): NodeJS.ProcessEnv => ({ ...sandboxGitEnv(), GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE })
 
@@ -39,6 +43,8 @@ export interface FakePr {
   mergedAt?: string
   mergeCommit?: { oid: string }
   closes?: number[]
+  /** Closing references to issues of another repository. */
+  closesElsewhere?: number[]
 }
 
 export interface GhRule {
@@ -96,7 +102,12 @@ case "$1" in
     if [ "$2" = of ]; then key=$(printf '%s' "$3" | tr -c 'A-Za-z0-9_' '_'); of MILESTONE; echo; else echo "milestone $*"; fi ;;
   get-ui-validation) of UI_RECORD; echo ;;
   # No brace inside a \${…:-default}: bash 3.2 and 5 do not read it alike
-  get-ticket) t=$(of TICKET_JSON); [ -n "$t" ] || t='{}'; echo "$t" ;;
+  get-ticket)
+    t=$(of TICKET_JSON)
+    # As a real adapter does: the text of the ticket, or its JSON when asked for it
+    if [ -z "$t" ] && [ "\${3:-}" != --json ]; then printf 'Title: Delivery of the thing\\nState: OPEN\\n\\nDescription:\\nBody\\n'; exit 0; fi
+    [ -n "$t" ] || t=$(jq -cn --arg n "$2" '{number: (if $n | test("^[1-9][0-9]*$") then ($n | tonumber) else $n end), title: "Delivery", state: "OPEN", boardStatus: "In progress", labels: []}')
+    echo "$t" ;;
   comment) if [ "$3" = - ]; then sed 's/^/  | /' >> "$SF_CALLS"; fi; echo "✓ Comment recorded on #$2" ;;
   *) echo "ok: $*" ;;
 esac
@@ -236,7 +247,10 @@ export class NumberStyleWorld {
       headRepositoryOwner: { login: 'FakeOrg' },
       baseRefOid: this.sha('develop'),
       ...pr,
-      closingIssuesReferences: (pr.closes ?? []).map((number) => ({ number, url: `${ISSUES_URL}${number}` }))
+      closingIssuesReferences: [
+        ...(pr.closes ?? []).map((number) => ({ number, url: `${ISSUES_URL}${number}` })),
+        ...(pr.closesElsewhere ?? []).map((number) => ({ number, url: `https://github.com/OtherOrg/OtherRepo/issues/${number}` }))
+      ]
     }))
     writeFileSync(path.join(root, 'gh.json'), JSON.stringify({ prs, rules: scenario.rules ?? [] }))
     if (scenario.event !== undefined) writeFileSync(path.join(repo, 'event.json'), JSON.stringify(scenario.event))
@@ -273,10 +287,18 @@ export class NumberStyleWorld {
       ...scenario.env
     }
 
-    const result = await new Promise<{ code: number | string; stdout: string; stderr: string }>((resolve) => {
-      const child = execFile('/bin/bash', [script, ...scenario.argv], { cwd: repo, env: childEnv, timeout: 50_000, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
-        resolve({ code: error ? (error.code ?? error.signal ?? 'killed') : 0, stdout, stderr })
-      })
+    const result = await new Promise<{ code: number | string; stdout: string; stderr: string }>((resolve, reject) => {
+      // The fourth pipe is inherited by whatever the script leaves in the background (the status event of the ledger): `close` waits for it too, so
+      // the log of calls is complete when it is read
+      const child = spawn('/bin/bash', [script, ...scenario.argv], { cwd: repo, env: childEnv, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], timeout: SCRIPT_LIMIT_MS, killSignal: 'SIGKILL' })
+      const out: Buffer[] = []
+      const err: Buffer[] = []
+      child.stdout?.on('data', (chunk: Buffer) => out.push(chunk))
+      child.stderr?.on('data', (chunk: Buffer) => err.push(chunk))
+      child.on('error', reject)
+      child.on('close', (code, signal) => resolve({ code: code ?? signal ?? 'killed', stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString() }))
+      // A script that reads nothing may be gone before its input is written
+      child.stdin?.on('error', () => undefined)
       child.stdin?.end(scenario.stdin ?? '')
     })
 
