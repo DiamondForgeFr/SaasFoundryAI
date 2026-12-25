@@ -76,10 +76,10 @@ edits); `--tasks` names a part of the corpus:
 | `claude-haiku-5-5@high`  | the cheapest                    | $0.75       |
 
 The build tier of the grid today is `opus` at low effort (`sf-build`), which this plan does not run; when the plan was drawn it was `claude-sonnet-5-5` at `xhigh`. `claude-sonnet-5-6@high` reads how
-the executing family would do on build work. That is 64 runs (48 on the first twelve tickets), and the page does not quote a cost per run: it has none to quote. **The cost of a run is unknown until a
-pilot has measured it**, and the whole plan very likely costs more than the $40 ceiling (the caps alone add up to $116 on sixteen tickets, $87 on the first twelve). So the order is one task on every
-candidate before the next task: when the budget ends the bench, the rows that
-exist are complete and compare.
+the executing family would do on build work. That is 64 runs (48 on the first twelve tickets).
+
+**The cost of a run is unknown until a pilot has measured it**, and the whole plan very likely costs more than the $40 ceiling (the caps alone add up to $116 on sixteen tickets, $87 on the first
+twelve). So the order is one task on every candidate before the next task: when the budget ends the bench, the rows that exist are complete and compare.
 
 `plan` says how many complete tasks the budget is **sure** to pay: it replays the gate of the runner on the plan with every run (the probe first) costing exactly its cap, which is the most a run is
 charged. Each run needs its cap plus the 25 % reserve free (the default of `--reserve`), so with `--budget 40` and the caps above the answer is **5 complete tasks of 16** (five rows of $7.25 and one
@@ -98,7 +98,8 @@ below are what measures build work and the effect of an effort, on a handful of 
 
 The first calibration could not tell the candidates apart: every valid cell was passed by every candidate, so the cheapest was only the cheapest. Four hard tasks, from merged pull requests of this
 repository, give a weaker candidate, or a lower effort, a real reason to fail. Each changes several source files, asks for a design the ticket does not give, and is graded by hidden specs that read
-behaviour, not one implementation.
+behaviour, not one implementation. They are delivered as tooling (tasks, second solutions, the scope rule and the report below): **no paid run of them is part of this delivery**, since public
+benchmarks and the watch of the next releases (#1553) now carry the allocation, not further in-house runs.
 
 | Task                                                     | Kind                 | What makes it hard                                                                                                                                                                                                                                                                                  | The mistake a weaker candidate plausibly makes                                                                                                                                                                 |
 | -------------------------------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -109,9 +110,9 @@ behaviour, not one implementation.
 
 Fairness comes first, because an unfair task wastes the money of a run and a replay. Each prompt states every message, name, signature and answer of a stand-in that its hidden specs read, and never
 the design. Each task is proven three ways, all free: the reference fix passes and the tree before the fix fails (`verify`, inside the grading sandbox), and **a second solution, written differently by
-a person, passes** (`verify --alternates`). The second solution is a patch of source files, `tests/bench/alternates/<ticket>.patch`, applied at the commit before the fix and graded as a model's run is
-graded (scope, graded tests twice, type check). The check refuses a patch that is the reference fix again, byte for byte, in every file it changes. A hidden spec that only the reference could satisfy
-fails here, before a model is charged for it.
+by the author of the bench (an AI, so one reading of the ticket), passes** (`verify --alternates`). The second solution is a patch of source files, `tests/bench/alternates/<ticket>.patch`, applied at
+the commit before the fix and graded as a model's run is graded (scope, graded tests twice, type check). The check refuses a patch that is the reference fix again, byte for byte, in every file it
+changes. A hidden spec that only the reference could satisfy fails here, before a model is charged for it.
 
 When a model runs at several efforts, the report sets them side by side, one table per model, in a section named "Efforts of one model, side by side": the pass rate with its interval, the cost per
 passed task, the cost per attempt and the wall-clock time per passed task of each effort, from the lowest to the highest, and one sentence that says only what those numbers support (the best rate, the
