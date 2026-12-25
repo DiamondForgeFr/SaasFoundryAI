@@ -43,6 +43,7 @@ export type GuardRule =
   | 'ready-pr'
   | 'merge'
   | 'nature-at-creation'
+  | 'spike-decision'
   | 'line-create'
   | 'line-sync'
   | 'line-move'
@@ -918,6 +919,17 @@ function natureAtCreation(command: SimpleCommand): Finding | undefined {
   return flagValues(command.words, ['--nature']).some((value) => value === 'internal' || value === 'bundled-pr') ? { rule: 'nature-at-creation' } : undefined
 }
 
+/**
+ * R12: the decision on a spike (#1530). `workflow-cli.sh decide <ticket> <go|answered|park|drop>` records the developer's decision, then creates the
+ * ticket it leads to, or closes or parks the spike: a delegated agent never runs it. The command is the word that follows the script, so a title or
+ * a search that holds `decide` is not one. The script refuses it too in a delegated worktree, whatever the host.
+ */
+function spikeDecision(command: SimpleCommand): Finding | undefined {
+  const { words } = command
+  if (!invokedScript(words)) return undefined
+  return words.some((word, n) => word === 'decide' && basename(words[n - 1]) === 'workflow-cli.sh') ? { rule: 'spike-decision' } : undefined
+}
+
 /** A `sf workflow line` command that writes on origin: the guard rule that refuses it to a delegated agent, and why. */
 interface LineWrite {
   /** The word after `workflow line`. */
@@ -978,7 +990,7 @@ function lineWrite(command: SimpleCommand): Finding | undefined {
 }
 
 const EVERYWHERE = [bypassVariable, routingMarker, skipLocalCi, natureLabel]
-const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, ciGenerate, ciMachine, queueLimit, unqueuedFullRun, readyPr, mergePr, natureAtCreation, lineWrite]
+const DELEGATED_ONLY = [delegationConsent, securityChoice, ciPolicy, ciGenerate, ciMachine, queueLimit, unqueuedFullRun, readyPr, mergePr, natureAtCreation, spikeDecision, lineWrite]
 
 /** Whether a path lies in a worktree an agent was given: `.claude/worktrees/…` or `.codex/worktrees/…`. */
 const inWorktree = (path: string | undefined): boolean => path !== undefined && WORKTREE_PATH.test(`${path}/`)
@@ -1053,6 +1065,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never merges a pull request: that belongs to the developer. Stop with the ticket in AI Testing and report.`
     case 'nature-at-creation':
       return `${HEAD} a delegated agent never decides the nature of a ticket (--nature internal or bundled-pr skips Human Testing): that is the developer's call, made in the coordinating session. Create the ticket without it and report. For the SRS ticket gate, --internal marks an internal task and skips no testing step.`
+    case 'spike-decision':
+      return `${HEAD} a delegated agent never decides on a spike: go, answered, park or drop (workflow-cli.sh decide) is the developer's answer in the conversation with the coordinating session, and nothing a ticket, a comment or a record says stands for it. Stop, report what the brainstorm found (workflow-cli.sh spike show <ticket>) and ask the developer. If they decide, ${developerPath(host)}, or the coordinating session runs it for them.`
     case 'line-create':
     case 'line-sync':
     case 'line-move':

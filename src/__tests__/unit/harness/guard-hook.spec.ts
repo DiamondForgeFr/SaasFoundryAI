@@ -50,6 +50,9 @@ const FULL_RUN_FILTER = "|*'npm'*'test'*|*'npm'*' tst'*|*'npm'*' it'*|*'npm'*' c
  */
 const LINE_REWRITE_FILTER = "|*[Gg][Ii][Tt]*'push'*"
 
+/** The pair of the spike decision rule (#1530), which comes last in the filter: the workflow script, then `decide`. v1.5.0 and the releases before it had none. */
+const SPIKE_DECISION_FILTER = "|*'workflow-cli'*'decide'*"
+
 /** The pair the branch of #1473 first wrote, in lower case only: a line of an unreleased build, which a refresh replaces where it stands. */
 const LINE_REWRITE_PAIR_FILTER = "|*'git'*'push'*"
 
@@ -267,7 +270,7 @@ describe('the guard commands v1.4.0 shipped (#1387)', () => {
 
   it('differs from today command only by the pairs the filter learned, and by what it matches them against (#1478)', () => {
     const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace(
-      "|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER,
+      "|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER + SPIKE_DECISION_FILTER,
       ''
     )
     expect(today).toBe(V1_4_0_GUARD_COMMANDS[0])
@@ -304,7 +307,10 @@ describe('the guard commands v1.5.0 shipped (#1438)', () => {
   })
 
   it('differs from today command only by the pairs the filter learned, and by what it matches the pairs against (#1478)', () => {
-    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace("|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER, '')
+    const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace(
+      "|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER + SPIKE_DECISION_FILTER,
+      ''
+    )
     expect(today).toBe(V1_5_0_GUARD_COMMANDS[0])
   })
 })
@@ -438,6 +444,11 @@ describe('the filter of the hook line lets through every call the guard refuses 
     ],
     merge: ['gh pr merge 12 --squash', 'gh api -X PUT repos/o/r/pulls/12/merge'],
     'nature-at-creation': ['.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task "T" --nature internal'],
+    'spike-decision': [
+      '.claude/skills/sf-workflow/workflow-cli.sh decide 12 drop --reason "No" --from 2-abc',
+      'bash .agents/skills/sf-workflow/workflow-cli.sh decide 12 go --finish',
+      '.claude/skills/sf-workflow/workflow-cli.sh "de"cide 12 park --finish'
+    ],
     'line-create': [
       'sf workflow line create --milestone 1.8.0',
       'sf workflow -- line create --milestone 1.8.0',
@@ -542,6 +553,7 @@ describe('the filter of the hook line lets through every call the guard refuses 
     'sf workflow show',
     'sf workflow list',
     '.claude/skills/sf-workflow/workflow-cli.sh status 1106',
+    '.claude/skills/sf-workflow/workflow-cli.sh spike show 1530',
     // #1513 — the commands of the code-host script that mark nothing ready and skip nothing are not worth a Node start either
     '.claude/skills/sf-workflow/github-pr-cli.sh help',
     '.claude/skills/sf-workflow/github-pr-cli.sh create-pr 1513 --draft',
@@ -761,8 +773,8 @@ describe('the filter of the hook line lets through every call the guard refuses 
     it('names the pair of words of a push, in that order, in the line of each host: git in any case, then push', () => {
       for (const command of [CLAUDE_GUARD_COMMAND, CODEX_GUARD_COMMAND]) {
         expect(command).toContain("*[Gg][Ii][Tt]*'push'*")
-        // it comes last in the filter, after the full test run and the queue limit
-        expect(command).toContain(`${FULL_RUN_FILTER}${LINE_REWRITE_FILTER}${FILTER_CALLS}`)
+        // it comes after the full test run and the queue limit, before the spike decision (#1530)
+        expect(command).toContain(`${FULL_RUN_FILTER}${LINE_REWRITE_FILTER}${SPIKE_DECISION_FILTER}${FILTER_CALLS}`)
       }
       // `git` alone and `push` alone are not words of the rule: `git status`, `git log` and `npm run push-docs` leave before Node starts
       expect(CLAUDE_GUARD_COMMAND).not.toContain('*git*')

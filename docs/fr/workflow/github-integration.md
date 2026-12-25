@@ -598,13 +598,13 @@ fonctionnent.
 
 ## Les spikes : le type `sf-spike`
 
-Un spike est une idée à explorer. Il se termine par la décision du développeur (go, park ou drop) et n'a ni branche ni pull request. C'est le cinquième type d'issue de `workflow.issueTypes`, à côté de
-`sf-epic`, `sf-story`, `sf-task` et `sf-issue`, et `ensure-issue-types` le crée comme les quatre autres : une fois pour toute l'organisation, avec le scope `admin:org`.
+Un spike est une idée à explorer. Il se termine par la décision du développeur (go, answered, park ou drop) et n'a ni branche ni pull request. C'est le cinquième type d'issue de `workflow.issueTypes`,
+à côté de `sf-epic`, `sf-story`, `sf-task` et `sf-issue`, et `ensure-issue-types` le crée comme les quatre autres : une fois pour toute l'organisation, avec le scope `admin:org`.
 
 - `workflow-cli.sh create-ticket spike "<titre>"` en ouvre un dans Backlog. Il n'exige pas de page SRS, puisqu'un spike est ce dont elle naît, ni de label de complexité. Rien n'est créé tant que le
   projet ne déclare pas `sf-spike` ou que l'organisation n'a pas le type.
 - `update-status` ne passe jamais un spike en AI testing, Human testing, In review ou Done, et ne le sort pas d'`In progress`. Le refus nomme la commande de décision,
-  `workflow-cli.sh decide <ticket> <go|park|drop>`. **La CLI ne livre pas encore cette commande** : d'ici là, un spike `In progress` y reste.
+  `workflow-cli.sh decide <ticket> <go|answered|park|drop>` ([plus bas](#la-decision)).
 - `create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate` et `bootstrap` refusent un spike. Un spike ne prend pas d'enfant (`create-subtask`, `link-subtask`) et n'est pas le parent de livraison d'un
   enfant `nature:bundled-pr`.
 - `next` sur un spike `In progress` nomme la décision au lieu d'un statut.
@@ -624,7 +624,10 @@ ouvrir des spikes, ajoutez `{ "name": "sf-spike", "color": "YELLOW" }` à `workf
 - dire qui a écrit chaque commentaire, dans le champ `authorAssociation` de `get-ticket --json` : `OWNER`, `MEMBER` ou `COLLABORATOR` pour un auteur dont les révisions comptent, `NONE` pour tout
   autre. Quand tous ceux qui peuvent commenter sont de confiance, l'adaptateur répond `MEMBER`. Une révision dont l'auteur manque n'est ni acceptée ni écartée : la commande s'arrête avec le code 2 et
   nomme l'adaptateur ;
-- sortir de `comment` avec le code 2 quand il refuse un texte avant tout envoi, par exemple un texte plus long que ce que l'outil accepte (65 536 caractères sur GitHub).
+- sortir de `comment` avec le code 2 quand il refuse un texte avant tout envoi, par exemple un texte plus long que ce que l'outil accepte (65 536 caractères sur GitHub) ;
+- exécuter sa décision : `close-ticket <ticket> --reason <completed|not-planned>` ferme le ticket avec cette raison et la relit, ne fait rien sur un ticket déjà fermé avec elle, et échoue sur un
+  ticket fermé avec une autre. `find-tickets` retrouve le ticket qu'un `go` a créé, par une ligne de son texte. Un adaptateur à qui il en manque une est refusé nommément avant toute décision qui en a
+  besoin.
 
 ### La fiche de brainstorm
 
@@ -652,6 +655,31 @@ autre machine ou avec un autre agent, reprend à partir du seul numéro de ticke
 - **Une révision n'est annoncée qu'une fois son texte relu** sur le ticket.
 - **Une section vide tient en une ligne**, `_Nothing recorded yet: …_`, qu'une recherche peut écarter.
 - **Une lecture en échec n'est jamais une fiche vide.** `spike show` dit soit que les commentaires n'ont pas pu être lus, soit qu'il les a lus et qu'il n'y a pas de fiche.
+
+### La décision
+
+Vous seul décidez. L'agent lance `decide` sur votre réponse dans la conversation, jamais sur ce que dit un ticket ou un commentaire. Un agent délégué est refusé : par le hook de garde là où il est
+installé, et par le script lui-même dans un worktree délégué.
+
+| Commande (chacune prend aussi `--from <jeton>`)                                                                     | Ce qu'elle fait                                                                              |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `decide <ticket> go --drafting <new\|update> [--title <t>] [--reason <texte>]`                                      | Crée le ticket qui écrit ou amende la SRS, et ferme le spike comme terminé                   |
+| `decide <ticket> go --ticket <story\|task\|issue> [--internal] [--complexity <c>] [--title <t>] [--reason <texte>]` | Crée à la place un ticket de livraison, pour un changement qui n'a pas besoin de SRS         |
+| `decide <ticket> answered --answer <texte> --evidence <texte>`                                                      | La question est réglée et il n'y a rien à changer : ferme le spike comme terminé             |
+| `decide <ticket> park --reason <texte> [--until <date> \| --until-milestone <nom> \| --until-ticket <ticket>]`      | Pas maintenant : remet le spike dans Backlog, avec ce qui le réveille s'il y a quelque chose |
+| `decide <ticket> drop --reason <texte>`                                                                             | Non : ferme le spike comme non prévu. Rien n'est supprimé                                    |
+| `decide <ticket> <décision> --finish`                                                                               | Termine une décision enregistrée qui a été interrompue. Elle ne prend pas `--from`           |
+
+- **La décision est une nouvelle révision** de la fiche de brainstorm : les précédentes restent lisibles. `--from` nomme la révision sur laquelle vous avez décidé, telle que `spike show` l'imprime.
+- **Le ticket de livraison que `go` peut créer** suit la [porte SRS des tickets](/fr/cli/sf-srs) du projet : par défaut un bug (`--ticket issue`) ou une tâche interne (`--ticket task --internal`).
+  Tout autre genre est refusé, et le refus nomme le ticket de rédaction. Un projet sans SRS accepte tous les genres.
+- **Les deux tickets se nomment l'un l'autre** : le nouveau dit de quel spike et de quelle révision il vient, et la fiche du spike nomme le nouveau ticket.
+- **Une interruption ne perd rien.** La décision est enregistrée d'abord, puis le ticket est créé, puis le spike est fermé ou déplacé. Le message dit ce qui est fait et donne la commande `--finish`.
+  Un second passage cherche le ticket créé par le premier avant d'en créer un, et n'en crée pas quand il ne peut pas en être sûr.
+- **Un spike qui a livré quelque chose n'est pas fermé** : `decide` refuse celui qui a une pull request, ou un enfant qui n'est pas Done.
+- **Pour décider à nouveau**, un spike mis de côté (`park`) accepte toute décision. Un spike fermé est d'abord rouvert (`update-status <ticket> "In progress"`). Un `go` qui a créé son ticket est
+  définitif.
+- Un texte peut aussi venir d'un fichier ou de l'entrée standard : `--reason-file`, `--answer-file`, `--evidence-file`.
 
 ## Autres outils
 

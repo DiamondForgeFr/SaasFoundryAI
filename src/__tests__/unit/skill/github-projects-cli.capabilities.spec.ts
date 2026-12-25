@@ -43,7 +43,7 @@ describe('github-projects-cli.sh capabilities (#1503)', () => {
     expect(contract.contract).toBe(1)
     expect(Array.isArray(contract.commands)).toBe(true)
     expect(contract.commands.length).toBeGreaterThan(0)
-    expect(Object.keys(contract.optional).sort()).toEqual(['complexity', 'find-or-create', 'hierarchy', 'issue-types', 'label', 'milestone', 'pull-request', 'srs', 'ticket', 'ui'])
+    expect(Object.keys(contract.optional).sort()).toEqual(['close', 'complexity', 'find-or-create', 'hierarchy', 'issue-types', 'label', 'milestone', 'pull-request', 'srs', 'ticket', 'ui'])
     for (const commands of Object.values(contract.optional)) {
       expect(commands.every((command) => typeof command === 'string')).toBe(true)
     }

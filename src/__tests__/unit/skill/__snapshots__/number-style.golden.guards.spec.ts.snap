@@ -346,10 +346,9 @@ exports[`number style: label and hierarchy guards spike cannot enter testing 1`]
 exit 2
 [stderr]
 Error: spike #42 cannot enter 'AI testing'.
-  A spike has no branch and no pull request: it ends on a decision (go, park or drop), and leaves In progress only through it:
-    .claude/skills/sf-workflow/workflow-cli.sh decide 42 <go|park|drop>
+  A spike has no branch and no pull request: it ends on a decision (go, answered, park or drop), and leaves In progress only through it:
+    .claude/skills/sf-workflow/workflow-cli.sh decide 42 <go|answered|park|drop> …   (without arguments, decide prints what each one takes)
   Only the developer's answer in the conversation is that decision.
-  A CLI that answers 'Unknown command' to it does not ship the decision yet: update it, then run sf update. Until then the spike stays where it is.
   This project does not declare sf-spike in workflow.issueTypes: if #42 is typed sf-spike by mistake, give it its real type.
 [calls]
 tool get-labels 42
@@ -362,10 +361,9 @@ exports[`number style: label and hierarchy guards spike cannot go to Done 1`] = 
 exit 2
 [stderr]
 Error: spike #42 cannot enter 'Done'.
-  A spike has no branch and no pull request: it ends on a decision (go, park or drop), and leaves In progress only through it:
-    .claude/skills/sf-workflow/workflow-cli.sh decide 42 <go|park|drop>
+  A spike has no branch and no pull request: it ends on a decision (go, answered, park or drop), and leaves In progress only through it:
+    .claude/skills/sf-workflow/workflow-cli.sh decide 42 <go|answered|park|drop> …   (without arguments, decide prints what each one takes)
   Only the developer's answer in the conversation is that decision.
-  A CLI that answers 'Unknown command' to it does not ship the decision yet: update it, then run sf update. Until then the spike stays where it is.
 [calls]
 tool get-issue-type 42
 "
@@ -1331,10 +1329,9 @@ exports[`number style: status commands next of a spike 1`] = `
 exit 0
 [stdout]
 Current status: In progress
-Next: the developer's decision on this spike (go, park or drop):
-    .claude/skills/sf-workflow/workflow-cli.sh decide 42 <go|park|drop>
+Next: the developer's decision on this spike (go, answered, park or drop):
+    .claude/skills/sf-workflow/workflow-cli.sh decide 42 <go|answered|park|drop> …   (without arguments, decide prints what each one takes)
   Only the developer's answer in the conversation is that decision.
-  A CLI that answers 'Unknown command' to it does not ship the decision yet: update it, then run sf update. Until then the spike stays where it is.
   Its brainstorm so far: workflow-cli.sh spike show 42
 [calls]
 tool status 42 --json

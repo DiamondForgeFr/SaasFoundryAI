@@ -1025,9 +1025,10 @@ session as well as in a delegated agent:
   it. The hook reads `printf -v` and `read` into it, and a wrapper such as `env`, `script`, `watch` or `arch`; a script file that sets it is out of the hook's reach.
 
 For a **delegated agent** only (an agent id in the event, or a working directory under `.claude/worktrees/` or `.codex/worktrees/`) it also refuses `sf agents delegation allow|decline|clear`,
-`ready-pr` (whether it is called through `workflow-cli.sh`, `github-pr-cli.sh` or the shim of `github-projects-cli.sh`) and `gh pr ready`, `gh pr merge`, and `create-ticket … --nature internal`
-(through `workflow-cli.sh` or `github-projects-cli.sh`). The same calls from the primary checkout are allowed. The scripts add a second barrier that does not depend on the hook: `update-status`,
-`create-pr`, `ready-pr`, `draft-pr` and `local-ci-gate` refuse a hatch, `--skip-local-ci` and `ready-pr` themselves when they run in a delegated worktree, each of the three scripts on its own.
+`ready-pr` (whether it is called through `workflow-cli.sh`, `github-pr-cli.sh` or the shim of `github-projects-cli.sh`) and `gh pr ready`, `gh pr merge`, `create-ticket … --nature internal` (through
+`workflow-cli.sh` or `github-projects-cli.sh`), and `workflow-cli.sh decide`, your decision on a spike. The same calls from the primary checkout are allowed. The scripts add a second barrier that does
+not depend on the hook: `update-status`, `create-pr`, `ready-pr`, `draft-pr` and `local-ci-gate` refuse a hatch, `--skip-local-ci` and `ready-pr` themselves when they run in a delegated worktree, each
+of the three scripts on its own, and `decide` refuses to run there.
 
 You apply a hatch from the primary checkout, in either of two ways:
 
