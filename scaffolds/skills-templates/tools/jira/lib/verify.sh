@@ -47,7 +47,8 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
           fields: ($facts.fields.data[$id]? // null)
         })
     end) as $types
-  | def blocked($level; $check): finding($level; "blocked"; "not checked: the " + $check + " check has to pass first"; "Fix the " + $check + " check, then run verify again.");
+  # `by` names the check to fix first
+  | def blocked($level; $check): finding($level; "blocked"; "not checked: the " + $check + " check has to pass first"; "Fix the " + $check + " check, then run verify again.") + {by: $check};
     def named: map(.names[]) | join(", ");
     def category($id): first($workflows.statuses[]? | select(.id == $id) | .category) // null;
     # An untranslated name with its id, or the id alone
@@ -59,7 +60,7 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
       on_mapping(on_project(
         if $facts[$what].data == null then unread
         else findings,
-          ([$types[] | select(.level == null)] | select(length > 0) | finding("fail"; "blocked"; "not checked for " + named + ": the types check has to pass first"; "Fix the types check, then run verify again.")),
+          ([$types[] | select(.level == null)] | select(length > 0) | finding("fail"; "blocked"; "not checked for " + named + ": the types check has to pass first"; "Fix the types check, then run verify again.") + {by: "types"}),
           ([$types[] | select(.level != null) | select(present | not)] | select(length > 0)
             | finding("fail"; "unreadable"; "Jira gave nothing for " + named; "Check in Jira that these issue types have a workflow and a create screen, then run verify again."))
         end));
@@ -196,8 +197,9 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
       [findings] | unique_findings as $all
       | (if any($all[]; .level == "fail") then "fail" elif any($all[]; .level == "warn") then "warn" else "pass" end) as $status
       | {name: $name, status: $status}
-        + (if $status == "pass" then {} else {reason: first($all[] | select(.level == $status) | .reason)} end)
+        + (if $status == "pass" then {} else ([$all[] | select(.level == $status) | .reason] | {reason: (map(select(. != "blocked")) + .)[0]}) end)
         + {details: [$all[].detail]}
+        + (if any($all[]; .by) then {blockedBy: ([$all[].by | strings] | unique)} else {} end)
         + (if $status == "pass" then {} else {remediation: (reduce ($all[].remediation | strings) as $text ([]; if index($text) then . else . + [$text] end) | join(" "))} end);
 
     [
@@ -320,13 +322,22 @@ jira_verify() {
   if [[ -n "$json" ]]; then
     printf '%s\n' "$report"
   else
+    # The checks that only wait for another one are one line for each cause: the failure to fix stays in sight
+    # shellcheck disable=SC2016
     printf '%s' "$report" | jq -r '
+      def waits: .reason == "blocked";
+      def count($status): map(select(.status == $status and (waits | not))) | length;
       "Project: " + (.project // "none") + (if .kind then " (" + .kind + ")" else "" end),
-      (.checks[]
+      (.checks[] | select(waits | not)
         | .status + "  " + .name + (if .reason then " (" + .reason + ")" else "" end),
           (.details[] | "      " + .),
           (.remediation // empty | "      -> " + .)),
-      (.checks | "\(length) checks: \(map(select(.status == "pass")) | length) passed, \(map(select(.status == "warn")) | length) to look at, \(map(select(.status == "fail")) | length) failed")'
+      (reduce (.checks[] | select(waits)) as $check ([]; (map(.by) | index([$check.blockedBy])) as $at
+          | if $at then .[$at].names += [$check.name] else . + [{by: $check.blockedBy, names: [$check.name]}] end)
+        | .[] | "not checked  " + (.names | join(", ")) + " (fix " + (.by | join(", ")) + " first)"),
+      # What such a check did find is still said
+      (.checks[] | select(waits) | .name as $name | .details[] | select(startswith("not checked") | not) | "      " + $name + ": " + .),
+      (.checks | "\(length) checks: \(count("pass")) passed, \(count("warn")) to look at, \(count("fail")) failed, \(map(select(waits)) | length) not checked")'
   fi
   [[ "$(printf '%s' "$report" | jq -r .ok)" == true ]] || return 2
 }

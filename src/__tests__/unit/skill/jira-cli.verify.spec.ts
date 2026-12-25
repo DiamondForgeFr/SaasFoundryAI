@@ -45,6 +45,7 @@ interface Check {
   status: string
   reason?: string
   details: string[]
+  blockedBy?: string[]
   remediation?: string
 }
 interface Report {
@@ -71,6 +72,7 @@ async function verify(site: Site, manifest: unknown, env?: Record<string, string
   expect(run.code).toBe(report.ok ? 0 : 2)
   for (const check of report.checks) {
     expect([check.name, check.reason !== undefined, (check.remediation ?? '') !== '']).toEqual([check.name, check.status !== 'pass', check.status !== 'pass'])
+    if (check.reason === 'blocked') expect(check.blockedBy?.length).toBeGreaterThan(0)
   }
   return { ...run, report }
 }
@@ -482,9 +484,52 @@ describe('--manifest and the text report', () => {
         'warn  board-columns (missing)',
         '      the project has no board',
         '      -> Create a board in Jira to see the tickets move.',
-        '14 checks: 12 passed, 1 to look at, 1 failed',
+        '14 checks: 12 passed, 1 to look at, 1 failed, 0 not checked',
         ''
       ].join('\n')
     )
+  })
+
+  const text = async (change: (site: Site, manifest: Manifest) => void): Promise<string[]> => {
+    const site = siteOf('team-managed', 'solo')
+    const manifest = manifestOf('solo')
+    change(site, manifest)
+    const run = await runOnSite(sandbox, site, manifest, ['verify'])
+    expect(run.code).toBe(2)
+    return run.stdout.trimEnd().split('\n')
+  }
+
+  it('groups the checks that wait for the mapping in one line, and counts them apart from the failure', async () => {
+    const lines = await text((_site, manifest) => (block(manifest).statuses.Done.id = '10001'))
+    expect(lines.filter((line) => line.startsWith('fail') || line.startsWith('warn'))).toEqual(['fail  mapping (invalid)'])
+    expect(lines.filter((line) => line.includes('not checked'))).toEqual([
+      `not checked  ${[...AFTER_MAPPING, 'board-columns'].join(', ')} (fix mapping first)`,
+      '14 checks: 3 passed, 0 to look at, 1 failed, 10 not checked'
+    ])
+    expect(lines.filter((line) => line.includes('->'))).toHaveLength(1)
+  })
+
+  it('writes one line for each check to fix first', async () => {
+    const lines = await text((_site, manifest) => delete manifest.workflow.ticketKey)
+    expect(lines.filter((line) => line.startsWith('not checked')).every((line) => / \(fix (mapping|project)(, project)? first\)$/.test(line))).toBe(true)
+    expect(lines.at(-1)).toMatch(/ 1 failed, \d+ not checked$/)
+  })
+
+  it('still says what a check that waits did find', async () => {
+    const lines = await text((site, manifest) => {
+      site.statuses.push({ id: '10020', name: 'Terminé', rawName: 'Cancelled', category: 'DONE' })
+      block(manifest).types['sf-story'].id = '10099'
+    })
+    expect(lines).toContain('      done-category: "Cancelled" (10020) is in the Done category and is not mapped: a ticket there counts as closed')
+    expect(lines.at(-1)).toMatch(/ 1 failed, 7 not checked$/)
+  })
+
+  it('shows a check that fails by itself, although a part of it waits', async () => {
+    const lines = await text((site, manifest) => {
+      block(manifest).types['sf-story'].id = '10099'
+      status(site, '10007').category = 'IN_PROGRESS'
+    })
+    expect(lines).toContain('fail  done-category (wrong)')
+    expect(lines.at(-1)).toMatch(/ 2 failed, 6 not checked$/)
   })
 })

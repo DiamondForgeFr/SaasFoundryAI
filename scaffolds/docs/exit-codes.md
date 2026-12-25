@@ -84,8 +84,9 @@ what keeps that true, so it follows rules:
 ## The Jira project (`jira-cli.sh verify` and `describe`, #1577)
 
 `verify` exits `0` when no check fails (a warning is not a failure), `2` when at least one does, a refusal with its remediation, and `1` when it could not run: no credentials, `/myself` refused, no
-network, a rate limit, a manifest that cannot be read. With `--json`, a run that exits `1` writes nothing on stdout. A fact Jira would not give is a failed check, so it exits `2`. `describe` exits `2`
-with no project key, or when the project or its workflows cannot be read. `jira_type_id`, in `lib/mapping.sh`, returns `2` for a type with no Jira issue type.
+network, a rate limit, a manifest that cannot be read. With `--json`, a run that exits `1` writes nothing on stdout. A fact Jira would not give is a failed check, so it exits `2`. A check that waits
+for another one (`reason: "blocked"`, with `blockedBy`) keeps its status in the JSON; the text report groups these as `not checked` and counts them apart from the failures. `describe` exits `2` with
+no project key, or when the project or its workflows cannot be read. `jira_type_id`, in `lib/mapping.sh`, returns `2` for a type with no Jira issue type.
 
 ## The queue of full runs (`sf ci queue run`, #1330)
 
