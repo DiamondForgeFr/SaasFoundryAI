@@ -36,7 +36,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   exit 1
 fi
 
-TICKET_SRS_BACKEND="" TICKET_SRS_EXEMPT_KIND="" TICKET_INHERITED_MILESTONE=""
+TICKET_SRS_BACKEND="" TICKET_SRS_EXEMPT_KIND="" TICKET_INHERITED_MILESTONE="" TICKET_PARENT=""
 
 # The skills folder this copy sits in, from the project root: .claude/skills for Claude Code, .agents/skills for Codex and Kimi. The
 # refusals name the files of the workflow skill and of the SRS skill, which are next to this one wherever the copy is.
@@ -262,6 +262,7 @@ rules_create_subtask() {
     exit 2
   fi
 
+  TICKET_PARENT=${POSITIONAL[0]}
   [ -n "$MILESTONE" ] || inherit_parent_milestone "${POSITIONAL[0]}"
 }
 
@@ -425,7 +426,12 @@ rules_create_ticket() {
   # kind, a drafting ticket on its own case (it writes the SRS), and so does a spike: it is where an SRS comes from
   local SRS_KIND
   SRS_KIND=$(srs_ticket_kind "$TICKET_TYPE" "$COMPLEXITY" "$([ "$INTERNAL" = 1 ] && echo internal || echo "$NATURE")")
-  if [ "$TICKET_TYPE" != spike ] && [ -z "$DRAFTING_LABEL" ] && srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
+  if [ "$TICKET_TYPE" = spike ]; then
+    # It passes by its type, and keeps the trace of it as an exempt kind does: retyped, the ticket still says why it has no page
+    [ -f ".saasfoundry.json" ] || refuse_unreadable_manifest "the file is not in the project root"
+    TICKET_SRS_BACKEND=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json 2>/dev/null) || refuse_unreadable_manifest "tools.srs.backend is not readable"
+    [ -z "$TICKET_SRS_BACKEND" ] || TICKET_SRS_EXEMPT_KIND=spike
+  elif [ -z "$DRAFTING_LABEL" ] && srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
     echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${TICKET_SRS_BACKEND}).${ERR_NC}" >&2
     echo "  Feature tickets are spawned from a drafted SRS version page via:" >&2
     echo "    sf srs spawn --epic <feature-url> --version <version>" >&2

@@ -46,7 +46,7 @@ printf '%s\\n' "$*" >> '${toolLog}'
 case "$1" in
   get-labels) [ -z "$FAKE_NO_COMPLEXITY" ] && echo "complexity: low" ;;
   list-incomplete-children) printf '%s' '[]' ;;
-  get-issue-type) printf '%s' '{"name":"sf-task"}' ;;
+  get-issue-type) printf '{"name":"%s"}' "\${FAKE_ISSUE_TYPE:-sf-task}" ;;
   update-status) echo "✓ Ticket #$2 → $3" ;;
   comment) cat > '${commentFile}'; echo "✓ Comment recorded on #$2" ;;
 esac
@@ -155,6 +155,32 @@ describe('workflow-cli.sh bootstrap', () => {
 
     expect(result.code).toBe(2)
     expect(() => sandbox.git('rev-parse', '--verify', 'HEAD')).toThrow()
+  })
+
+  // A spike owns no branch: refused before anything is committed or pushed, or it would be left stuck short of Done (#1528)
+  it('refuses a spike before committing or pushing anything', async () => {
+    sandbox = await buildSandbox()
+
+    const result = await sandbox.run(['bootstrap', '1'], { FAKE_ISSUE_TYPE: 'sf-spike' })
+
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain('spike #1 owns no branch or pull request')
+    expect(() => sandbox.git('rev-parse', '--verify', 'HEAD')).toThrow()
+    expect(sandbox.git('ls-remote', '--heads', 'origin')).toBe('')
+    expect(sandbox.toolCalls().some((call) => call.startsWith('update-status') || call.startsWith('comment'))).toBe(false)
+  })
+
+  it('refuses a spike on the resume path too', async () => {
+    sandbox = await buildSandbox()
+    sandbox.git('remote', 'set-url', 'origin', path.join(sandbox.dir, 'missing.git'))
+    await sandbox.run(['bootstrap', '1'])
+    sandbox.git('remote', 'set-url', 'origin', sandbox.origin)
+
+    const resumed = await sandbox.run(['bootstrap', '1'], { FAKE_ISSUE_TYPE: 'sf-spike' })
+
+    expect(resumed.code).toBe(2)
+    expect(resumed.stderr).toContain('spike #1 owns no branch or pull request')
+    expect(sandbox.git('ls-remote', '--heads', 'origin')).toBe('')
   })
 
   it('resumes after a failed push without committing again', async () => {

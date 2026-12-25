@@ -494,6 +494,12 @@ require_spike_type() {
   local owner
   owner=$(_get_issue_types_owner)
   [ -n "$owner" ] || exit 1
+  # An organisation that cannot be asked is not one that lacks the type
+  if ! _get_org_issue_types "$owner" >/dev/null; then
+    echo -e "${ERR_RED}✗ The issue types of org '${owner}' could not be read, so no spike was created.${ERR_NC}" >&2
+    echo "  Check the network and 'gh auth status', then run the command again." >&2
+    exit 1
+  fi
   if [ -z "$(_find_type_id "$owner" sf-spike)" ]; then
     echo -e "${ERR_RED}✗ Issue type 'sf-spike' was not found on org '${owner}', so no spike was created.${ERR_NC}" >&2
     echo "  It is created once for the organisation (admin:org scope): $0 ensure-issue-types" >&2
@@ -613,7 +619,10 @@ marker_rule_line() {
 # A ticket created as an exempt kind carries it as a comment, the audit trail of the gate. Best effort, like the bypass.
 record_srs_exemption() {
   [ -n "$SRS_EXEMPT_KIND" ] || return 0
-  gh issue comment "$1" --body "Created without an SRS source: \`srs-exempt: ${SRS_EXEMPT_KIND}\`, a kind the SRS ticket gate of this project exempts (\`sf srs ticket-gate status\`)." >/dev/null 2>&1 ||
+  local why="a kind the SRS ticket gate of this project exempts (\`sf srs ticket-gate status\`)"
+  # A spike is no entry of the gate's list: it is the idea an SRS comes from
+  [ "$SRS_EXEMPT_KIND" != spike ] || why="an idea to explore needs no SRS page"
+  gh issue comment "$1" --body "Created without an SRS source: \`srs-exempt: ${SRS_EXEMPT_KIND}\`, ${why}." >/dev/null 2>&1 ||
     echo -e "${ERR_YELLOW}  The srs-exempt kind could not be recorded on #$1; record it by hand.${ERR_NC}" >&2
 }
 
@@ -2694,9 +2703,10 @@ _get_org_issue_types() {
   local resp
   resp=$(gh api graphql \
     -f query='query($o:String!){organization(login:$o){issueTypes(first:50){nodes{id name description color isEnabled}}}}' \
-    -F o="$owner" 2>/dev/null)
+    -F o="$owner" 2>/dev/null) || return 1
   local types
-  types=$(echo "$resp" | jq -c '.data.organization.issueTypes.nodes // []')
+  # An answer without the list is a failed read (1), not an organisation without types; nothing is cached then
+  types=$(echo "$resp" | jq -ce '.data.organization.issueTypes.nodes') || return 1
   _TYPES_CACHE_OWNER="$owner"
   _TYPES_CACHE_JSON="$types"
   echo "$types"
@@ -2762,7 +2772,8 @@ cmd_ensure_issue_types() {
   fi
 
   local existing_json
-  existing_json=$(_get_org_issue_types "$owner")
+  # A failed read reads as none here: each create then answers for itself
+  existing_json=$(_get_org_issue_types "$owner") || existing_json='[]'
 
   echo -e "${BLUE}Ensuring issue types on org '${owner}'...${NC}"
 
