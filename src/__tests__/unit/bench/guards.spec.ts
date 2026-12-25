@@ -370,6 +370,39 @@ describe('the command line of the bench', () => {
     expect(out[0]).toMatch(/^#562 {2}bug-fix {2}milestone assign .* \(verified \d{4}-\d{2}-\d{2}\)$/)
   })
 
+  describe('verify --alternates, with doubles in place of the sandbox and the history of the fixes', () => {
+    const sandbox = async () => ({ ok: true, probes: [] })
+    const reference = async () => ({ ticket: 1445, ok: true, problems: [], verification: { before: { executed: 4, failed: 2 }, after: { executed: 4, failed: 0 } } }) as never
+    const doubles = (alternate: { ok: boolean; problems: string[] }, patch: string | null = '/alternates/1445.patch') => ({
+      selfTest: sandbox as never,
+      verifyTask: reference,
+      alternatePatchOf: () => patch,
+      verifyAlternate: (async () => ({ ticket: 1445, changedFiles: ['src/a.ts'], ...alternate })) as never
+    })
+
+    it('exits 0 and says the second solution passes when it is sound', async () => {
+      const { io, out } = capture()
+      expect(await main(['verify', '--tasks', '1445', '--alternates'], io, doubles({ ok: true, problems: [] }))).toBe(0)
+      expect(out.join('\n')).toContain('#1445: second solution passes (changed: src/a.ts)')
+    })
+
+    it('exits 1 and names the problems when it is not sound', async () => {
+      const { io, err } = capture()
+      expect(await main(['verify', '--tasks', '1445', '--alternates'], io, doubles({ ok: false, problems: ['it is the reference fix again'] }))).toBe(1)
+      expect(err.join('\n')).toContain('#1445: the second solution is NOT sound')
+      expect(err.join('\n')).toContain('it is the reference fix again')
+    })
+
+    it('says there is none on file, and checks nothing without the flag', async () => {
+      const none = capture()
+      expect(await main(['verify', '--tasks', '1445', '--alternates'], none.io, doubles({ ok: false, problems: ['x'] }, null))).toBe(0)
+      expect(none.out.join('\n')).toContain('#1445: no second solution on file')
+      const unflagged = capture()
+      expect(await main(['verify', '--tasks', '1445'], unflagged.io, doubles({ ok: false, problems: ['x'] }))).toBe(0)
+      expect(unflagged.out.join('\n')).not.toContain('second solution')
+    })
+  })
+
   it('refuses a run without --budget: the ceiling is never optional', async () => {
     const { io, err } = capture()
     expect(await main(['run', '--candidates', 'claude-sonnet-5-6@high'], io)).toBe(1)

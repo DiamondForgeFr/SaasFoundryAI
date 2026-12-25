@@ -56,6 +56,16 @@ describe('the second solution of a task', () => {
     expect(result.changedFiles).toEqual(['src/greet.js'])
   })
 
+  it('refuses the reference fix with a spec added beside it: only the source files of the scope tell another solution', async () => {
+    const addedSpec =
+      'diff --git a/src/__tests__/extra.spec.js b/src/__tests__/extra.spec.js\nnew file mode 100644\n--- /dev/null\n+++ b/src/__tests__/extra.spec.js\n@@ -0,0 +1 @@\n+test("extra", () => {})\n'
+    const result = await verify(patchFile('reference-and-spec.patch', `${greetPatch("'hello ' + name")}${addedSpec}`))
+
+    expect(result.changedFiles).toContain('src/__tests__/extra.spec.js')
+    expect(result.ok).toBe(false)
+    expect(result.problems).toEqual(['every file of the second solution is the reference fix, byte for byte: it is not another solution'])
+  })
+
   it('refuses a solution the graded tests fail, with what the grading said', async () => {
     const result = await verify(patchFile('wrong.patch', greetPatch("'hallo ' + name")))
 

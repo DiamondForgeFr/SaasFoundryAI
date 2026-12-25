@@ -798,7 +798,7 @@ describe('one model at several efforts, side by side', () => {
     expect(whatTheEffortsSay(['low', 'high'].map((effort) => statsOf(id('opus', effort), none)))).toContain('No effort passed a task, so none has a cost per passed task.')
 
     const uneven = [...atEffort('opus', 'low', 2, 2, '0.10'), ...atEffort('opus', 'high', 3, 3, '0.30')]
-    expect(whatTheEffortsSay(['low', 'high'].map((effort) => statsOf(id('opus', effort), uneven)))).toContain('did not attempt the same number of tasks')
+    expect(whatTheEffortsSay(['low', 'high'].map((effort) => statsOf(id('opus', effort), uneven)))).toContain('did not attempt the same tasks')
     expect(whatTheEffortsSay([statsOf(id('opus', 'low'), uneven)])).toContain('nothing to set side by side')
   })
 

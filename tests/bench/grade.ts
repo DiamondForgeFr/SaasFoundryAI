@@ -52,7 +52,7 @@ const TOOL_TIMEOUT_MS = 5 * 60 * 1000
 /** A config or tooling file at the root of the repository: the model may not change the tools that grade it. */
 export const isTooling = (path: string): boolean => TOOL_RULES.some((rule) => rule.test(path))
 
-const isSpecPath = (path: string): boolean => path.startsWith('src/__tests__/')
+export const isSpecPath = (path: string): boolean => path.startsWith('src/__tests__/')
 
 /** A glob of the task files: `**` crosses folders, `*` and `?` stay inside one. */
 export function globToRegExp(glob: string): RegExp {
@@ -69,7 +69,7 @@ export function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${source}$`)
 }
 
-const matchesAny = (path: string, globs: string[]): boolean => globs.some((glob) => globToRegExp(glob).test(path))
+export const matchesAny = (path: string, globs: string[]): boolean => globs.some((glob) => globToRegExp(glob).test(path))
 
 /** Which of these added paths the baseline's own `.gitignore` ignores, asked of the fresh export's git, never of the model's. */
 async function ignoredBy(dir: string, paths: string[]): Promise<Set<string>> {
@@ -388,7 +388,12 @@ async function classify(task: BenchTask, changes: TreeChange[], modelDir: string
   const ignored = await ignoredBy(freshDir, added)
   for (const change of unscoped) {
     if (change.kind === 'added' && ignored.has(change.path)) notCarried.push(`${change.path} (ignored by the repository's .gitignore: a build artefact)`)
-    else outOfScope.push(change.path)
+    else {
+      outOfScope.push(change.path)
+      // A link or a special file outside the scope is never carried either, and the scope rule of the report (regrade.ts) must be able to tell it from a page of
+      // documentation: it is recorded as rejected, so that no later reading of the grade can take it for extra work.
+      if (change.kind !== 'deleted' && change.type !== 'file') rejected.push(`${change.path} is a ${change.type}, not a regular file (outside the scope)`)
+    }
   }
   return { carried, outOfScope, rejected, notCarried, modeNotes }
 }

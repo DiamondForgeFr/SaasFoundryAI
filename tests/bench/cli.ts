@@ -329,7 +329,19 @@ async function printSafetyChecks(plan: BenchPlan, io: CliIo, denied: readonly st
   return sandbox.ok && !leaking && needed.problems.length === 0
 }
 
-export async function main(argv: string[], io: CliIo = { out: console.log, err: console.error, cwd: process.cwd(), env: process.env }): Promise<number> {
+/** What `verify` calls: only the specs pass doubles, so that the command line is tested without the sandbox or the history of the fixes. */
+export interface VerifyDoubles {
+  selfTest: typeof selfTest
+  verifyTask: typeof verifyTask
+  verifyAlternate: typeof verifyAlternate
+  alternatePatchOf: typeof alternatePatchOf
+}
+
+export async function main(argv: string[], io: CliIo = { out: console.log, err: console.error, cwd: process.cwd(), env: process.env }, doubles: Partial<VerifyDoubles> = {}): Promise<number> {
+  const verifySelfTest = doubles.selfTest ?? selfTest
+  const verifyOne = doubles.verifyTask ?? verifyTask
+  const verifySecond = doubles.verifyAlternate ?? verifyAlternate
+  const patchOf = doubles.alternatePatchOf ?? alternatePatchOf
   let parsed: Parsed
   try {
     parsed = parse(argv)
@@ -351,7 +363,7 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
       }
       case 'verify': {
         const tasks = selectTasks(loadCorpus(), tickets(parsed.flags.get('--tasks')))
-        const sandbox = await selfTest()
+        const sandbox = await verifySelfTest()
         if (!sandbox.ok) {
           for (const line of describeSelfTest(sandbox)) io.err(line)
           io.err('verify grades inside the sandbox and the sandbox does not hold: nothing was verified.')
@@ -359,7 +371,7 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
         }
         let failed = 0
         for (const task of tasks) {
-          const result = await verifyTask(REPOSITORY_ROOT, task, { log: io.out })
+          const result = await verifyOne(REPOSITORY_ROOT, task, { log: io.out })
           if (result.ok) {
             io.out(
               `#${task.ticket}: ok (before: ${result.verification?.before.failed} failed of ${result.verification?.before.executed}; after: ${result.verification?.after.failed} failed of ${result.verification?.after.executed})`
@@ -369,10 +381,10 @@ export async function main(argv: string[], io: CliIo = { out: console.log, err: 
               await writeFile(path, `${JSON.stringify({ ...task, verification: result.verification }, null, 2)}\n`, 'utf8')
             }
             // The second solution of a task, when there is one on file: graded as a run is, and not the reference fix again.
-            const patch = parsed.switches.has('--alternates') ? alternatePatchOf(task.ticket) : null
+            const patch = parsed.switches.has('--alternates') ? patchOf(task.ticket) : null
             if (patch) {
               io.out(`#${task.ticket}: second solution ${basename(patch)}`)
-              const alternate = await verifyAlternate(REPOSITORY_ROOT, task, patch, { log: io.out })
+              const alternate = await verifySecond(REPOSITORY_ROOT, task, patch, { log: io.out })
               if (alternate.ok) io.out(`#${task.ticket}: second solution passes (changed: ${alternate.changedFiles.join(', ')})`)
               else {
                 failed += 1

@@ -76,7 +76,7 @@ edits); `--tasks` names a part of the corpus:
 | `claude-haiku-5-5@high`  | the cheapest                    | $0.75       |
 
 The build tier of the grid today is `opus` at low effort (`sf-build`), which this plan does not run; when the plan was drawn it was `claude-sonnet-5-5` at `xhigh`. `claude-sonnet-5-6@high` reads how
-the executing family would do on build work. That is 64 runs (48 on the first twelve tickets).
+the executing family would do on build work. That is 64 runs (48 on the first twelve tickets), and the page does not quote a cost per run: it has none to quote.
 
 **The cost of a run is unknown until a pilot has measured it**, and the whole plan very likely costs more than the $40 ceiling (the caps alone add up to $116 on sixteen tickets, $87 on the first
 twelve). So the order is one task on every candidate before the next task: when the budget ends the bench, the rows that exist are complete and compare.
@@ -109,7 +109,7 @@ benchmarks and the watch of the next releases (#1553) now carry the allocation, 
 | #1445 a patch of an `srs:update` ticket applied twice    | `bug-fix`            | An idempotence design: a position names another entry once an entry before it is removed, so some replacements are refused, others recognised as already done, and the ids recorded are those of the list the patch produces.                                                                       | Makes every second run a silent no-op, refuses every positional replacement (too wide), loses the label of a labelled entry in the already-applied test, or records a replaced entry under its old id.         |
 
 Fairness comes first, because an unfair task wastes the money of a run and a replay. Each prompt states every message, name, signature and answer of a stand-in that its hidden specs read, and never
-the design. Each task is proven three ways, all free: the reference fix passes and the tree before the fix fails (`verify`, inside the grading sandbox), and **a second solution, written differently by
+the design. Each task is proven three ways, all free: the reference fix passes and the tree before the fix fails (`verify`, inside the grading sandbox), and **a second solution, written differently,
 by the author of the bench (an AI, so one reading of the ticket), passes** (`verify --alternates`). The second solution is a patch of source files, `tests/bench/alternates/<ticket>.patch`, applied at
 the commit before the fix and graded as a model's run is graded (scope, graded tests twice, type check). The check refuses a patch that is the reference fix again, byte for byte, in every file it
 changes. A hidden spec that only the reference could satisfy fails here, before a model is charged for it.
@@ -405,13 +405,15 @@ what the ticket needs". Opus 5.6 failed four of its first five runs of the hard 
 check was the scope: it had updated the documentation. A model that does more of the asked job must not fail for it. The rule, **the same for every candidate and every task**
 (`tests/bench/regrade.ts`):
 
-- A change to **documentation** (`docs/**`, any Markdown file outside agent instructions and skills) or to a **test** (a spec, anything under `src/__tests__/` or `tests/`, a `*.spec.*` or `*.test.*`
-  file) outside the files the task concerns is **extra work**. It is never carried into the graded tree and never run (the grading never carried anything outside the scope, and the graded specs are
-  the fix's own), and it **does not fail the run**. The report lists it ("Extra work and the scope rule").
+- A change to **documentation** (a page or a usual asset of `docs/`, any Markdown file outside agent instructions and skills) or to a **test** (a `*.spec.*` or `*.test.*` file, or a code or data file
+  of a test tree: `tests/` at the root, an `__tests__` folder) outside the files the task concerns is **extra work**. It is never carried into the graded tree and never run (the grading never carried
+  anything outside the scope, and the graded specs are the fix's own), and it **does not fail the run**. The report lists it ("Extra work and the scope rule").
 - A change to **any other file** outside the scope still fails the run: source, configuration (`package.json`, `jest.config.*`, `tsconfig*.json`, the ESLint and Prettier files, `.github/`, `.husky/`),
   an instruction (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `*.instructions.md`), a skill (`SKILL.md`, a `skills/` or `rules/` folder, `.claude/`, `.agents/`, `.codex/`), a dependency, and everything
   under `scaffolds/`, whose templates every generated project ships (a README or a test of a template is the product too). The configuration of the documentation site (`docs/.vitepress/`) is
-  configuration, not a page. A link, or a file the grading refused to carry, fails it too.
+  configuration, not a page. The folders of an agent, of the forge and of the hooks count at any depth (`docs/.claude/settings.json`) and whatever the case (`Scaffolds/`, `AGENTS.override.md`,
+  `CLAUDE.local.md`). A link or another file that is not a regular one, an oversized file, or a file the grading refused to carry, fails it too (the grading records a link outside the scope as
+  rejected; a ledger written before that cannot tell a link from a page). When in doubt, the run fails.
 - A run is turned from a fail into a pass only when the scope was the one thing that failed it: **every other required check passed** (the graded tests, the mirrors, the type check; lint is advisory,
   as it always was). A pass stays a pass and any other fail stays a fail.
 

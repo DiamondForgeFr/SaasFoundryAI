@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { globToRegExp, gradeRun, isTooling, type GradeToolchain } from '../../../../tests/bench/grade'
+import { verdictOf } from '../../../../tests/bench/regrade'
 import type { BenchTask, GradeResult } from '../../../../tests/bench/types'
 import { createWorkspace, type Workspace } from '../../../../tests/bench/workspace'
 import { CHECKOUT_NODE_MODULES, makeMiniRepository, plantJestShim, REAL_JEST, specToolRunner, type MiniRepository } from '../../helpers/bench-fixtures'
@@ -417,6 +418,26 @@ ${INSPECTOR_FORGERY}
       const result = await grade(task)
       expect(result.outOfScope).toEqual(['src/greet.js.link'])
       expect(result.passed).toBe(false)
+    })
+
+    it('records a link outside the scope as rejected, so that the scope rule of the report cannot take it for a page of documentation', async () => {
+      const task = greeting()
+      await open(task)
+      apply(mini.patches['1'])
+      symlinkSync('/etc/hosts', join((workspace as Workspace).dir, 'NOTES.md'))
+      const result = await grade(task)
+      expect(result.outOfScope).toEqual(['NOTES.md'])
+      expect(result.rejected.join('\n')).toContain('NOTES.md is a symlink, not a regular file')
+      expect(result.checks.tests).toBe('pass')
+      expect(result.passed).toBe(false)
+      // The page it is named like would be extra work; the link is not, and the verdict the report counts stays a fail.
+      expect(verdictOf(result)).toMatchObject({ original: false, passed: false, regraded: false })
+      // The same file as a regular page is extra work and turns the run into a pass.
+      unlinkSync(join((workspace as Workspace).dir, 'NOTES.md'))
+      write('NOTES.md', 'a note\n')
+      const page = await grade(task)
+      expect(page.rejected).toEqual([])
+      expect(verdictOf(page)).toMatchObject({ original: false, passed: true, regraded: true })
     })
 
     it('lists a build artefact the repository ignores and does not count it against the scope', async () => {

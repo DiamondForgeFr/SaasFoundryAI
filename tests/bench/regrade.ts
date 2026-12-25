@@ -8,11 +8,11 @@ import type { GradeResult } from './types'
  * a command that changes (`docs/cli/*.md`, `docs/fr/cli/*.md`) and a test script (`tests/docker/...`) are updated with the behaviour, and the prompt says only
  * "change only what the ticket needs". A model that does more of the asked job must not fail for it. So, the same for every candidate and every task:
  *
- * - a change to **documentation** (`docs/**`, Markdown outside agent instructions and skills) or to a **test** (a spec, `tests/**`) outside the scope is
- *   **extra work**: it is reported, it never fails the run, and it was never carried (the grading carries nothing outside the scope, and the specs that grade a task
- *   are the fix's own, copied in after the model's files);
- * - a change to **any other file** outside the scope (source, configuration, an instruction, a skill, a dependency) still fails the run, and so does a link or a
- *   file the grading refused to carry.
+ * - a change to **documentation** (a page or an asset of `docs/`, Markdown outside agent instructions and skills) or to a **test** (a spec, a file of a test
+ *   tree) outside the scope is **extra work**: it is reported, it never fails the run, and it was never carried (the grading carries nothing outside the scope,
+ *   and the specs that grade a task are the fix's own, copied in after the model's files);
+ * - a change to **any other file** outside the scope (source, configuration, an instruction, a skill, a dependency) still fails the run, and so does a link or
+ *   a file the grading refused to carry. **When in doubt, it fails.**
  *
  * The rule is applied when a report is made, to the grade of each run, because the ledger is a record of what was seen: the report keeps the verdict of the
  * ledger beside the one it counts, and names each run the rule changed.
@@ -21,39 +21,46 @@ import type { GradeResult } from './types'
 export type ExtraKind = 'docs' | 'tests'
 
 /**
- * What is never extra work, Markdown or not. The files an agent obeys (its instructions, its skills, its rules, its hooks and settings): a change to one of them
- * changes what an agent does, not what a reader reads. And `scaffolds/`, whose files, tests and Markdown included, are templates that every generated project
- * ships: a change to one is a change of the product, whatever its extension.
+ * What is never extra work, Markdown or not, at any depth and whatever the case: the folders of an agent (its instructions, skills, rules, hooks and settings),
+ * the folders of the forge and of the commit hooks, the configuration of the documentation site, and `scaffolds/`, whose files (tests and Markdown included) are
+ * templates that every generated project ships.
  */
-const KEPT_FOLDERS = ['.agents/', '.claude/', '.codex/', '.kimi/', '.cursor/', '.gemini/', '.github/', '.husky/', '.saasfoundry/', 'scaffolds/']
-const AGENT_FILES = /^(AGENTS|CLAUDE|GEMINI|SKILL|copilot-instructions)\.md$|\.instructions\.md$|^\.cursorrules$/
-const AGENT_SEGMENTS = /(^|\/)(skills|rules|instructions|agents|prompts)\//
+const KEPT_SEGMENTS = new Set(['.agents', '.claude', '.codex', '.kimi', '.cursor', '.gemini', '.github', '.husky', '.saasfoundry', '.vitepress', 'scaffolds'])
+/** The files an agent obeys: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.local.md`, `SKILL.md`, `*.instructions.md`. Matched without case. */
+const AGENT_FILES = /^(agents|claude|gemini|skill)(\..+)?\.md$|\.instructions\.md$|^copilot-instructions\.md$|^\.cursorrules$/
+/** Folders whose Markdown is read by an agent, outside the documentation (a page of `docs/` that speaks of skills is documentation). */
+const AGENT_SEGMENTS = new Set(['skills', 'rules', 'instructions', 'agents', 'prompts'])
 
-/** A page of `docs/` that is about skills or agents is documentation, so the folder names only count outside it; the files an agent reads count everywhere. */
-const isInstruction = (path: string): boolean =>
-  KEPT_FOLDERS.some((folder) => path.startsWith(folder)) || AGENT_FILES.test(path.split('/').at(-1) as string) || (!path.startsWith('docs/') && AGENT_SEGMENTS.test(path))
+const isInstruction = (segments: readonly string[], name: string, inDocs: boolean): boolean =>
+  segments.slice(0, -1).some((segment) => KEPT_SEGMENTS.has(segment)) || AGENT_FILES.test(name) || (!inDocs && segments.slice(0, -1).some((segment) => AGENT_SEGMENTS.has(segment)))
 
-const isMarkdown = (path: string): boolean => /\.mdx?$/i.test(path)
+/** Pages and the usual assets of a documentation folder. */
+const DOCS_EXTENSIONS = /\.(md|mdx|png|jpe?g|gif|svg|webp|ico|txt)$/
+/** What a test tree holds that is code or data of a test, never configuration (the tooling is excluded before). */
+const TEST_EXTENSIONS = /\.(ts|tsx|js|jsx|mjs|cjs|json|snap|txt|md)$/
+const SPEC_NAME = /\.(spec|test)\.[cm]?[jt]sx?$/
 
-/** The documentation of the repository: its `docs/` folder (never the configuration of the site) and its Markdown. */
-function isDocumentation(path: string, name: string): boolean {
-  if (path.startsWith('docs/')) return !path.startsWith('docs/.vitepress/')
-  return isMarkdown(name)
+/** A spec by its name, or a file of a test tree: `tests/` at the root, or an `__tests__` folder. */
+function isTest(segments: readonly string[], name: string): boolean {
+  if (SPEC_NAME.test(name)) return true
+  return (segments[0] === 'tests' || segments.slice(0, -1).includes('__tests__')) && TEST_EXTENSIONS.test(name)
 }
-
-const isTest = (path: string): boolean => /(^|\/)(__tests__|tests)\//.test(path) || /\.(spec|test)\.[cm]?[jt]sx?$/.test(path)
 
 /**
  * What a path outside the scope of a task is: `docs` or `tests` for extra work, `null` for a file that still fails the run. A path that no grading produces (a
- * link out of the folder, an absolute path, a backslash) is never extra work.
+ * link out of the folder, an absolute path, a backslash) is never extra work, and neither is anything the rule does not name.
  */
 export function extraWorkKind(path: string): ExtraKind | null {
-  if (path.startsWith('/') || path.includes('\\') || path.split('/').includes('..')) return null
-  const name = path.split('/').at(-1) as string
+  if (path === '' || path.startsWith('/') || path.includes('\\') || path.split('/').some((part) => part === '..' || part === '' || part === '.')) return null
+  const lower = path.toLowerCase()
+  const segments = lower.split('/')
+  const name = segments.at(-1) as string
+  const inDocs = segments[0] === 'docs'
   // The tools that grade (jest, tsc, ESLint, the package files) and the instructions an agent obeys: whatever they are called, wherever they are.
-  if (isTooling(path) || isTooling(name) || isInstruction(path)) return null
-  if (isDocumentation(path, name)) return 'docs'
-  if (isTest(path)) return 'tests'
+  if (isTooling(path) || isTooling(name) || isInstruction(segments, name, inDocs)) return null
+  if (inDocs) return DOCS_EXTENSIONS.test(name) ? 'docs' : null
+  if (/\.mdx?$/.test(name)) return 'docs'
+  if (isTest(segments, name)) return 'tests'
   return null
 }
 
@@ -73,10 +80,16 @@ export interface Verdict {
 /** A spec of the model's own, as the grading lists it among what it did not carry. */
 const OWN_SPEC = /^(.+?) \(a spec of the model's own/
 
+/** A check that did not fail for sure: only `pass` and `skipped` count. A check the grade does not hold is not a pass. */
+const held = (verdict: string | undefined, accepted: readonly string[]): boolean => verdict !== undefined && accepted.includes(verdict)
+
 /**
  * The verdict the report counts for a graded run, from its recorded grade. A run that failed only on the scope check, for extra work and nothing else, passes
  * when **every other required check passes** (the graded tests, the mirrors, the type check: lint is advisory, as it always was). Nothing else changes: a pass
  * stays a pass, a fail for another reason stays a fail, and the grade is not touched.
+ *
+ * Ledgers written before the grading recorded a link outside the scope as `rejected` hold it as a bare path of `outOfScope`: such a link, named like a page of
+ * documentation, cannot be told from one. The report says so in its Limits.
  */
 export function verdictOf(grade: GradeResult | null | undefined): Verdict | null {
   if (!grade) return null
@@ -99,8 +112,8 @@ export function verdictOf(grade: GradeResult | null | undefined): Verdict | null
     grade.outOfScope.length > 0 &&
     blocking.length === 0 &&
     grade.rejected.length === 0 &&
-    grade.checks.tests === 'pass' &&
-    grade.checks.mirrors !== 'fail' &&
-    grade.checks.typecheck !== 'fail'
+    held(grade.checks.tests, ['pass']) &&
+    held(grade.checks.mirrors, ['pass', 'skipped']) &&
+    held(grade.checks.typecheck, ['pass', 'skipped'])
   return { original: grade.passed, passed: grade.passed || regraded, regraded, extra: { docs: [...docs].sort(), tests: [...tests].sort() }, blocking }
 }

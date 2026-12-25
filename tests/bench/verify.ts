@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { gradeRun, runGradedTests, type GradeToolchain } from './grade'
+import { gradeRun, isSpecPath, matchesAny, runGradedTests, type GradeToolchain } from './grade'
 import { neededFoldersOf } from './protected'
 import { seatbeltRunner, type ToolRunner } from './tool'
 import type { BenchTask, TaskVerification } from './types'
@@ -124,8 +124,10 @@ export async function verifyAlternate(repoRoot: string, task: BenchTask, patch: 
     }
     const result = await gradeRun({ repoRoot, workspace, task, toolchain: options.toolchain, runner: options.runner, dependencies: options.dependencies ?? 'clone' })
     if (!result.passed) problems.push(`the second solution does not pass the grading: ${JSON.stringify(result.checks)} ${result.notes.join(' | ')}`)
-    // Another solution, not the reference again: at least one source file it changed must read differently from the fix's.
-    const sources = result.changedFiles.filter((path) => !task.fixFiles.includes(path))
+    // Another solution, not the reference again: at least one source file of the scope it changed must read differently from the fix's. A spec added beside the
+    // reference fix, or a file outside the scope, is no other solution.
+    const mirrored = task.mirrors.flat()
+    const sources = result.changedFiles.filter((path) => !isSpecPath(path) && !task.fixFiles.includes(path) && (matchesAny(path, task.inScope) || mirrored.includes(path)))
     let different = 0
     for (const path of sources) {
       const mine = await readFile(join(workspace.dir, path), 'utf8').catch(() => null)

@@ -77,6 +77,24 @@ describe('what counts as extra work: documentation and tests', () => {
     'scaffolds/blueprints/api/README.md',
     'scaffolds/overlays/modules/email/docs/setup.md',
     'scaffolds/blueprints/api/tests/unit/users.spec.ts',
+    // the names and folders of an agent, whatever the case and at any depth
+    'AGENTS.override.md',
+    'CLAUDE.local.md',
+    'agents.md',
+    'docs/guide/Agents.md',
+    'Scaffolds/blueprints/api/README.md',
+    'docs/.VitePress/config.mts',
+    'docs/.claude/settings.json',
+    'docs/.claude/notes.md',
+    'tests/.claude/settings.json',
+    'tests/docker/.codex/agents/x.md',
+    'docs/.github/workflows/x.md',
+    // what the rule does not name: a page of docs is a page or a usual asset, a test tree holds the code and the data of a test
+    'docs/guide/deploy.sh',
+    'docs/guide/config.yml',
+    'tests/docker/run.sh',
+    'tests/docker/Dockerfile',
+    'tests/docker/.env',
     // the site's own configuration, a test inside an instruction folder, a path no grading would produce
     'docs/.vitepress/config.mts',
     'docs/package.json',
@@ -138,6 +156,17 @@ describe('the verdict the report counts', () => {
     expect(verdictOf(grade({ outOfScope, checks: { typecheck: 'fail' } }))).toMatchObject({ passed: false, regraded: false })
     // Lint is advisory, as it always was; a mirror or a type check that was not asked for does not fail.
     expect(verdictOf(grade({ outOfScope, checks: { lint: 'fail', mirrors: 'pass', typecheck: 'skipped' } }))).toMatchObject({ passed: true, regraded: true })
+  })
+
+  it('accepts only pass or skipped for the other checks: a check the grade does not hold is not a pass', () => {
+    const outOfScope = ['docs/cli/sf-srs.md']
+    const missing = (check: 'tests' | 'mirrors' | 'typecheck'): GradeResult => {
+      const failed = grade({ outOfScope })
+      delete (failed.checks as Partial<GradeResult['checks']>)[check]
+      return failed
+    }
+    for (const check of ['tests', 'mirrors', 'typecheck'] as const) expect(verdictOf(missing(check))).toMatchObject({ passed: false, regraded: false })
+    expect(verdictOf(grade({ outOfScope, checks: { tests: 'skipped' } }))).toMatchObject({ passed: false, regraded: false })
   })
 
   it('does not turn a fail that is not a scope fail into a pass', () => {
