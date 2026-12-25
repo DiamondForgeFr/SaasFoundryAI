@@ -18,7 +18,8 @@ import { registerKimiPoolCommands } from './agents.kimi-pool'
 import { registerOutcomeCommands } from './agents.outcome'
 import { registerRoutingCommands } from './agents.routing'
 import { registerShellGuardCommand } from './agents.shell-guard'
-import { errorPayload, parsePositiveInteger } from './agents.shared'
+import { errorPayload, exitCodeOf, parseTicketArgument } from './agents.shared'
+import { showTicket } from '../workflow/ticket-key'
 
 interface AgentCommandOptions {
   json?: boolean
@@ -77,7 +78,7 @@ async function routeTask(options: AgentCommandOptions): Promise<void> {
   // The ticket says what the delegation is about (#1105): a value the flags leave out is read from its labels, before
   // the ledger lock is taken. The documented form of the command names no `--complexity`, and every record made that
   // way used to say "unknown". A label that cannot be read is said on stderr, and never holds the delegation up.
-  const ticket = parsePositiveInteger(options.ticket, '--ticket') ?? null
+  const ticket = (await parseTicketArgument(options.ticket, '--ticket')) ?? null
   const facts: RouteFacts | undefined = options.record
     ? await resolveRouteFacts(root, { ticket, complexity: options.complexity as Complexity | undefined, nature: options.nature as Nature | undefined })
     : undefined
@@ -108,7 +109,7 @@ async function routeTask(options: AgentCommandOptions): Promise<void> {
       facts.complexity ? `complexity ${facts.complexity} (${source(facts.complexitySource)})` : 'complexity unknown',
       ...(facts.nature ? [`nature ${facts.nature} (${source(facts.natureSource)})`] : [])
     ]
-    process.stdout.write(`Ticket #${ticket}: ${recorded.join(', ')}.\n`)
+    process.stdout.write(`Ticket ${showTicket(ticket)}: ${recorded.join(', ')}.\n`)
   }
   for (const route of routes) {
     const evidence = route.retry
@@ -369,7 +370,7 @@ export async function agentsCommand(
       if (payload.report !== undefined) process.stderr.write(`Report: ${JSON.stringify(payload.report, null, 2)}\n`)
       if (payload.recovery !== undefined) process.stderr.write(`Recovery: ${JSON.stringify(payload.recovery, null, 2)}\n`)
     }
-    process.exitCode = 1
+    process.exitCode = exitCodeOf(error)
   }
 }
 

@@ -324,6 +324,10 @@ describe('the landing pull request', () => {
   it('is named after the line and the working branch, with the ticket when one is given', () => {
     expect(landingText({ line: 'milestone/1.7.0', working: 'develop', what: 'the milestone line 1.7.0', mode: 'merge' }).title).toBe('chore: land milestone/1.7.0 on develop')
     expect(landingText({ line: 'milestone/1.7.0', working: 'develop', what: 'the milestone line 1.7.0', mode: 'merge', ticket: '1440' }).title).toBe('chore(#1440): land milestone/1.7.0 on develop')
+    // #1575: a key is written as it is
+    expect(landingText({ line: 'milestone/1.7.0', working: 'develop', what: 'the milestone line 1.7.0', mode: 'merge', ticket: 'PROJ-1440' }).title).toBe(
+      'chore(PROJ-1440): land milestone/1.7.0 on develop'
+    )
   })
 
   it('names the method to merge with, and holds no closing keyword or reference to a ticket', () => {

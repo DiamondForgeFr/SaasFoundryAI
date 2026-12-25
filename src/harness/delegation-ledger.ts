@@ -22,6 +22,7 @@ import { resolveGitCommonDir } from './git-agent-scope'
 import { resolveTierCandidate, ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingOverrides, type RoutingProvider, type TaskKind } from './routing-grid'
 import { CHECKS, OUTCOMES, SECRET_LIKE, type ExecutionActualOutcomeCode } from '../execution/calibration'
 import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
+import { isTicketRef, showTicket, type TicketRef } from '../workflow/ticket-key'
 
 /**
  * The delegation ledger (#1035, FR-AEX-014): one append-only JSONL file that records what every routed
@@ -151,7 +152,7 @@ export interface DelegationRunRecord {
   retryOf: string | null
   /** The route record the delegate echoed: where the task kind, the ticket and the trial flag come from. */
   route: string | null
-  ticket: number | null
+  ticket: TicketRef | null
   /** Null when no route says what the delegate was doing: the run is kept, but censored. */
   taskKind: TaskKind | null
   complexity: Complexity | null
@@ -177,7 +178,7 @@ export interface DelegationSignalRecord {
   id: string
   at: string
   /** A run by id, or the runs of a ticket (optionally of one task kind) that were done by then. */
-  target: { run: string } | { ticket: number; taskKind: TaskKind | null }
+  target: { run: string } | { ticket: TicketRef; taskKind: TaskKind | null }
   signal: OutcomeSignal
   note: string | null
 }
@@ -193,7 +194,7 @@ export interface DelegationRouteRecord {
   provider: RoutingProvider
   tier: string
   trial: boolean
-  ticket: number | null
+  ticket: TicketRef | null
   complexity: Complexity | null
   nature: Nature | null
   retryOf: string | null
@@ -218,7 +219,7 @@ export interface TicketStatusRecord {
   type: 'status'
   id: string
   at: string
-  ticket: number
+  ticket: TicketRef
   status: string
 }
 
@@ -335,7 +336,7 @@ export function assertRunRecord(value: unknown): asserts value is DelegationRunR
   for (const key of ['continues', 'route'] as const)
     if (value[key] !== null && value[key] !== undefined && !(typeof value[key] === 'string' && ID.test(value[key]))) issues.push(`${key} must be null or an id`)
   if (value.retryOf !== null && value.retryOf !== undefined && !(typeof value.retryOf === 'string' && ID.test(value.retryOf))) issues.push('retryOf must be null or an id')
-  if (value.ticket !== null && !(typeof value.ticket === 'number' && Number.isSafeInteger(value.ticket) && value.ticket > 0)) issues.push('ticket must be null or a positive integer')
+  if (value.ticket !== null && !isTicketRef(value.ticket)) issues.push('ticket must be null, a positive integer or a ticket key')
   if (value.taskKind !== null && !isTaskKind(value.taskKind)) issues.push(`taskKind must be null or one of ${TASK_KINDS.join(', ')}`)
   if (value.complexity !== null && !isOneOf(COMPLEXITIES, value.complexity)) issues.push(`complexity must be null or one of ${COMPLEXITIES.join(', ')}`)
   if (value.nature !== null && !isOneOf(NATURES, value.nature)) issues.push(`nature must be null or one of ${NATURES.join(', ')}`)
@@ -380,7 +381,7 @@ export function assertSignalRecord(value: unknown): asserts value is DelegationS
   if (!object(target)) issues.push('target must be { run } or { ticket, taskKind }')
   else if ('run' in target) {
     if (Object.keys(target).length !== 1 || typeof target.run !== 'string' || !ID.test(target.run)) issues.push('target.run must be a run id')
-  } else if (Object.keys(target).some((key) => key !== 'ticket' && key !== 'taskKind') || !(typeof target.ticket === 'number' && Number.isSafeInteger(target.ticket) && target.ticket > 0)) {
+  } else if (Object.keys(target).some((key) => key !== 'ticket' && key !== 'taskKind') || !isTicketRef(target.ticket)) {
     issues.push('target must be { run } or { ticket, taskKind }')
   } else if (target.taskKind !== null && !isTaskKind(target.taskKind)) issues.push('target.taskKind must be null or a task kind')
   if (issues.length) throw new LedgerValidationError(issues)
@@ -399,7 +400,7 @@ export function assertRouteRecord(value: unknown): asserts value is DelegationRo
   if (!isProvider(value.provider)) issues.push(`provider must be a routed coding agent (${ROUTING_PROVIDERS.join(', ')})`)
   if (typeof value.tier !== 'string' || !TIER.test(value.tier)) issues.push('tier must be a lowercase identifier')
   if (typeof value.trial !== 'boolean') issues.push('trial must be a boolean')
-  if (value.ticket !== null && !(typeof value.ticket === 'number' && Number.isSafeInteger(value.ticket) && value.ticket > 0)) issues.push('ticket must be null or a positive integer')
+  if (value.ticket !== null && !isTicketRef(value.ticket)) issues.push('ticket must be null, a positive integer or a ticket key')
   if (value.complexity !== null && !isOneOf(COMPLEXITIES, value.complexity)) issues.push(`complexity must be null or one of ${COMPLEXITIES.join(', ')}`)
   if (value.nature !== null && !isOneOf(NATURES, value.nature)) issues.push(`nature must be null or one of ${NATURES.join(', ')}`)
   if (value.retryOf !== null && !(typeof value.retryOf === 'string' && ID.test(value.retryOf))) issues.push('retryOf must be null or an id')
@@ -430,7 +431,7 @@ export function assertStatusRecord(value: unknown): asserts value is TicketStatu
   if (value.v !== LEDGER_VERSION || value.type !== 'status') issues.push(`a status is { v: ${LEDGER_VERSION}, type: 'status' }`)
   if (typeof value.id !== 'string' || !ID.test(value.id)) issues.push('id must be 20 hex characters')
   if (!iso(value.at)) issues.push('at must be an ISO-8601 UTC time with milliseconds')
-  if (!(typeof value.ticket === 'number' && Number.isSafeInteger(value.ticket) && value.ticket > 0)) issues.push('ticket must be a positive integer')
+  if (!isTicketRef(value.ticket)) issues.push('ticket must be a positive integer or a ticket key')
   if (!(typeof value.status === 'string' && /^[a-z][a-z -]{0,40}$/.test(value.status))) issues.push('status must be a lowercase status name')
   if (issues.length) throw new LedgerValidationError(issues)
 }
@@ -445,7 +446,7 @@ export interface RunInput {
   continues?: string | null
   retryOf?: string | null
   route?: string | null
-  ticket?: number | null
+  ticket?: TicketRef | null
   taskKind?: string | null
   complexity?: string | null
   nature?: string | null
@@ -537,7 +538,7 @@ export function buildRouteRecord(input: {
   provider: RoutingProvider
   tier: string
   trial: boolean
-  ticket?: number | null
+  ticket?: TicketRef | null
   complexity?: string | null
   nature?: string | null
   retryOf?: string | null
@@ -584,7 +585,7 @@ export function buildDetailRecord(
   return record
 }
 
-export function buildStatusRecord(input: { ticket: number; status: string; at?: string }, now: () => Date = () => new Date()): TicketStatusRecord {
+export function buildStatusRecord(input: { ticket: TicketRef; status: string; at?: string }, now: () => Date = () => new Date()): TicketStatusRecord {
   const record: TicketStatusRecord = { v: LEDGER_VERSION, type: 'status', id: newId(), at: input.at ?? now().toISOString(), ticket: input.ticket, status: input.status.trim().toLowerCase() }
   assertStatusRecord(record)
   return record
@@ -822,7 +823,7 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
   const final = (run: LedgerRun): LedgerRun => finals.get(run.id) ?? run
 
   // A signal reaches the agent's final segment: by id, or the latest run of each kind of a ticket that was done by then.
-  const byTicket = new Map<number, LedgerRun[]>()
+  const byTicket = new Map<TicketRef, LedgerRun[]>()
   for (const run of runs) {
     if (run.ticket === null || run.taskKind === null || run.superseded) continue
     const list = byTicket.get(run.ticket)
@@ -1379,7 +1380,9 @@ function describeUnmatched(record: DelegationSignalRecord, state: LedgerState): 
   if ('run' in record.target) return `No delegation run ${record.target.run} in the ledger.`
   const ticket = record.target.ticket
   const known = state.runs.filter((run) => run.ticket === ticket).length
-  return known ? `No run of ticket #${ticket}${record.target.taskKind ? ` for ${record.target.taskKind}` : ''} was recorded before now.` : `No delegation run is recorded for ticket #${ticket}.`
+  return known
+    ? `No run of ticket ${showTicket(ticket)}${record.target.taskKind ? ` for ${record.target.taskKind}` : ''} was recorded before now.`
+    : `No delegation run is recorded for ticket ${showTicket(ticket)}.`
 }
 
 // --- cheap lookups for a capture: no fold of the whole ledger ---------------------------------------

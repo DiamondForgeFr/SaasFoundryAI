@@ -328,6 +328,26 @@ describe('which branch is a ticket branch', () => {
     expect(matches('feat.(a|b)/12-x')).toBe(false)
   })
 
+  // #1575: in key style the ticket of a branch is a key of the project, and nothing else is a ticket branch
+  it('reads a key of the project where the number stands, in key style', () => {
+    const matches = ticketBranchMatcher({ workflow: { tool: 'jira', ticketKey: { style: 'key', projectKey: 'PROJ' } } })
+
+    for (const branch of ['feature/PROJ-1438-line-sync', 'fix/PROJ-12-a-bug']) expect(matches(branch)).toBe(true)
+    for (const branch of ['feature/1438-line-sync', 'feature/OTHER-12-x', 'feature/proj-12-x', 'feature/PROJ-012-x', 'feature/PROJ-12', 'feature/XPROJ-12-x']) expect(matches(branch)).toBe(false)
+  })
+
+  it('does not take a key for a number in number style', () => {
+    expect(ticketBranchMatcher({ workflow: { ticketKey: { style: 'number' } } })('feature/PROJ-12-x')).toBe(false)
+    expect(ticketBranchMatcher({ workflow: { ticketKey: { style: 'number' } } })('feature/12-x')).toBe(true)
+  })
+
+  it('finds no ticket branch when the style does not hold: nothing is rewritten on a guess', () => {
+    for (const ticketKey of ['PROJ', { style: 'jira' }, { style: 'key', projectKey: 'proj' }, { style: 'key', projectKey: '.*' }]) {
+      const matches = ticketBranchMatcher({ workflow: { tool: 'jira', ticketKey } })
+      expect(['feature/12-x', 'feature/PROJ-12-x', 'feature/proj-12-x'].filter(matches)).toEqual([])
+    }
+  })
+
   it('falls back to the defaults for a manifest that is not an object or names nothing usable', () => {
     for (const bad of [null, 'text', 3, [], { workflow: 'x' }, { workflow: { branchNaming: 'x' } }, { workflow: { branchNaming: { feature: 3 } } }]) {
       expect(ticketBranchMatcher(bad)('feature/1-a')).toBe(true)

@@ -447,6 +447,41 @@ describe('compiled sf agents route (#930)', () => {
       expect(await routes()).toEqual([expect.objectContaining({ ticket: 77, complexity: null, nature: null })])
     })
 
+    // #1575: a project whose tickets are named by a key, on another tool
+    describe('in key style', () => {
+      const style = async (ticketKey: unknown) => {
+        await writeFile(
+          join(project, '.saasfoundry.json'),
+          JSON.stringify({ version: 'test', projectName: 'route-demo', structure: 'cli', workflow: { tool: 'jira', ticketKey }, modules: { harness: { version: 5, agents: ['claude-code'] } } })
+        )
+        await mkdir(join(project, '.claude/skills/sf-tool-jira'), { recursive: true })
+        await writeFile(join(project, '.claude/skills/sf-tool-jira/jira-cli.sh'), '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/calls.log"\necho "complexity: low"\n')
+      }
+      const asked = () => readFile(join(project, '.claude/skills/sf-tool-jira/calls.log'), 'utf8')
+
+      it('records the key, asks the tool for it as it is, and names it without a #', async () => {
+        await style({ style: 'key', projectKey: 'PROJ' })
+        const result = record('--ticket', 'PROJ-1105')
+        expect(result.status).toBe(0)
+        expect(result.stdout).toMatch(/^Ticket PROJ-1105: complexity low \(from the ticket label\)/)
+        expect(await routes()).toEqual([expect.objectContaining({ ticket: 'PROJ-1105', complexity: 'low' })])
+        expect(await asked()).toBe('get-labels PROJ-1105\n')
+      })
+
+      it('refuses a number with exit 1, and a style that does not hold with exit 2, and asks and records nothing', async () => {
+        await style({ style: 'key', projectKey: 'PROJ' })
+        const number = record('--ticket', '1105')
+        expect(number.status).toBe(1)
+        expect(number.stderr).toContain('--ticket must be a ticket key such as PROJ-12, got "1105".')
+        await style({ style: 'key' })
+        const field = record('--ticket', 'PROJ-1105')
+        expect(field.status).toBe(2)
+        expect(field.stderr).toContain('workflow.ticketKey.projectKey is not a project key')
+        await expect(asked()).rejects.toThrow()
+        await expect(routes()).rejects.toThrow()
+      })
+    })
+
     it('asks the ticket nothing without --ticket, or without --record', async () => {
       expect(record().status).toBe(0)
       const read = spawnSync(process.execPath, [join(ROOT, 'bin/sf.js'), 'agents', 'route', '--task', 'multi-file-feature', '--provider', 'claude-code', '--json'], {

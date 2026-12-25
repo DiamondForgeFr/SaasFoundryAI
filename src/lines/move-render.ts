@@ -2,6 +2,7 @@ import chalk from 'chalk'
 
 import type { LineMovePlan, LineMoveRefusal, MoveCase, MoveStepId } from './move'
 import { plainText } from './render'
+import { showTicket } from '../workflow/ticket-key'
 
 /**
  * `sf workflow line move` for a person (#1439): the plan, printed before anything is done, and the outcome of each step after.
@@ -43,7 +44,7 @@ const CASE_TEXT: Record<MoveCase, string> = {
 /** The plan of a move, ending with a blank line. */
 export function renderMovePlan(view: MovePlanView): string {
   const { plan } = view
-  const id = `#${plan.ticket.number}`
+  const id = showTicket(plan.ticket.number)
   const state = [plan.ticket.state, plan.ticket.status].filter((part): part is string => part !== null && part !== '').join(', ')
   const out: string[] = [
     '',
@@ -70,7 +71,7 @@ export function renderMovePlan(view: MovePlanView): string {
   if (plan.children.staying.length > 0) {
     out.push(row('children', 'not moved: each has its own line'))
     for (const child of plan.children.staying)
-      out.push(sub(`#${child.number} ${plainText(JSON.stringify(child.title))} (${plainText(child.status ?? 'no status')}), in ${plainText(child.milestone ?? 'no milestone')}`))
+      out.push(sub(`${showTicket(child.number)} ${plainText(JSON.stringify(child.title))} (${plainText(child.status ?? 'no status')}), in ${plainText(child.milestone ?? 'no milestone')}`))
   }
   if (plan.warnings.length > 0) {
     out.push('', chalk.bold(`Warnings (${plan.warnings.length})`))
@@ -103,7 +104,7 @@ export function renderMoveOutcome(view: MoveOutcomeView): string {
   const failed = view.results.some((result) => result.state === 'failed')
   const out: string[] = [
     '',
-    chalk.bold(failed ? `Line move: #${view.ticket} is NOT completely moved to ${plainText(view.milestone)}` : `Line move: #${view.ticket} to ${plainText(view.milestone)}`),
+    chalk.bold(failed ? `Line move: ${showTicket(view.ticket)} is NOT completely moved to ${plainText(view.milestone)}` : `Line move: ${showTicket(view.ticket)} to ${plainText(view.milestone)}`),
     ''
   ]
   const width = Math.max(...view.results.map((result) => result.id.length), 0)

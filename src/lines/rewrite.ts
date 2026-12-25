@@ -5,6 +5,7 @@ import path from 'node:path'
 import { LINES_REMOTE } from './branches'
 import { NETWORK_BOUNDS, WORKTREE_BOUNDS, redact, refusalMessage, runGit, spawnFailure, splitLines, type GitCallOptions } from './git-call'
 import { protectedRefusalOf, type RewritePolicy } from './rewrite-policy'
+import { readTicketKey, ticketSource } from '../workflow/ticket-key'
 
 /**
  * The git engine that rewrites branches of a line (#1438, FR-LINES-007; reused by `line move`, #1439, and `line land`, #1440): it rebases
@@ -48,10 +49,14 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
  * Whether a branch is named like the branch of a ticket (`workflow.branchNaming`, the patterns that carry a ticket number `{N}`:
  * `feature/{N}-{description}`, `fix/{N}-{description}`). A pull request from any other branch (a bot's, a person's own) is not a ticket
  * of the line: the sync lists it and does not rewrite what it was not told is a ticket branch. The patterns of the manifest replace the
- * defaults when it has any with a number.
+ * defaults when it has any with a number. `{N}` is a key of the project when `workflow.ticketKey` says so (#1575); a field that does not hold
+ * makes no branch a ticket branch, so that nothing is rewritten on a guess.
  */
 export function ticketBranchMatcher(manifest: unknown): (branch: string) => boolean {
   const workflow = isRecord(manifest) && isRecord(manifest.workflow) ? manifest.workflow : {}
+  const style = readTicketKey({ workflow })
+  if (!style.ok) return () => false
+  const ticket = ticketSource(style.key, '\\d+')
   const naming = isRecord(workflow.branchNaming) ? workflow.branchNaming : {}
   const own = Object.values(naming).filter((value): value is string => typeof value === 'string' && value.includes('{N}'))
   const patterns = own.length > 0 ? own : DEFAULT_TICKET_BRANCH_PATTERNS
@@ -60,7 +65,7 @@ export function ticketBranchMatcher(manifest: unknown): (branch: string) => bool
       new RegExp(
         `^${pattern
           .split(/(\{[A-Za-z]+\})/)
-          .map((part) => (part === '{N}' ? '\\d+' : /^\{[A-Za-z]+\}$/.test(part) ? '.+' : escapeRegExp(part)))
+          .map((part) => (part === '{N}' ? ticket : /^\{[A-Za-z]+\}$/.test(part) ? '.+' : escapeRegExp(part)))
           .join('')}$`
       )
   )

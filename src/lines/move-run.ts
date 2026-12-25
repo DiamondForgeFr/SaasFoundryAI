@@ -34,6 +34,7 @@ import { firstLine, runWorkflowCli } from './run-workflow-cli'
 import { MIN_GIT_FOR_PUBLISH, gitIsAtLeast, gitVersion, openRewriteSession, pruneStaleRewrites, resolveDefaultBranch, rewritePolicyFor, type RewriteSession } from './rewrite'
 import { readLineSettings, readReleasePattern } from './settings'
 import { parseVersionTitle } from './version'
+import { showTicket, type TicketKeyStyle } from '../workflow/ticket-key'
 
 /**
  * `sf workflow line move` (#1439, FR-LINES-008): reads the ticket, its pull requests and the lines, prints what it is about to do, then does it, step by step.
@@ -53,8 +54,10 @@ export interface LineMoveRunOptions {
   projectRoot: string
   /** The parsed `.saasfoundry.json`. */
   manifest: unknown
-  /** The number of the ticket. */
+  /** The number of the ticket, or its key. */
   ticket: string
+  /** How the project names a ticket (`workflow.ticketKey`). */
+  ticketKey: TicketKeyStyle
   /** The version of the milestone it goes to, as typed. */
   milestone: string
   dryRun: boolean
@@ -144,17 +147,17 @@ export async function runLineMove(options: LineMoveRunOptions, deps: LineMoveDep
   const prTargetBranch = text(workflow.prTargetBranch) || workingBranch
 
   // ---- the ticket and its pull requests
-  const factsRead = await readTicketFacts(projectRoot, ticket, { env, timeoutMs })
+  const factsRead = await readTicketFacts(projectRoot, ticket, { env, timeoutMs, ticketKey: options.ticketKey })
   if (!factsRead.ok) {
     if (factsRead.reason === 'unsupported') {
       return refuse({
         code: 'milestones-unsupported',
         exit: LINE_MOVE_REFUSALS['milestones-unsupported'],
-        message: `The ticket tool of this project cannot give the facts of #${ticket} (${factsRead.detail}), so there is nothing to move it by.`,
+        message: `The ticket tool of this project cannot give the facts of ${showTicket(ticket)} (${factsRead.detail}), so there is nothing to move it by.`,
         remediation: factsRead.remediation ?? 'Move the ticket and its work by hand.'
       })
     }
-    return fail(`The facts of #${ticket} could not be read: ${factsRead.detail}${factsRead.remediation === undefined ? '' : ` ${factsRead.remediation}`}`)
+    return fail(`The facts of ${showTicket(ticket)} could not be read: ${factsRead.detail}${factsRead.remediation === undefined ? '' : ` ${factsRead.remediation}`}`)
   }
   const { facts } = factsRead
 
@@ -226,7 +229,7 @@ export async function runLineMove(options: LineMoveRunOptions, deps: LineMoveDep
               plan.picks.map((pick) => pick.commit.slice(0, 7))
             )
           )
-        if (picked.kind === 'failed') return fail(`The work of #${ticket} could not be applied on ${plan.target.line}: ${picked.message}`)
+        if (picked.kind === 'failed') return fail(`The work of ${showTicket(ticket)} could not be applied on ${plan.target.line}: ${picked.message}`)
         trialSha = picked.tip
       }
     }
@@ -381,21 +384,25 @@ async function runSteps(context: StepsContext): Promise<number> {
     const open = await issueIsOpen()
     if (open !== true) {
       reopenFailed = true
-      todo.push(`Reopen the issue yourself: gh issue reopen ${ticket}.`)
+      // a key names no GitHub issue: there is no command of gh to give for it
+      todo.push(options.ticketKey.style === 'number' ? `Reopen the issue yourself: gh issue reopen ${ticket}.` : `Reopen ${ticket} yourself in the ticket tool.`)
       return {
         id: 'ticket',
         state: 'failed',
-        detail: open === false ? `#${ticket} is at ${plan.reopenStatus} but its issue is still closed` : `#${ticket} is at ${plan.reopenStatus}, and whether its issue is open could not be read back`
+        detail:
+          open === false
+            ? `${showTicket(ticket)} is at ${plan.reopenStatus} but its issue is still closed`
+            : `${showTicket(ticket)} is at ${plan.reopenStatus}, and whether its issue is open could not be read back`
       }
     }
-    return { id: 'ticket', state: 'done', detail: `#${ticket} reopened and moved to ${plan.reopenStatus}` }
+    return { id: 'ticket', state: 'done', detail: `${showTicket(ticket)} reopened and moved to ${plan.reopenStatus}` }
   }
 
   const milestone = async (): Promise<MoveStepResult> => {
     const step = plan.steps.find((entry) => entry.id === 'milestone')
-    if (step?.already === true) return { id: 'milestone', state: 'already', detail: `#${ticket} is in ${plan.target.milestone} already` }
+    if (step?.already === true) return { id: 'milestone', state: 'already', detail: `${showTicket(ticket)} is in ${plan.target.milestone} already` }
     const outcome = await call(['milestone', 'assign', ticket, plan.target.milestone])
-    if (outcome.kind === 'exit' && outcome.code === 0) return { id: 'milestone', state: 'done', detail: `#${ticket} is in ${plan.target.milestone}` }
+    if (outcome.kind === 'exit' && outcome.code === 0) return { id: 'milestone', state: 'done', detail: `${showTicket(ticket)} is in ${plan.target.milestone}` }
     todo.push(`Set the milestone yourself: workflow-cli.sh milestone assign ${ticket} ${shellWord(plan.target.milestone)}.`)
     return { id: 'milestone', state: 'failed', detail: said(outcome) }
   }
@@ -407,14 +414,14 @@ async function runSteps(context: StepsContext): Promise<number> {
     const failed: string[] = []
     for (const child of late) {
       const outcome = await call(['milestone', 'assign', child.number, plan.target.milestone])
-      if (outcome.kind === 'exit' && outcome.code === 0) moved.push(`#${child.number}`)
-      else failed.push(`#${child.number} (${said(outcome)})`)
+      if (outcome.kind === 'exit' && outcome.code === 0) moved.push(showTicket(child.number))
+      else failed.push(`${showTicket(child.number)} (${said(outcome)})`)
     }
     if (failed.length > 0) {
       todo.push(`Set the milestone of ${failed.map((entry) => entry.split(' ')[0]).join(', ')} yourself: workflow-cli.sh milestone assign <child> ${shellWord(plan.target.milestone)}.`)
       return { id: 'children', state: 'failed', detail: `${failed.join(', ')} not moved${moved.length > 0 ? `; ${moved.join(', ')} moved` : ''}` }
     }
-    return { id: 'children', state: 'done', detail: `${moved.join(', ')} moved to ${plan.target.milestone}: their commit is on the branch of #${ticket}` }
+    return { id: 'children', state: 'done', detail: `${moved.join(', ')} moved to ${plan.target.milestone}: their commit is on the branch of ${showTicket(ticket)}` }
   }
 
   const comment = async (): Promise<MoveStepResult> => {
@@ -427,13 +434,13 @@ async function runSteps(context: StepsContext): Promise<number> {
         `- Work: ${plan.work}`,
         ...(plan.target.line === null ? [] : [`- Line: ${plan.source === null ? 'none' : plan.source} → ${plan.target.line}`]),
         ...(plan.branch === null ? [] : [`- Branch: ${plan.branch.name}`]),
-        ...(plan.children.moving.length > 0 ? [`- Bundled children moved with it: ${plan.children.moving.map((child) => `#${child.number}`).join(', ')}`] : []),
+        ...(plan.children.moving.length > 0 ? [`- Bundled children moved with it: ${plan.children.moving.map((child) => showTicket(child.number)).join(', ')}`] : []),
         ...(reopenFailed ? [`- Still to do: the ticket is not reopened yet (workflow-cli.sh update-status ${ticket} ${shellWord(plan.reopenStatus)}, from a checkout of its branch).`] : [])
       ].join('\n')
       writeFileSync(file, `${body}\n`)
       const outcome = await call(['comment', ticket, file])
-      if (outcome.kind === 'exit' && outcome.code === 0) return { id: 'comment', state: 'done', detail: `a comment records the move on #${ticket}` }
-      warnings.push(`The comment on #${ticket} was not posted (${said(outcome)}): the move itself was made.`)
+      if (outcome.kind === 'exit' && outcome.code === 0) return { id: 'comment', state: 'done', detail: `a comment records the move on ${showTicket(ticket)}` }
+      warnings.push(`The comment on ${showTicket(ticket)} was not posted (${said(outcome)}): the move itself was made.`)
       return { id: 'comment', state: 'skipped', detail: 'the comment was not posted' }
     } finally {
       rmSync(directory, { recursive: true, force: true })

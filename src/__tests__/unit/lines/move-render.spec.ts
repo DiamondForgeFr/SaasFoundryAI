@@ -66,6 +66,15 @@ describe('renderMovePlan (#1439)', () => {
     expect(text.endsWith('\n')).toBe(true)
   })
 
+  // #1575: a key is written as it is
+  it('names a ticket and a child in key style by their key', () => {
+    const text = renderMovePlan(view({ plan: { ...PLAN, ticket: { ...PLAN.ticket, number: 'PROJ-42' }, children: { moving: [], staying: [{ ...PLAN.children.staying[0], number: 'PROJ-44' }] } } }))
+    expect(text).toContain('Line move: PROJ-42 to v1.7.0')
+    expect(text).toContain('ticket    PROJ-42 "Add the thing"')
+    expect(text).toContain('    PROJ-44 "Own PR" (In progress), in v1.8.0')
+    expect(text).not.toContain('#PROJ')
+  })
+
   it('says it is a dry run, and leaves the repository out when origin is not one of GitHub', () => {
     expect(renderMovePlan(view({ dryRun: true, repository: null }))).toContain('Line move: #42 to v1.7.0  (dry run)')
     expect(renderMovePlan(view({ repository: null }))).not.toContain('(repository ')
@@ -152,6 +161,12 @@ describe('renderMoveOutcome (#1439)', () => {
     expect(text).toContain('  milestone     already  #42 is in v1.7.0 already')
     expect(text).toContain('  comment       skipped  the comment was not posted')
     expect(text).not.toContain('idempotent')
+  })
+
+  it('names a ticket in key style by its key, moved or not', () => {
+    const key = { ...ok, ticket: 'PROJ-42' }
+    expect(renderMoveOutcome({ ...key, results: [{ id: 'milestone', state: 'done', detail: 'x' }] })).toContain('Line move: PROJ-42 to v1.7.0')
+    expect(renderMoveOutcome({ ...key, results: [{ id: 'milestone', state: 'failed', detail: 'x' }] })).toContain('Line move: PROJ-42 is NOT completely moved to v1.7.0')
   })
 
   it('says a ticket is not completely moved when a step failed, what to do by hand, and that a rerun finishes the rest', () => {

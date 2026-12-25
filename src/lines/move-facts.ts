@@ -2,8 +2,9 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 
 import { WORKFLOW_SKILL_DIR } from '../installers/workflow-skill.installer'
-import type { LinePresence, MoveChild, MoveMergedPullRequest, MoveOpenPullRequest, MoveTicketFacts, PresenceVerdict } from './move'
+import { lineTicketPattern, type LinePresence, type MoveChild, type MoveMergedPullRequest, type MoveOpenPullRequest, type MoveTicketFacts, type PresenceVerdict } from './move'
 import { firstLine, runWorkflowCli, seconds } from './run-workflow-cli'
+import { showTicket, type TicketKeyStyle } from '../workflow/ticket-key'
 
 /**
  * What `sf workflow line move` reads of a ticket (#1439, FR-LINES-008), through the workflow CLI of the project: the facts of the ticket and its pull requests
@@ -17,10 +18,13 @@ export type FactsRead = { ok: true; facts: MoveTicketFacts } | { ok: false; reas
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const COMMIT = /^[0-9a-f]{40}$/
-const TICKET = /^[1-9][0-9]{0,8}$/
 
-/** The facts in the output of `ticket-facts`, or what is wrong with it. `ticket` is the number that was asked for: an answer about another one is refused. */
-export function parseTicketFacts(output: string, ticket: string): { ok: true; facts: MoveTicketFacts } | { ok: false; detail: string } {
+/**
+ * The facts in the output of `ticket-facts`, or what is wrong with it. `ticket` is the number, or the key, that was asked for: an answer about another one is
+ * refused, and so is a child that is not named the way the project (`key`) names a ticket.
+ */
+export function parseTicketFacts(output: string, ticket: string, key: TicketKeyStyle = { style: 'number' }): { ok: true; facts: MoveTicketFacts } | { ok: false; detail: string } {
+  const childTicket = lineTicketPattern(key)
   let parsed: unknown
   try {
     parsed = JSON.parse(output)
@@ -71,11 +75,11 @@ export function parseTicketFacts(output: string, ticket: string): { ok: true; fa
     const at = `child ${index + 1}`
     if (!isRecord(entry)) return { ok: false, detail: `${at} is not an object` }
     const { number, title, status, bundled, milestone } = entry
-    if (typeof number !== 'string' || !TICKET.test(number)) return { ok: false, detail: `${at} has no ticket number` }
-    if (typeof title !== 'string') return { ok: false, detail: `${at} (#${number}) has no title` }
-    if (status !== null && typeof status !== 'string') return { ok: false, detail: `${at} (#${number}) has a status that is neither text nor null` }
-    if (typeof bundled !== 'boolean') return { ok: false, detail: `${at} (#${number}) does not say whether it is bundled into its parent's pull request` }
-    if (milestone !== null && typeof milestone !== 'string') return { ok: false, detail: `${at} (#${number}) has a milestone that is neither text nor null` }
+    if (typeof number !== 'string' || !childTicket.test(number)) return { ok: false, detail: `${at} has no ticket number` }
+    if (typeof title !== 'string') return { ok: false, detail: `${at} (${showTicket(number)}) has no title` }
+    if (status !== null && typeof status !== 'string') return { ok: false, detail: `${at} (${showTicket(number)}) has a status that is neither text nor null` }
+    if (typeof bundled !== 'boolean') return { ok: false, detail: `${at} (${showTicket(number)}) does not say whether it is bundled into its parent's pull request` }
+    if (milestone !== null && typeof milestone !== 'string') return { ok: false, detail: `${at} (${showTicket(number)}) has a milestone that is neither text nor null` }
     children.push({ number, title, status: status ?? null, bundled, milestone: milestone ?? null })
   }
 
@@ -102,6 +106,8 @@ export interface WorkflowCliCallOptions {
   env?: NodeJS.ProcessEnv
   /** Bounds a call to the ticket tool; `work-present` reads git as well and is given at least `PRESENCE_TIMEOUT_MS`. */
   timeoutMs: number
+  /** How the project names a ticket, for the children in the facts; number style by default. */
+  ticketKey?: TicketKeyStyle
   /**
    * A file with the `mergedPullRequests` of the facts of the ticket (`work-present --merged-from`): the lines are asked one after the other, and each answer would
    * list the merged pull requests of the whole repository again.
@@ -131,7 +137,7 @@ export async function readTicketFacts(projectRoot: string, ticket: string, optio
   }
   if (outcome.kind === 'error') return { ok: false, reason: 'failed', detail: firstLine(outcome.message) }
   if (outcome.code === 0) {
-    const parsed = parseTicketFacts(outcome.stdout, ticket)
+    const parsed = parseTicketFacts(outcome.stdout, ticket, options.ticketKey)
     return parsed.ok ? parsed : { ok: false, reason: 'failed', detail: parsed.detail }
   }
   const detail = firstLine(outcome.stderr) || `the call exited with status ${outcome.code ?? 'unknown'}`

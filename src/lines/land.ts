@@ -5,6 +5,7 @@ import type { MilestoneRead } from './milestones'
 import { compareReleases, type Line, type LinesReport } from './resolve'
 import { STREAM_NAME_PATTERN, streamBranch, type LineSettings } from './settings'
 import { parseVersionTitle } from './version'
+import { showTicket } from '../workflow/ticket-key'
 
 /**
  * Landing a line (#1440, FR-LINES-009): the decisions of `sf workflow line land`, taken from what was read and nothing else.
@@ -453,7 +454,7 @@ export function landingText(input: { line: string; working: string; what: string
       ? 'a merge commit (`gh pr merge --merge`): one commit on the working branch stands for the milestone, and `git revert -m 1` undoes it at once'
       : 'a rebase (`gh pr merge --rebase`): the working branch takes the commits of the line, linear history'
   return {
-    title: `chore${input.ticket === undefined ? '' : `(#${input.ticket})`}: land ${line} on ${working}`,
+    title: `chore${input.ticket === undefined ? '' : `(${showTicket(input.ticket)})`}: land ${line} on ${working}`,
     body: [
       `Lands ${what} \`${line}\` on \`${working}\`.`,
       '',

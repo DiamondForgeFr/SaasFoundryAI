@@ -13,6 +13,7 @@ import {
   queueStatus,
   QueueHost,
   QueueDeps,
+  runName,
   runQueued,
   scanSlots,
   SLOT_ENV,
@@ -149,6 +150,21 @@ describe('ci queue', () => {
     const attempt = await tryAcquire(ctxFor(host, { ticket: '1330' }))
     expect(attempt.slot).toBeUndefined()
     expect(describeQueue({ position: attempt.position!, queued: attempt.queued!, holders: attempt.holders! }, host.now())).toBe('1st of 1; held by #1438 (suites, 0 min)')
+  })
+
+  // #1575: a key is shown as it is; anything else keeps the # it always had, and a run with no ticket is its worktree
+  it.each<[string | undefined, string]>([
+    ['1438', '#1438'],
+    ['PROJ-1438', 'PROJ-1438'],
+    ['proj-1438', '#proj-1438'],
+    ['PROJ-01', '#PROJ-01'],
+    ['holder', '#holder'],
+    ['', 'checkout'],
+    [undefined, 'checkout']
+  ])('names a run of ticket %j %s, where the slots are described and alone', (ticket, name) => {
+    expect(runName({ ticket, worktree: 'checkout' })).toBe(name)
+    const holder = { ticket, worktree: 'checkout', stage: 'suites', startedAt: 0 } as never
+    expect(describeQueue({ position: 1, queued: 1, holders: [holder] }, 0)).toBe(`1st of 1; held by ${name} (suites, 0 min)`)
   })
 
   it('frees a slot whose wrapper and child are both dead, and keeps one whose child lives', async () => {

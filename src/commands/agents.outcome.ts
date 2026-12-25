@@ -1,7 +1,7 @@
 import { Command } from 'commander'
 import { isAbsolute } from 'path'
 
-import { parseList, parseNonNegativeInteger, parsePositiveInteger, runAgentsSubcommand } from './agents.shared'
+import { parseList, parseNonNegativeInteger, parseTicketArgument, runAgentsSubcommand } from './agents.shared'
 import { appendCaptureError, type CaptureErrorStage } from '../harness/capture-errors'
 import { CAPTURE_HOSTS, captureHostEvent, type CaptureResult } from '../harness/delegation-capture'
 import {
@@ -24,6 +24,7 @@ import { readProjectRouting } from '../harness/project-routing'
 import { ROUTING_PROVIDERS, TASK_KINDS, parseTaskKind, type TaskKind } from '../harness/routing-grid'
 import { pricingOf, runAdjustment } from '../harness/routing-runtime'
 import { adjustmentPayload, describeAdjustment } from './agents.routing'
+import { showTicket } from '../workflow/ticket-key'
 
 export interface OutcomeRecordOptions {
   kind?: string
@@ -90,7 +91,7 @@ export async function outcomeRecord(options: OutcomeRecordOptions): Promise<void
     const record = buildRunRecord(
       {
         host: 'manual',
-        ticket: parsePositiveInteger(options.ticket, '--ticket') ?? null,
+        ticket: (await parseTicketArgument(options.ticket, '--ticket')) ?? null,
         taskKind: options.kind ?? null,
         complexity: options.complexity ?? null,
         nature: options.nature ?? null,
@@ -138,13 +139,13 @@ export async function outcomeMark(target: string | undefined, signal: string | u
     if (options.kind !== undefined) parseTaskKind(options.kind)
     const byRun = /^[0-9a-f]{20}$/.test(target)
     if (byRun && options.kind !== undefined) throw new Error('--kind narrows a ticket; a run id already names one run.')
-    const ticket = byRun ? undefined : parsePositiveInteger(target, 'The target')
+    const ticket = byRun ? undefined : await parseTicketArgument(target, 'The target')
     let kind: TaskKind | null = options.kind ? parseTaskKind(options.kind) : null
     if (!byRun && kind === null) {
       const state = await readLedger(dir)
       const recorded = new Set(state.runs.filter((run) => run.ticket === ticket && !run.superseded).map((run) => run.taskKind))
       kind = DELIVERY_KINDS.find((candidate) => recorded.has(candidate)) ?? null
-      if (kind === null) throw new Error(`No delivery run (${DELIVERY_KINDS.join(', ')}) is recorded for ticket #${ticket}. Name the kind with --kind <kind>, or mark one run by its id.`)
+      if (kind === null) throw new Error(`No delivery run (${DELIVERY_KINDS.join(', ')}) is recorded for ticket ${showTicket(ticket!)}. Name the kind with --kind <kind>, or mark one run by its id.`)
     }
     const record = buildSignalRecord({ target: byRun ? { run: target } : { ticket: ticket!, taskKind: kind }, signal, note: options.note ?? null })
     const result = await appendSignal(dir, record)
@@ -152,7 +153,7 @@ export async function outcomeMark(target: string | undefined, signal: string | u
       process.stdout.write(JSON.stringify({ outcomeVersion: 1, status: 'appended', id: result.id, matched: result.matched, signal, kind }, null, 2) + '\n')
       return
     }
-    const subject = byRun ? `run ${target}` : `ticket #${ticket} (${kind})`
+    const subject = byRun ? `run ${target}` : `ticket ${showTicket(ticket!)} (${kind})`
     process.stdout.write(`Marked ${result.matched} delegation run${result.matched === 1 ? '' : 's'} of ${subject} as ${signal}: a success now counts as a failure.\n`)
   })
 }
@@ -166,7 +167,7 @@ export async function outcomeStatusEvent(ticket: string | undefined, status: str
   await runAgentsSubcommand(options, async () => {
     if (!ticket || !status) throw new Error('Name the ticket and its new status: sf agents outcome status-event <ticket> <status>.')
     const dir = await requireLedgerDir(process.cwd())
-    const record = buildStatusRecord({ ticket: parsePositiveInteger(ticket, 'The ticket')!, status })
+    const record = buildStatusRecord({ ticket: (await parseTicketArgument(ticket, 'The ticket'))!, status })
     const written = await appendEntry(dir, record)
     if (options.json) process.stdout.write(JSON.stringify({ outcomeVersion: 1, status: written.status, id: record.id, ticket: record.ticket, ticketStatus: record.status }, null, 2) + '\n')
   })

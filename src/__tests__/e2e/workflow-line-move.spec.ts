@@ -27,9 +27,9 @@ describe('sf workflow line move through the compiled CLI', () => {
   let hookBaseline = 0
   let ghBaseline = 0
 
-  const writeProjectManifest = async () => {
+  const writeProjectManifest = async (patch: Record<string, unknown> = {}) => {
     const { workflow } = workflowConfigFromPreset('solo', 'github-projects')
-    await writeManifest(fixture.dir, { version: '1.6.0', generatedAt: new Date().toISOString(), structure: 'cli', projectName: 'external', workflow } as never)
+    await writeManifest(fixture.dir, { version: '1.6.0', generatedAt: new Date().toISOString(), structure: 'cli', projectName: 'external', workflow: { ...workflow, ...patch } } as never)
   }
 
   /**
@@ -65,7 +65,7 @@ case "$1" in
     case "$(git branch --show-current)" in feature/$2-*) ;; *) echo "✗ Ticket #$2 cannot enter 'AI Testing': origin holds several branches of #$2 and no worktree here says which one has the work." >&2; exit 2 ;; esac
     [ -f "$here/refuse-update-status" ] && { cat "$here/refuse-update-status" >&2; exit 2; }
     exit 0 ;;
-  get-ticket) printf '{"number":%s,"state":"%s"}\\n' "$2" "$(cat "$here/issue-state.txt" 2>/dev/null || echo OPEN)" ;;
+  get-ticket) printf '{"number":"%s","state":"%s"}\\n' "$2" "$(cat "$here/issue-state.txt" 2>/dev/null || echo OPEN)" ;;
   comment) echo "comment $2" >> "$here/calls.log"; cp "$3" "$here/comment.md" ;;
   create-pr)
     echo "create-pr $*" >> "$here/calls.log"
@@ -576,6 +576,100 @@ esac
       expect(pushed()).toEqual([])
       expect(calls()).toEqual([])
       expect(gh()).toEqual([])
+    })
+  })
+
+  // #1575: a project whose tickets are named by a key: the ticket tool is asked by the key, and the pull requests keep their numbers
+  describe('in key style', () => {
+    const KEY = { tool: 'jira', ticketKey: { style: 'key', projectKey: 'PROJ' } }
+
+    /** The squash of PROJ-42 on milestone/1.8.0, with a bundled child, once the ticket is closed. */
+    const squashedOnEight = (): void => {
+      lines()
+      const squash = commitOn('milestone/1.8.0', 'ticket.txt')
+      git(['fetch', '-q', 'origin'])
+      setFacts({
+        ticket: { number: 'PROJ-42', state: 'closed', status: 'Done', milestone: 'v1.8.0' },
+        merged: [{ number: 50, head: 'feature/PROJ-42-thing', base: 'milestone/1.8.0', mergedAt: new Date().toISOString(), mergeCommit: squash, patchId: patchOf(squash) }],
+        children: [{ number: 'PROJ-43', title: 'Child', status: 'In progress', bundled: true, milestone: 'v1.8.0' }]
+      })
+      setPresence({ develop: 1, 'milestone/1.7.0': 1, 'milestone/1.8.0': 0 })
+    }
+
+    it('moves the work, the children and the ticket, and names them by their key everywhere', async () => {
+      await writeProjectManifest(KEY)
+      squashedOnEight()
+
+      const run = sf('PROJ-42', '1.7.0')
+
+      expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: '' })
+      expect(pushed()).toEqual(['create feature/PROJ-42-thing-1.7.0'])
+      expect(calls().filter((line) => !line.startsWith('create-pr-head'))).toEqual([
+        'create-pr create-pr PROJ-42 --draft --head feature/PROJ-42-thing-1.7.0 --base milestone/1.7.0',
+        'milestone assign PROJ-42 v1.7.0 line-move=1',
+        'milestone assign PROJ-43 v1.7.0 line-move=1',
+        'update-status PROJ-42 AI Testing branch=feature/PROJ-42-thing-1.7.0',
+        'comment PROJ-42'
+      ])
+      expect(run.stdout).toContain('Line move: PROJ-42 to v1.7.0')
+      expect(run.stdout).toMatch(/milestone\s+done\s+PROJ-42 is in v1\.7\.0/)
+      expect(run.stdout).toMatch(/children\s+done\s+PROJ-43 moved to v1\.7\.0: their commit is on the branch of PROJ-42/)
+      expect(run.stdout).toMatch(/ticket\s+done\s+PROJ-42 reopened and moved to AI Testing/)
+      expect(run.stdout).toMatch(/comment\s+done\s+a comment records the move on PROJ-42/)
+      const comment = readFileSync(join(toolDir, 'comment.md'), 'utf8')
+      expect(comment).toContain('- Bundled children moved with it: PROJ-43')
+      expect(run.stdout + comment).not.toContain('#PROJ')
+    })
+
+    it('gives no gh command for a ticket that is still closed: a key names no GitHub issue', async () => {
+      await writeProjectManifest(KEY)
+      squashedOnEight()
+      writeFileSync(join(toolDir, 'issue-state.txt'), 'CLOSED')
+
+      const run = sf('PROJ-42', '1.7.0')
+
+      expect(run.status).toBe(1)
+      expect(run.stdout).toMatch(/ticket\s+failed\s+PROJ-42 is at AI Testing but its issue is still closed/)
+      expect(run.stdout).toContain('Reopen PROJ-42 yourself in the ticket tool.')
+      expect(run.stdout).not.toContain('gh issue reopen')
+    })
+
+    it('says "already" for a ticket that is in the milestone, by its key', async () => {
+      await writeProjectManifest(KEY)
+      lines()
+      setFacts({ ticket: { number: 'PROJ-42', milestone: 'v1.8.0' } })
+      const run = sf('PROJ-42', '1.8.0')
+      expect(run.status).toBe(0)
+      expect(run.stdout).toMatch(/milestone\s+already\s+PROJ-42 is in v1\.8\.0 already/)
+    })
+
+    it('names the ticket by its key when its facts cannot be read', async () => {
+      await writeProjectManifest(KEY)
+      lines()
+      const run = sf('PROJ-42', '1.8.0')
+      // the facts of the fixture are those of ticket 42: an answer about another ticket
+      expect(run.status).toBe(1)
+      expect(run.stderr).toContain('The facts of PROJ-42 could not be read: the facts are about ticket "42", not PROJ-42')
+      expect(calls()).toEqual([])
+    })
+
+    it.each(['42', 'OTHER-42', 'proj-42'])('refuses %s with exit 1, and asks nothing', async (ticket) => {
+      await writeProjectManifest(KEY)
+      const run = sf(ticket, '1.8.0')
+      expect(run.status).toBe(1)
+      expect(run.stderr).toContain(`"${ticket}" is not a ticket key such as PROJ-12.`)
+      expect([...calls(), ...gh()]).toEqual([])
+    })
+
+    it('refuses a style that does not hold with exit 2, before any call, whatever the arguments are', async () => {
+      await writeProjectManifest({ ...KEY, tool: 'github-projects' })
+      for (const args of [['42', '1.8.0'], ['PROJ-42', '1.8.0'], []]) {
+        const run = sf(...args)
+        expect(run.status).toBe(2)
+        expect(run.stdout).toBe('')
+        expect(run.stderr).toContain('workflow.ticketKey.style is "key" and workflow.tool is "github-projects"')
+        expect([...calls(), ...gh(), ...pushed()]).toEqual([])
+      }
     })
   })
 

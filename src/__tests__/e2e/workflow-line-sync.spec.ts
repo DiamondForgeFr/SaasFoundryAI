@@ -29,9 +29,9 @@ describe('sf workflow line sync through the compiled CLI', () => {
   let hookBaseline = 0
   let ghBaseline = 0
 
-  const writeProjectManifest = async (lines: Record<string, unknown> = STREAMS, tool: 'github-projects' | 'jira' | 'none' = 'github-projects') => {
+  const writeProjectManifest = async (lines: Record<string, unknown> = STREAMS, tool: 'github-projects' | 'jira' | 'none' = 'github-projects', patch: Record<string, unknown> = {}) => {
     const { workflow } = workflowConfigFromPreset('solo', tool)
-    await writeManifest(fixture.dir, { version: '1.6.0', generatedAt: new Date().toISOString(), structure: 'cli', projectName: 'external', workflow: { ...workflow, lines } } as never)
+    await writeManifest(fixture.dir, { version: '1.6.0', generatedAt: new Date().toISOString(), structure: 'cli', projectName: 'external', workflow: { ...workflow, ...patch, lines } } as never)
   }
 
   /** The workflow CLI of the project: answers `milestone list --state open|closed --json`. `script` runs first. */
@@ -141,6 +141,43 @@ esac
     for (const pullRequest of state.pullRequests ?? []) pullRequest.headRefOid = originRef(pullRequest.headRefName)
     writeFileSync(file, JSON.stringify(state))
   }
+
+  // #1575: which open branches are the ticket branches of the project follows how it names a ticket
+  describe('in key style', () => {
+    const key = (projectKey: string) => ({ ticketKey: { style: 'key', projectKey } })
+
+    it('brings a branch named by a key of the project along with its line, and leaves one named by a number', async () => {
+      await writeProjectManifest(STREAMS, 'jira', key('PROJ'))
+      train()
+      commitOn('feature/PROJ-1502-y', 'ticket2.txt', 'milestone/1.7.0')
+      git(['fetch', '-q', 'origin'])
+      openPullRequests()
+      seedPullRequest(stub, { number: 12, baseRefName: 'milestone/1.7.0', headRefName: 'feature/PROJ-1502-y', headRefOid: originRef('feature/PROJ-1502-y') })
+      const numbered = originRef('feature/1501-x')
+
+      const run = sf()
+
+      expect(run.status).toBe(0)
+      expect(pushed()).toContain('feature/PROJ-1502-y')
+      expect(pushed()).not.toContain('feature/1501-x')
+      expect(originRef('feature/1501-x')).toBe(numbered)
+      expect(isAncestor('milestone/1.7.0', 'feature/PROJ-1502-y')).toBe(true)
+    })
+
+    it('refuses a style that does not hold with exit 2, before any call', async () => {
+      await writeProjectManifest(STREAMS, 'jira', key('proj'))
+      train()
+      const refsBefore = originRefs()
+
+      const run = sf()
+
+      expect(run.status).toBe(2)
+      expect(run.stdout).toBe('')
+      expect(run.stderr).toContain('workflow.ticketKey.projectKey is not a project key')
+      expect([...pushed(), ...gh()]).toEqual([])
+      expect(originRefs()).toBe(refsBefore)
+    })
+  })
 
   describe('AC-1: each line goes onto the line before it, nearest first, with its open ticket branches', () => {
     it('rebases milestone +1, then milestone +2 on the new milestone +1, then the stream, and moves the tickets; develop and the release line are never written', () => {

@@ -5,6 +5,7 @@ import {
   MOVE_STEPS,
   conflictRefusal,
   deliveryPatterns,
+  lineTicketPattern,
   moveBranchName,
   planLineMove,
   releaseOrder,
@@ -536,6 +537,53 @@ describe('planLineMove (#1439)', () => {
       expect(ticketStreams(settings, null, [' Stream:Skylode '])).toEqual(['skylode'])
       expect(ticketStreams(settings, 'Skylode 1', [])).toEqual(['skylode'])
       expect(ticketStreams(settings, 'v1.7.0', ['bug'])).toEqual([])
+    })
+  })
+
+  // #1575 — the same plan for a ticket and children named by a key: the names are written as they are, and pull requests keep their number
+  describe('a ticket in key style', () => {
+    const child = (number: string, over: Partial<MoveChild> = {}): MoveChild => ({ number, title: `Child ${number}`, status: 'In progress', bundled: true, milestone: 'v1.8.0', ...over })
+    const words = (p: LineMovePlan): string => [...p.steps.map((step) => step.text), ...p.checks, ...p.warnings].join('\n')
+
+    it('is named by its key in every step, and so are its children', () => {
+      const p = plan({ ticket: { number: 'PROJ-42', state: 'closed' }, merged: [mergedPr(50, 'milestone/1.8.0')], present: 'milestone/1.8.0', children: [child('PROJ-43'), child('PROJ-44')] })
+      expect(p.steps.find((step) => step.id === 'children')?.text).toBe('set the milestone of the bundled children PROJ-43, PROJ-44 to v1.7.0: their commits are on the branch of PROJ-42')
+      expect(p.steps.find((step) => step.id === 'ticket')?.text).toContain('reopen PROJ-42 and move it to AI testing')
+      expect(words(p)).not.toContain('#PROJ')
+      expect(p.work).toContain('#50')
+    })
+
+    it('is named by its key where only the milestone changes, and a child that is there already too', () => {
+      const p = plan({ version: '1.8.0', ticket: { number: 'PROJ-42' }, children: [child('PROJ-43')] })
+      expect(p.checks).toContain('PROJ-42 has no work on a line: only the milestone changes')
+      expect(p.steps.find((step) => step.id === 'children')?.text).toBe('the bundled child PROJ-43 is in v1.8.0 already')
+      expect(plan({ version: '1.8.0' }).checks).toContain('#42 has no work on a line: only the milestone changes')
+    })
+
+    it('is named by its key in a refusal', () => {
+      expect(refusal({ ticket: { number: 'PROJ-42', issueType: 'sf-epic' } }).message).toContain('PROJ-42')
+      expect(refusal({ ticket: { number: 'PROJ-42', issueType: 'sf-epic' } }).message).not.toContain('#PROJ')
+      expect(conflictRefusal('PROJ-42', 'milestone/1.7.0', ['a.ts'], ['abcdef0']).message).toContain('The work of PROJ-42 does not apply on milestone/1.7.0')
+    })
+
+    it('has its branch found by its whole key, whatever the pattern puts after it', () => {
+      const matches = ticketBranchMatcherOf(deliveryPatterns(undefined), 'PROJ-4')
+      expect(matches('feature/PROJ-4-thing')).toBe(true)
+      for (const branch of ['feature/PROJ-42-thing', 'feature/4-thing', 'feature/XPROJ-4-thing', 'feature/OTHER-4-thing', 'feature/proj-4-thing']) expect(matches(branch)).toBe(false)
+      // a pattern with nothing between the ticket and the description: PROJ-42 is not PROJ-4 with a description of "2-x"
+      const tight = ticketBranchMatcherOf(['feature/{N}{description}'], 'PROJ-4')
+      expect(tight('feature/PROJ-4x')).toBe(true)
+      expect(tight('feature/PROJ-42-x')).toBe(false)
+      expect(ticketBranchName('feature/{N}-{description}', 'PROJ-42', 'move-1.7.0')).toBe('feature/PROJ-42-move-1.7.0')
+    })
+
+    it('is matched whole by the pattern of its style', () => {
+      const number = lineTicketPattern({ style: 'number' })
+      const key = lineTicketPattern({ style: 'key', projectKey: 'PROJ' })
+      expect(['1', '123456789'].every((ticket) => number.test(ticket))).toBe(true)
+      expect(['0', '01', '1234567890', 'PROJ-1', '1x', 'x1'].some((ticket) => number.test(ticket))).toBe(false)
+      expect(['PROJ-1', 'PROJ-1234567890'].every((ticket) => key.test(ticket))).toBe(true)
+      expect(['1', 'PROJ-0', 'PROJ-01', 'XPROJ-1', 'PROJ-1x', 'OTHER-1'].some((ticket) => key.test(ticket))).toBe(false)
     })
   })
 

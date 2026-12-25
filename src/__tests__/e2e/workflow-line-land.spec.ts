@@ -204,6 +204,33 @@ esac
     return { first, second: land('1.7.0') }
   }
 
+  // #1575: the ticket of the landing pull request, in a project that names its tickets by a key
+  describe('in key style', () => {
+    const KEY = { tool: 'jira', ticketKey: { style: 'key', projectKey: 'PROJ' } }
+
+    it('writes the key as it is in the title of the landing pull request', async () => {
+      await writeProjectManifest(STREAMS, KEY)
+      train()
+      const run = land('1.7.0', '--ticket', 'PROJ-1440')
+      expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: '' })
+      expect(pulls().find((pull) => pull.number === 200)?.title).toBe('chore(PROJ-1440): land milestone/1.7.0 on develop')
+    })
+
+    it('refuses a number with exit 1, and a style that does not hold with exit 2, before any call', async () => {
+      await writeProjectManifest(STREAMS, KEY)
+      train()
+      const number = land('1.7.0', '--ticket', '1440')
+      expect(number.status).toBe(1)
+      expect(number.stderr).toContain('--ticket takes a ticket key such as PROJ-12, got "1440".')
+      expect([...pushed(), ...gh()]).toEqual([])
+      await writeProjectManifest(STREAMS, { ...KEY, ticketKey: { style: 'jira' } })
+      const field = land('1.7.0')
+      expect(field.status).toBe(2)
+      expect(field.stderr).toContain('workflow.ticketKey.style is neither "number" nor "key"')
+      expect([...pushed(), ...gh()]).toEqual([])
+    })
+  })
+
   describe('AC-1: after 1.6.0 is released, the line reaches the working branch with one merge commit and is deleted', () => {
     it('updates the line, opens a draft landing pull request and stops; once the developer merged it, retargets the pull requests into the line and deletes it', () => {
       train()
