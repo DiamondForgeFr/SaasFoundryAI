@@ -1335,6 +1335,7 @@ Next: the developer's decision on this spike (go, park or drop):
     .claude/skills/sf-workflow/workflow-cli.sh decide 42 <go|park|drop>
   Only the developer's answer in the conversation is that decision.
   A CLI that answers 'Unknown command' to it does not ship the decision yet: update it, then run sf update. Until then the spike stays where it is.
+  Its brainstorm so far: workflow-cli.sh spike show 42
 [calls]
 tool status 42 --json
 tool get-issue-type 42
