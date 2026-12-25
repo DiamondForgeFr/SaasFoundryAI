@@ -221,7 +221,11 @@ the manifest, and no code compares it. The project key stays in `workflow.ticket
 
 `sf workflow validate` names each fault, and the Jira adapter refuses the block with the same words:
 
-- an id is a string of digits; a `name` takes 1 to 255 characters, with no control character, URL, Jira site or `@`; any other key is refused, so the block never holds a site, an account or a token;
+- an id is a string of digits, and any key other than those above is refused;
+- a name (the key of a status or a type, and `name`) takes 1 to 255 characters. It is refused with a control character, `://`, `@`, `ATATT` in any case (how an Atlassian token starts), or a dot
+  followed by a word of two letters or more, which is how a site ends. "v1.2 ready", "Q.A." and "To do." are taken; "Node.js review" is refused, so rename such a status in `workflow.statuses`, or
+  leave its `name` out. A secret of another form is not recognised;
+- a message never repeats a refused value, a key that is no plain word, or a name with more than 32 characters in a row without a space;
 - every status of `workflow.statuses` has an entry (its case is ignored), no entry names another status, and no two statuses share an id;
 - `sf-epic`, `sf-story`, `sf-task` and `sf-issue` have an entry. The other types may share an id, but `sf-epic` and `subtaskType` each have their own;
 - the block is refused beside a `workflow.tool` other than `jira`.

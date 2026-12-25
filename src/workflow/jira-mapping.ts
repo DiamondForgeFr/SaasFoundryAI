@@ -3,7 +3,8 @@
  * Ids decide. A `name` is there for the reader of the manifest, and no code compares it.
  *
  * The Jira adapter holds the same reader in `sf-tool-jira/lib/mapping.sh`; `jira-mapping.conformance.spec.ts` runs one table of cases through both, and
- * asks for the same words. A value of the block is never part of a message: a site, an email or a token pasted there must not reach a terminal.
+ * asks for the same words. A value of the block is never part of a message, and a name is only when it looks like one (`shown`): a site, an email or a
+ * token pasted there must not reach a terminal. One difference is known: a lone surrogate (`"\ud800"`), which jq cannot read, is refused by the shell only.
  */
 import { workflowStatusNames } from '../status/render'
 import type { WorkflowConfig } from '../types'
@@ -45,20 +46,28 @@ export const JIRA_REQUIRED_TYPES = ['sf-epic', 'sf-story', 'sf-task', 'sf-issue'
 const PARTS = ['statuses', 'types', 'subtaskType'] as const
 const ID = /^[1-9][0-9]*$/
 const LABEL_MAX_LENGTH = 255
+/** A URL, an email, a host (a dot, then a word of letters) or an Atlassian token. The same pattern is in `mapping.sh` and in the manifest schema. */
+const PRIVATE_TEXT = /:\/\/|@|[^ .]\.[A-Za-z]{2,}(?![A-Za-z0-9])|[Aa][Tt][Aa][Tt][Tt]/
+const HIDDEN = '(a name that is not shown)'
+const LABEL_RULE = 'takes 1 to 255 characters, with no control character, and nothing like a URL, a site, an email or an Atlassian token.'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** A name the block may hold, as a key or as a `name`: no control character, and nothing that looks like a site, a URL or an email. */
+/** A name the block may hold, as a key or as a `name`: no control character, and nothing that looks like a site, a URL, an email or an Atlassian token. */
 export function isJiraLabel(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || [...value].length > LABEL_MAX_LENGTH) return false
 
-  return !/[\u0000-\u001f\u007f-\u009f]|:\/\/|@|\.atlassian\.net/.test(value)
+  return !/[\u0000-\u001f\u007f-\u009f]/.test(value) && !PRIVATE_TEXT.test(value)
 }
 
-/** A name of the manifest in a message, unless it is one the block may not hold. */
-const shown = (name: string): string => (isJiraLabel(name) ? `"${name}"` : '(a name that is not shown)')
+/** A text of the manifest in a message. A run of more than 32 characters with no space reads like a secret, whoever issued it. */
+const shown = (name: string): string => (isJiraLabel(name) && !/[^ ]{33}/u.test(name) ? `"${name}"` : HIDDEN)
+/** A key the manifest does not know may be anything, so only a plain word is repeated. */
+const shownKey = (key: string): string => (/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(key) ? shown(key) : HIDDEN)
+/** In the order of the code points, as jq sorts: an object gives its keys made of digits first, and jq does not. */
+const keysOf = (entries: object): string[] => Object.keys(entries).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
 const list = (names: string[]): string => names.map(shown).join(', ')
 const owns = (entries: object, name: string): boolean => Object.prototype.hasOwnProperty.call(entries, name)
 /** ASCII case only, as the workflow scripts compare a status (`ascii_downcase`). */
@@ -68,8 +77,8 @@ function entryFaults(path: string, entry: unknown, keys: readonly string[]): Jir
   const expected = keys.includes('name') ? 'Write {"id":"10001"}, with an optional "name".' : 'Write {"id":"10001"}.'
   if (!isRecord(entry)) return [{ code: 'shape', issue: `${path} is missing or is not an object`, remediation: expected }]
   const faults: JiraMappingFault[] = []
-  for (const key of Object.keys(entry).filter((candidate) => !keys.includes(candidate))) {
-    faults.push({ code: 'unknown-key', issue: `${path} holds ${shown(key)}, which is not part of the mapping`, remediation: `Remove it. ${expected}` })
+  for (const key of keysOf(entry).filter((candidate) => !keys.includes(candidate))) {
+    faults.push({ code: 'unknown-key', issue: `${path} holds ${shownKey(key)}, which is not part of the mapping`, remediation: `Remove it. ${expected}` })
   }
   if (typeof entry.id !== 'string' || !ID.test(entry.id)) {
     faults.push({ code: 'id', issue: `${path}.id is not a Jira id`, remediation: 'Write the numeric id as a string, for example "10001", and never a name.' })
@@ -78,7 +87,7 @@ function entryFaults(path: string, entry: unknown, keys: readonly string[]): Jir
     faults.push({
       code: 'name',
       issue: `${path}.name is not a name the manifest may hold`,
-      remediation: 'Remove it: it is optional. It takes 1 to 255 characters, with no control character, URL, site or @.'
+      remediation: `Remove it: it is optional. It ${LABEL_RULE}`
     })
   }
   return faults
@@ -87,10 +96,10 @@ function entryFaults(path: string, entry: unknown, keys: readonly string[]): Jir
 function structureFaults(jira: unknown): JiraMappingFault[] {
   if (!isRecord(jira)) return [{ code: 'shape', issue: 'workflow.jira is not an object', remediation: 'Write the statuses, types and subtaskType of the mapping, or remove the block.' }]
   const faults: JiraMappingFault[] = []
-  for (const key of Object.keys(jira).filter((candidate) => !(PARTS as readonly string[]).includes(candidate))) {
+  for (const key of keysOf(jira).filter((candidate) => !(PARTS as readonly string[]).includes(candidate))) {
     faults.push({
       code: 'unknown-key',
-      issue: `workflow.jira holds ${shown(key)}, which is not part of the mapping`,
+      issue: `workflow.jira holds ${shownKey(key)}, which is not part of the mapping`,
       remediation: 'Remove it: the block holds statuses, types and subtaskType, and no site, account or token.'
     })
   }
@@ -100,15 +109,15 @@ function structureFaults(jira: unknown): JiraMappingFault[] {
       faults.push({ code: 'shape', issue: `workflow.jira.${part} is missing or is not an object`, remediation: 'Write one {"id":"10001"} for each name.' })
       continue
     }
-    for (const [key, entry] of Object.entries(entries)) {
+    for (const key of keysOf(entries)) {
       if (!isJiraLabel(key)) {
         faults.push({
           code: 'unknown-key',
           issue: `workflow.jira.${part} holds a key that is not a name`,
-          remediation: 'Remove it. A name takes 1 to 255 characters, with no control character, URL, site or @.'
+          remediation: `Remove it. A name ${LABEL_RULE}`
         })
       } else {
-        faults.push(...entryFaults(`workflow.jira.${part}["${key}"]`, entry, part === 'statuses' ? ['id', 'name'] : ['id']))
+        faults.push(...entryFaults(`workflow.jira.${part}[${shown(key)}]`, entries[key], part === 'statuses' ? ['id', 'name'] : ['id']))
       }
     }
   }
@@ -127,13 +136,15 @@ function statusFaults(statuses: Entries, declared: string[]): JiraMappingFault[]
       remediation: 'Apply a workflow template with `sf workflow use <template>`.'
     })
   }
-  const keys = Object.keys(statuses)
+  const keys = keysOf(statuses)
   const unmapped = declared.filter((name) => !keys.some((key) => fold(key) === fold(name)))
   if (unmapped.length > 0) {
     faults.push({
       code: 'status-unmapped',
       issue: `workflow.jira.statuses has no entry for ${list(unmapped)}`,
-      remediation: 'Add one {"id":"10001"} for each of them, with the id of its Jira status.'
+      remediation: unmapped.every(isJiraLabel)
+        ? 'Add one {"id":"10001"} for each of them, with the id of its Jira status.'
+        : 'Rename in workflow.statuses each status whose name looks like a URL, a site, an email or an Atlassian token, then add one {"id":"10001"} for each of them.'
     })
   }
   // A second key for one status, by case, is unknown too: which of the two holds could not be told
@@ -145,7 +156,7 @@ function statusFaults(statuses: Entries, declared: string[]): JiraMappingFault[]
       remediation: 'Remove it, or write the name as workflow.statuses has it.'
     })
   }
-  for (const id of new Set(Object.values(statuses).map((entry) => entry.id))) {
+  for (const id of new Set(keys.map((key) => statuses[key].id))) {
     const sharing = keys.filter((key) => statuses[key].id === id)
     if (sharing.length > 1) {
       faults.push({
@@ -164,7 +175,7 @@ function typeFaults(types: Entries, subtaskType: string): JiraMappingFault[] {
   if (missing.length > 0) {
     faults.push({ code: 'type-required', issue: `workflow.jira.types has no entry for ${list(missing)}`, remediation: 'Add one {"id":"10001"} for each of them, with the id of its Jira issue type.' })
   }
-  const others = Object.keys(types).filter((name) => name !== 'sf-epic')
+  const others = keysOf(types).filter((name) => name !== 'sf-epic')
   const epic = owns(types, 'sf-epic') ? types['sf-epic'].id : undefined
   const onEpic = others.filter((name) => types[name].id === epic)
   if (onEpic.length > 0 || subtaskType === epic) {
@@ -226,7 +237,7 @@ export function readJiraMapping(manifest: unknown): JiraMappingRead {
     ok: true,
     mapping: {
       statuses: declared.map((logical) => ({ logical, id: entryOf(logical) })),
-      types: Object.entries(types).map(([logical, { id }]) => ({ logical, id })),
+      types: keysOf(types).map((logical) => ({ logical, id: types[logical].id })),
       subtaskType: subtaskType.id,
       unmappedTypes: [...new Set(issueTypes)].filter((name) => !owns(types, name))
     }

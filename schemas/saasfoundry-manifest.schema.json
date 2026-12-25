@@ -618,10 +618,10 @@
     },
     "jiraLabel": {
       "type": "string",
-      "description": "A name with no control character, and nothing that looks like a URL, a Jira site or an email.",
+      "description": "A name with no control character, and nothing that looks like a URL, a site (a dot, then a word of letters: the name Node.js is refused too), an email or an Atlassian token (ATATT, in any case).",
       "minLength": 1,
       "maxLength": 255,
-      "pattern": "^(?!.*(://|@|\\.atlassian\\.net))[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+      "pattern": "^(?![\\s\\S]*(://|@|[^ .]\\.[A-Za-z]{2,}(?![A-Za-z0-9])|[Aa][Tt][Aa][Tt][Tt]))[^\\u0000-\\u001f\\u007f-\\u009f]+$"
     },
     "lineStream": {
       "type": "object",
