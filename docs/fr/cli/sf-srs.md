@@ -132,7 +132,7 @@ La FR change là où elle est listée, et rien n’est ajouté comme élément s
 
 Pour un ticket `srs:update`, ajoutez `"ticket": "<n>"`. La page de la FR reçoit alors `Changed for #<n> — <changement> [acceptance criteria: AC-2 replaced, AC-5 added]` dans sa section Changes (créée
 à la fin de la page si elle manque), et la ligne de la version se termine par `(#<n>)`. `changes` peut valoir `{}` avec un `change`, pour consigner un amendement déjà appliqué. `spawn --amendment` lit
-ces lignes.
+ces lignes. Un projet dont les tickets ont des [clés](/fr/cli/sf-workflow#cles-de-ticket) reçoit la clé partout où cette page écrit `#<n>` : `Changed for PROJ-12 — …`, `(PROJ-12)`.
 
 `--dry-run` affiche l’ancienne et la nouvelle valeur de chaque cellule, la ligne de changement et les avertissements, et n’écrit rien. Appliquer le correctif pour de bon affiche le même document avec
 `"dryRun": false` :

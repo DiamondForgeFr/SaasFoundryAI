@@ -23,7 +23,8 @@ Active development: branch, child tickets, iterative commits, validation, push. 
 ## Steps: Story / Task / Issue
 
 1. **The ticket exists first.** Its number names the branch (`workflow.branchNaming`) and every commit (`<type>(#<N>): …`). A placeholder (`#TBD`, `#XXX`) or a branch without the number is no ticket:
-   commitlint refuses the first, and the `pre-commit` and `pre-push` hooks refuse the second (escape-hatches.md → Branch guard). Done when the ticket number is known.
+   commitlint refuses the first, and the `pre-commit` and `pre-push` hooks refuse the second (escape-hatches.md → Branch guard). With `workflow.ticketKey.style: key`, `PROJ-12` stands wherever a
+   document writes `<N>` or `#<ticket>`: `feature/PROJ-12-…`, `feat(PROJ-12): …`, `Resolves PROJ-12`, never with a `#`. Done when the ticket is known.
 2. **The ticket tool or the remote is unreachable** (`gh`, the board, `git fetch` or `git push` fails: an expired token, no network): stop and follow "Ticket first, and an unreachable tool" in the
    project instructions, which has the developer choose how to go on. Done when the developer has chosen.
 3. **Decide who builds it.** Read the `delegation:` line of `sf status --agent-friendly --no-network` (or `sf agents delegation status`) and follow the state it names in "Session orchestration and
