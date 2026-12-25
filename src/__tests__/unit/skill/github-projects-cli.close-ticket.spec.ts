@@ -1,7 +1,8 @@
-import { spawnSync } from 'child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
+
+import { spawnSync } from '../../helpers/bounded-child'
 
 // The capability "close" of the GitHub adapter (#1530): `close-ticket <ticket> --reason <completed|not-planned>`. `gh` keeps the state of one issue in
 // a file and, as GitHub does, leaves the reason of an issue that is already closed.
