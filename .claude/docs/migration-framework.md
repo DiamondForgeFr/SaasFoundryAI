@@ -174,6 +174,9 @@ did not write), `workflow-cli.sh` refuses the Jira adapter since #1503 and no sk
 command". The secrets the sketch read (`~/.claude/credentials/jira/`, `.claude/skills/sf-tool-jira/.env`) are the user's own files, which a migration does not delete: the documentation says to delete
 them. A project's edited `jira-cli.sh` keeps its copy beside a `.saasfoundry.new` sidecar. `jira-cli.connection.spec.ts` holds the removed commands.
 
+#1575 added `workflow.ticketKey` and the workflow skill's `lib/ticket-key.sh`. It ships **no migration**: the field is optional and its absence is the behaviour a project already has (the case of
+"When NOT to add a migration", as `workflow.lines` in #1432), and the file is a new deposit that no script sources yet.
+
 Boundaries to respect:
 
 - The `sf-` prefix under `.claude/skills/` is reserved for deposits — user-authored skills outside it are never tracked nor touched.

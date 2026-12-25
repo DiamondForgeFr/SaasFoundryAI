@@ -9,6 +9,7 @@ import { fileExists } from '../utils'
 import { githubRepoOf } from '../status/collect'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { configureBoardView } from './workflow.board-view'
+import { PROJECT_KEY_PATTERN } from '../workflow/ticket-key'
 
 const WORKFLOWS_DIR = path.join(os.homedir(), '.claude', 'workflows')
 const CREDENTIALS_DIR = path.join(os.homedir(), '.claude', 'credentials')
@@ -1165,7 +1166,7 @@ export async function promptWorkflowConfiguration(
         type: 'input',
         name: 'projectKey',
         message: 'Jira project key (e.g., PROJ):',
-        validate: (input) => /^[A-Z]+$/.test(input) || 'Invalid project key (must be uppercase letters)'
+        validate: (input) => PROJECT_KEY_PATTERN.test(input) || 'Invalid project key (two characters or more: an uppercase letter, then uppercase letters, digits or _)'
       }
     ])
     projectUrl = `https://${domain}/browse/${projectKey}`

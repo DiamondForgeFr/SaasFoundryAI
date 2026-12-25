@@ -283,6 +283,7 @@ export class NumberStyleWorld {
         .replace(/[^\s@='"]*\/tmp\.[A-Za-z0-9]{6,}/g, '<tmp>')
         .replace(/: line \d+: /g, ': line <n>: ')
         .replace(/^jq: error \(at [^)]*\)/gm, 'jq: error (at <input>)')
+        .replace(/^or see the jq manpage.*$/gm, 'or see the jq manpage')
     const block = (label: string, text: string): string => (text === '' ? '' : `[${label}]\n${normalize(text).replace(/\n$/, '')}\n`)
     return [
       `$ ${scenario.script ?? 'workflow'}-cli ${scenario.argv.map((arg) => (/^[\w./:#-]+$/.test(arg) ? arg : JSON.stringify(arg))).join(' ')}\n`,

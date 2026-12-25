@@ -36,6 +36,12 @@ const PAIRS = [
     inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/ticket-rules.sh'),
     scaffolded: path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/ticket-rules.sh')
   },
+  // The ticket key grammar (#1575): the conformance spec runs the template, this repository runs its own copy
+  {
+    name: 'sf-workflow lib/ticket-key.sh',
+    inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/lib/ticket-key.sh'),
+    scaffolded: path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/lib/ticket-key.sh')
+  },
   {
     name: 'sf-workflow ui-checklist.md',
     inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/ui-checklist.md'),

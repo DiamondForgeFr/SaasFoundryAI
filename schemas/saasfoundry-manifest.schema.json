@@ -447,6 +447,18 @@
         "releaseBranch": {
           "type": "string"
         },
+        "ticketKey": {
+          "type": "object",
+          "description": "How a ticket is written (#1575): `number` (`#12`, a GitHub issue) or `key` (`PROJ-12`, one project key per repository, as Jira numbers its issues). Absent means number style, so a manifest written before it keeps validating and needs no migration. `key` requires `projectKey` and cannot be used with the tool `github-projects`.",
+          "required": ["style"],
+          "additionalProperties": false,
+          "properties": {
+            "style": { "type": "string", "enum": ["number", "key"] },
+            "projectKey": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]+$" }
+          },
+          "if": { "properties": { "style": { "const": "key" } } },
+          "then": { "required": ["style", "projectKey"] }
+        },
         "lines": {
           "type": "object",
           "description": "The stable settings of lines (#1432): how a line is kept current and how a milestone lands, never the lines themselves (each line branch carries its own copy of the manifest, so a transient line recorded here would make the copies diverge). Every key is optional and absence means the default, so a manifest written before them keeps validating and needs no migration.",
