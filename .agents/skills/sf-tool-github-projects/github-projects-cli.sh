@@ -2606,6 +2606,60 @@ cmd_close_duplicate() {
 }
 
 # ───────────────────────────────────────────────────────────────────────────
+# Command: close-ticket — the capability "close" (#1530)
+#   close-ticket <ticket> --reason <completed|not-planned>
+# Closes the issue with that reason and reads it back; the board is not touched. An issue already closed with that reason is left as it
+# is, so a caller can run it again. One closed with another reason is refused: closing it again would change nothing on GitHub.
+# `workflow-cli.sh decide` sends it, after its own guards.
+# ───────────────────────────────────────────────────────────────────────────
+
+# "<STATE> <reason>" of an issue, the reason as the contract writes it (get-ticket --json): completed, not_planned, … or nothing
+closing_of_issue() {
+  gh issue view "$1" --json state,stateReason 2>/dev/null | jq -er 'if (.state | type) == "string" then "\(.state | ascii_upcase) \((.stateReason // "") | ascii_downcase)" else error("no state") end' 2>/dev/null
+}
+
+cmd_close_ticket() {
+  local usage="Usage: $0 close-ticket <ticket> --reason <completed|not-planned>"
+  if [ "$#" -ne 3 ] || [ "$2" != "--reason" ] || [[ ! "$1" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  local ticket=$1 want said closing
+  case "$3" in
+    completed) want=completed said="completed" ;;
+    not-planned) want=not_planned said="not planned" ;;
+    *)
+      echo "$usage" >&2
+      exit 1
+      ;;
+  esac
+  closing=$(closing_of_issue "$ticket") || {
+    echo -e "${ERR_RED}Error: could not read the state of #${ticket}. Nothing was closed.${ERR_NC}" >&2
+    exit 1
+  }
+  case "$closing" in
+    "CLOSED ${want}")
+      echo -e "${GREEN}✓ #${ticket} is already closed as ${said}${NC}"
+      return 0
+      ;;
+    CLOSED*)
+      echo -e "${ERR_RED}Error: #${ticket} is already closed, and not as ${said}. Reopen it, then close it again: gh issue reopen ${ticket}${ERR_NC}" >&2
+      exit 1
+      ;;
+  esac
+  gh issue close "$ticket" --reason "$said" >/dev/null || {
+    echo -e "${ERR_RED}Error: could not close #${ticket}${ERR_NC}" >&2
+    exit 1
+  }
+  closing=$(closing_of_issue "$ticket") || closing=""
+  if [ "$closing" != "CLOSED ${want}" ]; then
+    echo -e "${ERR_RED}Error: #${ticket} was closed as ${said}, but does not read so (${closing:-its state could not be read})${ERR_NC}" >&2
+    exit 1
+  fi
+  echo -e "${GREEN}✓ #${ticket} closed as ${said}${NC}"
+}
+
+# ───────────────────────────────────────────────────────────────────────────
 # Commands: create-pr, ready-pr, draft-pr, local-ci-gate — forwarding shims (#1513)
 # ───────────────────────────────────────────────────────────────────────────
 
@@ -3510,7 +3564,8 @@ cmd_capabilities() {
     "label": ["ensure-label"],
     "issue-types": ["ensure-issue-types", "assign-type", "delete-issue-type"],
     "pull-request": ["create-pr", "ready-pr", "draft-pr", "local-ci-gate"],
-    "find-or-create": ["find-tickets", "close-duplicate"]
+    "find-or-create": ["find-tickets", "close-duplicate"],
+    "close": ["close-ticket"]
   }
 }
 JSON
@@ -3576,6 +3631,8 @@ print_usage() {
   echo "  close-duplicate <ticket> --of <ticket> [--comment <text>]"
   echo "                                           Close a ticket as a duplicate of another, with a comment; a gh without --duplicate-of comments and"
   echo "                                           closes it as not planned, and says so (find-or-create)"
+  echo "  close-ticket <ticket> --reason <completed|not-planned>"
+  echo "                                           Close a ticket with that reason and read it back; the board is not moved (close)"
   echo "  The four pull request commands below moved to the workflow skill (sf-workflow/github-pr-cli.sh, #1513): here they only forward to it,"
   echo "  for one release. Use workflow-cli.sh, which routes to it."
   echo "  create-pr <ticket> [--draft] [--head <branch>] [--base <branch>]"
@@ -3632,6 +3689,7 @@ case "$COMMAND" in
   edit-ticket)        cmd_edit_ticket "$@" ;;
   find-tickets)       cmd_find_tickets "$@" ;;
   close-duplicate)    cmd_close_duplicate "$@" ;;
+  close-ticket)       cmd_close_ticket "$@" ;;
   create-pr)          cmd_create_pr "$@" ;;
   ready-pr)           cmd_ready_pr "$@" ;;
   draft-pr)           cmd_draft_pr "$@" ;;
@@ -3650,7 +3708,7 @@ case "$COMMAND" in
     ;;
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
-    echo "Available: help, capabilities, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, ensure-label, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, find-tickets, close-duplicate, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
+    echo "Available: help, capabilities, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, ensure-label, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, find-tickets, close-duplicate, close-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
     exit 1
     ;;
 esac

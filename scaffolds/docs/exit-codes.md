@@ -31,7 +31,8 @@ guards were absent. The adapter now declares what it implements, and `workflow-c
 `<tool>-cli.sh capabilities [--json]` prints the declaration, locally (no `gh`, no network, no manifest): `{"contract": 1, "commands": [...], "optional": {"<capability>": [...]}}`. `contract` is the
 version of the declaration, `commands` the core (the commands a guard or a rule of `workflow-cli.sh` reads through: `status`, `update-status`, `get-labels`, `get-issue-type`, `get-parent`,
 `list-incomplete-children`), and `optional` every other command the adapter implements, grouped by capability (`ticket`, `complexity`, `hierarchy`, `srs`, `milestone`, `ui`, `label`, `issue-types`,
-`pull-request`, `find-or-create`, which `sf security ticket` reads: `find-tickets` and `close-duplicate`, #1523). `workflow-cli.sh` reads it once per run:
+`pull-request`, `find-or-create`, which `sf security ticket` reads: `find-tickets` and `close-duplicate`, #1523, and `close`: `close-ticket`, which `decide` sends, #1530). `workflow-cli.sh` reads it
+once per run:
 
 | What `workflow-cli.sh` finds                                                                                                                                                                                                          | Exit      | What it does                                                                                                                                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -175,6 +176,12 @@ repair), the adapter does not say who wrote a revision (`authorAssociation`), or
 used (its options, a file that does not read as sections), for a ticket whose type or comments could not be read, for a ticket that was read and has no record or no such revision (the message tells
 the two apart), and for a post that the tool did not confirm, whose text is not read back, or that landed at the same time as another one. `create-ticket spike` exits `1` when the ticket exists
 without its record, naming the command that posts it. An update that changes nothing, and `--empty` on a spike that has a record, exit `0` and post nothing.
+
+`workflow-cli.sh decide` (#1530) exits `2` when it says no on purpose, and nothing was done: the adapter lacks a command the decision needs, the ticket is not a spike, the decision was taken on
+another revision than the current one, a `go` asks for a delivery ticket the SRS ticket gate does not exempt, the spike has a pull request or a child that is not `Done`, it is closed, it already led
+to a ticket, `--finish` names another decision than the recorded one, or it runs in a delegated worktree. It exits `1` for a call that cannot be used (its options, an empty text, a condition that
+cannot wake the spike up), for a read that failed, and for a decision that is recorded and not carried out to its end: the message then says what was done and names the `--finish` command. A decision
+that was already carried out exits `0`.
 
 ## Rules for new CLIs
 

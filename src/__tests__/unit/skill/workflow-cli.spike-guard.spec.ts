@@ -102,10 +102,8 @@ describe('sf-workflow CLI: a spike ends on a decision', () => {
 
     expect(res.code).toBe(2)
     expect(res.stderr).toContain(`spike #42 cannot enter '${target}'`)
-    expect(res.stderr).toContain('workflow-cli.sh decide 42 <go|park|drop>')
-    // The decision is not in every CLI: the refusal says so rather than presenting it as working
-    expect(res.stderr).toContain('Unknown command')
-    expect(res.stderr).toContain('sf update')
+    expect(res.stderr).toContain('workflow-cli.sh decide 42 <go|answered|park|drop>')
+    // The command ships with this script (#1530)
     expect(moves(sandbox)).toEqual([])
   })
 
@@ -115,7 +113,7 @@ describe('sf-workflow CLI: a spike ends on a decision', () => {
     const res = await runCli(['update-status', '42', target], sandbox, { ...SPIKE, FAKE_STATUS: 'In progress', FAKE_LABELS: 'complexity: low' })
 
     expect(res.code).toBe(2)
-    expect(res.stderr).toContain('decide 42 <go|park|drop>')
+    expect(res.stderr).toContain('decide 42 <go|answered|park|drop>')
     expect(moves(sandbox)).toEqual([])
   })
 
@@ -255,8 +253,8 @@ describe('sf-workflow CLI: a spike ends on a decision', () => {
     const res = await runCli(['next', '42'], sandbox, { ...SPIKE, FAKE_STATUS: 'In progress' })
 
     expect(res.code).toBe(0)
-    expect(res.stdout).toContain('decide 42 <go|park|drop>')
-    expect(res.stdout).toContain('update it, then run sf update')
+    expect(res.stdout).toContain('decide 42 <go|answered|park|drop>')
+    expect(res.stdout).not.toContain('sf update')
     expect(res.stdout).not.toMatch(/Next: AI testing/i)
   })
 

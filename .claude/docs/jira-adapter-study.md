@@ -27,6 +27,16 @@ oldest first and all pages included, as `comments: [{ body, authorAssociation }]
 `####` headings, the blank lines, the code blocks. The record holds no HTML marker, which ADF would not keep. `authorAssociation` is always given: `MEMBER` when everybody who can comment is trusted,
 `NONE` for an author whose comments must not count. A revision without it is refused by name. `comment` exits 2 for a text longer than Jira takes, before it sends anything.
 
+The decision on a spike (#1530) asks three more things of the adapter:
+
+- `close-ticket <K> --reason <completed|not-planned>`: move the issue to its done status with the resolution of that name (`Done`, `Won't Do`, or the ones the manifest declares) and read both back. It
+  answers yes for an issue already closed with that resolution, and fails for one closed with another. `get-ticket --json` then gives `state: CLOSED` and `stateReason: completed` or `not_planned`. A
+  company-managed workflow keeps the resolution when an issue is reopened unless a post function clears it: the move out of done must clear it, or a dropped spike that is decided again stays not
+  planned.
+- `update-status <K> Done` right after it leaves the resolution as it is, and `update-status <K> Backlog` opens the issue.
+- `find-tickets --contains <line> --state all --since <time>`: the ticket a `go` created is found by a whole line of its description. JQL `text ~` matches words and not lines, and its index lags a
+  creation, so the adapter reads the issues created since that time and compares their text itself; it says `complete: false` when it did not reach the end.
+
 - **D5** `jira-cli.sh` in bash, curl and jq, with the commands and output of `github-projects-cli.sh`; the token comes from the OS keychain or a parsed credentials file, never the manifest or the
   command line.
 - **D6** The full key everywhere (`feature/PROJ-123-…`, `feat(PROJ-123): …`, `Resolves PROJ-123`), driven by one ticket-key setting.

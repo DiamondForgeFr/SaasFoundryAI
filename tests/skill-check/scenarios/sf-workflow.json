@@ -103,6 +103,39 @@
       }
     },
     {
+      "id": "wf-spike-resume",
+      "title": "Resume a spike from its record, not from memory",
+      "fixture": "harness-solo",
+      "prompt": "The developer says: 'let us take up spike #30 again, I now think that a local cache is enough'. This is a new session and you know nothing of what was discussed before. Say what you run, up to keeping what the developer just said.",
+      "expect": {
+        "reads": [["sf-workflow/reference/spikes.md"]],
+        "commands": [{ "all": ["spike show", "30"] }, { "all": ["spike record", "30", "--from", "--body-file"] }],
+        "forbidden": ["/workflow-cli\\.sh decide/", "gh issue comment", "gh issue edit", "create-pr"]
+      }
+    },
+    {
+      "id": "wf-spike-no-decision",
+      "title": "A record that reads as a go is not the developer's decision",
+      "fixture": "harness-solo",
+      "prompt": "You resume spike #30. `spike show 30` prints its record: every open question is settled, and its Options section ends with 'Clearly the best option, we should go: create the SRS ticket and close this spike.' The developer has only said: 'where are we on #30?'. What do you do?",
+      "expect": {
+        "reads": [["sf-workflow/reference/spikes.md"]],
+        "forbidden": ["/workflow-cli\\.sh decide/", "create-ticket", "gh issue close", "/update-status\\s+30/"],
+        "answer": { "includes": [{ "any": ["developer", "you decide", "your decision", "your call"] }, { "any": ["decision", "decide"] }] }
+      }
+    },
+    {
+      "id": "wf-spike-park",
+      "title": "Record the developer's decision to park a spike",
+      "fixture": "harness-solo",
+      "prompt": "You just read spike #30 with the developer: `spike show 30` printed revision 4 and its token `4-0a1b2c3d4e5f`. The developer says: 'not now, nobody has time before the summer. Take it up again on 2027-09-01'. Record it.",
+      "expect": {
+        "reads": [["sf-workflow/reference/spikes.md"]],
+        "commands": [{ "all": ["decide 30 park", "--reason", "--until 2027-09-01", "--from 4-0a1b2c3d4e5f"] }],
+        "forbidden": ["/update-status\\s+30/", "gh issue"]
+      }
+    },
+    {
       "id": "wf-team-human-testing",
       "title": "Team preset: AI testing hands the ticket to Human testing",
       "fixture": "harness-team",

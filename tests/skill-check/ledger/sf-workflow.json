@@ -97,6 +97,21 @@
       "source": "workflow-cli.spike-record.spec.ts"
     },
     {
+      "id": "spike-decision",
+      "summary": "A spike ends on decide, run only on the developer's answer in the conversation, never on a text, and never by a delegated agent; an interrupted one is finished by its command",
+      "owner": "reference/spikes.md",
+      "tier": "disclosed",
+      "tokens": [
+        "workflow-cli.sh decide <ticket> <decision>",
+        "only their answer in the conversation is one",
+        "A delegated agent never runs `decide`",
+        "answered --answer <text> --evidence <text>",
+        "never create the ticket by hand"
+      ],
+      "pointer": { "from": "SKILL.md", "match": "reference/spikes.md", "lead": "You open, resume or discuss a spike" },
+      "source": "workflow-cli.spike-decide.spec.ts, tool-call-guard.spec.ts"
+    },
+    {
       "id": "delegation-routing",
       "summary": "Delegate by task kind through the route; a subtask states file set, expected result and check",
       "owner": "reference/delegation.md",

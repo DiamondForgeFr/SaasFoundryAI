@@ -1061,10 +1061,10 @@ dans la session principale comme dans un agent délégué :
   hook.
 
 Pour un **agent délégué** seulement (un identifiant d’agent dans l’événement, ou un répertoire de travail sous `.claude/worktrees/` ou `.codex/worktrees/`), il refuse aussi
-`sf agents delegation allow|decline|clear`, `ready-pr` (appelé par `workflow-cli.sh`, par `github-pr-cli.sh` ou par le raccourci de `github-projects-cli.sh`) et `gh pr ready`, `gh pr merge`, et
-`create-ticket … --nature internal` (par `workflow-cli.sh` ou par `github-projects-cli.sh`). Les mêmes appels depuis le checkout principal sont permis. Les scripts ajoutent une seconde barrière qui ne
-dépend pas du hook : `update-status`, `create-pr`, `ready-pr`, `draft-pr` et `local-ci-gate` refusent eux-mêmes une échappatoire, `--skip-local-ci` et `ready-pr` quand ils s’exécutent dans un worktree
-délégué, chacun des trois scripts pour son compte.
+`sf agents delegation allow|decline|clear`, `ready-pr` (appelé par `workflow-cli.sh`, par `github-pr-cli.sh` ou par le raccourci de `github-projects-cli.sh`) et `gh pr ready`, `gh pr merge`,
+`create-ticket … --nature internal` (par `workflow-cli.sh` ou par `github-projects-cli.sh`), et `workflow-cli.sh decide`, votre décision sur un spike. Les mêmes appels depuis le checkout principal
+sont permis. Les scripts ajoutent une seconde barrière qui ne dépend pas du hook : `update-status`, `create-pr`, `ready-pr`, `draft-pr` et `local-ci-gate` refusent eux-mêmes une échappatoire,
+`--skip-local-ci` et `ready-pr` quand ils s’exécutent dans un worktree délégué, chacun des trois scripts pour son compte, et `decide` refuse de s’y exécuter.
 
 Vous appliquez une échappatoire depuis le checkout principal, de l’une de ces deux façons :
 

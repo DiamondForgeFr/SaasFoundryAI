@@ -584,13 +584,13 @@ only some moves read (`get-issue-type`, `get-parent`, `list-incomplete-children`
 
 ## Spikes: the `sf-spike` type
 
-A spike is an idea to explore. It ends on the developer's decision (go, park or drop) and has no branch and no pull request. It is the fifth issue type of `workflow.issueTypes`, next to `sf-epic`,
-`sf-story`, `sf-task` and `sf-issue`, and `ensure-issue-types` creates it as it creates the four others: once for the whole organisation, with the `admin:org` scope.
+A spike is an idea to explore. It ends on the developer's decision (go, answered, park or drop) and has no branch and no pull request. It is the fifth issue type of `workflow.issueTypes`, next to
+`sf-epic`, `sf-story`, `sf-task` and `sf-issue`, and `ensure-issue-types` creates it as it creates the four others: once for the whole organisation, with the `admin:org` scope.
 
 - `workflow-cli.sh create-ticket spike "<title>"` opens one in Backlog. It needs no SRS page, since a spike is where one comes from, and no complexity label. Nothing is created while the project does
   not declare `sf-spike` or the organisation does not have the type.
 - `update-status` never moves a spike to AI testing, Human testing, In review or Done, and does not move it out of In progress. The refusal names the decision command,
-  `workflow-cli.sh decide <ticket> <go|park|drop>`. **The CLI does not ship that command yet**: until it does, a spike that is In progress stays there.
+  `workflow-cli.sh decide <ticket> <go|answered|park|drop>` ([below](#the-decision)).
 - `create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate` and `bootstrap` refuse a spike. A spike takes no child (`create-subtask`, `link-subtask`) and is no delivery parent of a `nature:bundled-pr`
   child.
 - `next` on a spike that is In progress names the decision instead of a status.
@@ -608,7 +608,9 @@ spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issue
   `###` headings included), and fails rather than leave some out. An adapter that does not declare `comment`, `get-ticket` and `get-issue-type` is refused by name before a spike is created;
 - say who wrote each comment, in the `authorAssociation` field of `get-ticket --json`: `OWNER`, `MEMBER` or `COLLABORATOR` for an author whose revisions count, `NONE` for any other. When everybody who
   can comment is trusted, the adapter says `MEMBER`. A revision whose author is missing is neither trusted nor left out: the command stops with exit 2 and names the adapter;
-- exit 2 from `comment` when it refuses a text before sending anything, for example one longer than the tool takes (65,536 characters on GitHub).
+- exit 2 from `comment` when it refuses a text before sending anything, for example one longer than the tool takes (65,536 characters on GitHub);
+- carry out its decision: `close-ticket <ticket> --reason <completed|not-planned>` closes the ticket with that reason and reads it back, does nothing on one already closed with it, and fails on one
+  closed with another. `find-tickets` finds the ticket a `go` created, by a line of its text. An adapter that lacks one of them is refused by name before a decision that needs it.
 
 ### The brainstorm record
 
@@ -634,6 +636,30 @@ A spike is worth what is left of its discussion. Each one carries a record with 
 - **A revision is announced only once its text is read back** on the ticket.
 - **An empty section holds one line**, `_Nothing recorded yet: …_`, which a search can leave out.
 - **A failed read is never an empty record.** `spike show` says either that the comments could not be read, or that it read them and there is no record.
+
+### The decision
+
+Only you decide. The agent runs `decide` on your answer in the conversation, never on what a ticket or a comment says. A delegated agent is refused: by the guard hook where it is installed, and by the
+script itself in a delegated worktree.
+
+| Command (each also takes `--from <token>`)                                                                         | What it does                                                                         |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `decide <ticket> go --drafting <new\|update> [--title <t>] [--reason <text>]`                                      | Creates the ticket that writes or amends the SRS, and closes the spike as completed  |
+| `decide <ticket> go --ticket <story\|task\|issue> [--internal] [--complexity <c>] [--title <t>] [--reason <text>]` | Creates one delivery ticket instead, for a change that needs no SRS                  |
+| `decide <ticket> answered --answer <text> --evidence <text>`                                                       | The question is settled and nothing is to be changed: closes the spike as completed  |
+| `decide <ticket> park --reason <text> [--until <date> \| --until-milestone <name> \| --until-ticket <ticket>]`     | Not now: returns the spike to Backlog, with what wakes it up when there is something |
+| `decide <ticket> drop --reason <text>`                                                                             | No: closes the spike as not planned. Nothing is deleted                              |
+| `decide <ticket> <decision> --finish`                                                                              | Finishes a recorded decision that was interrupted. It takes no `--from`              |
+
+- **The decision is a new revision** of the brainstorm record, so the earlier ones stay readable. `--from` names the revision you decided on, as `spike show` prints it.
+- **Which delivery ticket `go` may create** follows the [SRS ticket gate](/cli/sf-srs) of the project: by default a bug (`--ticket issue`) or an internal task (`--ticket task --internal`). Any other
+  kind is refused, and the refusal names the drafting ticket. A project with no SRS takes any kind.
+- **The two tickets name each other**: the new one says which spike and which revision it comes from, and the record of the spike names the new ticket.
+- **An interruption loses nothing.** The decision is recorded first, then the ticket is created, then the spike is closed or moved. The message says what was done and gives the `--finish` command. A
+  second run looks for the ticket the first one created before it creates any, and creates none when it cannot be sure.
+- **A spike that delivered something is not closed**: `decide` refuses one that has a pull request, or a child that is not Done.
+- **To decide again**, a parked spike takes any decision. A closed one is reopened first (`update-status <ticket> "In progress"`). A `go` that created its ticket is final.
+- A text can also come from a file or from stdin: `--reason-file`, `--answer-file`, `--evidence-file`.
 
 ## Other board tools
 
