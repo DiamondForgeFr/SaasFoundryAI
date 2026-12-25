@@ -142,10 +142,11 @@ atlassian-cli.sh confluence create <SPACE_ID> "Title" "<p>Body</p>"
 ```env
 ATLASSIAN_EMAIL="you@example.com"
 ATLASSIAN_API_TOKEN="ATATT..."
-ATLASSIAN_DOMAIN="yourcompany.atlassian.net"
+ATLASSIAN_SITE="yourcompany.atlassian.net"
+ATLASSIAN_CLOUD_ID="00000000-0000-0000-0000-000000000000"
 ```
 
-Créez le jeton API sur https://id.atlassian.com/manage-profile/security/api-tokens.
+Créez le jeton API sur https://id.atlassian.com/manage-profile/security/api-tokens. `sf tools add atlassian <account>` écrit ces valeurs pour vous ([`sf tools`](/fr/cli/sf-tools#ce-qu-ecrit-add)).
 
 **Point fort** : les équipes qui alternent plusieurs Jira clients peuvent changer d'identité avec `sf tools use atlassian <client>`, sans nouvelle connexion dans le navigateur.
 
@@ -227,6 +228,29 @@ Son `SKILL.md` reste une courte référence de commandes : le cycle de vie (les 
 `.claude/docs/github-labels.md`. Chaque fait a un seul propriétaire, comme le demande la [norme d'écriture](/fr/skills/creating-skills) à chaque skill.
 
 Consultez l'[intégration GitHub](/fr/workflow/github-integration) pour comprendre les échanges avec Projects V2.
+
+## Se connecter à Jira
+
+L'adaptateur Jira se connecte à un projet Jira Cloud. Il n'a pas encore de commande de tableau : Jira ne peut donc pas être choisi comme outil de workflow.
+
+```bash
+sf tools add atlassian my-account   # le libellé du compte, jamais un e-mail
+sf tools use jira my-account        # enregistre skillsAccounts.jira
+.claude/skills/sf-tool-jira/jira-cli.sh whoami
+```
+
+`whoami` affiche le type de jeton, la provenance des identifiants et si le projet de `workflow.ticketKey.projectKey` est lisible. Il n'affiche ni site, ni e-mail, ni identifiant de compte, ni nom.
+
+Le site, l'e-mail et le jeton restent hors du dépôt. La première de ces sources qui porte un jeton fournit l'ensemble :
+
+1. L'environnement, par lequel la CI passe les secrets : `ATLASSIAN_SITE`, `ATLASSIAN_EMAIL`, `ATLASSIAN_API_TOKEN`, et `ATLASSIAN_CLOUD_ID` pour un jeton avec portées.
+2. Le trousseau du système : service `saasfoundry-jira`, compte `<account>`. Le secret est l'ensemble des lignes `CLÉ=VALEUR` d'une entrée, ou les mêmes noms sur une ligne JSON (le Trousseau d'accès
+   de macOS n'accepte qu'une ligne).
+3. L'entrée de `sf tools add atlassian`, refusée si son mode n'est pas 0600.
+4. Un `.env` à la racine du projet, seulement si Git l'ignore.
+
+Un jeton avec portées passe par la passerelle Atlassian (`api.atlassian.com`) avec le cloud id, et demande les portées `read:jira-user` et `read:jira-work`. Un jeton classique va sur
+`<name>.atlassian.net`. Le jeton n'est envoyé à aucun autre hôte, aucune redirection n'est suivie, et il n'apparaît jamais dans une ligne de commande ni dans la sortie.
 
 ## Mettre à niveau les skills d'outils
 

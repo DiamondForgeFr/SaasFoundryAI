@@ -139,10 +139,11 @@ atlassian-cli.sh confluence create <SPACE_ID> "Title" "<p>Body</p>"
 ```env
 ATLASSIAN_EMAIL="you@example.com"
 ATLASSIAN_API_TOKEN="ATATT..."
-ATLASSIAN_DOMAIN="yourcompany.atlassian.net"
+ATLASSIAN_SITE="yourcompany.atlassian.net"
+ATLASSIAN_CLOUD_ID="00000000-0000-0000-0000-000000000000"
 ```
 
-Generate the API token at https://id.atlassian.com/manage-profile/security/api-tokens.
+Generate the API token at https://id.atlassian.com/manage-profile/security/api-tokens. `sf tools add atlassian <account>` writes these for you ([`sf tools`](/cli/sf-tools#what-add-writes)).
 
 **Where it shines**: multi-project consultancies where you context-switch between client Jiras several times a day. `sf tools use atlassian <client>` flips the skill's identity in a single command, no
 browser sign-in ritual.
@@ -220,6 +221,29 @@ Its `SKILL.md` stays a short command reference: the lifecycle (statuses, and who
 `.claude/docs/github-labels.md`. Each fact has one owner, as the [writing standard](/skills/creating-skills) asks of every skill.
 
 See [GitHub Integration](/workflow/github-integration) for how the skill talks to Projects V2.
+
+## Connecting to Jira
+
+The Jira adapter connects to a Jira Cloud project. It has no board command yet, so Jira cannot be selected as the workflow tool.
+
+```bash
+sf tools add atlassian my-account   # the label of the account, never an email
+sf tools use jira my-account        # records skillsAccounts.jira
+.claude/skills/sf-tool-jira/jira-cli.sh whoami
+```
+
+`whoami` prints the token kind, where the credentials came from, and whether the project of `workflow.ticketKey.projectKey` can be read. It prints no site, email, account id or name.
+
+The site, the email and the token stay outside the repository. The first of these that holds a token gives the whole set:
+
+1. The environment, which is how CI passes secrets: `ATLASSIAN_SITE`, `ATLASSIAN_EMAIL`, `ATLASSIAN_API_TOKEN`, and `ATLASSIAN_CLOUD_ID` for a scoped token.
+2. The OS keychain: service `saasfoundry-jira`, account `<account>`. The secret is the `KEY=VALUE` lines of an entry, or the same names as one line of JSON (the macOS Keychain Access form holds one
+   line).
+3. The entry of `sf tools add atlassian`, refused unless its mode is 0600.
+4. A `.env` at the project root, only when Git ignores it.
+
+A scoped token goes to the Atlassian gateway (`api.atlassian.com`) with the cloud id, and needs the scopes `read:jira-user` and `read:jira-work`. A classic token goes to `<name>.atlassian.net`. The
+token is sent to no other host, no redirect is followed, and it never appears in a command line or in the output.
 
 ## Upgrading tool skills
 

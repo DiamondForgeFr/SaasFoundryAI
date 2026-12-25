@@ -3,6 +3,7 @@ import { readFile, readdir } from 'fs/promises'
 import { homedir } from 'os'
 import { resolve } from 'path'
 
+import { atlassianSiteHost, isAtlassianCloudId } from './atlassian-site'
 import { ToolDescriptor } from './catalogue'
 
 /**
@@ -126,11 +127,15 @@ async function liveNotion(creds: Record<string, string>): Promise<ConnectionResu
 }
 
 async function liveAtlassian(creds: Record<string, string>): Promise<ConnectionResult> {
-  const { ATLASSIAN_EMAIL: email, ATLASSIAN_API_TOKEN: token, ATLASSIAN_SITE: site } = creds
+  const { ATLASSIAN_EMAIL: email, ATLASSIAN_API_TOKEN: token, ATLASSIAN_SITE: site, ATLASSIAN_TOKEN_KIND: kind, ATLASSIAN_CLOUD_ID: cloudId } = creds
   if (!email || !token || !site) return warn('credential incomplete (email/token/site)')
-  const base = site.startsWith('http') ? site.replace(/\/+$/, '') : `https://${site}`
+  const host = atlassianSiteHost(site)
+  if (!host) return warn('ATLASSIAN_SITE is not a Jira Cloud site')
+  // A scoped token only answers on the gateway.
+  if (kind === 'scoped' && !isAtlassianCloudId(cloudId)) return warn('credential incomplete (ATLASSIAN_CLOUD_ID)')
+  const base = kind === 'scoped' ? `https://api.atlassian.com/ex/jira/${cloudId}` : `https://${host}`
   const auth = Buffer.from(`${email}:${token}`).toString('base64')
-  const res = await ping(`${base}/rest/api/3/myself`, { headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' } })
+  const res = await ping(`${base}/rest/api/3/myself`, { redirect: 'manual', headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' } })
   return res.ok ? ok('Atlassian API reachable') : warn(`Atlassian API returned ${res.status}`)
 }
 

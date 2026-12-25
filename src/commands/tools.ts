@@ -1,13 +1,26 @@
 import chalk from 'chalk'
-import { readFile, writeFile, readdir, mkdir } from 'fs/promises'
+import { readFile, writeFile, readdir, mkdir, chmod } from 'fs/promises'
 import { homedir } from 'os'
 import { resolve } from 'path'
 import { fileExists } from '../utils'
 import { SaaSFoundryManifest } from '../types'
-import { promptAtlassianCredentials, promptNotionCredentials, promptFigmaCredentials } from '../prompts/skills.prompts'
+import { promptAtlassianAccount, promptNotionCredentials, promptFigmaCredentials } from '../prompts/skills.prompts'
 import { mutateProjectManifestSafe } from '../manifest-file'
 
 const CREDENTIALS_DIR = resolve(homedir(), '.claude/credentials')
+
+// An Atlassian account name is recorded in the manifest and names a keychain item and a file (FR-BRD-002).
+const ACCOUNT_LABEL = /^[A-Za-z0-9_-]+$/
+
+// Jira has no entry of its own: its credentials are the Atlassian ones.
+const credentialsBucket = (tool: string): string => (tool === 'jira' ? 'atlassian' : tool)
+
+function requireAccountLabel(tool: string, accountName: string): void {
+  if (credentialsBucket(tool) !== 'atlassian' || ACCOUNT_LABEL.test(accountName)) return
+  // The refused name is not printed: it is often an email.
+  console.error(chalk.red('Error: an Atlassian account name is a label of letters, digits, - and _ (an email is refused)'))
+  process.exit(1)
+}
 
 /**
  * Tools command - Manage multi-account credentials for skills with CLI
@@ -66,6 +79,7 @@ function showHelp() {
   console.log(chalk.gray('    sf tools accounts atlassian'))
   console.log(chalk.gray('    sf tools add atlassian client1'))
   console.log(chalk.gray('    sf tools use atlassian client1'))
+  console.log(chalk.gray('    sf tools use jira client1      (the Jira board reads an atlassian account)'))
   console.log()
 }
 
@@ -146,9 +160,11 @@ async function addAccount(tool: string, accountName: string) {
     process.exit(1)
   }
 
+  requireAccountLabel(tool, accountName)
+
   // Create credentials directory if it doesn't exist
   const toolDir = resolve(CREDENTIALS_DIR, tool)
-  await mkdir(toolDir, { recursive: true })
+  await mkdir(toolDir, { recursive: true, mode: 0o700 })
 
   const accountFile = resolve(toolDir, `${accountName}.env`)
 
@@ -165,7 +181,7 @@ async function addAccount(tool: string, accountName: string) {
 
   switch (tool) {
     case 'atlassian':
-      credentials = await promptAtlassianCredentials()
+      credentials = await promptAtlassianAccount()
       break
     case 'notion':
       credentials = await promptNotionCredentials()
@@ -178,9 +194,15 @@ async function addAccount(tool: string, accountName: string) {
   // Build .env content
   let envContent = ''
   for (const [key, value] of Object.entries(credentials)) {
-    if (value) {
-      envContent += `${key.toUpperCase()}=${value}\n`
+    if (!value) continue
+    // `atlassianApiToken` is written ATLASSIAN_API_TOKEN, the name every reader of the entry looks for.
+    const name = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase()
+    // A line break would add a line to the entry. The value is not printed.
+    if (/\p{Cc}/u.test(value)) {
+      console.error(chalk.red(`Error: ${name} holds a control character. Account not created.`))
+      process.exit(1)
     }
+    envContent += `${name}=${value}\n`
   }
 
   if (!envContent) {
@@ -188,7 +210,9 @@ async function addAccount(tool: string, accountName: string) {
     return
   }
 
-  await writeFile(accountFile, envContent)
+  // Owner only, from the first byte; chmod makes it exact under an unusual umask.
+  await writeFile(accountFile, envContent, { mode: 0o600, flag: 'wx' })
+  await chmod(accountFile, 0o600)
 
   console.log(chalk.green(`\n✓ Account "${accountName}" created successfully`))
   console.log(chalk.gray(`  Location: ${accountFile}`))
@@ -206,11 +230,13 @@ async function useAccount(tool: string, accountName: string) {
     process.exit(1)
   }
 
+  if (tool === 'jira') requireAccountLabel(tool, accountName)
+
   // Check if account exists
-  const accountFile = resolve(CREDENTIALS_DIR, tool, `${accountName}.env`)
+  const accountFile = resolve(CREDENTIALS_DIR, credentialsBucket(tool), `${accountName}.env`)
   if (!(await fileExists(accountFile))) {
     console.error(chalk.red(`\nError: Account "${accountName}" not found for ${tool}`))
-    console.log(chalk.gray(`\nCreate it with: sf tools add ${tool} ${accountName}\n`))
+    console.log(chalk.gray(`\nCreate it with: sf tools add ${credentialsBucket(tool)} ${accountName}\n`))
     process.exit(1)
   }
 
