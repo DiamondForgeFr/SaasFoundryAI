@@ -88,7 +88,8 @@ ticket", which is how the agent that holds the ticket works.
 
 - **Epic** (issue type `sf-epic`): groups delivery parents and owns no branch, commit or PR. Its status is derived: the first native child entering `In progress` brings it there (through `Ready` on a
   board that declares it), the last child reaching `Done` brings it to `Done`. It never enters testing or review and may span several milestones.
-- **Spike** (`sf-spike`): an idea to explore, no branch or PR, never tested or reviewed. Only the developer's decision (go, park, drop) moves it out of `In progress`.
+- **Spike** (`sf-spike`): an idea to explore, no branch, PR, test or review.
+- You open, resume or discuss a spike: read [reference/spikes.md](reference/spikes.md).
 - **Delivery parent** (Story, Task or Issue): owns a branch and a PR. When several deliverables must ship in one PR, make their immediate parent a delivery parent; the Epic only groups it.
 - **Child ticket**: a native sub-issue made with `workflow-cli.sh create-subtask <parent> "<title>"`. A normal child owns its branch and PR; a `nature:bundled-pr` child lands one atomic commit on the
   parent's branch.

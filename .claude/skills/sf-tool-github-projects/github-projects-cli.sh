@@ -475,9 +475,9 @@ EOF
 
 ${title}
 
-## Decision
+## Brainstorm
 
-_None yet. A spike ends on a decision (go, park or drop): it has no branch and no pull request._
+The last comment headed "Brainstorm" holds the options, what was ruled out, the open questions and the decision this spike ends on. \`workflow-cli.sh spike show <ticket>\` prints it.
 EOF
       ;;
   esac
@@ -2158,8 +2158,12 @@ cmd_get_ticket() {
     echo -e "${ERR_RED}Error: could not read the board status of #${ticket}${ERR_NC}" >&2
     exit 1
   fi
-  jq -cn --argjson issue "$data" --argjson item "$info" '
-    {
+  # The issue goes to jq on its standard input: an argument is at most 128 KiB on Linux, and the comments of a ticket can hold more.
+  # An answer with no list of comments is no answer: it would read as a ticket nobody commented on.
+  printf '%s' "$data" | jq -c --argjson item "$info" '
+    . as $issue
+    | if ($issue.comments | type) != "array" then error("no comments") else . end
+    | {
       number: $issue.number,
       title: ($issue.title // ""),
       body: ($issue.body // ""),
@@ -2168,7 +2172,7 @@ cmd_get_ticket() {
       url: ($issue.url // ""),
       labels: [($issue.labels // [])[] | .name],
       boardStatus: ($item.status // null),
-      comments: [($issue.comments // [])[] | {body: (.body // ""), authorAssociation: (if ((.authorAssociation // "") == "") then null else .authorAssociation end)}]
+      comments: [$issue.comments[] | {body: (.body // ""), authorAssociation: (if ((.authorAssociation // "") == "") then null else .authorAssociation end)}]
     }
   ' || {
     echo -e "${ERR_RED}Error: invalid issue response for #${ticket}${ERR_NC}" >&2

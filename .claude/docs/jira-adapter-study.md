@@ -22,6 +22,11 @@ The developer accepted the recommended option of every decision (section 4):
 type scheme has one, else to a type the adapter creates or the manifest declares (D2: nothing is created in a team's Jira). `get-issue-type` returns `sf-spike` for such an issue, since the status
 guards of `workflow-cli.sh` read the type through it, and `create-ticket spike` creates nothing when the type cannot be given.
 
+A spike also holds a brainstorm record (#1529), a series of comments that `workflow-cli.sh spike` writes with `comment` and reads with `get-ticket --json`. The adapter must return every comment,
+oldest first and all pages included, as `comments: [{ body, authorAssociation }]`, and exit non-zero when it cannot. `body` must give back the Markdown that `comment` was given: the `##`, `###` and
+`####` headings, the blank lines, the code blocks. The record holds no HTML marker, which ADF would not keep. `authorAssociation` is empty when everybody who can comment is trusted; otherwise it is
+`NONE` for an author whose comments must not count.
+
 - **D5** `jira-cli.sh` in bash, curl and jq, with the commands and output of `github-projects-cli.sh`; the token comes from the OS keychain or a parsed credentials file, never the manifest or the
   command line.
 - **D6** The full key everywhere (`feature/PROJ-123-…`, `feat(PROJ-123): …`, `Resolves PROJ-123`), driven by one ticket-key setting.

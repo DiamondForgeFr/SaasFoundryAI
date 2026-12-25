@@ -617,7 +617,30 @@ ouvrir des spikes, ajoutez `{ "name": "sf-spike", "color": "YELLOW" }` à `workf
 
 - associer le type logique `sf-spike` à un type de l'outil, en reprenant un type Spike existant quand l'outil ou le projet en a un, sinon un type qu'il crée ou que le manifeste déclare ;
 - répondre `sf-spike` à `get-issue-type` pour un tel ticket : les gardes lisent le type par cette commande ;
-- faire en sorte que `create-ticket spike` donne ce type au ticket, et ne créer rien quand il ne le peut pas.
+- faire en sorte que `create-ticket spike` donne ce type au ticket, et ne créer rien quand il ne le peut pas ;
+- porter sa fiche de brainstorm : `comment` poste un commentaire, et `get-ticket --json` renvoie tous les commentaires du ticket, du plus ancien au plus récent, avec leur texte tel qu'il a été posté
+  (retours à la ligne et titres `##` et `###` compris), et échoue plutôt que d'en omettre. Un adaptateur qui ne déclare pas les deux est refusé nommément avant qu'un spike soit créé.
+
+### La fiche de brainstorm
+
+Un spike vaut ce qui reste de sa discussion. Chacun porte une fiche de huit sections : Problem (le problème), For whom (pour qui), Options, Ruled out (ce qui est écarté, et pourquoi), Open questions
+(les questions ouvertes), Size (la taille), Links (les liens), Decision (la décision). `create-ticket spike` la poste vide, et l'agent la met à jour à chaque échange : une session ultérieure, sur une
+autre machine ou avec un autre agent, reprend à partir du seul numéro de ticket.
+
+| Commande                                                                        | Ce qu'elle fait                                                                                            |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `workflow-cli.sh spike show <ticket>`                                           | Imprime la révision courante, puis la liste des révisions et le jeton que demande la prochaine mise à jour |
+| `workflow-cli.sh spike show <ticket> --revision <n>`                            | Imprime une révision antérieure                                                                            |
+| `workflow-cli.sh spike record <ticket> --from <jeton> --body-file <fichier\|->` | Poste la révision suivante : les sections du fichier remplacent celles de la courante, les autres restent  |
+| `workflow-cli.sh spike record <ticket> --empty`                                 | Poste la fiche vide sur un spike qui n'en a pas, par exemple après une création interrompue                |
+
+- **Une révision est un commentaire** du ticket, titré `## Brainstorm`. Une mise à jour en poste un nouveau et ne modifie rien : les précédentes restent lisibles sur le ticket.
+- **Une mise à jour nomme la révision dont elle part** (`--from`). Si une autre session a enregistré depuis, ou si quelqu'un a modifié le commentaire à la main, elle est refusée et rien n'est posté.
+  Si deux sessions postent au même instant, les deux révisions restent sur le ticket et la commande le dit.
+- **Une mise à jour ne change pas la section Decision** : la décision appartient au développeur.
+- **Tous les commentaires ne comptent pas.** Sur un dépôt public, n'importe qui peut commenter : une révision écrite par quelqu'un qui n'est ni propriétaire, ni membre, ni collaborateur est écartée,
+  et `spike show` le signale.
+- **Une lecture en échec n'est jamais une fiche vide.** `spike show` dit soit que les commentaires n'ont pas pu être lus, soit qu'il les a lus et qu'il n'y a pas de fiche.
 
 ## Autres outils
 

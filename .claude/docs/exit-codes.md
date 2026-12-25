@@ -169,6 +169,12 @@ ticket was created or written before it, or that a ticket may exist. The remedia
 say no on purpose (`refused`: a ticket or a fix pull request that is not the one of a shared blocker, or a record that cannot be written into the body; `unsupported`: the forge or the ticket tool) and
 `1` when they cannot be used or a call to GitHub or to the ticket tool failed. Neither merges, pushes or re-runs anything, and `verify` writes one record in the ticket and nothing else.
 
+`workflow-cli.sh spike show` and `spike record` (#1529) exit `2` when they say no on purpose, and nothing was posted: the adapter does not declare `get-ticket`, `comment` or `get-issue-type`, the
+ticket is not a spike, the update was written from another revision than the current one, or it changes the Decision section. They exit `1` for a call that cannot be used (its options, a file that
+does not read as sections), for a ticket whose type or comments could not be read, for a ticket that was read and has no record or no such revision (the message tells the two apart), and for a post
+that the tool did not confirm, that could not be checked, or that landed at the same time as another one. `create-ticket spike` exits `1` when the ticket exists without its record, naming the command
+that posts it. An update that changes nothing, and `--empty` on a spike that has a record, exit `0` and post nothing.
+
 ## Rules for new CLIs
 
 1. **Prefer `2` for "the CLI said no on purpose"** — reserve `1` for actual errors. This lets agents recognise a rule refusal and try the remediation path (e.g. add `--bypass-srs <reason>`) without

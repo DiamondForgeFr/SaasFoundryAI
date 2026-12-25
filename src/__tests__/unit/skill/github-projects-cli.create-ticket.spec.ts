@@ -320,8 +320,11 @@ describe('workflow-cli.sh create-ticket spike', () => {
 
     expect(result.code).toBe(0)
     const comments = calls(sandbox.logPath).filter((call) => call.startsWith('issue comment 12'))
-    expect(comments).toHaveLength(1)
-    expect(comments[0]).not.toContain('srs-exempt')
+    // The bypass, then the brainstorm record (#1529)
+    expect(comments).toHaveLength(2)
+    expect(comments[0]).toContain('--bypass-srs')
+    expect(comments[1]).toContain('--body-file')
+    expect(comments.join('\n')).not.toContain('srs-exempt')
   })
 
   it('refuses a nature on a spike: it delivers nothing', async () => {
