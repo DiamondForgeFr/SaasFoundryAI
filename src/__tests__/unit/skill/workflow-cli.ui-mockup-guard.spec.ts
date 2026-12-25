@@ -358,7 +358,7 @@ describe('sf-workflow CLI — UI mockup guard (#1305)', () => {
     it('is described in the usage of the CLI', async () => {
       const res = await runCli([], sandbox)
 
-      expect(res.stdout).toContain('create-ticket <story|task|issue> <title>')
+      expect(res.stdout).toContain('create-ticket <story|task|issue|spike> <title>')
       expect(res.stdout).toContain('[--ui]')
       expect(res.stdout).toContain('set-ui <ticket>')
       expect(res.stdout).toContain('clear-ui <ticket>')

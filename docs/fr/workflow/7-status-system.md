@@ -25,6 +25,9 @@ Cette page décrit le preset d'équipe complet. Le preset **SaaSFoundry Solo** u
 Un `sf-epic` agrège des livraisons : il ne possède ni branche ni pull request. Il reste `In progress` pendant la livraison de ses enfants et n'atteint `Done` que lorsque tous ses enfants natifs sont
 eux-mêmes `Done`.
 
+Un spike (`sf-spike`) est une idée à explorer : ni branche ni pull request. Il reste `In progress` jusqu'à la décision du développeur (voir
+[Les spikes](/fr/workflow/github-integration#les-spikes-le-type-sf-spike)).
+
 ## 1. Backlog
 
 **Entrée :** une idée, une demande de fonctionnalité ou un défaut est créé.
@@ -134,6 +137,7 @@ Tous les tickets ne représentent pas une livraison visible par l'utilisateur :
 | `nature:internal`    | Peut éviter la validation fonctionnelle séparée ; la politique de revue et la preuve de fusion restent obligatoires                     |
 | `nature:bundled-pr`  | L'enfant atteint Done après validation de son commit atomique sur la branche du parent ; il ne possède aucune pull request individuelle |
 | Epic                 | Son statut découle des enfants natifs ; il ne possède ni branche ni pull request                                                        |
+| Spike                | Jamais en AI testing, Human testing ou In review ; il ne quitte `In progress` que par sa décision                                       |
 
 Ces parcours sont encodés dans les garde-fous du workflow. Ils n'autorisent pas à inventer des raccourcis.
 

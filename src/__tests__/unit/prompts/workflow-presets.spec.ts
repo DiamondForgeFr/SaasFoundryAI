@@ -26,6 +26,11 @@ describe('WORKFLOW_PRESETS', () => {
     }
   })
 
+  // FR-SPIKE-001 (#1528): the list ensure-issue-types creates from
+  it.each(['saasfoundry', 'solo'] as const)('the %s preset declares sf-spike next to the four other types', (preset) => {
+    expect(WORKFLOW_PRESETS[preset].issueTypes.map((type) => type.name)).toEqual(['sf-epic', 'sf-story', 'sf-task', 'sf-issue', 'sf-spike'])
+  })
+
   it('every status of both presets carries a description for AI context', () => {
     for (const preset of Object.values(WORKFLOW_PRESETS)) {
       for (const status of preset.statuses) {

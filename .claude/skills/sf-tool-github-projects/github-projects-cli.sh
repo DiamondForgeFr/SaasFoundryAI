@@ -469,7 +469,36 @@ _Describe who/what is affected and how severely._
 _Attach logs, screenshots, or stack traces here._
 EOF
       ;;
+    spike)
+      cat <<EOF
+## Idea
+
+${title}
+
+## Decision
+
+_None yet. A spike ends on a decision (go, park or drop): it has no branch and no pull request._
+EOF
+      ;;
   esac
+}
+
+# A spike is told apart from any ticket by its type alone, so nothing is created unless the type can be given to it: the
+# project declares sf-spike and the organisation has it.
+require_spike_type() {
+  if ! jq -e 'any(.workflow.issueTypes[]?; (.name | ascii_downcase) == "sf-spike")' .saasfoundry.json >/dev/null 2>&1; then
+    echo -e "${ERR_RED}✗ sf-spike is not in workflow.issueTypes of .saasfoundry.json, so no spike was created.${ERR_NC}" >&2
+    echo "  Add { \"name\": \"sf-spike\", \"color\": \"YELLOW\" } to that list, then run: $0 ensure-issue-types" >&2
+    exit 1
+  fi
+  local owner
+  owner=$(_get_issue_types_owner)
+  [ -n "$owner" ] || exit 1
+  if [ -z "$(_find_type_id "$owner" sf-spike)" ]; then
+    echo -e "${ERR_RED}✗ Issue type 'sf-spike' was not found on org '${owner}', so no spike was created.${ERR_NC}" >&2
+    echo "  It is created once for the organisation (admin:org scope): $0 ensure-issue-types" >&2
+    exit 1
+  fi
 }
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -924,6 +953,7 @@ cmd_create_ticket() {
   # The board configuration is read before creating anything, so a misconfigured
   # projectUrl stops here instead of leaving an issue that no board command can reach
   load_project_schema
+  [ "$TICKET_TYPE" != spike ] || require_spike_type
 
   echo -e "${YELLOW}Creating ${TICKET_TYPE}...${NC}"
   if [ -n "$BYPASS_SRS_REASON" ]; then
@@ -973,8 +1003,11 @@ cmd_create_ticket() {
   local declared_types
   declared_types=$(jq -r '(.workflow.issueTypes // []) | length' .saasfoundry.json 2>/dev/null)
   if [ "${declared_types:-0}" != "0" ]; then
-    "$0" assign-type "$TICKET_NUMBER" "sf-${TICKET_TYPE}" 2>/dev/null ||
+    if ! "$0" assign-type "$TICKET_NUMBER" "sf-${TICKET_TYPE}" 2>/dev/null; then
       echo -e "${YELLOW}  (issue type 'sf-${TICKET_TYPE}' not assigned — run 'ensure-issue-types' or assign manually)${NC}"
+      # For the other types the chip is cosmetic; without it a spike is an ordinary ticket to every guard
+      [ "$TICKET_TYPE" != spike ] || MISSING+=("$0 assign-type ${TICKET_NUMBER} sf-spike")
+    fi
   fi
   if [ -n "$COMPLEXITY" ]; then
     "$0" set-complexity "$TICKET_NUMBER" "$COMPLEXITY" || MISSING+=("$0 set-complexity ${TICKET_NUMBER} ${COMPLEXITY}")
@@ -3430,7 +3463,7 @@ print_usage() {
   echo "                                           capabilities (what workflow-cli.sh reads once; local, it asks neither gh nor the network)"
   echo "  The three creation commands below write the board. Run them through workflow-cli.sh, which applies the rules of ticket"
   echo "  creation (rule 8, what a ticket cannot be, the milestone of a child) first: called here, they are refused (exit 2)."
-  echo "  create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
+  echo "  create-ticket <story|task|issue|spike> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
   echo "                [--internal | --drafting <new|update>]"
   echo "                                           Create a top-level ticket on the board in Backlog, typed and labelled"
   echo "  create-subtask <parent> <title> [body] [--type <epic|story|task|issue>] [--milestone <m>] [--ui]"
@@ -3495,7 +3528,7 @@ print_usage() {
   echo "                                           --json prints [{\"ticket\",\"title\",\"url\",\"parent\"}]; any failure exits 1 with no stdout"
   echo "  cache-clear                              Drop the on-disk schema cache"
   echo "  ensure-issue-types [--dry-run]           Idempotently create missing issue types from .saasfoundry.json"
-  echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue)"
+  echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue|sf-spike)"
   echo "  delete-issue-type <type>                 Remove an issue type from the org (cleanup)"
 }
 

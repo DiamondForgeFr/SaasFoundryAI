@@ -1,0 +1,175 @@
+import { execFile } from 'child_process'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
+import { mkdir, rm, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import path from 'path'
+import { promisify } from 'util'
+
+import { installWorkflowWithPrStub, setOrigin } from '../../helpers/pr-script-stub'
+
+const execFileP = promisify(execFile)
+
+// FR-SPIKE-001 (#1528): a spike is an idea to explore. It has no branch and no pull request, needs no complexity label, never
+// enters testing or review, and leaves In progress only through its decision.
+const REPO_ROOT = path.resolve(__dirname, '../../../..')
+const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
+const BASH = '/bin/bash'
+
+interface Sandbox {
+  dir: string
+  toolLogPath: string
+  prLogPath: string
+  cli: string
+  cleanup: () => Promise<void>
+}
+
+async function buildSandbox({ issueTypes = ['sf-epic', 'sf-spike'] }: { issueTypes?: string[] } = {}): Promise<Sandbox> {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-spike-'))
+  const toolDir = path.join(dir, '.claude/skills/sf-tool-github-projects')
+  const toolLogPath = path.join(dir, 'tool-calls.log')
+  const prLogPath = path.join(dir, 'pr-calls.log')
+  await mkdir(toolDir, { recursive: true })
+  await writeFile(
+    path.join(dir, '.saasfoundry.json'),
+    JSON.stringify({
+      workflow: { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop', issueTypes: issueTypes.map((name) => ({ name })) }
+    })
+  )
+  const toolPath = path.join(toolDir, 'github-projects-cli.sh')
+  writeFileSync(
+    toolPath,
+    `#!/bin/bash
+printf '%s\\n' "$*" >> '${toolLogPath}'
+case "$1" in
+  capabilities) echo '{"contract":1,"commands":["status","update-status","get-labels","get-issue-type","get-parent","list-incomplete-children"],"optional":{"pull-request":["create-pr","ready-pr","draft-pr","local-ci-gate"]}}' ;;
+  get-labels) [ -n "\${FAKE_LABELS:-}" ] && printf '%s\\n' "\${FAKE_LABELS}"; exit 0 ;;
+  get-issue-type) [ -n "\${FAKE_ISSUE_TYPE:-}" ] || exit 1; printf '{"name":"%s"}\\n' "\${FAKE_ISSUE_TYPE}" ;;
+  get-parent) echo '{"number":7}' ;;
+  status) [ -n "\${FAKE_STATUS_ERROR:-}" ] && exit 1; printf '{"status":"%s"}\\n' "\${FAKE_STATUS:-Backlog}" ;;
+  list-incomplete-children) echo '[]' ;;
+  update-status) echo "✓ Ticket #$2 → $3" ;;
+  *) exit 0 ;;
+esac
+`
+  )
+  chmodSync(toolPath, 0o755)
+  const { cli } = installWorkflowWithPrStub(dir, { logPath: prLogPath })
+  setOrigin(dir)
+  return { dir, toolLogPath, prLogPath, cli, cleanup: () => rm(dir, { recursive: true, force: true }) }
+}
+
+async function runCli(args: string[], sandbox: Sandbox, env: NodeJS.ProcessEnv = {}, cli = CLI): Promise<{ stdout: string; stderr: string; code: number }> {
+  try {
+    const { stdout, stderr } = await execFileP(BASH, [cli, ...args], { cwd: sandbox.dir, env: { ...process.env, PWD: sandbox.dir, ...env } })
+    return { stdout, stderr, code: 0 }
+  } catch (err) {
+    const e = err as { stdout?: string; stderr?: string; code?: number }
+    return { stdout: e.stdout ?? '', stderr: e.stderr ?? '', code: typeof e.code === 'number' ? e.code : 1 }
+  }
+}
+
+function calls(logPath: string): string[] {
+  try {
+    return readFileSync(logPath, 'utf8').split('\n').filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+const moves = (sandbox: Sandbox): string[] => calls(sandbox.toolLogPath).filter((call) => call.startsWith('update-status'))
+const SPIKE = { FAKE_ISSUE_TYPE: 'sf-spike' }
+
+describe('sf-workflow CLI: a spike ends on a decision', () => {
+  let sandbox: Sandbox
+
+  afterEach(async () => {
+    await sandbox.cleanup()
+  })
+
+  it('moves a spike to In progress without a complexity label', async () => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(['update-status', '42', 'In progress'], sandbox, SPIKE)
+
+    expect(res.code).toBe(0)
+    expect(moves(sandbox)).toEqual(['update-status 42 In progress'])
+  })
+
+  it.each(['AI testing', 'Human testing', 'In review', 'Done'])('refuses a spike moving to "%s", from any status, and names the decision command', async (target) => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(['update-status', '42', target], sandbox, { ...SPIKE, FAKE_STATUS: 'Backlog' })
+
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain(`spike #42 cannot enter '${target}'`)
+    expect(res.stderr).toContain('workflow-cli.sh decide 42 <go|park|drop>')
+    // The decision is not in every CLI: the refusal says so rather than presenting it as working
+    expect(res.stderr).toContain('Unknown command')
+    expect(res.stderr).toContain('sf update')
+    expect(moves(sandbox)).toEqual([])
+  })
+
+  it.each(['Backlog', 'Ready'])('refuses a spike leaving In progress for "%s"', async (target) => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(['update-status', '42', target], sandbox, { ...SPIKE, FAKE_STATUS: 'In progress', FAKE_LABELS: 'complexity: low' })
+
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain('decide 42 <go|park|drop>')
+    expect(moves(sandbox)).toEqual([])
+  })
+
+  it('moves a spike that is not In progress back to Backlog', async () => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(['update-status', '42', 'Backlog'], sandbox, { ...SPIKE, FAKE_STATUS: 'Ready' })
+
+    expect(res.code).toBe(0)
+    expect(moves(sandbox)).toEqual(['update-status 42 Backlog'])
+  })
+
+  it('refuses to move a known spike whose status cannot be read', async () => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(['update-status', '42', 'Backlog'], sandbox, { ...SPIKE, FAKE_STATUS_ERROR: '1' })
+
+    expect(res.code).toBe(2)
+    expect(moves(sandbox)).toEqual([])
+  })
+
+  it('leaves every other ticket as before', async () => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(['update-status', '42', 'Backlog'], sandbox, { FAKE_ISSUE_TYPE: 'sf-task', FAKE_STATUS: 'In progress' })
+
+    expect(res.code).toBe(0)
+  })
+
+  it('asks nothing more of a project whose issue types have no sf-spike', async () => {
+    sandbox = await buildSandbox({ issueTypes: ['sf-epic', 'sf-story', 'sf-task', 'sf-issue'] })
+
+    const res = await runCli(['update-status', '42', 'Backlog'], sandbox, { FAKE_STATUS: 'In progress' })
+
+    expect(res.code).toBe(0)
+    expect(calls(sandbox.toolLogPath).filter((call) => call.startsWith('get-issue-type'))).toEqual([])
+  })
+
+  it('refuses a spike as the delivery parent of a bundled ticket', async () => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(['update-status', '42', 'Done'], sandbox, { FAKE_ISSUE_TYPE: 'sf-spike', FAKE_LABELS: 'complexity: low\nnature:bundled-pr', SF_WORKFLOW_BYPASS_PR_MERGED_GUARD: '1' })
+
+    expect(res.code).toBe(2)
+    expect(moves(sandbox)).toEqual([])
+  })
+
+  it.each(['create-pr', 'ready-pr', 'draft-pr', 'local-ci-gate'])('refuses %s for a spike: it owns no branch and no pull request', async (command) => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli([command, '42'], sandbox, SPIKE, sandbox.cli)
+
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain('spike #42 owns no branch or pull request')
+    expect(calls(sandbox.prLogPath)).toEqual([])
+  })
+})

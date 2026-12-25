@@ -46,6 +46,7 @@ GitHub operations are implemented by `.claude/skills/sf-tool-github-projects/git
 | `create-ticket <kind> <title> [--body-file <file>]`    | Create a top-level ticket in Backlog, typed and complexity-labelled |
 | `create-subtask <parent> <title> [body]`               | Create an issue and attach it as a native sub-issue                 |
 | `create-epic <title> [body]`                           | Create an Epic in Backlog                                           |
+| `ensure-issue-types [--dry-run]`                       | Create the missing issue types of `workflow.issueTypes`             |
 | `status <ticket>`                                      | Read its Projects V2 status                                         |
 | `update-status <ticket> <status>`                      | Move it to a configured board option                                |
 | `set-complexity <ticket> <level>`                      | Replace its complexity label                                        |
@@ -580,6 +581,26 @@ is not this case: it claimed a contract, so both the script and `sf status` refu
 only some moves read (`get-issue-type`, `get-parent`, `list-incomplete-children`) stays a warning, since the other moves work.
 
 :::
+
+## Spikes: the `sf-spike` type
+
+A spike is an idea to explore. It ends on the developer's decision (go, park or drop) and has no branch and no pull request. It is the fifth issue type of `workflow.issueTypes`, next to `sf-epic`,
+`sf-story`, `sf-task` and `sf-issue`, and `ensure-issue-types` creates it as it creates the four others: once for the whole organisation, with the `admin:org` scope.
+
+- `workflow-cli.sh create-ticket spike "<title>"` opens one in Backlog. It needs no SRS page, since a spike is where one comes from, and no complexity label. Nothing is created while the project does
+  not declare `sf-spike` or the organisation does not have the type.
+- `update-status` never moves a spike to AI testing, Human testing, In review or Done, and does not move it out of In progress. The refusal names the decision command,
+  `workflow-cli.sh decide <ticket> <go|park|drop>`. **The CLI does not ship that command yet**: until it does, a spike that is In progress stays there.
+- `create-pr`, `ready-pr`, `draft-pr` and `local-ci-gate` refuse a spike, and a spike is no delivery parent of a `nature:bundled-pr` child.
+
+A project generated before `sf-spike` keeps working unchanged. To open spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issueTypes` in `.saasfoundry.json`, then run
+`github-projects-cli.sh ensure-issue-types`.
+
+**What every board adapter owes a spike**, as for the four other types:
+
+- map the logical `sf-spike` to a type of the tool, using an existing Spike type when the tool or the project has one, else one it creates or one the manifest declares;
+- return `sf-spike` from `get-issue-type` for such a ticket: the guards read the type through it;
+- have `create-ticket spike` give the ticket that type, and create nothing when it cannot.
 
 ## Other board tools
 

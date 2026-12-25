@@ -12,6 +12,7 @@ Active development: branch, child tickets, iterative commits, validation, push. 
 ## Ticket type
 
 - **Epic** (`sf-epic`): no branch, commit or PR. Create and coordinate delivery-parent children only; its status is derived from them.
+- **Spike** (`sf-spike`): no branch, commit or PR; it waits for the developer.
 - **Story / Task / Issue**: the steps below.
 - **Child ticket**: a native sub-issue made with `create-subtask`. A normal child owns its branch and PR; a `nature:bundled-pr` child lands one atomic commit on this parent's branch and has no PR.
 - **Release ticket**: enters here when its RC branch is cut and goes to AI testing once that branch is pushed, before it is merged and deleted ([pull-requests.md](../reference/pull-requests.md), "A
@@ -47,7 +48,7 @@ Active development: branch, child tickets, iterative commits, validation, push. 
    that cannot state them is split or kept in the session ([delegation.md](../reference/delegation.md), "Delegation routing").
 8. **A `ui` ticket** needs a validated mockup before it reaches the developer's review: follow "Working a `ui` ticket" in [ui-gate.md](../reference/ui-gate.md). The brief of a delegated agent carries that hold.
 9. **Deliver the children.** Per normal child: branch → code → PR → verify merge → `update-status <child> Done`. Per bundled child: one atomic commit on the parent's branch → validate →
-   `update-status <child> Done`. The parent is not `Done` before every child is.
+   `update-status <child> Done`.
 10. **Follow the test strategy.** While you work, run the tests the change affects: the related tests of the touched files (the runner's related-tests option, or the project's own selection when it
     declares one), not the full suites, and not after every iteration. The full suites run once, at the end of AI Testing. After a rebase, rerun the affected tests, not everything, unless the rebase
     brought changes to shared files (build, configuration, test helpers). The ready pull request's CI stays the final check.

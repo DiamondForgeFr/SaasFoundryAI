@@ -49,7 +49,14 @@ case "$1 $2" in
   "issue edit")
     [ -n "$FAKE_NATURE_FAILS" ] && case "$*" in *nature:*) exit 1 ;; esac
     echo "https://github.com/FakeOrg/FakeRepo/issues/12" ;;
-  "api graphql") echo '{"data":{"repository":{"issue":{"title":"T","state":"OPEN","projectItems":{"nodes":[]}}}}}' ;;
+  "api graphql")
+    case "$*" in
+      *"issueTypes(first"*) printf '{"data":{"organization":{"issueTypes":{"nodes":%s}}}}' "\${FAKE_ORG_TYPES:-[]}" ;;
+      *updateIssueIssueType*)
+        [ -n "$FAKE_ASSIGN_FAILS" ] && exit 1
+        echo '{"data":{"updateIssueIssueType":{"issue":{"number":12,"issueType":{"name":"sf-spike"}}}}}' ;;
+      *) echo '{"data":{"repository":{"issue":{"title":"T","state":"OPEN","projectItems":{"nodes":[]}}}}}' ;;
+    esac ;;
   "api repos/FakeOrg/FakeRepo/milestones?state=all&per_page=100") echo '[{"number":3,"title":"v1.0.1"}]' ;;
   # The milestone PATCH, already through its --jq: the issue and milestone GitHub confirms
   "api repos/FakeOrg/FakeRepo/issues/12") echo "12 3" ;;
@@ -210,5 +217,85 @@ describe('workflow-cli.sh create-ticket', () => {
     expect(result.stderr).toContain('create-ticket is not run on the board script')
     expect(result.stderr).toContain('Run: .claude/skills/sf-workflow/workflow-cli.sh create-ticket task Bootstrap\\ the\\ repository')
     expect(calls(sandbox.logPath).some((call) => call.startsWith('issue create'))).toBe(false)
+  })
+})
+
+// FR-SPIKE-001 (#1528): create-ticket spike gives a ticket of type sf-spike
+describe('workflow-cli.sh create-ticket spike', () => {
+  let sandbox: Awaited<ReturnType<typeof buildSandbox>>
+
+  const manifest = (names: string[], extra: object = {}) => ({
+    workflow: { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop', issueTypes: names.map((name) => ({ name })) },
+    ...extra
+  })
+  const DECLARED = ['sf-epic', 'sf-story', 'sf-task', 'sf-issue', 'sf-spike']
+  const ORG_TYPES = JSON.stringify([{ id: 'IT_K', name: 'sf-spike' }])
+
+  afterEach(async () => {
+    await sandbox.cleanup()
+  })
+
+  const run = async (args: string[], env: NodeJS.ProcessEnv = {}) => {
+    try {
+      const { stdout, stderr } = await execFileP(BASH, [sandbox.workflow, 'create-ticket', ...args], { cwd: sandbox.dir, env: { ...sandbox.env, FAKE_ORG_TYPES: ORG_TYPES, ...env } })
+      return { stdout, stderr, code: 0 }
+    } catch (error) {
+      const e = error as { stdout?: string; stderr?: string; code?: number }
+      return { stdout: e.stdout ?? '', stderr: e.stderr ?? '', code: e.code ?? 1 }
+    }
+  }
+  const created = () => calls(sandbox.logPath).some((call) => call.startsWith('issue create'))
+
+  // A spike is where an SRS comes from: rule 8 lets it through with no hatch
+  it('creates a spike typed sf-spike on an SRS project, without --bypass-srs', async () => {
+    sandbox = await buildSandbox(manifest(DECLARED, { tools: { srs: { enabled: true, backend: 'notion' } } }))
+
+    const result = await run(['spike', 'Offline mode'])
+
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain('✓ Ticket #12 created')
+    expect(result.stdout).toContain("→ type 'sf-spike'")
+    expect(result.stdout).not.toContain('bypassing')
+    expect(calls(sandbox.logPath).join('\n')).toContain('## Idea')
+  })
+
+  it('creates nothing on a project whose issue types have no sf-spike, and says how to add it', async () => {
+    sandbox = await buildSandbox(manifest(DECLARED.slice(0, 4)))
+
+    const result = await run(['spike', 'Offline mode'])
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('sf-spike is not in workflow.issueTypes')
+    expect(created()).toBe(false)
+  })
+
+  it('creates nothing while the organisation lacks the type, and names ensure-issue-types', async () => {
+    sandbox = await buildSandbox(manifest(DECLARED))
+
+    const result = await run(['spike', 'Offline mode'], { FAKE_ORG_TYPES: '[]' })
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('ensure-issue-types')
+    expect(created()).toBe(false)
+  })
+
+  // Without its type the ticket is no spike: unlike the other types, a failed assignment is a failed step
+  it('reports a spike whose type could not be assigned', async () => {
+    sandbox = await buildSandbox(manifest(DECLARED))
+
+    const result = await run(['spike', 'Offline mode'], { FAKE_ASSIGN_FAILS: '1' })
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('assign-type 12 sf-spike')
+  })
+
+  it('refuses a nature on a spike: it delivers nothing', async () => {
+    sandbox = await buildSandbox(manifest(DECLARED))
+
+    const result = await run(['spike', 'Offline mode', '--nature', 'internal'])
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('a spike delivers nothing')
+    expect(created()).toBe(false)
   })
 })
