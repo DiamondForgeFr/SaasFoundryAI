@@ -52,7 +52,7 @@ A scoped token needs the scopes `read:jira-user` and `read:jira-work`, plus `wri
 - **no Jira credentials found**: ask the developer to run the two commands above.
 - **token expired or lacks a scope** (401): stop and ask the developer for a new token. Do not retry.
 - **a check of `verify` is `unreadable`**: Jira did not give the fact, which is a failure and not a pass. Give the developer the permission or the scope the remediation names.
-- **a check is `blocked`**: fix the check it names first, then run `verify` again.
+- **a check is `not checked`** (`blocked` with `--json`): fix the check it names first, then run `verify` again.
 - **not mode 0600**: ask the developer to run the `chmod 600` the message names.
 - **rate limiting** (429, 503): the command already waited, up to 3 retries and 60 s. Try again later. A write answered 503 with no `Retry-After` is not sent again: check in Jira first.
 
