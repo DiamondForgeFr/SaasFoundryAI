@@ -27,7 +27,8 @@ export const NOT_READY_REASONS = [
   'scan-red',
   'gate-red',
   'gate-unavailable',
-  'head-moved'
+  'head-moved',
+  'base-changed'
 ] as const
 export type NotReadyReason = (typeof NOT_READY_REASONS)[number]
 
@@ -54,7 +55,7 @@ export type UnblockFailedReason = (typeof UNBLOCK_FAILED_REASONS)[number]
 export type UnblockReason = NotReadyReason | UnblockRefusedReason | UnblockUnsupportedReason | UnblockFailedReason
 
 /** What `list` says of a pull request the ticket lists: only `will-unblock` is in the merge message. */
-export const LIST_STATES = ['will-unblock', 'other-base', 'conflicting', 'own-advisories', 'already-green', 'closed', 'merged', 'unknown'] as const
+export const LIST_STATES = ['will-unblock', 'other-base', 'conflicting', 'own-advisories', 'no-verdict', 'already-green', 'closed', 'merged', 'unknown'] as const
 export type ListState = (typeof LIST_STATES)[number]
 
 /** What `verify` says of a pull request the ticket lists, and what the ticket records: only `green` is unblocked. */
@@ -68,6 +69,8 @@ export interface UnblockEntry {
   state: UnblockState
   /** The branch it goes into, cleaned; `null` when it could not be read. */
   base: string | null
+  /** The head the state was read at; `null` when the pull request could not be read. */
+  head: string | null
   /** The tickets it delivers, by its branch and its closing keywords: whose branch it is. */
   delivers: number[]
   /** The run of the scan the state rests on; `null` when it rests on none. */
@@ -134,6 +137,7 @@ export const UNBLOCK_REASON_SENTENCES: Record<UnblockReason, string> = {
   'gate-red': 'The check that ready-pr applies is not green on the head of the fix pull request.',
   'gate-unavailable': 'The check that ready-pr applies could not be run here (a delegated worktree, or a workflow script that is not installed).',
   'head-moved': 'The fix pull request was pushed while it was read: run this again.',
+  'base-changed': 'The base of the fix pull request changed while it was read: run this again.',
   'no-scan-declared': 'The project declares no dependency scan (security.scan).',
   'declaration-invalid': 'The declaration of the dependency scan (security.scan) is not usable.',
   'no-report-declared': 'The declaration of the dependency scan names no report.',

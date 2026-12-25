@@ -4,7 +4,8 @@ import { BODY_MAX, mergeBody, UNBLOCK_BEGIN, UNBLOCK_END } from '../../../securi
 // #1525, AC-4 — the block of the record: where it goes in a body a person wrote, and what it never takes back.
 
 const record = (rows: UnblockRecord['rows'], extra: Partial<UnblockRecord> = {}): UnblockRecord => ({ fix: 20, base: 'develop', listed: new Set(['GHSA-a']), rows, ...extra })
-const green = { pullRequest: 12, state: 'green' as const, run: 1201, advisories: [] }
+const HEAD = 'a'.repeat(40)
+const green = { pullRequest: 12, state: 'green' as const, head: HEAD, run: 1201, advisories: [] }
 
 const merged = (body: string, change: UnblockRecord) => {
   const result = mergeRecord(body, change)
@@ -42,8 +43,8 @@ describe('the record of the ticket', () => {
   })
 
   it('writes no word of a report in the ticket: an id that is none is left out, and a branch is in a code span', () => {
-    const written = merged('', record([{ pullRequest: 12, state: 'blocked', run: 1, advisories: ['GHSA-a', '<!-- x -->', '@someone'] }], { base: 'x`|<y>' })).body
-    expect(written).toContain('| #12 | blocked | 1 | `GHSA-a` |')
+    const written = merged('', record([{ pullRequest: 12, state: 'blocked', head: null, run: 1, advisories: ['GHSA-a', '<!-- x -->', '@someone'] }], { base: 'x`|<y>' })).body
+    expect(written).toContain('| #12 | blocked | - | 1 | `GHSA-a` |')
     expect(written).toContain("merged into `x'??y?`.")
     expect(written).not.toContain('@someone')
   })
@@ -62,6 +63,27 @@ describe('the record of the ticket', () => {
     const rows = merged(first, record([green]))
       .body.split('\n')
       .filter((line) => /^\| #/.test(line))
-    expect(rows).toEqual(['| #12 | green | 1201 | - |', '| #30 | green | 1201 | - |'])
+    expect(rows).toEqual(['| #12 | green | `aaaaaaaaaaaa` | 1201 | - |', '| #30 | green | `aaaaaaaaaaaa` | 1201 | - |'])
+  })
+
+  const rowAfter = (first: UnblockRecord['rows'][number], next: UnblockRecord['rows'][number]) =>
+    merged(merged('', record([first])).body, record([next]))
+      .body.split('\n')
+      .find((line) => /^\| #/.test(line))
+
+  const unread = { pullRequest: 12, state: 'unknown' as const, head: null, run: null, advisories: [] }
+
+  it('takes no row back for a pull request that cannot be read', () => {
+    expect(rowAfter(green, unread)).toContain('| green |')
+    expect(rowAfter({ ...green, state: 'blocked' }, unread)).toContain('| blocked |')
+  })
+
+  it.each(['unknown', 'closed', 'merged'] as const)('keeps a green row over %s at the same head, and not at another', (state) => {
+    expect(rowAfter(green, { ...unread, state, head: HEAD })).toContain('| green |')
+    expect(rowAfter(green, { ...unread, state, head: 'b'.repeat(40) })).toContain(`| ${state} |`)
+  })
+
+  it.each(['blocked', 'red', 'pending', 'no-verdict', 'needs-new-run', 'conflicting', 'other-base'] as const)('takes a green row back over %s, at the same head', (state) => {
+    expect(rowAfter(green, { ...green, state })).toContain(`| ${state} |`)
   })
 })

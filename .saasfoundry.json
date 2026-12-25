@@ -199,7 +199,7 @@
     ".github/workflows/dependency-security.yml": "d898163cdbe1d045fef53d69f8f92558f7340e889502cee03f750a3f22add207",
     ".agents/skills/sf-workflow/github-pr-cli.sh": "c1be6bdb65ed8c1092a629dceae7d5fdb23ce63e2dc643531a3321ad9ef30e11",
     ".agents/skills/sf-workflow/ticket-rules.sh": "82c59cdd4368befe3f4e7f847b9a4b220ca94f30ec3f3265cb244cfe97fe03ba",
-    ".agents/skills/sf-workflow/reference/shared-blocker.md": "25425c02556e5f78ba85c4adf7e05883b5470245208b3864090ee3e4c5748b8b"
+    ".agents/skills/sf-workflow/reference/shared-blocker.md": "fbc32269c1750ad8c701abfcf6c9712e21b944c8d6f515f62652b57068644b4c"
   },
   "manifestVersion": 5,
   "security": {

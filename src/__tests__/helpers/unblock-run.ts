@@ -24,10 +24,16 @@ export const redRun = (number: number, extra: Partial<FakeRun> = {}): FakeRun =>
 /** The scan run of the fix, green. */
 export const fixRun = (extra: Partial<FakeRun> = {}): FakeRun => ({ id: 2000, head: FIX_HEAD, conclusion: 'success', ...extra })
 
+/** A declaration of two checks: the harness's scan, and an audit of the project's own. */
+export const TWO_CHECKS = { checks: ['Dependency security / Dependency security', 'Audit / audit'], report: { artifact: 'dependency-security-*' } }
+
+/** A run of the second check of `TWO_CHECKS`, green unless said otherwise. */
+export const auditRun = (id: number, head: string, extra: Partial<FakeRun> = {}): FakeRun => ({ id, head, name: 'audit', workflow: 'Audit', conclusion: 'success', ...extra })
+
 /** The body of the ticket as `sf security ticket` writes it, listing the pull requests given. */
 export function blockerBody(pullRequests: number[], advisories: string[] = [ADVISORY]): string {
   const merged = mergeBody(null, {
-    advisories: advisories.map((id) => ({ id, package: 'lodash', version: '4.17.20', fixedVersion: '4.17.21', surface: 'shipped-runtime', location: 'web' })),
+    advisories: advisories.map((id) => ({ id, package: 'lodash', version: '4.17.20', fixedVersion: '4.17.21', surface: 'shipped-runtime', location: '.' })),
     pullRequests,
     earlier: []
   })

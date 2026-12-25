@@ -1,5 +1,5 @@
 import { ForgeFailure, type ForgeFailureKind, type GhApi } from '../../security/blocker/forge'
-import { blockedReport, finding, REPOSITORY, reportZip } from './blocker-forge'
+import { blockedReport, finding, type FindingOptions, REPOSITORY, reportZip } from './blocker-forge'
 
 /**
  * A stand-in for GitHub for the specs of `sf security unblock` (#1525): the pull requests of a repository, the check runs of their head commits, the runs
@@ -37,8 +37,8 @@ export interface FakePull {
   head?: string
   body?: string
   fork?: boolean
-  /** The head the pull request has from its second read on. */
-  movedHead?: string
+  /** What the pull request is from its second read on. */
+  later?: Partial<Omit<FakePull, 'number' | 'later'>>
 }
 
 export interface FakeRun {
@@ -50,10 +50,10 @@ export interface FakeRun {
   event?: string
   status?: string
   conclusion?: string | null
-  /** The advisory ids of the report of a failing run; `[]` for a scan that could not give a verdict. */
-  blocking?: string[]
-  /** What `actions/checkout` fetched: the test merge commit of the pull request, and the base commit it was built on. */
-  checkout?: { pullRequest: number; merge: string; base: string }
+  /** The findings of the report of a failing run, each an advisory id or a whole finding; `[]` for a scan that could not give a verdict. */
+  blocking?: Array<string | FindingOptions>
+  /** What `actions/checkout` fetched: the test merge commit of the pull request, and the base commit it was built on; `parents` gives that commit others. */
+  checkout?: { pullRequest: number; merge: string; base: string; parents?: string[] }
   /** The log of the job, whole, instead of the one built from `checkout`. */
   log?: string
   /** The report artifact expired. */
@@ -88,7 +88,7 @@ export function world(state: World): FakeWorld {
   const reads = new Map<number, number>()
   const runs = state.runs ?? []
   const parents = new Map<string, string[]>()
-  for (const run of runs) if (run.checkout !== undefined) parents.set(run.checkout.merge, [run.checkout.base, run.head])
+  for (const run of runs) if (run.checkout !== undefined) parents.set(run.checkout.merge, run.checkout.parents ?? [run.checkout.base, run.head])
   const holds = (ancestor: string, commit: string): boolean =>
     ancestor === commit || (state.history?.[commit] ?? []).includes(ancestor) || (parents.get(commit) ?? []).some((parent) => holds(ancestor, parent))
 
@@ -97,7 +97,7 @@ export function world(state: World): FakeWorld {
     const report =
       ids.length === 0
         ? { schema: 1, status: 'scanner-input-failure', exitCode: 2, generatedAt: '2026-12-24T05:00:00Z', coverage: [], findings: [], reasons: ['the registry did not answer'], notes: [] }
-        : blockedReport(ids.map((id) => finding({ id })))
+        : blockedReport(ids.map((found) => finding(typeof found === 'string' ? { id: found } : found)))
     return reportZip(report)
   }
 
@@ -106,10 +106,11 @@ export function world(state: World): FakeWorld {
     let match = /^pulls\/(\d+)$/.exec(bare)
     if (match !== null) {
       const number = Number(match[1])
-      const pull = state.pulls.find((candidate) => candidate.number === number)
-      if (pull === undefined) return undefined
+      const known = state.pulls.find((candidate) => candidate.number === number)
+      if (known === undefined) return undefined
       const read = reads.get(number) ?? 0
       reads.set(number, read + 1)
+      const pull: FakePull = read > 0 ? { ...known, ...known.later } : known
       const mergeable = Array.isArray(pull.mergeable) ? pull.mergeable[Math.min(read, pull.mergeable.length - 1)] : pull.mergeable === undefined ? true : pull.mergeable
       return {
         state: pull.state ?? (pull.merged === true ? 'closed' : 'open'),
@@ -119,7 +120,7 @@ export function world(state: World): FakeWorld {
         merge_commit_sha: pull.mergeCommit ?? null,
         changed_files: 1,
         head: {
-          sha: read > 0 && pull.movedHead !== undefined ? pull.movedHead : (pull.head ?? BRANCH_HEAD),
+          sha: pull.head ?? BRANCH_HEAD,
           ref: pull.headRef ?? `feature/${number}-change`,
           repo: { full_name: pull.fork ? 'someone/app' : 'acme/app' }
         },
@@ -201,7 +202,8 @@ export function world(state: World): FakeWorld {
     const log = /^actions\/jobs\/(\d+)\/logs$/.exec(path)
     if (log !== null) {
       const run = runs.find((candidate) => jobOf(candidate.id) === Number(log[1]))
-      if (run === undefined) throw new ForgeFailure('not-found')
+      // a skipped job ran no step: it has no log
+      if (run === undefined || run.conclusion === 'skipped') throw new ForgeFailure('not-found')
       if (state.escapes === true && rest.length === 0) throw new ForgeFailure('escape-sequences')
       const checkout =
         run.checkout === undefined

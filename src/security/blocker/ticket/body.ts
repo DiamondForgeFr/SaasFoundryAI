@@ -92,6 +92,21 @@ export function rowOf(advisory: TicketAdvisory): string {
 /** The row of an id whose row is gone (a person removed it) or was never there: the id and dashes. */
 const placeholderRow = (id: string): string => `| \`${id}\` | - | - | - | - | - |`
 
+/**
+ * Does a row of the table name this finding of a report: its id, with the same package, version and location? An id the table has no row for (a row of
+ * dashes, or none) is named by its id alone; whether the ticket lists the id at all is the caller's to check.
+ */
+export function listsFinding(rows: Array<{ id: string; text: string }>, finding: { id: string; package: string; version: string | null; location: string }): boolean {
+  const mine = rows.filter((row) => row.id === finding.id && row.text !== placeholderRow(finding.id))
+  if (mine.length === 0) return true
+  // a version is cut at 64 before it reaches a row, as `classify` hands it over
+  const wanted = [cell(finding.package), cell(finding.version === null ? null : clean(finding.version, 64)), cell(finding.location)]
+  return mine.some(({ text }) => {
+    const cells = text.split('|').map((part) => part.trim())
+    return [cells[2], cells[3], cells[6]].every((value, at) => value === wanted[at])
+  })
+}
+
 export interface BodyBlock {
   /** The index of the line of the `begin` marker. */
   begin: number

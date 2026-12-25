@@ -1,5 +1,5 @@
 import { listUnblock } from '../../../security/blocker/unblock/run'
-import { blockedPull, FIX, fixPull, fixRun, fixture, redRun, TICKET } from '../../helpers/unblock-run'
+import { auditRun, blockedPull, blockerBody, FIX, fixPull, fixRun, fixture, headOf, redRun, TICKET, TWO_CHECKS } from '../../helpers/unblock-run'
 import { ADVISORY, FIX_HEAD, OTHER_ADVISORY, sha, type FakePull, type FakeRun, type World } from '../../helpers/unblock-forge'
 
 // #1525, FR-WORKFLOW-12 — the message the session gives the developer once the fix pull request of a shared blocker is ready: AC-1 (the list read from the
@@ -50,7 +50,10 @@ describe('sf security unblock list: the merge message (AC-1)', () => {
     ['still scanning', { fixRuns: [fixRun({ status: 'in_progress', conclusion: null })] }, 'scan-pending'],
     ['with no scan run', { fixRuns: [] }, 'scan-not-run'],
     ['whose scan run was cancelled', { fixRuns: [fixRun({ conclusion: 'cancelled' })] }, 'scan-not-run'],
-    ['pushed while it was read', { fix: { movedHead: sha('9') } }, 'head-moved']
+    ['pushed while it was read', { fix: { later: { head: sha('9') } } }, 'head-moved'],
+    ['turned back into a draft while it was read', { fix: { later: { draft: true } } }, 'fix-draft'],
+    ['closed while it was read', { fix: { later: { state: 'closed' as const } } }, 'fix-closed'],
+    ['retargeted while it was read', { fix: { later: { base: 'stream/x' } } }, 'base-changed']
   ])('gives no merge message for a fix pull request that is %s', async (_label, extra, reason) => {
     const { deps } = fixture(state(extra))
     const answer = await listUnblock(list, deps)
@@ -64,6 +67,21 @@ describe('sf security unblock list: the merge message (AC-1)', () => {
   ] as const)('gives no merge message when the gate of ready-pr is %s', async (gate, reason) => {
     const { deps } = fixture(state(), { gate })
     expect(await listUnblock(list, deps)).toMatchObject({ outcome: 'not-ready', reason })
+  })
+
+  it('says a fix merged while it was read, and gives no merge message', async () => {
+    const { deps } = fixture(state({ fix: { later: { state: 'closed', merged: true } } }))
+    const answer = await listUnblock(list, deps)
+    expect(answer).toMatchObject({ outcome: 'merged', unblocks: [], pullRequests: [] })
+    expect(answer.message).toContain('sf security unblock verify --ticket 41 --fix 20')
+  })
+
+  it('gives no merge message while a declared check of the scan has no run on the fix, and names it', async () => {
+    const { deps } = fixture(state())
+    deps.scan = TWO_CHECKS
+    const answer = await listUnblock(list, deps)
+    expect(answer).toMatchObject({ outcome: 'not-ready', reason: 'scan-not-run', unblocks: [] })
+    expect(answer.message).toContain('Audit / audit')
   })
 
   it('reads again a mergeability GitHub had not computed yet', async () => {
@@ -109,6 +127,59 @@ describe('sf security unblock list: what the merge does not unblock (AC-2)', () 
     const answer = await listUnblock(list, deps)
     expect(answer.unblocks).toEqual([14])
     expect(answer.pullRequests[0]).toMatchObject({ pullRequest: 12, state: 'own-advisories', advisories: [OTHER_ADVISORY], run: 1200 })
+  })
+
+  it.each([
+    ['has no scan run yet', [redRun(14)], 'no run of `Dependency security / Dependency security`'],
+    ['is still scanning', [redRun(12, { status: 'in_progress', conclusion: null }), redRun(14)], '`Dependency security / Dependency security` is still running'],
+    ['has a cancelled scan run', [redRun(12, { conclusion: 'cancelled' }), redRun(14)], '`Dependency security / Dependency security` was cancelled or skipped']
+  ])('does not count one that %s, and says what is missing', async (_label, runs, missing) => {
+    const { deps } = fixture(state({ runs }))
+    const answer = await listUnblock(list, deps)
+    expect(answer.unblocks).toEqual([14])
+    expect(answer.message).toBe('merge #20, it unblocks #14.')
+    expect(answer.pullRequests[0]).toMatchObject({ pullRequest: 12, state: 'no-verdict' })
+    expect(answer.pullRequests[0].needs).toContain(missing)
+  })
+
+  it('counts a pull request only when every declared check has a verdict, a passing one included', async () => {
+    const { deps } = fixture(
+      state({
+        fixRuns: [fixRun(), auditRun(2001, FIX_HEAD)],
+        runs: [redRun(12), redRun(14), auditRun(1401, headOf(14)), redRun(15, { conclusion: 'success' })],
+        pulls: [blockedPull(12), blockedPull(14), blockedPull(15)]
+      })
+    )
+    deps.scan = TWO_CHECKS
+    const answer = await listUnblock(list, deps)
+    expect(answer.unblocks).toEqual([14])
+    expect(statesOf(answer.pullRequests)).toEqual([
+      [12, 'no-verdict'],
+      [14, 'will-unblock'],
+      [15, 'no-verdict']
+    ])
+    expect(answer.pullRequests[0].needs).toContain('no run of `Audit / audit`')
+  })
+
+  it.each([
+    ['in another lockfile', { id: ADVISORY, location: 'web' }, 'lodash 4.17.20 in web'],
+    ['at another version', { id: ADVISORY, version: '4.17.15' }, 'lodash 4.17.15 in .'],
+    ['in another package', { id: ADVISORY, package: 'lodash-es' }, 'lodash-es 4.17.20 in .']
+  ])('does not count one that also has the advisory of the ticket %s', async (_label, found, named) => {
+    const { deps } = fixture(state({ runs: [redRun(12, { blocking: [ADVISORY, found] }), redRun(14)] }))
+    const answer = await listUnblock(list, deps)
+    expect(answer.unblocks).toEqual([14])
+    expect(answer.pullRequests[0]).toMatchObject({ state: 'own-advisories', advisories: [ADVISORY] })
+    expect(answer.pullRequests[0].needs).toContain(`${ADVISORY} (${named})`)
+  })
+
+  it('takes an advisory whose row a person removed from the ticket by its id alone', async () => {
+    const body = blockerBody([12, 14])
+      .split('\n')
+      .filter((line) => !line.startsWith(`| \`${ADVISORY}\``))
+      .join('\n')
+    const { deps } = fixture(state({ runs: [redRun(12, { blocking: [{ id: ADVISORY, location: 'web' }] }), redRun(14)] }), { body })
+    expect((await listUnblock(list, deps)).unblocks).toEqual([12, 14])
   })
 
   it('does not count one whose latest scan already passes', async () => {

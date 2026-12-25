@@ -586,22 +586,25 @@ does not come from a fork. `verify` writes the ticket. Neither command is among 
 
 ### Before the merge
 
-`list` answers `ready` only when the fix is open, out of draft and mergeable, its scan check passes on its head, the check `ready-pr` applies is green on that head (`local-ci-gate`, which changes
-nothing), and the head is still the same when the reading ends. Otherwise the answer is `not-ready`, with why.
+`list` answers `ready` only when the fix is open, out of draft and mergeable, each declared scan check has a run that passes on its head, and the check `ready-pr` applies is green on that head
+(`local-ci-gate`, which changes nothing). The fix is read again at the end: it must still be open and out of draft, at the same head and into the same base. Otherwise the answer is `not-ready`, with
+why.
 
-When it is ready, `message` is what the session tells the developer: `merge #20, it unblocks #12, #14.`, the pull requests being those the ticket lists. A pull request whose latest report cannot be
-read stays in the message, with a note that another blocker of its own is not ruled out. The message is a forecast: only `verify` shows that a pull request is unblocked.
+When it is ready, `message` is what the session tells the developer: `merge #20, it unblocks #12, #14.`, the pull requests being those the ticket lists. A failing check is the blocker of the ticket
+only when the ticket lists what blocks it: the advisory, for the same package, version and location. A pull request whose latest report cannot be read stays in the message, with a note that another
+blocker of its own is not ruled out. The message is a forecast: only `verify` shows that a pull request is unblocked.
 
-| State            | In the message | Meaning                                                                      |
-| ---------------- | -------------- | ---------------------------------------------------------------------------- |
-| `will-unblock`   | yes            | Its scan fails on advisories of the ticket only, or has given no verdict yet |
-| `other-base`     | no             | It goes into another branch than the fix: that branch needs the fix too      |
-| `conflicting`    | no             | It conflicts with its base: GitHub runs no `pull_request` workflow on it     |
-| `own-advisories` | no             | It is also blocked by an advisory the ticket does not list                   |
-| `already-green`  | no             | Its latest scan passes already                                               |
-| `closed`         | no             | Closed without a merge since                                                 |
-| `merged`         | no             | Merged since                                                                 |
-| `unknown`        | no             | It could not be read (a rate limit, no network): run the command again       |
+| State            | In the message | Meaning                                                                                                             |
+| ---------------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `will-unblock`   | yes            | Every declared scan check has a verdict, and what fails is what the ticket lists                                    |
+| `other-base`     | no             | It goes into another branch than the fix: that branch needs the fix too                                             |
+| `conflicting`    | no             | It conflicts with its base: GitHub runs no `pull_request` workflow on it                                            |
+| `own-advisories` | no             | It is also blocked by something the ticket does not list: an advisory, or the same one in another package or folder |
+| `no-verdict`     | no             | A declared scan check has no run on its head, or one still running, cancelled or skipped: `needs` says which        |
+| `already-green`  | no             | Its latest scan passes already                                                                                      |
+| `closed`         | no             | Closed without a merge since                                                                                        |
+| `merged`         | no             | Merged since                                                                                                        |
+| `unknown`        | no             | It could not be read (a rate limit, no network): run the command again                                              |
 
 A release pull request, whose head branch is the base of the fix, is reached by the merge and is not `other-base`.
 
@@ -612,33 +615,39 @@ commit: a re-run never brings the fix. So a run counts only when it is proven to
 
 - the head of the pull request holds the merge of the fix: then every run on that head does, a `workflow_dispatch` run on the branch included (how a project runs its checks while a pull request is a
   draft);
-- the log of a `pull_request` run names the merge commit it checked out (`+<sha>:refs/remotes/pull/<n>/merge`), and that commit is the merge of the current head into a base that holds the fix.
+- the log of a `pull_request` run names the merge commit it checked out (`+<sha>:refs/remotes/pull/<n>/merge`), that commit is the merge of the current head into a base that holds the fix, and the
+  branch the pull request goes into holds it now: retargeted since, an old run was built on another base.
 
 Anything else counts for nothing, a green run included. A pull request with no such run is `needs-new-run`: its branch takes the base in (`gh pr update-branch <n>`), which starts a new run. `verify`
 does not do it: a branch the session does not deliver is someone else's, so the developer is asked first, and a fork is updated by its author.
 
-| State           | Unblocked | Meaning                                                                                |
-| --------------- | --------- | -------------------------------------------------------------------------------------- |
-| `green`         | yes       | A run that holds the fix passes                                                        |
-| `blocked`       | no        | A run that holds the fix fails on an advisory, which is named                          |
-| `red`           | no        | A run that holds the fix fails for another reason, or its report cannot be read        |
-| `pending`       | no        | The run is still running                                                               |
-| `no-verdict`    | no        | The run was cancelled or skipped                                                       |
-| `needs-new-run` | no        | No run that is proven to hold the fix                                                  |
-| `conflicting`   | no        | It conflicts with its base: GitHub makes no merge commit, so there is no run           |
-| `other-base`    | no        | Its base does not hold the fix                                                         |
-| `closed`        | no        | Closed without a merge since                                                           |
-| `merged`        | no        | Merged since                                                                           |
-| `unknown`       | no        | A read failed, or the log that would prove the run is gone: never counted as unblocked |
+Every declared scan check has to show it: one with no run on the head leaves the pull request not `green`. The runs of a check are read newest first. One still running is the answer (`pending`), a
+cancelled or skipped one is passed over, and the first one proven to hold the fix is the answer. A newer failing run is never passed over for an older green one: not proven to hold the fix, no older
+green counts, and with a log that cannot be read it is `red`. A newer passing run whose log cannot be read hides no older one proven green.
+
+| State           | Unblocked | Meaning                                                                                  |
+| --------------- | --------- | ---------------------------------------------------------------------------------------- |
+| `green`         | yes       | Every scan check has a run that holds the fix and passes                                 |
+| `blocked`       | no        | A run that holds the fix fails on an advisory, which is named                            |
+| `red`           | no        | A run fails and no advisory can be named for it: none in its report, or nothing readable |
+| `pending`       | no        | A run is still running                                                                   |
+| `no-verdict`    | no        | Its head holds the fix, and the run was cancelled or skipped                             |
+| `needs-new-run` | no        | A scan check has no run that is proven to hold the fix                                   |
+| `conflicting`   | no        | It conflicts with its base: GitHub makes no merge commit, so there is no run             |
+| `other-base`    | no        | Its base does not hold the fix                                                           |
+| `closed`        | no        | Closed without a merge since                                                             |
+| `merged`        | no        | Merged since                                                                             |
+| `unknown`       | no        | A read failed, or the log that would prove a passing run is gone: never counted          |
 
 With several scan checks, a pull request is `green` when all of them are. Two limits: `verify` reads what the scan said and does not look at whether the pull request changed the scan itself, which its
 review is for; and GitHub keeps the logs and the report of a run for a limited time, after which a new run is needed.
 
 ### The record in the ticket
 
-`verify` writes a second generated block in the ticket, one row for each pull request the ticket lists. The text around it is never touched. A second run of the same facts changes nothing (no time is
-written); a row that turned `green` stays unless an advisory blocks the pull request again, and a pull request that cannot be read takes no row back. The record is written whether the ticket is still
-open or was closed by the merge, with the readings and retries of `sf security ticket`, and only when the author of the ticket is known to be able to write.
+`verify` writes a second generated block in the ticket, one row for each pull request the ticket lists, with the head it was read at. The text around it is never touched. A second run of the same
+facts changes nothing (no time is written). A row is replaced by what a later run reads, with two exceptions: a pull request that cannot be read takes no row back, and a `green` row stays over a
+failed read, a merge or a close of the very head it was proven at. Any other state, and any other head, replaces it. The record is written whether the ticket is still open or was closed by the merge,
+with the readings and retries of `sf security ticket`, and only when the author of the ticket is known to be able to write.
 
 ```markdown
 <!-- sf-security-unblock:begin -->
@@ -647,10 +656,10 @@ open or was closed by the merge, with the readings and retries of `sf security t
 
 Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write your own text outside the two markers, what is between them is rewritten.
 
-| Pull request | State         | Scan run | Still blocking |
-| ------------ | ------------- | -------- | -------------- |
-| #12          | green         | 1201     | -              |
-| #14          | needs-new-run | -        | -              |
+| Pull request | State         | Head           | Scan run | Still blocking |
+| ------------ | ------------- | -------------- | -------- | -------------- |
+| #12          | green         | `222222222222` | 1201     | -              |
+| #14          | needs-new-run | `444444444444` | -        | -              |
 
 <!-- sf-security-unblock:end -->
 ```
@@ -674,12 +683,13 @@ Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write 
 | `fix-draft`             | `not-ready`   | The fix is still a draft: `ready-pr` comes first                                    |
 | `fix-conflicting`       | `not-ready`   | The fix conflicts with its base                                                     |
 | `mergeability-unknown`  | `not-ready`   | GitHub has not computed yet whether it can be merged: run the command again         |
-| `scan-not-run`          | `not-ready`   | No run of the scan gives a verdict on its head                                      |
+| `scan-not-run`          | `not-ready`   | A declared scan check has no run that gives a verdict on its head                   |
 | `scan-pending`          | `not-ready`   | The scan is still running on its head                                               |
 | `scan-red`              | `not-ready`   | The scan fails on its head                                                          |
 | `gate-red`              | `not-ready`   | The check `ready-pr` applies is not green: `workflow-cli.sh local-ci-gate` says why |
 | `gate-unavailable`      | `not-ready`   | That check cannot run here (a delegated worktree, no workflow script)               |
 | `head-moved`            | `not-ready`   | The fix was pushed while it was read                                                |
+| `base-changed`          | `not-ready`   | The fix was retargeted to another base while it was read                            |
 | `no-scan-declared`      | `refused`     | The project declares no dependency scan                                             |
 | `declaration-invalid`   | `refused`     | The declaration of the scan is not usable                                           |
 | `no-report-declared`    | `refused`     | It names no report, so nothing can say what blocks a pull request                   |
@@ -728,8 +738,8 @@ this order.
 | `record`                 | `written`, `unchanged` or `would-write` for `verify`; `null` when there is none         |
 | `warnings`               | What is not as it should be and the outcome does not say                                |
 
-Each entry of `pullRequests` holds `pullRequest`, `state`, `base`, `delivers` (the tickets it delivers, which says whose branch it is), `run` (the scan run the state rests on), `advisories` (those
-that still block it), `reason` (why it is `unknown` or `red`) and `needs` (what it still needs, in words).
+Each entry of `pullRequests` holds `pullRequest`, `state`, `base`, `head` (the head the state was read at), `delivers` (the tickets it delivers, which says whose branch it is), `run` (the scan run the
+state rests on), `advisories` (those that still block it), `reason` (why it is `unknown` or `red`) and `needs` (what it still needs, in words).
 
 ```json
 {
@@ -746,11 +756,22 @@ that still block it), `reason` (why it is `unknown` or `red`) and `needs` (what 
   "fixCommit": null,
   "unblocks": [12],
   "pullRequests": [
-    { "pullRequest": 12, "state": "will-unblock", "base": "develop", "delivers": [12], "run": 1200, "advisories": [], "reason": null, "needs": null },
+    {
+      "pullRequest": 12,
+      "state": "will-unblock",
+      "base": "develop",
+      "head": "2222222222222222222222222222222222222222",
+      "delivers": [12],
+      "run": 1200,
+      "advisories": [],
+      "reason": null,
+      "needs": null
+    },
     {
       "pullRequest": 13,
       "state": "other-base",
       "base": "stream/billing",
+      "head": "3333333333333333333333333333333333333333",
       "delivers": [13],
       "run": null,
       "advisories": [],
