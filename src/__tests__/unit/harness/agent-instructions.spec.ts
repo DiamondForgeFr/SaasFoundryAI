@@ -844,7 +844,7 @@ describe('AGENTS.md as the authoritative instruction file (#937)', () => {
     const flat = TICKET_FIRST_INSTRUCTIONS.replace(/\s+/g, ' ')
     for (const rule of [
       'The ticket exists before the first line of code',
-      'A placeholder such as `#TBD` or `#XXX`, or a branch without the ticket number, is no ticket',
+      'A placeholder such as `#TBD` or `#XXX`, or a branch that names no ticket, is no ticket',
       'When the ticket tool or the remote is unreachable',
       'Report the blocker to the developer first',
       'propose temporary alternatives',

@@ -36,7 +36,7 @@ import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { localPlatformOf, readRepositoryFacts } from '../ci/repo-context'
 import { workflowLine } from './workflow-line'
-import { reportTicketKeyChange, setTicketKeyCommand } from './workflow-ticket-key'
+import { reportTicketKeyChange, reportTicketKeyRefusal, setTicketKeyCommand } from './workflow-ticket-key'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import { workflowStatusNames } from '../status/render'
 import type { AIRules, SaaSFoundryManifest, WorkflowStatus, WorkflowTemplate } from '../types'
@@ -327,9 +327,14 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
   let appliedManifest: SaaSFoundryManifest
   if (appliedTemplate.tool === 'github-projects' && !hasNumberTickets(manifest.workflow)) {
     // The tickets become GitHub issues (#1575): commitlint and the files that show a commit follow in the same write
-    const change = await applyTicketKey(process.cwd(), { style: 'number' }, { also: applyTemplate })
-    reportTicketKeyChange(change)
-    appliedManifest = change.manifest
+    try {
+      const change = await applyTicketKey(process.cwd(), { style: 'number' }, { also: applyTemplate })
+      reportTicketKeyChange(change)
+      appliedManifest = change.manifest
+    } catch (error) {
+      if (reportTicketKeyRefusal(error)) return
+      throw error
+    }
   } else appliedManifest = await mutateProjectManifestSafe(process.cwd(), applyTemplate)
   await updateWorkflowHistory(templateName)
 

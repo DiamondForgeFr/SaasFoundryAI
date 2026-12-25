@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 
 import { copy } from 'fs-extra'
+import inquirer from 'inquirer'
 import shelljs from 'shelljs'
 
 const mockHome = join(tmpdir(), `sf-ticket-key-home-${process.pid}`)
@@ -23,6 +24,7 @@ import { computeFileUpdates, comparableTemplateHashes, regenerateInTempDir } fro
 import { workflowAfterUse, workflowCommand } from '../../../commands/workflow'
 import { summarizeManifest } from '../../../feedback/repro'
 import { writeMultirepoAgentManifests } from '../../../installers/agent-topology'
+import * as manifestFile from '../../../manifest-file'
 import { targetManifestVersion } from '../../../migrations/manifest/registry'
 import { manifestSchemaUrl, type SaaSFoundryManifest } from '../../../types'
 import { computeFileHashes, hashFileContent } from '../../../utils'
@@ -66,6 +68,9 @@ function snapshot(folder = project): Record<string, string> {
       .map((file) => [relative(folder, file), readFileSync(file, 'latin1')])
   )
 }
+
+/** Files as `snapshot` read them. */
+const restore = (files: Record<string, string>): void => Object.entries(files).forEach(([path, content]) => writeFileSync(at(path), content, 'latin1'))
 
 const printed = (): string =>
   [console.log, console.error]
@@ -238,6 +243,16 @@ describe('files the project changed', () => {
     expect(manifestOf().fileHashes?.['commitlint.config.mjs']).toBe(hashFileContent(KEYED))
   })
 
+  it('proposes the numbers again to a commitlint the project made read its keys in its own way', async () => {
+    lightProject()
+    await run('PROJ')
+    const own = KEYED.split('PROJ-[1-9]').join('(?:PROJ|OPS)-[1-9]')
+    write('commitlint.config.mjs', own)
+    expect(await run('--number')).toBe(0)
+    expect(read('commitlint.config.mjs')).toBe(own)
+    expect(read('commitlint.config.mjs.saasfoundry.new')).toBe(SHIPPED)
+  })
+
   it('never writes a file it does not track, and says what to change in it', async () => {
     lightProject({}, {})
     write('commitlint.config.mjs', SHIPPED)
@@ -245,7 +260,7 @@ describe('files the project changed', () => {
     expect(await run('PROJ')).toBe(0)
     expect(read('commitlint.config.mjs')).toBe(SHIPPED)
     expect(existsSync(at('commitlint.config.mjs.saasfoundry.new'))).toBe(false)
-    expect(printed()).toContain('not written: commitlint.config.mjs, apps/api/.commitlintrc.json')
+    expect(printed()).toContain('not written: apps/api/.commitlintrc.json, commitlint.config.mjs')
     expect(printed()).toContain('(PROJ-[1-9][0-9]*)')
   })
 
@@ -314,6 +329,49 @@ describe('everything or nothing', () => {
     expect(snapshot()).toEqual(before)
   })
 
+  it('keeps a switch that landed when only the check after it failed', async () => {
+    lightProject()
+    const mutate = manifestFile.mutateProjectManifestSafe
+    spies.push(
+      jest.spyOn(manifestFile, 'mutateProjectManifestSafe').mockImplementation(async (...args) => {
+        await mutate(...args)
+        throw new Error('the directory changed')
+      })
+    )
+    expect(await run('PROJ')).toBe(1)
+    expect(printed()).toContain('every file was written, but the manifest could not be checked')
+    expect(read('commitlint.config.mjs')).toBe(KEYED)
+    expect(manifestOf().workflow?.ticketKey).toEqual({ style: 'key', projectKey: 'PROJ' })
+  })
+  ;(asRoot ? it.skip : it)('names a file it could not put back', async () => {
+    lightProject({}, { 'apps/api/commitlint.config.mjs': SHIPPED })
+    const mutate = manifestFile.mutateProjectManifestSafe
+    spies.push(
+      jest.spyOn(manifestFile, 'mutateProjectManifestSafe').mockImplementation((folder, change) =>
+        mutate(folder, async (manifest) => {
+          await change(manifest)
+          chmodSync(at('apps/api'), 0o555)
+          throw new Error('the disk is full')
+        })
+      )
+    )
+    try {
+      expect(await run('PROJ')).toBe(1)
+    } finally {
+      chmodSync(at('apps/api'), 0o755)
+    }
+    expect(printed()).toContain(`restore them with git: ${at('apps/api/commitlint.config.mjs')}`)
+  })
+
+  it('leaves no temporary file, and replaces a file whole', async () => {
+    lightProject()
+    const inode = statSync(at('commitlint.config.mjs')).ino
+    const names = Object.keys(snapshot())
+    await run('PROJ')
+    expect(statSync(at('commitlint.config.mjs')).ino).not.toBe(inode)
+    expect(Object.keys(snapshot())).toEqual(names)
+  })
+
   it('writes what the caller adds in the same write, before the tool is checked', async () => {
     lightProject({ tool: 'github-projects' })
     const change = await applyTicketKey(
@@ -338,7 +396,212 @@ describe('everything or nothing', () => {
   })
 })
 
+describe('a manifest and files that disagree', () => {
+  const README = 'Commits follow `<type>(#<ticket>): <description>`.\n'
+  const FILES = { 'commitlint.config.mjs': SHIPPED, 'README.md': README, [GUARD_PATH]: GUARD }
+
+  it('finishes a field set by hand', async () => {
+    lightProject({ ticketKey: { style: 'key', projectKey: 'PROJ' } }, FILES)
+    expect(await run('PROJ')).toBe(0)
+    expect(printed()).not.toContain('Nothing to change')
+    expect(read('commitlint.config.mjs')).toBe(KEYED)
+    expect(manifestOf().fileHashes?.['commitlint.config.mjs']).toBe(hashFileContent(KEYED))
+    expect(read('README.md')).toContain('`<type>(<ticket>): <description>`')
+    expect(manifestOf().workflow?.commitFormat?.pattern).toBe('type(N): description')
+  })
+
+  /** Every state a killed switch can leave: the first files are in the new style, the rest and the manifest are not. */
+  const cut = async (from: string, to: string, structure: Structure, settle: string): Promise<void> => {
+    const sentences = { 'AGENTS.md': '## Workflow System\n\nPattern: `type(#N): description`\n', 'README.md': README }
+    const files = structure === 'monorepo' ? { ...FILES, ...sentences } : { ...sentences, ...Object.fromEntries(COMMITLINT.multirepo.map((path) => [path, SHIPPED])) }
+    lightProject({}, files, structure)
+    await writeMultirepoAgentManifests({ ...manifestOf(), modules: { harness: { version: 5 } } } as SaaSFoundryManifest, 'acme')
+    // Both ends in the layout this command writes
+    await run('PROJ')
+    await run('--number')
+    const states: Record<string, Record<string, string>> = { '--number': snapshot() }
+    await run('PROJ')
+    states.PROJ = snapshot()
+    const moved = Object.keys(states[to]).filter((path) => states[from][path] !== states[to][path] && path !== '.saasfoundry.json')
+    expect(moved.length).toBeGreaterThan(2)
+    for (let mask = 1; mask < 2 ** moved.length; mask++) {
+      restore(states[from])
+      moved.forEach((path, index) => mask & (1 << index) && restore({ [path]: states[to][path] }))
+      expect(await run(settle)).toBe(0)
+      expect(snapshot()).toEqual(states[settle])
+    }
+  }
+
+  it.each([
+    ['--number', 'PROJ', 'monorepo', 'PROJ'],
+    ['PROJ', '--number', 'monorepo', 'PROJ'],
+    ['PROJ', '--number', 'monorepo', '--number'],
+    ['--number', 'PROJ', 'multirepo', 'PROJ'],
+    ['PROJ', '--number', 'multirepo', 'PROJ'],
+    ['PROJ', '--number', 'multirepo', '--number']
+  ] as const)('a switch from %s to %s cut short anywhere in a %s is finished by %s', cut, 120_000)
+
+  it.each(['monorepo', 'multirepo'] as const)('a switch to keys cut short in a %s is taken back by --number, in the order it writes', async (structure) => {
+    const files = structure === 'monorepo' ? FILES : { 'README.md': README, ...Object.fromEntries(COMMITLINT.multirepo.map((path) => [path, SHIPPED])) }
+    lightProject({}, files, structure)
+    await writeMultirepoAgentManifests({ ...manifestOf(), modules: { harness: { version: 5 } } } as SaaSFoundryManifest, 'acme')
+    await run('PROJ')
+    await run('--number')
+    const numbers = snapshot()
+    const { written } = await applyTicketKey(project, { style: 'key', projectKey: 'PROJ' })
+    const keys = snapshot()
+    for (let done = 1; done < written.length; done++) {
+      restore(numbers)
+      for (const path of written.slice(0, done)) restore({ [path]: keys[path] })
+      // The function #1577 calls behaves as the command does
+      const change = await applyTicketKey(project, { style: 'number' })
+      expect(change.switched).toBe(false)
+      expect(snapshot()).toEqual(numbers)
+    }
+  })
+
+  it('takes the sentence of an edited file back too, when commitlint shows a switch was cut short', async () => {
+    lightProject({}, FILES)
+    write('README.md', README + 'Ours.\n')
+    const before = snapshot()
+    write('commitlint.config.mjs', KEYED)
+    write('README.md', 'Commits follow `<type>(<ticket>): <description>`.\nOurs.\n')
+    // commitlint last: were this run cut short too, it would still show it
+    expect((await applyTicketKey(project, { style: 'number' })).written).toEqual(['README.md', 'commitlint.config.mjs'])
+    expect(snapshot()).toEqual(before)
+  })
+
+  it('leaves a project that never switched as it is, whatever its files say', async () => {
+    const older = SHIPPED.replace('must be the number', 'has to be the number')
+    lightProject({ ticketKey: null as never, commitFormat: { pattern: 'type(ticket): description' } }, { 'commitlint.config.mjs': older, 'README.md': 'Ours: `<type>(<ticket>): <description>`.\n' })
+    write('apps/api/.commitlintrc.json', '{}')
+    write('AGENTS.md', 'Pattern: `type(N): description`\n')
+    const before = snapshot()
+    expect(await run('--number')).toBe(0)
+    expect(printed()).toContain('Nothing to change')
+    expect(printed()).not.toContain('⚠️')
+    expect(snapshot()).toEqual(before)
+  })
+
+  it('goes back without a proposal equal to what was edited from, and takes its own away', async () => {
+    lightProject()
+    write('commitlint.config.mjs', `${SHIPPED}// ours\n`)
+    const before = snapshot()
+    await run('PROJ')
+    expect(read('commitlint.config.mjs.saasfoundry.new')).toBe(KEYED)
+    expect(await run('--number')).toBe(0)
+    expect(Object.keys(snapshot())).toEqual(Object.keys(before))
+    // Merged by hand, the file has to come back by hand too
+    await run('PROJ')
+    write('commitlint.config.mjs', `${KEYED}// ours\n`)
+    rmSync(at('commitlint.config.mjs.saasfoundry.new'))
+    expect(await run('PROJ')).toBe(0)
+    expect(existsSync(at('commitlint.config.mjs.saasfoundry.new'))).toBe(false)
+    expect(await run('--number')).toBe(0)
+    expect(existsSync(at('commitlint.config.mjs.saasfoundry.new'))).toBe(false)
+    expect(printed()).toContain('so not written: commitlint.config.mjs')
+  })
+})
+
+describe('links', () => {
+  it('names a linked file, app folder and app manifest, and writes through none', async () => {
+    lightProject({}, { 'commitlint.config.mjs': SHIPPED, 'apps/acme-api/commitlint.config.mjs': SHIPPED, [GUARD_PATH]: '// old\n' }, 'multirepo')
+    const outside = join(root, 'outside')
+    mkdirSync(outside)
+    const child = JSON.stringify(manifestOf())
+    for (const [name, content] of Object.entries({ 'commitlint.config.mjs': SHIPPED, 'guard.mjs': '// old\n', '.saasfoundry.json': child, 'AGENTS.md': 'Use `<type>(#<ticket>): <description>`.\n' })) {
+      writeFileSync(join(outside, name), content)
+    }
+    rmSync(at('apps/acme-api'), { recursive: true })
+    symlinkSync(outside, at('apps/acme-api'))
+    rmSync(at('commitlint.config.mjs'))
+    symlinkSync(join(outside, 'commitlint.config.mjs'), at('commitlint.config.mjs'))
+    rmSync(at(GUARD_PATH))
+    symlinkSync(join(outside, 'guard.mjs'), at(GUARD_PATH))
+    mkdirSync(at('apps/acme-web'))
+    symlinkSync(join(outside, '.saasfoundry.json'), at('apps/acme-web/.saasfoundry.json'))
+    const before = snapshot(outside)
+
+    const change = await applyTicketKey(project, { style: 'key', projectKey: 'PROJ' })
+    expect(snapshot(outside)).toEqual(before)
+    expect(change.written).toEqual(['.saasfoundry.json'])
+    expect(change.byHand).toEqual([
+      GUARD_PATH,
+      'apps/acme-api/.saasfoundry.json',
+      'apps/acme-api/AGENTS.md',
+      'apps/acme-api/commitlint.config.mjs',
+      'apps/acme-web/.saasfoundry.json',
+      'commitlint.config.mjs'
+    ])
+    expect(await run('PROJ')).toBe(0)
+    expect(printed()).toContain('not every file follows')
+  })
+
+  it('refuses a proposal that would go through a link, before the first write', async () => {
+    lightProject({}, { 'commitlint.config.mjs': SHIPPED, 'apps/api/commitlint.config.mjs': SHIPPED })
+    write('commitlint.config.mjs', `${SHIPPED}// ours\n`)
+    const outside = join(root, 'outside.txt')
+    writeFileSync(outside, 'theirs')
+    symlinkSync(outside, at('commitlint.config.mjs.saasfoundry.new'))
+    const before = snapshot()
+    expect(await run('PROJ')).toBe(2)
+    expect(printed()).toContain('commitlint.config.mjs.saasfoundry.new is not a regular file')
+    expect(readFileSync(outside, 'utf8')).toBe('theirs')
+    expect(snapshot()).toEqual(before)
+  })
+
+  it('takes a CLAUDE.md that is a link to AGENTS.md for the same file', async () => {
+    lightProject({}, { 'AGENTS.md': 'Use `<type>(#<ticket>): <description>`.\n' })
+    symlinkSync('AGENTS.md', at('CLAUDE.md'))
+    const change = await applyTicketKey(project, { style: 'key', projectKey: 'PROJ' })
+    expect(change).toMatchObject({ written: ['AGENTS.md', '.saasfoundry.json'], byHand: [] })
+  })
+})
+
+describe('the instructions of the project', () => {
+  const FORMAT = 'Use `<type>(#<ticket>): <description>`.\n'
+
+  it('keeps the baseline of an edited AGENTS.md, so that sf update still sees the edit', async () => {
+    lightProject({}, { 'AGENTS.md': FORMAT, 'README.md': FORMAT })
+    write('AGENTS.md', `${FORMAT}Our own rule.\n`)
+    await run('PROJ')
+    expect(read('AGENTS.md')).toBe('Use `<type>(<ticket>): <description>`.\nOur own rule.\n')
+    expect(manifestOf().fileHashes?.['AGENTS.md']).toBe(hashFileContent(FORMAT))
+    expect(manifestOf().fileHashes?.['README.md']).toBe(hashFileContent(read('README.md')))
+  })
+
+  it('changes CLAUDE.md too, and the pattern in the workflow section only', async () => {
+    lightProject({}, {})
+    const line = 'Pattern: `type(#N): description`\n'
+    write('CLAUDE.md', `${line}\n## Workflow System\n\n${line}\n## Ours\n\n${line}`)
+    expect(await run('PROJ')).toBe(0)
+    expect(read('CLAUDE.md')).toBe(`${line}\n## Workflow System\n\nPattern: \`type(N): description\`\n\n## Ours\n\n${line}`)
+  })
+})
+
 describe('refusals write nothing and exit 2', () => {
+  it.each([
+    ['a workflow that is a text', { workflow: 'jira' }, 'workflow is not an object'],
+    ['a pattern that is a number', { workflow: { ...WORKFLOW, commitFormat: { pattern: 12 } } }, 'commitFormat.pattern is not a text'],
+    ['a pattern that is null', { workflow: { ...WORKFLOW, commitFormat: { pattern: null } } }, 'commitFormat.pattern is not a text']
+  ])('%s', async (_name, fields, message) => {
+    lightProject()
+    write('.saasfoundry.json', JSON.stringify({ ...manifestOf(), ...fields }))
+    const before = snapshot()
+    expect(await run('PROJ')).toBe(2)
+    expect(printed()).toContain(message)
+    expect(snapshot()).toEqual(before)
+  })
+
+  it('an app manifest that is not valid JSON', async () => {
+    lightProject({}, { 'commitlint.config.mjs': SHIPPED }, 'multirepo')
+    write('apps/acme-api/.saasfoundry.json', '{ "workflow": ')
+    const before = snapshot()
+    expect(await run('PROJ')).toBe(2)
+    expect(printed()).toContain('apps/acme-api/.saasfoundry.json is not valid JSON')
+    expect(snapshot()).toEqual(before)
+  })
+
   it.each([[[]], [['proj']], [['P']], [['PROJ-1']], [['PROJ\n']], [['A") | halt #']], [['$(id)']], [['PROJ', 'OTHER']], [['PROJ', '--number']], [['--numbers']], [['']]])('%j', async (args) => {
     lightProject()
     const before = snapshot()
@@ -406,6 +669,35 @@ describe('sf workflow use', () => {
     expect(kept).toMatchObject({ ticketKey: { projectKey: 'PROJ' }, commitFormat: { pattern: 'type(N): description' } })
     const explicit = workflowAfterUse({ ...WORKFLOW, ticketKey: { style: 'number' } }, template, 'board', undefined)
     expect(explicit).toMatchObject({ ticketKey: { style: 'number' }, commitFormat: { pattern: 'type(#N): description' } })
+  })
+
+  it('never reads a damaged key as numbers: GitHub Projects drops it', () => {
+    const damaged = { ...WORKFLOW, ticketKey: { style: 'key' } } as typeof WORKFLOW
+    expect(workflowAfterUse(damaged, template, 'board', undefined)).not.toHaveProperty('ticketKey')
+  })
+
+  it('is refused inside an app with exit code 2, and shows the key in the root', async () => {
+    lightProject({}, Object.fromEntries(COMMITLINT.multirepo.map((path) => [path, SHIPPED])), 'multirepo')
+    await writeMultirepoAgentManifests({ ...manifestOf(), modules: { harness: { version: 5 } } } as SaaSFoundryManifest, 'acme')
+    await run('PROJ')
+    await workflowCommand('show')
+    expect(printed()).toContain('Tickets: a ticket key such as PROJ-12')
+
+    // The prompt names the template: what it records is the numbered form, as with a name on the command line
+    spies.push(jest.spyOn(inquirer, 'prompt').mockResolvedValue({ name: 'asked', description: '' } as never))
+    await workflowCommand('save')
+    const saved = join(mockHome, '.claude/workflows/asked.json')
+    const recorded = JSON.parse(readFileSync(saved, 'utf8'))
+    expect(recorded.commitFormat.pattern).toBe('type(#N): description')
+    writeFileSync(saved, JSON.stringify({ ...recorded, tool: 'github-projects' }))
+
+    const before = snapshot()
+    process.chdir(at('apps/acme-api'))
+    process.exitCode = 0
+    await workflowCommand('use', 'asked', '--project-url', 'https://github.com/orgs/FakeOrg/projects/9')
+    expect(process.exitCode).toBe(2)
+    expect(printed()).toContain('Run the command in the project root')
+    expect(snapshot()).toEqual(before)
   })
 
   it('puts commitlint back in number style in the same write as the board', async () => {

@@ -114,7 +114,7 @@ export const SYNC_USAGE = [
 export const MOVE_USAGE = [
   'Usage: sf workflow line move <ticket> <milestone> [--dry-run] [--timeout <s>]',
   '',
-  '  <ticket>     The number of the ticket to move (a GitHub issue)',
+  '  <ticket>     The ticket to move: the number of a GitHub issue, or a key such as PROJ-12',
   '  <milestone>  The version of the open milestone it goes to (1.8.0 or v1.8.0); its line is where the work of the ticket goes',
   '  --dry-run    Read everything and print the plan: nothing is retargeted, pushed, opened or written (the cherry-pick is tried in a scratch repository, and thrown away)',
   `  --timeout    Seconds each call to the ticket tool may take, 1 to ${MAX_TIMEOUT_SECONDS} (default ${DEFAULT_MILESTONE_TIMEOUT_MS / 1000}); a call that is not done is reported, not waited for.`,
