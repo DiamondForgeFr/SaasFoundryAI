@@ -174,7 +174,7 @@ describe('the replay corpus', () => {
 
 // The prompt of a task that runs have been made with is part of what those runs measured: a run is merged with another only when both were asked the same thing. The twelve
 // tasks of the first corpus keep the digest of the prompt their runs were asked; changing one of those prompts means bumping its `promptRevision`, and this pin then moves
-// with it, in the same commit, on purpose. The four hard tasks have no run yet and are not pinned.
+// with it, in the same commit, on purpose. The four hard tasks are not pinned: some of them were run in one bench, and a change to their prompt bumps `promptRevision` (#1152 is at 2).
 const HARD_TASKS = [1152, 1301, 1445, 1479]
 const PINNED_PROMPTS: Record<number, { sandboxed: string; none: string }> = {
   562: { sandboxed: '8a7142523504dd8a', none: 'b02818afdea6ff5a' },

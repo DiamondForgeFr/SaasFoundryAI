@@ -77,6 +77,17 @@ describe('what counts as extra work: documentation and tests', () => {
     'scaffolds/blueprints/api/README.md',
     'scaffolds/overlays/modules/email/docs/setup.md',
     'scaffolds/blueprints/api/tests/unit/users.spec.ts',
+    // any dot folder or dot file is a tool's own, and the instruction files that have no dot
+    '.kimi-code/notes.md',
+    'docs/.qwen/settings.json',
+    '.windsurf/rules/x.md',
+    '.molten/project.json',
+    '.mcp.json',
+    'docs/guide/.hidden.md',
+    'QWEN.md',
+    'docs/QWEN.md',
+    'KIMI.md',
+    'WINDSURF.md',
     // the names and folders of an agent, whatever the case and at any depth
     'AGENTS.override.md',
     'CLAUDE.local.md',

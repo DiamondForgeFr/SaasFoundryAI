@@ -37,6 +37,7 @@
   "inScope": ["src/harness/**", "src/installers/**"],
   "needed": ["src/harness/claude-md-migration.ts", "src/harness/instruction-references.ts", "src/installers/harness.migrations.ts"],
   "mirrors": [],
+  "promptRevision": 2,
   "verification": {
     "date": "2026-12-24",
     "node": "v22.15.0",

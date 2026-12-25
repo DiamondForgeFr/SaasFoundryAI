@@ -367,6 +367,8 @@ async function classify(task: BenchTask, changes: TreeChange[], modelDir: string
 
   for (const change of changes) {
     const inScope = matchesAny(change.path, task.inScope) || mirrored.includes(change.path)
+    // Exception, kept as it always was: anything under `src/__tests__/`, a link included, is listed as a spec of the model's own and is never carried or run, so it
+    // is not a rejected file and does not fail the scope (the scope rule of the report does not change that verdict either).
     if (isSpecPath(change.path)) notCarried.push(`${change.path} (a spec of the model's own: the graded ones are the fix's)`)
     else if (inScope && !isTooling(change.path)) {
       const file = await readCarried(modelDir, change)

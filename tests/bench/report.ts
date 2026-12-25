@@ -213,7 +213,8 @@ export function statsOf(candidate: string, records: LedgerRecord[]): CandidateSt
     spent,
     setAsideSpent,
     measuredSpent,
-    costPerPassed: passed > 0 ? measuredSpent.divide(BigInt(passed)) : null,
+    // An attempt that reported no cost makes the money of the candidate unknown: no cost per passed task is computed from a sum that left it out.
+    costPerPassed: passed > 0 && [...graded, ...cutOff].every((record) => record.cost !== null) ? measuredSpent.divide(BigInt(passed)) : null,
     costPerAttempt: ran > 0 ? measuredSpent.divide(BigInt(ran)) : null,
     wallClockMs,
     wallClockPerPassedMs: passed > 0 ? wallClockMs / passed : null,
@@ -323,7 +324,8 @@ function propose(kind: TaskKind, allRecords: LedgerRecord[], grid: GridSnapshot 
     passed: stat.passed,
     regraded: stat.regraded
   }))
-  const scored = stats.filter((stat) => stat.passRate !== null && stat.passed > 0)
+  // A candidate whose cost is unknown is not proposed on its cost: it has none to compare.
+  const scored = stats.filter((stat) => stat.passRate !== null && stat.passed > 0 && stat.costPerPassed !== null)
   const separated = separates(stats)
   const base = {
     id: '',
@@ -389,6 +391,9 @@ export function buildProposals(benchId: string, records: LedgerRecord[], grid: G
 
 /** The passes of a candidate, with how many of them the scope rule gave (`regrade.ts`): a count that includes regraded passes always says so. */
 const passedOf = (stat: Pick<CandidateStats, 'passed' | 'regraded'>): string => (stat.regraded > 0 ? `${stat.passed} (${stat.regraded} regraded)` : String(stat.passed))
+
+/** The cost per passed task of a candidate: "no pass" without a pass, "unknown" when an attempt reported no cost. Never $0. */
+const costPassedCell = (stat: Pick<CandidateStats, 'passed' | 'costPerPassed'>): string => (stat.costPerPassed ? display(stat.costPerPassed) : stat.passed > 0 ? 'unknown' : 'no pass')
 
 const percent = (value: number | null): string => (value === null ? 'n/a' : `${Math.round(value * 100)}%`)
 const seconds = (ms: number | null): string => (ms === null ? 'n/a' : `${(ms / 1000).toFixed(0)} s`)
@@ -559,7 +564,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
   for (const stat of stats) {
     const interval = stat.interval ? ` (${percent(stat.interval[0])} to ${percent(stat.interval[1])})` : ''
     lines.push(
-      `| ${stat.candidate} | ${stat.answeredModels.join(', ') || 'n/a'} | ${stat.attempts}${stat.cutOff ? ` (${stat.cutOff} cut off)` : ''} | ${passedOf(stat)} | ${percent(stat.passRate)}${interval} | ${display(stat.spent)} | ${stat.setAside > 0 ? `${display(stat.setAsideSpent)} (${stat.setAside} run${stat.setAside === 1 ? '' : 's'})` : 'none'} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
+      `| ${stat.candidate} | ${stat.answeredModels.join(', ') || 'n/a'} | ${stat.attempts}${stat.cutOff ? ` (${stat.cutOff} cut off)` : ''} | ${passedOf(stat)} | ${percent(stat.passRate)}${interval} | ${display(stat.spent)} | ${stat.setAside > 0 ? `${display(stat.setAsideSpent)} (${stat.setAside} run${stat.setAside === 1 ? '' : 's'})` : 'none'} | ${costPassedCell(stat)} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
     )
   }
   const kinds = [...new Set(records.map((record) => record.kind))].sort()
@@ -568,9 +573,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
     lines.push('', `### ${kind}`, '', '| Candidate | Attempts | Passed | Pass rate | Cost per passed task | Wall-clock per passed |', '| --- | ---: | ---: | ---: | ---: | ---: |')
     for (const candidate of candidates) {
       const stat = statsOf(candidate, inKind)
-      lines.push(
-        `| ${candidate} | ${stat.attempts} | ${passedOf(stat)} | ${percent(stat.passRate)} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${seconds(stat.wallClockPerPassedMs)} |`
-      )
+      lines.push(`| ${candidate} | ${stat.attempts} | ${passedOf(stat)} | ${percent(stat.passRate)} | ${costPassedCell(stat)} | ${seconds(stat.wallClockPerPassedMs)} |`)
     }
   }
   // A model that ran at several efforts: its efforts side by side, over everything it attempted (the per-kind tables above hold each candidate by kind).
@@ -592,7 +595,7 @@ export function buildReport(input: ReportInput): { markdown: string; proposals: 
       for (const stat of group.efforts) {
         const interval = stat.interval ? ` (${percent(stat.interval[0])} to ${percent(stat.interval[1])})` : ''
         lines.push(
-          `| ${stat.effort} | ${stat.attempts}${stat.cutOff ? ` (${stat.cutOff} cut off)` : ''} | ${passedOf(stat)} | ${percent(stat.passRate)}${interval} | ${stat.costPerPassed ? display(stat.costPerPassed) : 'no pass'} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
+          `| ${stat.effort} | ${stat.attempts}${stat.cutOff ? ` (${stat.cutOff} cut off)` : ''} | ${passedOf(stat)} | ${percent(stat.passRate)}${interval} | ${costPassedCell(stat)} | ${stat.costPerAttempt ? display(stat.costPerAttempt) : 'n/a'} | ${seconds(stat.wallClockPerPassedMs)} | ${seconds(stat.medianWallClockMs)} |`
         )
       }
       lines.push('', whatTheEffortsSay(group.efforts))

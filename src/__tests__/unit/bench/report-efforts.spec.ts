@@ -118,6 +118,25 @@ describe('the sentences under the efforts of a model', () => {
   })
 })
 
+describe('a cost that is unknown', () => {
+  it('gives no cost per passed task, prints unknown in the tables and proposes nothing on its cost', () => {
+    const rows = [
+      run({ ticket: 1, effort: 'high', noCost: true }),
+      run({ ticket: 2, effort: 'high' }),
+      run({ ticket: 1, effort: 'low', cost: '0.40' }),
+      run({ ticket: 2, effort: 'low', cost: '0.40' })
+    ]
+    expect(statsOf('claude-code/opus/high', rows).costPerPassed).toBeNull()
+    expect(statsOf('claude-code/opus/low', rows).costPerPassed).not.toBeNull()
+    const markdown = report(rows)
+    expect(tableRow(markdown, 'Candidates', 'claude-code/opus/high')['Cost per passed task']).toBe('unknown')
+    expect(tableRow(markdown, 'Candidates', 'claude-code/opus/low')['Cost per passed task']).toBe('$0.40')
+    const proposal = buildProposals('bench-1', rows, GRID).proposals[0]
+    expect(proposal.proposed?.effort).toBe('low')
+    expect(proposal.evidence.find((row) => row.candidate === 'claude-code/opus/high')?.costPerPassedUsd).toBeNull()
+  })
+})
+
 describe('a count of passes that includes a regraded one says so', () => {
   const regraded = (ticket: number, effort: string): LedgerRecord => run({ ticket, effort, passed: false, outOfScope: ['docs/cli/a.md'] })
 
