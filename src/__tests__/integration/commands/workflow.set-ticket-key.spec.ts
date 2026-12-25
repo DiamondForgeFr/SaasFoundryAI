@@ -374,6 +374,14 @@ describe('other cases of the manifest', () => {
     expect(snapshot()).toEqual(before)
   })
 
+  it('does not rewrite the layout of a manifest that already is as asked', async () => {
+    lightProject()
+    const before = snapshot()
+    expect(await run('--number')).toBe(0)
+    expect(printed()).toContain('Nothing to change')
+    expect(snapshot()).toEqual(before)
+  })
+
   it('says which pattern it leaves', async () => {
     lightProject({ commitFormat: { pattern: '#N type: description' } })
     expect(await run('PROJ')).toBe(0)
