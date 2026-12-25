@@ -48,27 +48,44 @@ export function renderCommitlintConfig(shipped: string, key: TicketKeyStyle): st
   }, shipped)
 }
 
-/** A scope that holds a ticket placeholder with no `#`: `(N)`, `({N})`, `(<ticket>)`. */
-const KEY_SCOPE = /\((?=[<{]?(?:N|ticket|number|issue-number|ticket-number)[>}]?\))/g
+/** The project keys a commitlint configuration reads, as this file renders them: one in the test of the scope, one in `headerPattern`. */
+export function commitlintKeys(content: string): string[] {
+  return [/\/\^([A-Z][A-Z0-9_]+)-\[1-9\]\[0-9\]\*\$\/\.test\(scope\)/, /headerPattern: \/\^\(\\w\*\)\\\(\(([A-Z][A-Z0-9_]+)-\[1-9\]\[0-9\]\*\)\\\)/].flatMap((form) => content.match(form)?.[1] ?? [])
+}
+
+/** The ticket placeholder of a scope: `(N)`, `({N})`, `(<ticket>)`. Only one of these loses its `#`, so that the way back finds it again. */
+const PLACEHOLDER = '(?=[<{]?(?:N|ticket|number|issue-number|ticket-number)[>}]?\\))'
+const KEY_SCOPE = new RegExp(`\\(${PLACEHOLDER}`, 'g')
+const NUMBER_SCOPE = new RegExp(`\\(#${PLACEHOLDER}`, 'g')
 
 /**
  * `workflow.commitFormat.pattern` in the style of the project: `type(#N): …`, or `type(N): …` with keys. Pure and idempotent. A pattern whose ticket is
  * not told apart (no `(#`, or several) is returned as it is. The project key is never written in it: `sf feedback` sends the pattern.
  */
 export function commitPatternInStyle(pattern: string, style: TicketKeyStyle['style']): string {
-  const numbered = pattern.split('(#')
-  if (style === 'key') return numbered.length === 2 ? numbered.join('(') : pattern
-  if (numbered.length !== 1 || pattern.match(KEY_SCOPE)?.length !== 1) return pattern
-  return pattern.replace(KEY_SCOPE, '(#')
+  const numbered = pattern.match(NUMBER_SCOPE)?.length ?? 0
+  const keyed = pattern.match(KEY_SCOPE)?.length ?? 0
+  if (pattern.split('(#').length - 1 !== numbered || numbered + keyed !== 1) return pattern
+  return style === 'key' ? pattern.replace(NUMBER_SCOPE, '(') : pattern.replace(KEY_SCOPE, '(#')
 }
 
-const NUMBER_SENTENCES = ['`<type>(#<ticket>): <description>` with the ticket number', '`<type>(#<ticket>): <description>`'] as const
-const KEY_SENTENCES = ['`<type>(<ticket>): <description>` with the ticket key', '`<type>(<ticket>): <description>`'] as const
+/** What the scaffold writes about commits, with numbers and with keys. The last three are the examples of the web app's README. */
+const SENTENCES = [
+  ['`<type>(#<ticket>): <description>` with the ticket number', '`<type>(<ticket>): <description>` with the ticket key'],
+  ['`<type>(#<ticket>): <description>`', '`<type>(<ticket>): <description>`'],
+  ['git commit -m "feat(#24): add OAuth2 authentication"', 'git commit -m "feat(<ticket>): add OAuth2 authentication"'],
+  ['git commit -m "fix(#16): resolve CORS issues in production"', 'git commit -m "fix(<ticket>): resolve CORS issues in production"'],
+  ['git commit -m "docs(#2): add deployment instructions"', 'git commit -m "docs(<ticket>): add deployment instructions"']
+] as const
+
+/** Whether a text holds a sentence only the key style writes. The bare format could be the project's own words. */
+export function holdsKeySentence(text: string): boolean {
+  return SENTENCES.some(([, key], index) => index !== 1 && text.includes(key))
+}
 
 /** The sentences of the scaffold that show the commit format, in the style of the project. Everything else in the text stays. */
 export function commitSentencesInStyle(text: string, style: TicketKeyStyle['style']): string {
-  const [from, to] = style === 'key' ? [NUMBER_SENTENCES, KEY_SENTENCES] : [KEY_SENTENCES, NUMBER_SENTENCES]
-  return from.reduce((result, sentence, index) => result.split(sentence).join(to[index]), text)
+  return SENTENCES.reduce((result, [number, key]) => (style === 'key' ? result.split(number).join(key) : result.split(key).join(number)), text)
 }
 
 /** Puts freshly rendered repositories in the style of the project. Number style writes nothing: the templates are in number style. */
