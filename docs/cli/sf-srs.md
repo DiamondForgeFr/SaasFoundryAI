@@ -126,7 +126,8 @@ The FR changes where it is listed, and nothing is appended as a separate item:
   the same feature instead, for an FR of an earlier version that is amended during later work.
 
 For an `srs:update` ticket, add `"ticket": "<n>"`. The FR page then gains `Changed for #<n> — <change> [acceptance criteria: AC-2 replaced, AC-5 added]` in its Changes section (made at the end of the
-page when it is missing), and the version's line ends `(#<n>)`. `changes` may be `{}` with a `change`, to record an amendment that was already applied. `spawn --amendment` reads these lines.
+page when it is missing), and the version's line ends `(#<n>)`. `changes` may be `{}` with a `change`, to record an amendment that was already applied. `spawn --amendment` reads these lines. A project
+whose tickets have [keys](/cli/sf-workflow#ticket-keys) gets the key wherever this page writes `#<n>`: `Changed for PROJ-12 — …`, `(PROJ-12)`.
 
 `--dry-run` prints the old and new value of every cell, the change line and any warning, and writes nothing. Applying the patch for real prints the same document with `"dryRun": false`:
 

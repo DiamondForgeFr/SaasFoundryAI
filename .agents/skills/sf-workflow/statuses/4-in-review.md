@@ -20,8 +20,8 @@ change warrants it. Make that review effortless: a clear PR description, a compl
 
 1. **The PR is ready.** You took it out of draft with `ready-pr <ticket>` at the end of AI Testing; its title is the ticket title and its description holds the ticket link, a change summary, the test
    plan and the tests created. If a draft is still open, run `workflow-cli.sh ready-pr <ticket>` first: a draft-skipped CI check is no validation.
-2. **Move the ticket:** `workflow-cli.sh update-status <ticket> "In review"`. It exits non-zero when no open PR has a head branch matching `feature/<N>-…` or `fix/<N>-…`; a PR opened from a
-   differently-named branch is the one case for an escape hatch, and the hatch is the developer's (escape-hatches.md).
+2. **Move the ticket:** `workflow-cli.sh update-status <ticket> "In review"`. It exits non-zero when no open PR has a head branch matching `feature/<N>-…` or `fix/<N>-…` (`workflow.branchNaming`); a
+   PR opened from a differently-named branch is the one case for an escape hatch, and the hatch is the developer's (escape-hatches.md).
 3. **Monitor CI:** on red, read the logs, fix, commit, push, wait for green. A red dependency check may be [a shared blocker](../reference/shared-blocker.md).
 4. **Monitor the review:** answer questions and implement the requested changes. When the reviewer asks for extra tests, create them, run them locally, commit, push, wait for green CI and resolve the
    conversation.
@@ -29,8 +29,3 @@ change warrants it. Make that review effortless: a clear PR description, a compl
    does not code it. The agent returns the ticket to AI Testing when the change calls for retesting ([Delegated ticket delivery](../reference/delegation.md)).
 6. **Wait for the developer's approval and a green CI, then for their merge:** do not merge yourself unless they explicitly ask, and do not ask for the merge on a red CI. Done when the developer
    merged the PR into the target branch.
-
-## Branch convention
-
-The `→ In Review` guard and the `→ Done` PR-merged guard match branches by the ticket number, as `.saasfoundry.json` → `workflow.branchNaming` declares it (`feature/{N}-{description}`,
-`fix/{N}-{description}`). A branch without the `{N}` prefix silently fails both and forces an escape hatch on every ticket: realign `branchNaming`, never "fix" the regex.

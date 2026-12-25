@@ -194,7 +194,7 @@ unusable value as the default and reports it.
 ## Ticket key
 
 `workflow.ticketKey` says how a ticket is written. In **number style** it is a GitHub issue (`#12`); in **key style** it carries one project key per repository (`PROJ-12`), as Jira numbers its issues.
-This release reads and checks the field only: the workflow scripts still work on issue numbers, and no command writes it.
+Change it with `sf workflow set-ticket-key <KEY | --number>`, never by hand: `workflow.commitFormat.pattern`, commitlint and the branch guard must follow it, and the command writes them together.
 
 | Manifest                                   | Read as                                                                                 |
 | ------------------------------------------ | --------------------------------------------------------------------------------------- |

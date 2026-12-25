@@ -292,8 +292,8 @@ the rule there.
 
 ### Ticket reference: no hatch
 
-- **Protects:** every commit names the number of a ticket that exists, `<type>(#<N>): <description>`. commitlint refuses a placeholder (`#TBD`, `#XXX`, `#12a`) with the `ticket-reference` rule, and it
-  already refused any header without a numbered scope.
+- **Protects:** every commit names the number of a ticket that exists, `<type>(#<N>): <description>`, or `<type>(PROJ-12): …` under the key style. commitlint refuses a placeholder (`#TBD`, `#XXX`,
+  `#12a`) with the `ticket-reference` rule, and it already refused any header without a numbered scope.
 - **No hatch:** a subject can always be reworded once the ticket exists, so nothing legitimate needs a placeholder. When the ticket tool is unreachable, stop and report it
   (`statuses/*-in-progress.md`, the step on an unreachable ticket tool or remote); the developer decides what happens meanwhile.
 
