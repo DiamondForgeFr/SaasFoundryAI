@@ -205,7 +205,7 @@
     ".agents/skills/sf-workflow/github-pr-cli.sh": "c1be6bdb65ed8c1092a629dceae7d5fdb23ce63e2dc643531a3321ad9ef30e11",
     ".agents/skills/sf-workflow/ticket-rules.sh": "d4c5c88b1fe270260528d24069d1d5f9399bb189a55e8aa9718e97592e383384",
     ".agents/skills/sf-workflow/reference/shared-blocker.md": "64588c095a31a418f5823c389b9ec31a785224951ed7a9b23a7aaeb5b546a266",
-    ".agents/skills/sf-workflow/lib/ticket-key.sh": "ca738cb7a6c2702e89a63d2083857095e270f3e714f541c9c9e6e536db6bd471"
+    ".agents/skills/sf-workflow/lib/ticket-key.sh": "2b0a6e46fe356b2ade6edc53e0bfaf5e52cf7883a1014cada5d42a2361f55089"
   },
   "manifestVersion": 5,
   "security": {

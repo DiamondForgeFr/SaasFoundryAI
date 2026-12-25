@@ -1,0 +1,1674 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`number style: ticket arguments ai-status #42 1`] = `
+"$ workflow-cli ai-status #42 lint success green
+exit 2
+[stderr]
+Usage: workflow-cli.sh ai-status <ticket> <step> <pending|success|failure> "<description>"
+"
+`;
+
+exports[`number style: ticket arguments ai-status --draft 1`] = `
+"$ workflow-cli ai-status --draft lint success green
+exit 2
+[stderr]
+Usage: workflow-cli.sh ai-status <ticket> <step> <pending|success|failure> "<description>"
+"
+`;
+
+exports[`number style: ticket arguments ai-status 0 1`] = `
+"$ workflow-cli ai-status 0 lint success green
+exit 2
+[stderr]
+Usage: workflow-cli.sh ai-status <ticket> <step> <pending|success|failure> "<description>"
+"
+`;
+
+exports[`number style: ticket arguments ai-status 042 1`] = `
+"$ workflow-cli ai-status 042 lint success green
+exit 2
+[stderr]
+Usage: workflow-cli.sh ai-status <ticket> <step> <pending|success|failure> "<description>"
+"
+`;
+
+exports[`number style: ticket arguments ai-status 42 1`] = `
+"$ workflow-cli ai-status 42 lint success green
+exit 2
+[stderr]
+Error: ticket #42 has no open pull request — open one first: workflow-cli.sh create-pr 42 --draft
+[calls]
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: ticket arguments ai-status PROJ-12 1`] = `
+"$ workflow-cli ai-status PROJ-12 lint success green
+exit 2
+[stderr]
+Usage: workflow-cli.sh ai-status <ticket> <step> <pending|success|failure> "<description>"
+"
+`;
+
+exports[`number style: ticket arguments ai-status abc 1`] = `
+"$ workflow-cli ai-status abc lint success green
+exit 2
+[stderr]
+Usage: workflow-cli.sh ai-status <ticket> <step> <pending|success|failure> "<description>"
+"
+`;
+
+exports[`number style: ticket arguments base-branch #42 1`] = `
+"$ workflow-cli base-branch #42
+exit 1
+[stderr]
+Usage: workflow-cli.sh base-branch <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments base-branch --draft 1`] = `
+"$ workflow-cli base-branch --draft
+exit 1
+[stderr]
+Usage: workflow-cli.sh base-branch <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments base-branch 0 1`] = `
+"$ workflow-cli base-branch 0
+exit 1
+[stderr]
+Usage: workflow-cli.sh base-branch <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments base-branch 042 1`] = `
+"$ workflow-cli base-branch 042
+exit 1
+[stderr]
+Usage: workflow-cli.sh base-branch <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments base-branch 42 1`] = `
+"$ workflow-cli base-branch 42
+exit 0
+[stdout]
+develop
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+[calls]
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: ticket arguments base-branch PROJ-12 1`] = `
+"$ workflow-cli base-branch PROJ-12
+exit 1
+[stderr]
+Usage: workflow-cli.sh base-branch <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments base-branch abc 1`] = `
+"$ workflow-cli base-branch abc
+exit 1
+[stderr]
+Usage: workflow-cli.sh base-branch <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments bootstrap #42 1`] = `
+"$ workflow-cli bootstrap #42
+exit 1
+[stderr]
+Usage: workflow-cli.sh bootstrap <ticket>
+"
+`;
+
+exports[`number style: ticket arguments bootstrap --draft 1`] = `
+"$ workflow-cli bootstrap --draft
+exit 1
+[stderr]
+Usage: workflow-cli.sh bootstrap <ticket>
+"
+`;
+
+exports[`number style: ticket arguments bootstrap 0 1`] = `
+"$ workflow-cli bootstrap 0
+exit 2
+[stderr]
+✗ This repository already has commits: bootstrap only starts an empty repository.
+  Ticket #0 follows the normal workflow: branch from develop and open a pull request.
+"
+`;
+
+exports[`number style: ticket arguments bootstrap 042 1`] = `
+"$ workflow-cli bootstrap 042
+exit 2
+[stderr]
+✗ This repository already has commits: bootstrap only starts an empty repository.
+  Ticket #042 follows the normal workflow: branch from develop and open a pull request.
+"
+`;
+
+exports[`number style: ticket arguments bootstrap 42 1`] = `
+"$ workflow-cli bootstrap 42
+exit 2
+[stderr]
+✗ This repository already has commits: bootstrap only starts an empty repository.
+  Ticket #42 follows the normal workflow: branch from develop and open a pull request.
+"
+`;
+
+exports[`number style: ticket arguments bootstrap PROJ-12 1`] = `
+"$ workflow-cli bootstrap PROJ-12
+exit 1
+[stderr]
+Usage: workflow-cli.sh bootstrap <ticket>
+"
+`;
+
+exports[`number style: ticket arguments bootstrap abc 1`] = `
+"$ workflow-cli bootstrap abc
+exit 1
+[stderr]
+Usage: workflow-cli.sh bootstrap <ticket>
+"
+`;
+
+exports[`number style: ticket arguments comment #42 1`] = `
+"$ workflow-cli comment #42 README.md
+exit 0
+[stdout]
+✓ Comment recorded on ##42
+[calls]
+tool comment #42 README.md
+"
+`;
+
+exports[`number style: ticket arguments comment --draft 1`] = `
+"$ workflow-cli comment --draft README.md
+exit 0
+[stdout]
+✓ Comment recorded on #--draft
+[calls]
+tool comment --draft README.md
+"
+`;
+
+exports[`number style: ticket arguments comment 0 1`] = `
+"$ workflow-cli comment 0 README.md
+exit 0
+[stdout]
+✓ Comment recorded on #0
+[calls]
+tool comment 0 README.md
+"
+`;
+
+exports[`number style: ticket arguments comment 042 1`] = `
+"$ workflow-cli comment 042 README.md
+exit 0
+[stdout]
+✓ Comment recorded on #042
+[calls]
+tool comment 042 README.md
+"
+`;
+
+exports[`number style: ticket arguments comment 42 1`] = `
+"$ workflow-cli comment 42 README.md
+exit 0
+[stdout]
+✓ Comment recorded on #42
+[calls]
+tool comment 42 README.md
+"
+`;
+
+exports[`number style: ticket arguments comment PROJ-12 1`] = `
+"$ workflow-cli comment PROJ-12 README.md
+exit 0
+[stdout]
+✓ Comment recorded on #PROJ-12
+[calls]
+tool comment PROJ-12 README.md
+"
+`;
+
+exports[`number style: ticket arguments comment abc 1`] = `
+"$ workflow-cli comment abc README.md
+exit 0
+[stdout]
+✓ Comment recorded on #abc
+[calls]
+tool comment abc README.md
+"
+`;
+
+exports[`number style: ticket arguments create-pr #42 1`] = `
+"$ workflow-cli create-pr #42 --draft
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type #42
+"
+`;
+
+exports[`number style: ticket arguments create-pr --draft 1`] = `
+"$ workflow-cli create-pr --draft --draft
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type --draft
+"
+`;
+
+exports[`number style: ticket arguments create-pr 0 1`] = `
+"$ workflow-cli create-pr 0 --draft
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type 0
+"
+`;
+
+exports[`number style: ticket arguments create-pr 042 1`] = `
+"$ workflow-cli create-pr 042 --draft
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type 042
+"
+`;
+
+exports[`number style: ticket arguments create-pr 42 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 1
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+gh issue view 42 --json title --jq .title
+"
+`;
+
+exports[`number style: ticket arguments create-pr PROJ-12 1`] = `
+"$ workflow-cli create-pr PROJ-12 --draft
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments create-pr abc 1`] = `
+"$ workflow-cli create-pr abc --draft
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type abc
+"
+`;
+
+exports[`number style: ticket arguments draft-pr #42 1`] = `
+"$ workflow-cli draft-pr #42
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type #42
+"
+`;
+
+exports[`number style: ticket arguments draft-pr --draft 1`] = `
+"$ workflow-cli draft-pr --draft
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type --draft
+"
+`;
+
+exports[`number style: ticket arguments draft-pr 0 1`] = `
+"$ workflow-cli draft-pr 0
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type 0
+"
+`;
+
+exports[`number style: ticket arguments draft-pr 042 1`] = `
+"$ workflow-cli draft-pr 042
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type 042
+"
+`;
+
+exports[`number style: ticket arguments draft-pr 42 1`] = `
+"$ workflow-cli draft-pr 42
+exit 1
+[stderr]
+Error: no open PR for ticket #42 on feature/42-work.
+[calls]
+tool get-issue-type 42
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: ticket arguments draft-pr PROJ-12 1`] = `
+"$ workflow-cli draft-pr PROJ-12
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments draft-pr abc 1`] = `
+"$ workflow-cli draft-pr abc
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type abc
+"
+`;
+
+exports[`number style: ticket arguments get-labels #42 1`] = `
+"$ workflow-cli get-labels #42
+exit 0
+[stdout]
+complexity: low
+[calls]
+tool get-labels #42
+"
+`;
+
+exports[`number style: ticket arguments get-labels --draft 1`] = `
+"$ workflow-cli get-labels --draft
+exit 0
+[stdout]
+complexity: low
+[calls]
+tool get-labels --draft
+"
+`;
+
+exports[`number style: ticket arguments get-labels 0 1`] = `
+"$ workflow-cli get-labels 0
+exit 0
+[stdout]
+complexity: low
+[calls]
+tool get-labels 0
+"
+`;
+
+exports[`number style: ticket arguments get-labels 042 1`] = `
+"$ workflow-cli get-labels 042
+exit 0
+[stdout]
+complexity: low
+[calls]
+tool get-labels 042
+"
+`;
+
+exports[`number style: ticket arguments get-labels 42 1`] = `
+"$ workflow-cli get-labels 42
+exit 0
+[stdout]
+complexity: low
+[calls]
+tool get-labels 42
+"
+`;
+
+exports[`number style: ticket arguments get-labels PROJ-12 1`] = `
+"$ workflow-cli get-labels PROJ-12
+exit 0
+[stdout]
+complexity: low
+[calls]
+tool get-labels PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments get-labels abc 1`] = `
+"$ workflow-cli get-labels abc
+exit 0
+[stdout]
+complexity: low
+[calls]
+tool get-labels abc
+"
+`;
+
+exports[`number style: ticket arguments get-ticket #42 1`] = `
+"$ workflow-cli get-ticket #42
+exit 0
+[stdout]
+{}
+[calls]
+tool get-ticket #42
+"
+`;
+
+exports[`number style: ticket arguments get-ticket --draft 1`] = `
+"$ workflow-cli get-ticket --draft
+exit 0
+[stdout]
+{}
+[calls]
+tool get-ticket --draft
+"
+`;
+
+exports[`number style: ticket arguments get-ticket 0 1`] = `
+"$ workflow-cli get-ticket 0
+exit 0
+[stdout]
+{}
+[calls]
+tool get-ticket 0
+"
+`;
+
+exports[`number style: ticket arguments get-ticket 042 1`] = `
+"$ workflow-cli get-ticket 042
+exit 0
+[stdout]
+{}
+[calls]
+tool get-ticket 042
+"
+`;
+
+exports[`number style: ticket arguments get-ticket 42 1`] = `
+"$ workflow-cli get-ticket 42
+exit 0
+[stdout]
+{}
+[calls]
+tool get-ticket 42
+"
+`;
+
+exports[`number style: ticket arguments get-ticket PROJ-12 1`] = `
+"$ workflow-cli get-ticket PROJ-12
+exit 0
+[stdout]
+{}
+[calls]
+tool get-ticket PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments get-ticket abc 1`] = `
+"$ workflow-cli get-ticket abc
+exit 0
+[stdout]
+{}
+[calls]
+tool get-ticket abc
+"
+`;
+
+exports[`number style: ticket arguments link-subtask #42 1`] = `
+"$ workflow-cli link-subtask #42 43
+exit 0
+[stdout]
+ok: link-subtask #42 43
+[calls]
+tool link-subtask #42 43
+"
+`;
+
+exports[`number style: ticket arguments link-subtask --draft 1`] = `
+"$ workflow-cli link-subtask --draft 43
+exit 0
+[stdout]
+ok: link-subtask --draft 43
+[calls]
+tool link-subtask --draft 43
+"
+`;
+
+exports[`number style: ticket arguments link-subtask 0 1`] = `
+"$ workflow-cli link-subtask 0 43
+exit 0
+[stdout]
+ok: link-subtask 0 43
+[calls]
+tool link-subtask 0 43
+"
+`;
+
+exports[`number style: ticket arguments link-subtask 042 1`] = `
+"$ workflow-cli link-subtask 042 43
+exit 0
+[stdout]
+ok: link-subtask 042 43
+[calls]
+tool link-subtask 042 43
+"
+`;
+
+exports[`number style: ticket arguments link-subtask 42 1`] = `
+"$ workflow-cli link-subtask 42 43
+exit 0
+[stdout]
+ok: link-subtask 42 43
+[calls]
+tool link-subtask 42 43
+"
+`;
+
+exports[`number style: ticket arguments link-subtask PROJ-12 1`] = `
+"$ workflow-cli link-subtask PROJ-12 43
+exit 0
+[stdout]
+ok: link-subtask PROJ-12 43
+[calls]
+tool link-subtask PROJ-12 43
+"
+`;
+
+exports[`number style: ticket arguments link-subtask abc 1`] = `
+"$ workflow-cli link-subtask abc 43
+exit 0
+[stdout]
+ok: link-subtask abc 43
+[calls]
+tool link-subtask abc 43
+"
+`;
+
+exports[`number style: ticket arguments local-ci-gate #42 1`] = `
+"$ workflow-cli local-ci-gate #42
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type #42
+"
+`;
+
+exports[`number style: ticket arguments local-ci-gate --draft 1`] = `
+"$ workflow-cli local-ci-gate --draft
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type --draft
+"
+`;
+
+exports[`number style: ticket arguments local-ci-gate 0 1`] = `
+"$ workflow-cli local-ci-gate 0
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type 0
+"
+`;
+
+exports[`number style: ticket arguments local-ci-gate 042 1`] = `
+"$ workflow-cli local-ci-gate 042
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type 042
+"
+`;
+
+exports[`number style: ticket arguments local-ci-gate 42 1`] = `
+"$ workflow-cli local-ci-gate 42
+exit 1
+[stderr]
+Error: no open PR for ticket #42 on feature/42-work.
+[calls]
+tool get-issue-type 42
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: ticket arguments local-ci-gate PROJ-12 1`] = `
+"$ workflow-cli local-ci-gate PROJ-12
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments local-ci-gate abc 1`] = `
+"$ workflow-cli local-ci-gate abc
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type abc
+"
+`;
+
+exports[`number style: ticket arguments milestone-of #42 1`] = `
+"$ workflow-cli milestone of #42
+exit 0
+[stdout]
+
+[calls]
+tool milestone of #42
+"
+`;
+
+exports[`number style: ticket arguments milestone-of --draft 1`] = `
+"$ workflow-cli milestone of --draft
+exit 0
+[stdout]
+
+[calls]
+tool milestone of --draft
+"
+`;
+
+exports[`number style: ticket arguments milestone-of 0 1`] = `
+"$ workflow-cli milestone of 0
+exit 0
+[stdout]
+
+[calls]
+tool milestone of 0
+"
+`;
+
+exports[`number style: ticket arguments milestone-of 042 1`] = `
+"$ workflow-cli milestone of 042
+exit 0
+[stdout]
+
+[calls]
+tool milestone of 042
+"
+`;
+
+exports[`number style: ticket arguments milestone-of 42 1`] = `
+"$ workflow-cli milestone of 42
+exit 0
+[stdout]
+
+[calls]
+tool milestone of 42
+"
+`;
+
+exports[`number style: ticket arguments milestone-of PROJ-12 1`] = `
+"$ workflow-cli milestone of PROJ-12
+exit 0
+[stdout]
+
+[calls]
+tool milestone of PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments milestone-of abc 1`] = `
+"$ workflow-cli milestone of abc
+exit 0
+[stdout]
+
+[calls]
+tool milestone of abc
+"
+`;
+
+exports[`number style: ticket arguments next #42 1`] = `
+"$ workflow-cli next #42
+exit 0
+[stdout]
+Current status: In progress
+Next: AI testing
+[calls]
+tool status #42 --json
+"
+`;
+
+exports[`number style: ticket arguments next --draft 1`] = `
+"$ workflow-cli next --draft
+exit 0
+[stdout]
+Current status: In progress
+Next: AI testing
+[calls]
+tool status --draft --json
+"
+`;
+
+exports[`number style: ticket arguments next 0 1`] = `
+"$ workflow-cli next 0
+exit 0
+[stdout]
+Current status: In progress
+Next: AI testing
+[calls]
+tool status 0 --json
+"
+`;
+
+exports[`number style: ticket arguments next 042 1`] = `
+"$ workflow-cli next 042
+exit 0
+[stdout]
+Current status: In progress
+Next: AI testing
+[calls]
+tool status 042 --json
+"
+`;
+
+exports[`number style: ticket arguments next 42 1`] = `
+"$ workflow-cli next 42
+exit 0
+[stdout]
+Current status: In progress
+Next: AI testing
+[calls]
+tool status 42 --json
+"
+`;
+
+exports[`number style: ticket arguments next PROJ-12 1`] = `
+"$ workflow-cli next PROJ-12
+exit 0
+[stdout]
+Current status: In progress
+Next: AI testing
+[calls]
+tool status PROJ-12 --json
+"
+`;
+
+exports[`number style: ticket arguments next abc 1`] = `
+"$ workflow-cli next abc
+exit 0
+[stdout]
+Current status: In progress
+Next: AI testing
+[calls]
+tool status abc --json
+"
+`;
+
+exports[`number style: ticket arguments ready-pr #42 1`] = `
+"$ workflow-cli ready-pr #42
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type #42
+"
+`;
+
+exports[`number style: ticket arguments ready-pr --draft 1`] = `
+"$ workflow-cli ready-pr --draft
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type --draft
+"
+`;
+
+exports[`number style: ticket arguments ready-pr 0 1`] = `
+"$ workflow-cli ready-pr 0
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type 0
+"
+`;
+
+exports[`number style: ticket arguments ready-pr 042 1`] = `
+"$ workflow-cli ready-pr 042
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type 042
+"
+`;
+
+exports[`number style: ticket arguments ready-pr 42 1`] = `
+"$ workflow-cli ready-pr 42
+exit 1
+[stderr]
+Error: no open PR for ticket #42 on feature/42-work.
+[calls]
+tool get-issue-type 42
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: ticket arguments ready-pr PROJ-12 1`] = `
+"$ workflow-cli ready-pr PROJ-12
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments ready-pr abc 1`] = `
+"$ workflow-cli ready-pr abc
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+[calls]
+tool get-issue-type abc
+"
+`;
+
+exports[`number style: ticket arguments retag #42 1`] = `
+"$ workflow-cli retag #42 low
+exit 0
+[stdout]
+Retagging ticket ##42 to complexity: low
+
+This will adjust remaining workflow steps to match the new complexity level.
+
+ok: set-complexity #42 low
+[calls]
+tool set-complexity #42 low
+"
+`;
+
+exports[`number style: ticket arguments retag --draft 1`] = `
+"$ workflow-cli retag --draft low
+exit 0
+[stdout]
+Retagging ticket #--draft to complexity: low
+
+This will adjust remaining workflow steps to match the new complexity level.
+
+ok: set-complexity --draft low
+[calls]
+tool set-complexity --draft low
+"
+`;
+
+exports[`number style: ticket arguments retag 0 1`] = `
+"$ workflow-cli retag 0 low
+exit 0
+[stdout]
+Retagging ticket #0 to complexity: low
+
+This will adjust remaining workflow steps to match the new complexity level.
+
+ok: set-complexity 0 low
+[calls]
+tool set-complexity 0 low
+"
+`;
+
+exports[`number style: ticket arguments retag 042 1`] = `
+"$ workflow-cli retag 042 low
+exit 0
+[stdout]
+Retagging ticket #042 to complexity: low
+
+This will adjust remaining workflow steps to match the new complexity level.
+
+ok: set-complexity 042 low
+[calls]
+tool set-complexity 042 low
+"
+`;
+
+exports[`number style: ticket arguments retag 42 1`] = `
+"$ workflow-cli retag 42 low
+exit 0
+[stdout]
+Retagging ticket #42 to complexity: low
+
+This will adjust remaining workflow steps to match the new complexity level.
+
+ok: set-complexity 42 low
+[calls]
+tool set-complexity 42 low
+"
+`;
+
+exports[`number style: ticket arguments retag PROJ-12 1`] = `
+"$ workflow-cli retag PROJ-12 low
+exit 0
+[stdout]
+Retagging ticket #PROJ-12 to complexity: low
+
+This will adjust remaining workflow steps to match the new complexity level.
+
+ok: set-complexity PROJ-12 low
+[calls]
+tool set-complexity PROJ-12 low
+"
+`;
+
+exports[`number style: ticket arguments retag abc 1`] = `
+"$ workflow-cli retag abc low
+exit 0
+[stdout]
+Retagging ticket #abc to complexity: low
+
+This will adjust remaining workflow steps to match the new complexity level.
+
+ok: set-complexity abc low
+[calls]
+tool set-complexity abc low
+"
+`;
+
+exports[`number style: ticket arguments set-ui #42 1`] = `
+"$ workflow-cli set-ui #42
+exit 0
+[stdout]
+ok: set-ui #42
+[calls]
+tool set-ui #42
+"
+`;
+
+exports[`number style: ticket arguments set-ui --draft 1`] = `
+"$ workflow-cli set-ui --draft
+exit 0
+[stdout]
+ok: set-ui --draft
+[calls]
+tool set-ui --draft
+"
+`;
+
+exports[`number style: ticket arguments set-ui 0 1`] = `
+"$ workflow-cli set-ui 0
+exit 0
+[stdout]
+ok: set-ui 0
+[calls]
+tool set-ui 0
+"
+`;
+
+exports[`number style: ticket arguments set-ui 042 1`] = `
+"$ workflow-cli set-ui 042
+exit 0
+[stdout]
+ok: set-ui 042
+[calls]
+tool set-ui 042
+"
+`;
+
+exports[`number style: ticket arguments set-ui 42 1`] = `
+"$ workflow-cli set-ui 42
+exit 0
+[stdout]
+ok: set-ui 42
+[calls]
+tool set-ui 42
+"
+`;
+
+exports[`number style: ticket arguments set-ui PROJ-12 1`] = `
+"$ workflow-cli set-ui PROJ-12
+exit 0
+[stdout]
+ok: set-ui PROJ-12
+[calls]
+tool set-ui PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments set-ui abc 1`] = `
+"$ workflow-cli set-ui abc
+exit 0
+[stdout]
+ok: set-ui abc
+[calls]
+tool set-ui abc
+"
+`;
+
+exports[`number style: ticket arguments status #42 1`] = `
+"$ workflow-cli status #42
+exit 0
+[stdout]
+═══════════════════════════════════════════════════════════════
+Ticket ##42 is currently in status: In progress
+═══════════════════════════════════════════════════════════════
+
+---
+banner_ai: do in-progress
+banner_human: wait in-progress
+---
+# in-progress
+[calls]
+tool status #42 --json
+"
+`;
+
+exports[`number style: ticket arguments status --draft 1`] = `
+"$ workflow-cli status --draft
+exit 0
+[stdout]
+═══════════════════════════════════════════════════════════════
+Ticket #--draft is currently in status: In progress
+═══════════════════════════════════════════════════════════════
+
+---
+banner_ai: do in-progress
+banner_human: wait in-progress
+---
+# in-progress
+[calls]
+tool status --draft --json
+"
+`;
+
+exports[`number style: ticket arguments status 0 1`] = `
+"$ workflow-cli status 0
+exit 0
+[stdout]
+═══════════════════════════════════════════════════════════════
+Ticket #0 is currently in status: In progress
+═══════════════════════════════════════════════════════════════
+
+---
+banner_ai: do in-progress
+banner_human: wait in-progress
+---
+# in-progress
+[calls]
+tool status 0 --json
+"
+`;
+
+exports[`number style: ticket arguments status 042 1`] = `
+"$ workflow-cli status 042
+exit 0
+[stdout]
+═══════════════════════════════════════════════════════════════
+Ticket #042 is currently in status: In progress
+═══════════════════════════════════════════════════════════════
+
+---
+banner_ai: do in-progress
+banner_human: wait in-progress
+---
+# in-progress
+[calls]
+tool status 042 --json
+"
+`;
+
+exports[`number style: ticket arguments status 42 1`] = `
+"$ workflow-cli status 42
+exit 0
+[stdout]
+═══════════════════════════════════════════════════════════════
+Ticket #42 is currently in status: In progress
+═══════════════════════════════════════════════════════════════
+
+---
+banner_ai: do in-progress
+banner_human: wait in-progress
+---
+# in-progress
+[calls]
+tool status 42 --json
+"
+`;
+
+exports[`number style: ticket arguments status PROJ-12 1`] = `
+"$ workflow-cli status PROJ-12
+exit 0
+[stdout]
+═══════════════════════════════════════════════════════════════
+Ticket #PROJ-12 is currently in status: In progress
+═══════════════════════════════════════════════════════════════
+
+---
+banner_ai: do in-progress
+banner_human: wait in-progress
+---
+# in-progress
+[calls]
+tool status PROJ-12 --json
+"
+`;
+
+exports[`number style: ticket arguments status abc 1`] = `
+"$ workflow-cli status abc
+exit 0
+[stdout]
+═══════════════════════════════════════════════════════════════
+Ticket #abc is currently in status: In progress
+═══════════════════════════════════════════════════════════════
+
+---
+banner_ai: do in-progress
+banner_human: wait in-progress
+---
+# in-progress
+[calls]
+tool status abc --json
+"
+`;
+
+exports[`number style: ticket arguments sync-pr-review #42 1`] = `
+"$ workflow-cli sync-pr-review #42
+exit 2
+[stderr]
+Usage: workflow-cli.sh sync-pr-review <pr-number>
+"
+`;
+
+exports[`number style: ticket arguments sync-pr-review --draft 1`] = `
+"$ workflow-cli sync-pr-review --draft
+exit 2
+[stderr]
+Usage: workflow-cli.sh sync-pr-review <pr-number>
+"
+`;
+
+exports[`number style: ticket arguments sync-pr-review 0 1`] = `
+"$ workflow-cli sync-pr-review 0
+exit 2
+[stderr]
+Usage: workflow-cli.sh sync-pr-review <pr-number>
+"
+`;
+
+exports[`number style: ticket arguments sync-pr-review 042 1`] = `
+"$ workflow-cli sync-pr-review 042
+exit 2
+[stderr]
+Usage: workflow-cli.sh sync-pr-review <pr-number>
+"
+`;
+
+exports[`number style: ticket arguments sync-pr-review 42 1`] = `
+"$ workflow-cli sync-pr-review 42
+exit 2
+[stderr]
+Error: sync-pr-review requires GITHUB_REPOSITORY and a pull request GITHUB_EVENT_PATH.
+"
+`;
+
+exports[`number style: ticket arguments sync-pr-review PROJ-12 1`] = `
+"$ workflow-cli sync-pr-review PROJ-12
+exit 2
+[stderr]
+Usage: workflow-cli.sh sync-pr-review <pr-number>
+"
+`;
+
+exports[`number style: ticket arguments sync-pr-review abc 1`] = `
+"$ workflow-cli sync-pr-review abc
+exit 2
+[stderr]
+Usage: workflow-cli.sh sync-pr-review <pr-number>
+"
+`;
+
+exports[`number style: ticket arguments ticket-facts #42 1`] = `
+"$ workflow-cli ticket-facts #42
+exit 1
+[stderr]
+Usage: workflow-cli.sh ticket-facts <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments ticket-facts --draft 1`] = `
+"$ workflow-cli ticket-facts --draft
+exit 1
+[stderr]
+Usage: workflow-cli.sh ticket-facts <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments ticket-facts 0 1`] = `
+"$ workflow-cli ticket-facts 0
+exit 1
+[stderr]
+Usage: workflow-cli.sh ticket-facts <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments ticket-facts 042 1`] = `
+"$ workflow-cli ticket-facts 042
+exit 1
+[stderr]
+Usage: workflow-cli.sh ticket-facts <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments ticket-facts 42 1`] = `
+"$ workflow-cli ticket-facts 42
+exit 0
+[stdout]
+{"ticket":{"number":"null","title":"","state":"","status":null,"issueType":"sf-story","milestone":null,"labels":[]},"openPullRequests":[],"mergedPullRequests":[],"children":[]}
+[calls]
+tool get-ticket 42 --json
+tool milestone of 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isCrossRepository,isDraft,url,body,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit
+tool list-incomplete-children 42
+"
+`;
+
+exports[`number style: ticket arguments ticket-facts PROJ-12 1`] = `
+"$ workflow-cli ticket-facts PROJ-12
+exit 1
+[stderr]
+Usage: workflow-cli.sh ticket-facts <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments ticket-facts abc 1`] = `
+"$ workflow-cli ticket-facts abc
+exit 1
+[stderr]
+Usage: workflow-cli.sh ticket-facts <ticket-number>
+"
+`;
+
+exports[`number style: ticket arguments transition-drafting #42 1`] = `
+"$ workflow-cli transition-drafting #42 human-review
+exit 2
+[stderr]
+✗ Ticket ##42 has no srs:* label — transition-drafting does not apply.
+  Apply 'srs:drafting' (or srs:update / srs:new) before running this command.
+[calls]
+tool get-labels #42
+"
+`;
+
+exports[`number style: ticket arguments transition-drafting --draft 1`] = `
+"$ workflow-cli transition-drafting --draft human-review
+exit 2
+[stderr]
+✗ Ticket #--draft has no srs:* label — transition-drafting does not apply.
+  Apply 'srs:drafting' (or srs:update / srs:new) before running this command.
+[calls]
+tool get-labels --draft
+"
+`;
+
+exports[`number style: ticket arguments transition-drafting 0 1`] = `
+"$ workflow-cli transition-drafting 0 human-review
+exit 2
+[stderr]
+✗ Ticket #0 has no srs:* label — transition-drafting does not apply.
+  Apply 'srs:drafting' (or srs:update / srs:new) before running this command.
+[calls]
+tool get-labels 0
+"
+`;
+
+exports[`number style: ticket arguments transition-drafting 042 1`] = `
+"$ workflow-cli transition-drafting 042 human-review
+exit 2
+[stderr]
+✗ Ticket #042 has no srs:* label — transition-drafting does not apply.
+  Apply 'srs:drafting' (or srs:update / srs:new) before running this command.
+[calls]
+tool get-labels 042
+"
+`;
+
+exports[`number style: ticket arguments transition-drafting 42 1`] = `
+"$ workflow-cli transition-drafting 42 human-review
+exit 2
+[stderr]
+✗ Ticket #42 has no srs:* label — transition-drafting does not apply.
+  Apply 'srs:drafting' (or srs:update / srs:new) before running this command.
+[calls]
+tool get-labels 42
+"
+`;
+
+exports[`number style: ticket arguments transition-drafting PROJ-12 1`] = `
+"$ workflow-cli transition-drafting PROJ-12 human-review
+exit 2
+[stderr]
+✗ Ticket #PROJ-12 has no srs:* label — transition-drafting does not apply.
+  Apply 'srs:drafting' (or srs:update / srs:new) before running this command.
+[calls]
+tool get-labels PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments transition-drafting abc 1`] = `
+"$ workflow-cli transition-drafting abc human-review
+exit 2
+[stderr]
+✗ Ticket #abc has no srs:* label — transition-drafting does not apply.
+  Apply 'srs:drafting' (or srs:update / srs:new) before running this command.
+[calls]
+tool get-labels abc
+"
+`;
+
+exports[`number style: ticket arguments update-status #42 1`] = `
+"$ workflow-cli update-status #42 "In progress"
+exit 0
+[stdout]
+✓ Ticket ##42 → In progress
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels #42
+tool status #42 --json
+tool update-status #42 In progress
+tool get-parent #42
+"
+`;
+
+exports[`number style: ticket arguments update-status --draft 1`] = `
+"$ workflow-cli update-status --draft "In progress"
+exit 0
+[stdout]
+✓ Ticket #--draft → In progress
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels --draft
+tool status --draft --json
+tool update-status --draft In progress
+tool get-parent --draft
+"
+`;
+
+exports[`number style: ticket arguments update-status 0 1`] = `
+"$ workflow-cli update-status 0 "In progress"
+exit 0
+[stdout]
+✓ Ticket #0 → In progress
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels 0
+tool status 0 --json
+tool update-status 0 In progress
+tool get-parent 0
+"
+`;
+
+exports[`number style: ticket arguments update-status 042 1`] = `
+"$ workflow-cli update-status 042 "In progress"
+exit 0
+[stdout]
+✓ Ticket #042 → In progress
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels 042
+tool status 042 --json
+tool update-status 042 In progress
+tool get-parent 042
+"
+`;
+
+exports[`number style: ticket arguments update-status 42 1`] = `
+"$ workflow-cli update-status 42 "In progress"
+exit 0
+[stdout]
+✓ Ticket #42 → In progress
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool update-status 42 In progress
+tool get-parent 42
+"
+`;
+
+exports[`number style: ticket arguments update-status PROJ-12 1`] = `
+"$ workflow-cli update-status PROJ-12 "In progress"
+exit 0
+[stdout]
+✓ Ticket #PROJ-12 → In progress
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels PROJ-12
+tool status PROJ-12 --json
+tool update-status PROJ-12 In progress
+tool get-parent PROJ-12
+"
+`;
+
+exports[`number style: ticket arguments update-status abc 1`] = `
+"$ workflow-cli update-status abc "In progress"
+exit 0
+[stdout]
+✓ Ticket #abc → In progress
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels abc
+tool status abc --json
+tool update-status abc In progress
+tool get-parent abc
+"
+`;
+
+exports[`number style: ticket arguments work-present #42 1`] = `
+"$ workflow-cli work-present #42
+exit 1
+[stderr]
+Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]
+"
+`;
+
+exports[`number style: ticket arguments work-present --draft 1`] = `
+"$ workflow-cli work-present --draft
+exit 1
+[stderr]
+Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]
+"
+`;
+
+exports[`number style: ticket arguments work-present 0 1`] = `
+"$ workflow-cli work-present 0
+exit 1
+[stderr]
+Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]
+"
+`;
+
+exports[`number style: ticket arguments work-present 042 1`] = `
+"$ workflow-cli work-present 042
+exit 1
+[stderr]
+Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]
+"
+`;
+
+exports[`number style: ticket arguments work-present 42 1`] = `
+"$ workflow-cli work-present 42
+exit 1
+[stdout]
+Work of #42 on develop:
+#42 has no merged pull request, so none of its work is on develop.
+#42 is not (fully) on develop.
+[calls]
+gh pr list --state merged --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit
+"
+`;
+
+exports[`number style: ticket arguments work-present PROJ-12 1`] = `
+"$ workflow-cli work-present PROJ-12
+exit 1
+[stderr]
+Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]
+"
+`;
+
+exports[`number style: ticket arguments work-present abc 1`] = `
+"$ workflow-cli work-present abc
+exit 1
+[stderr]
+Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]
+"
+`;
+
+exports[`number style: usage ai-status with no argument 1`] = `
+"$ workflow-cli ai-status
+exit 2
+[stderr]
+Usage: workflow-cli.sh ai-status <ticket> <step> <pending|success|failure> "<description>"
+"
+`;
+
+exports[`number style: usage base-branch with no argument 1`] = `
+"$ workflow-cli base-branch
+exit 1
+[stderr]
+Usage: workflow-cli.sh base-branch <ticket-number>
+"
+`;
+
+exports[`number style: usage bootstrap with no argument 1`] = `
+"$ workflow-cli bootstrap
+exit 1
+[stderr]
+Usage: workflow-cli.sh bootstrap <ticket>
+"
+`;
+
+exports[`number style: usage detect-complexity with no argument 1`] = `
+"$ workflow-cli detect-complexity
+exit 1
+[stderr]
+Usage: workflow-cli.sh detect-complexity <ticket-number>
+"
+`;
+
+exports[`number style: usage label with no argument 1`] = `
+"$ workflow-cli label
+exit 1
+[stderr]
+Usage: workflow-cli.sh label ensure <name> [--description <text>]
+  Creates the label when it is missing. Prints 'created' or 'already'.
+"
+`;
+
+exports[`number style: usage next with no argument 1`] = `
+"$ workflow-cli next
+exit 1
+[stderr]
+Usage: workflow-cli.sh next <ticket-number>
+"
+`;
+
+exports[`number style: usage prepare with no argument 1`] = `
+"$ workflow-cli prepare
+exit 1
+[stderr]
+Usage: workflow-cli.sh prepare <ticket-number> <complexity>
+Complexity: bug | low | medium | complex
+"
+`;
+
+exports[`number style: usage retag with no argument 1`] = `
+"$ workflow-cli retag
+exit 1
+[stderr]
+Usage: workflow-cli.sh retag <ticket-number> <new-complexity>
+Complexity: bug | low | medium | complex
+"
+`;
+
+exports[`number style: usage status with no argument 1`] = `
+"$ workflow-cli status
+exit 1
+[stderr]
+Usage: workflow-cli.sh status <ticket-number>
+"
+`;
+
+exports[`number style: usage sync-pr-review with no argument 1`] = `
+"$ workflow-cli sync-pr-review
+exit 2
+[stderr]
+Usage: workflow-cli.sh sync-pr-review <pr-number>
+"
+`;
+
+exports[`number style: usage test with no argument 1`] = `
+"$ workflow-cli test
+exit 1
+[stderr]
+Usage: workflow-cli.sh test <ticket-number> [complexity]
+"
+`;
+
+exports[`number style: usage ticket-facts with no argument 1`] = `
+"$ workflow-cli ticket-facts
+exit 1
+[stderr]
+Usage: workflow-cli.sh ticket-facts <ticket-number>
+"
+`;
+
+exports[`number style: usage transition-drafting with no argument 1`] = `
+"$ workflow-cli transition-drafting
+exit 1
+[stderr]
+Usage: workflow-cli.sh transition-drafting <ticket> <phase> [phase options]
+Phases: ai-draft | human-review | spawning | done
+AI draft: no option prints the procedure; --spec <file> writes it; --from notion-pages|codebase drafts from existing material
+Spawning: --epic <feature-url-or-id> [--version <title-url-or-id>] [--milestone <name>] --reconciliation-plan <path> [--ticket <existing-epic>] [--dry-run]
+  srs:update ticket: the one amendment Story, no --reconciliation-plan; [--fr <FR-A,FR-B>] narrows it
+"
+`;
+
+exports[`number style: usage update-status with no argument 1`] = `
+"$ workflow-cli update-status
+exit 1
+[stderr]
+Usage: workflow-cli.sh update-status <ticket> <status-name> [--skip-local-ci "<reason>"]
+"
+`;
+
+exports[`number style: usage work-present with no argument 1`] = `
+"$ workflow-cli work-present
+exit 1
+[stderr]
+Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]
+"
+`;

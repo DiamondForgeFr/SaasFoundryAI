@@ -105,6 +105,7 @@ esac
 export class NumberStyleWorld {
   private readonly template = mkdtempSync(path.join(tmpdir(), 'sf-number-style-'))
   private readonly copies: string[] = []
+  private readonly shas = new Map<string, string>()
 
   constructor() {
     const repo = path.join(this.template, 'repo')
@@ -137,7 +138,7 @@ export class NumberStyleWorld {
       mkdirSync(target, { recursive: true })
       // Every script of the skill, whatever a later change adds beside them
       for (const name of readdirSync(source)) if (name.endsWith('.sh')) cpSync(path.join(source, name), path.join(target, name))
-      for (const name of ['lib', 'scripts']) if (existsSync(path.join(source, name))) cpSync(path.join(source, name), path.join(target, name), { recursive: true })
+      for (const name of ['complexity', 'lib', 'scripts']) if (existsSync(path.join(source, name))) cpSync(path.join(source, name), path.join(target, name), { recursive: true })
     }
     const workflow = path.join(repo, '.claude/skills/sf-workflow')
     mkdirSync(path.join(workflow, 'statuses'))
@@ -151,7 +152,11 @@ export class NumberStyleWorld {
 
   /** The id of a commit of the template: the same on every machine. */
   sha(ref: string): string {
-    return execFileSync('git', ['rev-parse', ref], { cwd: path.join(this.template, 'repo'), env: gitEnv(), encoding: 'utf8' }).trim()
+    const known = this.shas.get(ref)
+    if (known !== undefined) return known
+    const id = execFileSync('git', ['rev-parse', '--verify', '-q', ref], { cwd: path.join(this.template, 'repo'), env: gitEnv(), encoding: 'utf8' }).trim()
+    this.shas.set(ref, id)
+    return id
   }
 
   cleanup(): void {
@@ -167,8 +172,9 @@ export class NumberStyleWorld {
     const env = gitEnv()
     const git = (args: string[]): string => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
     // git reads and writes the bare repository; the scripts read the configured URL, which names GitHub
-    git(['remote', 'set-url', 'origin', `https://github.com/${REPO}.git`])
-    git(['config', `url.${path.join(root, 'origin.git')}.insteadOf`, `https://github.com/${REPO}.git`])
+    const url = `https://github.com/${REPO}.git`
+    const config = path.join(repo, '.git/config')
+    writeFileSync(config, `${readFileSync(config, 'utf8').replace(/url = .*origin\.git/, `url = ${url}`)}[url "${path.join(root, 'origin.git')}"]\n\tinsteadOf = ${url}\n`)
 
     for (const [name, content] of Object.entries(scenario.files ?? {})) {
       mkdirSync(path.dirname(path.join(repo, name)), { recursive: true })
@@ -205,13 +211,14 @@ export class NumberStyleWorld {
       chmodSync(path.join(repo, 'node_modules/.bin/saasfoundryai'), 0o755)
     }
 
-    const head = git(['rev-parse', 'HEAD'])
+    // A scenario that runs no git command leaves the refs of the template, whose ids are asked once
+    const resolve = (ref: string): string => (scenario.git === undefined ? this.sha(ref) : git(['rev-parse', '--verify', '-q', ref]))
     // A pull request is at the head of its branch on origin, unless the scenario says otherwise
     const tipOf = (branch: string): string => {
       try {
-        return git(['rev-parse', '--verify', '-q', `origin/${branch}`])
+        return resolve(`origin/${branch}`)
       } catch {
-        return head
+        return resolve('HEAD')
       }
     }
     const prs = (scenario.prs ?? []).map((pr) => ({
