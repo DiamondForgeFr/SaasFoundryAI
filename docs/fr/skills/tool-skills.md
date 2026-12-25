@@ -252,6 +252,15 @@ Le site, l'e-mail et le jeton restent hors du dépôt. La première de ces sourc
 Un jeton avec portées passe par la passerelle Atlassian (`api.atlassian.com`) avec le cloud id, et demande les portées `read:jira-user` et `read:jira-work`. Un jeton classique va sur
 `<name>.atlassian.net`. Le jeton n'est envoyé à aucun autre hôte, aucune redirection n'est suivie, et il n'apparaît jamais dans une ligne de commande ni dans la sortie.
 
+Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s au total. Un 503 est réessayé de la même façon pour une lecture ; une écriture n'est renvoyée que si Jira le demande avec
+`Retry-After`, car elle a pu être appliquée.
+
+### Venir du premier script Jira
+
+L'ancien `jira-cli.sh` lisait ses secrets dans `~/.claude/credentials/jira/` et dans `.claude/skills/sf-tool-jira/.env`. Ni l'un ni l'autre n'est plus lu : une fois que `whoami` répond depuis la
+nouvelle source, supprimez les deux. Ses commandes (`create-subtask`, `update-status`, `transition`, `status`, `list`) n'ont jamais fonctionné et sont retirées ; chacune indique maintenant ce qui la
+remplace.
+
 ## Mettre à niveau les skills d'outils
 
 Les skills d'outils participent à la fusion à trois voies de `sf update`, décrite dans le guide de [mise à jour des projets](/fr/guide/updating-projects). Si une skill amont évolue sans

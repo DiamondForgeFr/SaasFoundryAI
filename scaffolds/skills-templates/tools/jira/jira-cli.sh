@@ -2,6 +2,8 @@
 # Tracing goes off before anything is read: under `bash -x` a variable that holds a token, an email, a site or a cloud id would be printed (FR-BRD-002). It stays off.
 { set +x +v; } 2>/dev/null
 set +a
+# The credentials stay shell variables here: no process this script starts receives them.
+export -n ATLASSIAN_SITE ATLASSIAN_EMAIL ATLASSIAN_API_TOKEN ATLASSIAN_CLOUD_ID ATLASSIAN_TOKEN_KIND
 
 # Jira CLI - router. Each capability lives in one file of lib/.
 # Usage: ./jira-cli.sh <command>
@@ -25,7 +27,8 @@ jira_die() {
   exit 1
 }
 
-JIRA_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+# CDPATH would make `cd` print the folder, or enter another one, when the script is called by a relative path.
+JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)/lib"
 # shellcheck source=lib/credentials.sh
 . "$JIRA_LIB_DIR/credentials.sh" || jira_die "lib/credentials.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/http.sh
@@ -100,6 +103,16 @@ case "$COMMAND" in
   "")
     show_help
     exit 1
+    ;;
+  create-subtask | update-status | transition | status | list)
+    # The commands of the first sketch. It did not work: a removed command says so instead of "unknown".
+    case "$COMMAND" in
+      create-subtask) replacement='`workflow-cli.sh create-subtask`, once Jira has its board commands' ;;
+      update-status | transition) replacement='`workflow-cli.sh update-status`, once Jira has its board commands' ;;
+      status) replacement='`workflow-cli.sh status`, once Jira has its board commands' ;;
+      list) replacement="Jira's own interface: no command lists tickets yet" ;;
+    esac
+    jira_die "\`$COMMAND\` was removed from jira-cli.sh. Use $replacement."
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"

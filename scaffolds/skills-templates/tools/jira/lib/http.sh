@@ -1,6 +1,6 @@
 # The one way to call Jira (FR-BRD-002, DS-BRD-004, DS-BRD-010). Sourced by jira-cli.sh after lib/credentials.sh.
 #
-#   jira_request <method> <path> [json]   sets JIRA_STATUS and JIRA_BODY; 429 and 503 are retried
+#   jira_request <method> <path> [json]   sets JIRA_STATUS and JIRA_BODY; 429 is retried, 503 when it is safe
 #   jira_fail_status                      exits 1 with the message of JIRA_STATUS
 #   jira_call <method> <path> [json]      both: exits 1 unless the answer is 2xx
 #
@@ -11,11 +11,12 @@
 JIRA_MAX_RETRIES=3
 JIRA_MAX_WAIT=60
 
-# A value inside double quotes in a curl config file.
+# A value inside double quotes in a curl config file. No value holds a new line.
+# Escaped by sed, on stdin (printf is a builtin, the value is in no argument): `${value//…}` leaves backslashes as
+# they are on bash 5.2, and takes cubic time on bash 3.2.
 jira_config_value() {
-  local value="$1" backslash='\' quote='"'
-  value="${value//"$backslash"/$backslash$backslash}"
-  value="${value//"$quote"/$backslash$quote}"
+  local value
+  value="$(printf '%s' "$1" | LC_ALL=C sed 's/[\\"]/\\&/g')" || jira_die "cannot prepare the request (sed failed)"
   printf '"%s"' "$value"
 }
 
@@ -111,6 +112,10 @@ jira_request() {
   while :; do
     jira_send "$url" "$method" "$body"
     [[ "$JIRA_STATUS" == 429 || "$JIRA_STATUS" == 503 ]] || return 0
+    # A 429 was not processed. A 503 may have been: a write is sent again only when Jira asks for it (DS-BRD-010).
+    if [[ "$JIRA_STATUS" == 503 && "$method" != GET ]] && ! jira_header Retry-After >/dev/null; then
+      jira_die "Jira is unavailable (HTTP 503): the $method was not sent again, since it may have been applied. Check in Jira before retrying."
+    fi
     [[ "$retries" -lt "$JIRA_MAX_RETRIES" ]] || break
     delay="$(jira_retry_delay "$((retries + 1))")"
     [[ $((waited + delay)) -le "$JIRA_MAX_WAIT" ]] || break

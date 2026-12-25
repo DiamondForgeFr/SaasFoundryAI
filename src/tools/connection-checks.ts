@@ -127,13 +127,18 @@ async function liveNotion(creds: Record<string, string>): Promise<ConnectionResu
 }
 
 async function liveAtlassian(creds: Record<string, string>): Promise<ConnectionResult> {
-  const { ATLASSIAN_EMAIL: email, ATLASSIAN_API_TOKEN: token, ATLASSIAN_SITE: site, ATLASSIAN_TOKEN_KIND: kind, ATLASSIAN_CLOUD_ID: cloudId } = creds
-  if (!email || !token || !site) return warn('credential incomplete (email/token/site)')
-  const host = atlassianSiteHost(site)
-  if (!host) return warn('ATLASSIAN_SITE is not a Jira Cloud site')
-  // A scoped token only answers on the gateway.
-  if (kind === 'scoped' && !isAtlassianCloudId(cloudId)) return warn('credential incomplete (ATLASSIAN_CLOUD_ID)')
-  const base = kind === 'scoped' ? `https://api.atlassian.com/ex/jira/${cloudId}` : `https://${host}`
+  // Read as `tools/jira/lib/credentials.sh` reads them: one pair of quotes dropped, and a cloud id with no kind means scoped.
+  const value = (name: string) => creds[name]?.replace(/^(["'])(.*)\1$/, '$2')
+  const [email, token, site, cloudId] = ['ATLASSIAN_EMAIL', 'ATLASSIAN_API_TOKEN', 'ATLASSIAN_SITE', 'ATLASSIAN_CLOUD_ID'].map(value)
+  const kind = value('ATLASSIAN_TOKEN_KIND') || (cloudId ? 'scoped' : 'classic')
+  if (kind !== 'scoped' && kind !== 'classic') return warn("ATLASSIAN_TOKEN_KIND must be 'scoped' or 'classic'")
+  // A scoped token only answers on the gateway, which needs no site.
+  const scoped = kind === 'scoped'
+  if (!email || !token || (!scoped && !site)) return warn('credential incomplete (email/token/site)')
+  const host = site ? atlassianSiteHost(site) : undefined
+  if (site && !host) return warn('ATLASSIAN_SITE is not a Jira Cloud site')
+  if (scoped && !isAtlassianCloudId(cloudId)) return warn('credential incomplete (ATLASSIAN_CLOUD_ID)')
+  const base = scoped ? `https://api.atlassian.com/ex/jira/${cloudId}` : `https://${host}`
   const auth = Buffer.from(`${email}:${token}`).toString('base64')
   const res = await ping(`${base}/rest/api/3/myself`, { redirect: 'manual', headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' } })
   return res.ok ? ok('Atlassian API reachable') : warn(`Atlassian API returned ${res.status}`)

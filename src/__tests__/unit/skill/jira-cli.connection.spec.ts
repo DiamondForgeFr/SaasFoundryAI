@@ -57,6 +57,9 @@ const stub = (file: string, lines: string[]) => {
   chmodSync(file, 0o755)
 }
 
+/** A stub's first line: the credential variables it was started with, which no child of the adapter may hold. */
+const childEnv = (s: Sandbox) => `env | grep '^ATLASSIAN_' >> "${s.log}/childenv"`
+
 const realTool = (name: string): string => execFileSync('/usr/bin/which', [name], { encoding: 'utf8' }).trim()
 
 async function build(manifest: Record<string, unknown> | null = { skillsAccounts: { jira: 'acme' }, workflow: { ticketKey: { style: 'key', projectKey: 'PROJ' } } }): Promise<Sandbox> {
@@ -71,15 +74,16 @@ async function build(manifest: Record<string, unknown> | null = { skillsAccounts
   execFileSync('git', ['init', '-q'], { cwd: s.project })
 
   // Every command the adapter may start records its arguments: `ps` would show them.
-  for (const name of ['jq', 'git', 'stat', 'tr', 'uname']) {
-    stub(path.join(s.bin, name), [`printf '%s\\n' "${name} $*" >> "${s.log}/argv"`, `exec "${realTool(name)}" "$@"`])
+  for (const name of ['jq', 'git', 'stat', 'tr', 'uname', 'sed', 'dirname']) {
+    stub(path.join(s.bin, name), [childEnv(s), `printf '%s\\n' "${name} $*" >> "${s.log}/argv"`, `exec "${realTool(name)}" "$@"`])
   }
-  stub(path.join(s.bin, 'sleep'), [`printf '%s\\n' "sleep $*" >> "${s.log}/argv"`, `printf '%s\\n' "$1" >> "${s.log}/sleeps"`])
+  stub(path.join(s.bin, 'sleep'), [childEnv(s), `printf '%s\\n' "sleep $*" >> "${s.log}/argv"`, `printf '%s\\n' "$1" >> "${s.log}/sleeps"`])
   for (const name of ['security', 'secret-tool']) {
-    stub(path.join(s.bin, name), [`printf '%s\\n' "${name} $*" >> "${s.log}/argv"`, `[ -f "${s.log}/keychain" ] || exit 44`, `cat "${s.log}/keychain"`])
+    stub(path.join(s.bin, name), [childEnv(s), `printf '%s\\n' "${name} $*" >> "${s.log}/argv"`, `[ -f "${s.log}/keychain" ] || exit 44`, `cat "${s.log}/keychain"`])
   }
   // Answers in order from log/answers/1, 2, …; 200 with a body full of personal fields once they run out.
   stub(path.join(s.bin, 'curl'), [
+    childEnv(s),
     `printf '%s\\n' "curl $*" >> "${s.log}/argv"`,
     `n=$(( $(ls "${s.log}" | grep -c '^config\\.') + 1 ))`,
     `cat > "${s.log}/config.$n"`,
@@ -539,6 +543,14 @@ describe('answers and rate limits (AC-6, AC-7)', () => {
   })
 })
 
+/** Replaces the router with a script that sources the libraries and runs these lines, as a later command would. */
+function probe(s: Sandbox, lines: string[]): Sandbox {
+  const script = path.join(s.dir, 'probe.sh')
+  const lib = path.join(path.dirname(s.cli), 'lib')
+  writeFileSync(script, ['jira_die() { printf \'%s\\n\' "$1" >&2; exit 1; }', `. "${lib}/credentials.sh"`, `. "${lib}/http.sh"`, 'jira_resolve_credentials', ...lines].join('\n'))
+  return Object.assign(s, { cli: script })
+}
+
 describe('the transport library, for the commands later requirements add', () => {
   it('sends a JSON body on stdin and hands the answer back', async () => {
     const s = await build()
@@ -567,6 +579,92 @@ describe('the transport library, for the commands later requirements add', () =>
     expect(JSON.parse(data.replace(/\\(["\\])/g, '$1'))).toEqual({ summary: 'a "quoted" \\ title\nsecond line' })
     expect(result.stderr).toContain('not a Jira API path')
     expect(argvLog(s)).not.toContain('quoted')
+  })
+})
+
+describe('what the adapter starts', () => {
+  it.each(['environment', 'credentials entry'])('holds no ATLASSIAN_* variable, with credentials from the %s', async (source) => {
+    const s = await build()
+    if (source !== 'environment') await entry(s, pairs(SCOPED))
+    // Without a token, the other variables are not used, and are not passed on either.
+    const env: Record<string, string> = source === 'environment' ? SCOPED : { ATLASSIAN_EMAIL: EMAIL, ATLASSIAN_SITE: SITE, ATLASSIAN_CLOUD_ID: CLOUD }
+
+    const result = await run(s, ['whoami'], env)
+
+    expect(result).toMatchObject({ code: 0 })
+    expect(argvLog(s)).toContain('curl -q -K -')
+    expect(read(path.join(s.log, 'childenv'))).toBe('')
+  })
+
+  it('takes its libraries from its own folder, whatever CDPATH holds', async () => {
+    const s = await build()
+    const decoy = path.join(s.dir, 'decoy', '.claude/skills/sf-tool-jira/lib')
+    await mkdir(decoy, { recursive: true })
+    for (const lib of ['credentials.sh', 'http.sh']) writeFileSync(path.join(decoy, lib), 'echo DECOY-SOURCED\n')
+    s.cli = '.claude/skills/sf-tool-jira/jira-cli.sh'
+
+    const result = await run(s, ['whoami'], { ...CLASSIC, CDPATH: path.join(s.dir, 'decoy') })
+
+    expect(result).toMatchObject({ code: 0 })
+    expect(result.stdout).not.toContain('DECOY')
+    expect(result.stdout).toContain('Project access: yes (PROJ)')
+  })
+
+  it.each([
+    ['create-subtask', 'workflow-cli.sh create-subtask'],
+    ['update-status', 'workflow-cli.sh update-status'],
+    ['transition', 'workflow-cli.sh update-status'],
+    ['status', 'workflow-cli.sh status'],
+    ['list', "Jira's own interface"]
+  ])('says `%s` was removed and what replaces it, with no request', async (command, replacement) => {
+    const s = await build()
+
+    const result = await run(s, [command, 'PROJ-1', 'x'], CLASSIC)
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain(`\`${command}\` was removed`)
+    expect(result.stderr).toContain(replacement)
+    expect(requests(s)).toEqual([])
+  })
+
+  it('does not tell a folder outside Git to edit .gitignore', async () => {
+    const s = await build()
+    await rm(path.join(s.project, '.git'), { recursive: true })
+    writeFileSync(path.join(s.project, '.env'), pairs(CLASSIC))
+
+    const result = await run(s)
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('The .env at the project root was not read: this folder is not a Git repository')
+    expect(result.stderr).not.toContain('.gitignore')
+    expect(requests(s)).toEqual([])
+  })
+
+  it.each([
+    ['POST', 'without Retry-After', {}, 1],
+    ['PUT', 'without Retry-After', {}, 1],
+    ['DELETE', 'without Retry-After', {}, 1],
+    ['GET', 'without Retry-After', {}, 4],
+    ['POST', 'with Retry-After', { 'retry-after': '1' }, 4]
+  ])('sends a %s answered 503 %s as many times as it is safe to', async (method, _case, headers, count) => {
+    const s = await build()
+    for (let n = 1; n <= 4; n++) answer(s, n, 503, headers as Record<string, string>)
+
+    const result = await run(probe(s, [`jira_call ${method} /rest/api/3/issue`]), [], CLASSIC)
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('HTTP 503')
+    expect(requests(s)).toHaveLength(count)
+  })
+
+  it('retries a POST answered 429 without Retry-After, which Jira did not process', async () => {
+    const s = await build()
+    answer(s, 1, 429)
+
+    const result = await run(probe(s, ['jira_call POST /rest/api/3/issue', 'printf %s "$JIRA_STATUS"']), [], CLASSIC)
+
+    expect(result).toMatchObject({ code: 0, stdout: '200' })
+    expect(requests(s)).toHaveLength(2)
   })
 })
 
@@ -605,6 +703,63 @@ describe('the config, read by the real curl', () => {
     expect(result).toMatchObject({ code: 0 })
     expect(jira.seen.map((r) => [r.method, r.url])).toEqual([['GET', '/rest/api/3/myself']])
     expect(jira.seen[0].headers.authorization).toBe(`Basic ${Buffer.from(`${EMAIL}:${token}`).toString('base64')}`)
+  })
+
+  /** Keeps the body of each request the server receives. */
+  const bodies = () => {
+    const received: string[] = []
+    return {
+      received,
+      handle: (request: IncomingMessage): [number, Record<string, string>] => {
+        const chunks: Buffer[] = []
+        request.on('data', (chunk: Buffer) => chunks.push(chunk))
+        request.on('end', () => received.push(Buffer.concat(chunks).toString('utf8')))
+        return [200, {}]
+      }
+    }
+  }
+
+  const post = async (value: unknown) => {
+    const s = await build({})
+    const server = bodies()
+    const jira = await listen(server.handle)
+    throughRealCurl(s, jira.url)
+    const file = path.join(s.dir, 'body.json')
+    writeFileSync(file, JSON.stringify(value))
+    const started = Date.now()
+    const result = await run(probe(s, [`jira_call POST /rest/api/3/issue "$(cat "${file}")"`]), [], CLASSIC)
+    return { result, received: server.received, elapsed: Date.now() - started }
+  }
+
+  it('sends a body exactly: quotes, backslashes, new lines, ampersands and UTF-8', async () => {
+    const value = { a: 'say "hi"', b: 'C:\\temp\\\\x \\"', c: 'one\ntwo\r\tthree', d: 'é à ü € 漢字 🙂', e: '& && \\& \\1 $(x) `y`' }
+
+    const { result, received } = await post(value)
+
+    expect(result).toMatchObject({ code: 0 })
+    expect(received).toEqual([JSON.stringify(value)])
+  })
+
+  // bash 3.2 took cubic time on the escaping: 74 s for 18 KB.
+  it('sends a body of about 50 KB in a few seconds', async () => {
+    const value = { text: 'a "quoted" \\ word é\n'.repeat(2500) }
+
+    const { result, received, elapsed } = await post(value)
+
+    expect(result).toMatchObject({ code: 0 })
+    expect(received).toEqual([JSON.stringify(value)])
+    expect(elapsed).toBeLessThan(15_000)
+  })
+
+  it('reads an answer of about 500 KB in a few seconds', async () => {
+    const s = await build()
+    answer(s, 1, 200, {}, JSON.stringify({ accountId: 'dummy-account-id', text: 'é "x" \\ '.repeat(50_000) }))
+    const started = Date.now()
+
+    const result = await run(probe(s, ['jira_call GET /rest/api/3/issue', `printf '%s' "$JIRA_BODY" | jq -r .accountId`]), [], CLASSIC)
+
+    expect(result).toMatchObject({ code: 0, stdout: 'dummy-account-id\n' })
+    expect(Date.now() - started).toBeLessThan(15_000)
   })
 
   it('follows no redirect, even with a .curlrc that asks for it', async () => {

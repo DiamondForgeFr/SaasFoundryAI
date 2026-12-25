@@ -245,6 +245,14 @@ The site, the email and the token stay outside the repository. The first of thes
 A scoped token goes to the Atlassian gateway (`api.atlassian.com`) with the cloud id, and needs the scopes `read:jira-user` and `read:jira-work`. A classic token goes to `<name>.atlassian.net`. The
 token is sent to no other host, no redirect is followed, and it never appears in a command line or in the output.
 
+A request answered 429 is retried, up to 3 times and 60 s in all. A 503 is retried the same way for a read; a write is sent again only when Jira asks for it with `Retry-After`, since it may already
+have been applied.
+
+### Coming from the first Jira script
+
+The earlier `jira-cli.sh` read its secrets from `~/.claude/credentials/jira/` and from `.claude/skills/sf-tool-jira/.env`. Neither is read any more: once `whoami` answers with the new source, delete
+both. Its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`) never worked and are removed; each one now says what replaces it.
+
 ## Upgrading tool skills
 
 Tool skills participate in the three-way merge handled by `sf update` (see [Updating Projects](/guide/updating-projects)). If the upstream skill evolves (new subcommand, new auth flow) but you have

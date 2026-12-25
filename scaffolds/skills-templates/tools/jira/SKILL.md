@@ -44,6 +44,6 @@ A scoped token needs the scopes `read:jira-user` and `read:jira-work`, plus `wri
 - **no Jira credentials found**: ask the developer to run the two commands above.
 - **token expired or lacks a scope** (401): stop and ask the developer for a new token. Do not retry.
 - **not mode 0600**: ask the developer to run the `chmod 600` the message names.
-- **rate limiting** (429, 503): the command already waited, up to 3 retries and 60 s. Try again later.
+- **rate limiting** (429, 503): the command already waited, up to 3 retries and 60 s. Try again later. A write answered 503 with no `Retry-After` is not sent again: check in Jira first.
 
 Requirements: bash, curl and jq.

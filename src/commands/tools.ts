@@ -170,7 +170,9 @@ async function addAccount(tool: string, accountName: string) {
 
   if (await fileExists(accountFile)) {
     console.log(chalk.yellow(`\nAccount "${accountName}" already exists for ${tool}`))
-    console.log(chalk.gray(`File: ${accountFile}\n`))
+    console.log(chalk.gray(`File: ${accountFile}`))
+    // Earlier versions wrote other key names (ATLASSIANAPITOKEN), which no reader finds.
+    console.log(chalk.gray(`An entry written by an earlier version may hold names that are no longer read. To replace it, delete the file, then run: sf tools add ${tool} ${accountName}\n`))
     return
   }
 
@@ -230,7 +232,8 @@ async function useAccount(tool: string, accountName: string) {
     process.exit(1)
   }
 
-  if (tool === 'jira') requireAccountLabel(tool, accountName)
+  // Jira takes a label only. `atlassian` keeps the older names with a dot, never an email: the manifest is committed.
+  if (tool === 'jira' || (tool === 'atlassian' && accountName.includes('@'))) requireAccountLabel(tool, accountName)
 
   // Check if account exists
   const accountFile = resolve(CREDENTIALS_DIR, credentialsBucket(tool), `${accountName}.env`)

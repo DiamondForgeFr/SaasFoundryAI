@@ -86,6 +86,16 @@ describe('promptAtlassianAccount', () => {
     expect(asked.find((question) => question.name === 'atlassianApiToken')?.type).toBe('password')
   })
 
+  it('accepts only a cloud id that can go into a URL', async () => {
+    fetchMock.mockImplementation(() => Promise.reject(new Error('offline')))
+
+    await ask()
+
+    const validate = asked.find((question) => question.name === 'atlassianCloudId')?.validate
+    expect(validate?.(CLOUD)).toBe(true)
+    for (const odd of ['', 'a/b', '../x', 'a b']) expect(validate?.(odd)).not.toBe(true)
+  })
+
   it.each([
     ['cannot be reached', () => Promise.reject(new Error('getaddrinfo ENOTFOUND placeholder-site.atlassian.net'))],
     ['answers something else', () => Promise.resolve(new Response('<html></html>'))],

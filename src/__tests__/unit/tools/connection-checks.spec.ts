@@ -148,6 +148,27 @@ describe('connection checks', () => {
       expect(global.fetch).toHaveBeenCalledWith(url, expect.objectContaining({ redirect: 'manual' }))
     })
 
+    // The rules of `tools/jira/lib/credentials.sh`: a cloud id with no kind means scoped, one pair of quotes is dropped.
+    const GATEWAY = 'https://api.atlassian.com/ex/jira/00000000-0000-4000-8000-000000000000/rest/api/3/myself'
+    it.each([
+      ['a cloud id with no kind', 'ATLASSIAN_SITE=acme\nATLASSIAN_CLOUD_ID=00000000-0000-4000-8000-000000000000', GATEWAY],
+      ['a scoped token with no site', 'ATLASSIAN_CLOUD_ID=00000000-0000-4000-8000-000000000000', GATEWAY],
+      ['a classic token with a cloud id', 'ATLASSIAN_SITE=acme\nATLASSIAN_TOKEN_KIND=classic\nATLASSIAN_CLOUD_ID=x', 'https://acme.atlassian.net/rest/api/3/myself'],
+      ['quoted values', 'ATLASSIAN_SITE="acme.atlassian.net"', 'https://acme.atlassian.net/rest/api/3/myself']
+    ])('reads %s as the adapter does', async (_case, lines, url) => {
+      await writeCreds('atlassian', 'default', `ATLASSIAN_EMAIL='a@b.c'\nATLASSIAN_API_TOKEN="tok"\n${lines}`)
+      mockFetchOnce(200)
+      await checkConnection(findTool('tracker', 'jira')!)
+      const headers = { Authorization: `Basic ${Buffer.from('a@b.c:tok').toString('base64')}`, Accept: 'application/json' }
+      expect(global.fetch).toHaveBeenCalledWith(url, expect.objectContaining({ headers }))
+    })
+
+    it('sends nothing for an unknown token kind', async () => {
+      await writeCreds('atlassian', 'default', 'ATLASSIAN_EMAIL=a@b.c\nATLASSIAN_API_TOKEN=tok\nATLASSIAN_SITE=acme\nATLASSIAN_TOKEN_KIND=oauth')
+      expect(await checkConnection(findTool('tracker', 'jira')!)).toEqual({ status: 'warn', detail: "ATLASSIAN_TOKEN_KIND must be 'scoped' or 'classic'" })
+      expect(global.fetch).not.toHaveBeenCalled()
+    })
+
     it.each(['elsewhere.example.com', 'https://acme.atlassian.net.example.com', 'http://acme.atlassian.net'])('sends nothing to %s', async (site) => {
       await writeCreds('atlassian', 'default', `ATLASSIAN_EMAIL=a@b.c\nATLASSIAN_API_TOKEN=tok\nATLASSIAN_SITE=${site}`)
       expect(await checkConnection(findTool('tracker', 'jira')!)).toEqual({ status: 'warn', detail: 'ATLASSIAN_SITE is not a Jira Cloud site' })
