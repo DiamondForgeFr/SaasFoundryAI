@@ -105,7 +105,7 @@ export interface AlternateResult {
 }
 
 /**
- * The second solution of a task (#934), free of any model: another way to fix the ticket, written by a person, applied to the pre-fix tree and graded as a
+ * The second solution of a task (#934), free of any model: another way to fix the ticket, written by the bench's author, applied to the pre-fix tree and graded as a
  * model's run is (scope, graded tests twice, type check). A task whose prompt only one implementation can satisfy, because the hidden specs read what the
  * prompt does not say, fails here, and so does a second solution that is the reference fix again.
  */

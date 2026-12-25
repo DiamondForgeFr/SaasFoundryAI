@@ -82,9 +82,8 @@ tickets (huit corrections de bug et quatre modifications ciblées) ; `--tasks` n
 
 Le palier build de la grille est aujourd'hui `opus` en effort low (`sf-build`), que ce plan n'exécute pas ; quand le plan a été tracé, c'était `claude-sonnet-5-5` en `xhigh`. `claude-sonnet-5-6@high`
 lit ce que la famille d'exécution ferait sur les tâches de construction. Cela fait 64 runs (48 sur les douze premiers tickets), et cette page ne donne pas de coût par run : elle n'en a aucun à donner.
-**Le coût d'un run est inconnu tant qu'un pilote ne l'a pas mesuré**, et le plan entier coûte très probablement plus que le plafond de 40 $ (les plafonds seuls font 116 $ sur seize tickets, 87 $ sur les
-douze premiers). L'ordre est donc une tâche sur chaque candidat avant la tâche
-suivante : quand le budget arrête le banc, les lignes qui existent sont complètes et se comparent.
+**Le coût d'un run est inconnu tant qu'un pilote ne l'a pas mesuré**, et le plan entier coûte très probablement plus que le plafond de 40 $ (les plafonds seuls font 116 $ sur seize tickets, 87 $ sur
+les douze premiers). L'ordre est donc une tâche sur chaque candidat avant la tâche suivante : quand le budget arrête le banc, les lignes qui existent sont complètes et se comparent.
 
 `plan` dit combien de tâches complètes le budget est **sûr** de payer : il rejoue la barrière du lanceur sur le plan, chaque run (la sonde d'abord) coûtant exactement son plafond, soit le plus qu'un
 run puisse être facturé. Chaque run exige que son plafond plus la réserve de 25 % (la valeur par défaut de `--reserve`) soient libres ; avec `--budget 40` et les plafonds ci-dessus, la réponse est
@@ -103,7 +102,9 @@ Quelques points d'écart entre deux candidats sont du bruit. Les tâches diffici
 
 La première calibration ne pouvait pas départager les candidats : chaque cellule valide était réussie par chaque candidat, si bien que le moins cher n'était que le moins cher. Quatre tâches
 difficiles, tirées de pull requests fusionnées de ce dépôt, donnent à un candidat plus faible, ou à un effort plus bas, une vraie raison d'échouer. Chacune change plusieurs fichiers source, demande
-une conception que le ticket ne donne pas, et est notée par des specs cachées qui lisent un comportement, pas une implémentation.
+une conception que le ticket ne donne pas, et est notée par des specs cachées qui lisent un comportement, pas une implémentation. Elles sont livrées comme outillage (tâches, secondes solutions, règle
+du périmètre et rapport ci-dessous) : **aucun run payant n'en fait partie**, car les benchmarks publics et la veille des prochaines versions (#1553) portent désormais l'allocation, plutôt que d'autres
+runs maison.
 
 | Tâche                                                         | Type                 | Ce qui la rend difficile                                                                                                                                                                                                                                                               | L'erreur qu'un candidat plus faible fait plausiblement                                                                                                                                                                |
 | ------------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -114,9 +115,10 @@ une conception que le ticket ne donne pas, et est notée par des specs cachées 
 
 L'équité d'abord, parce qu'une tâche injuste gaspille l'argent d'un run et d'un rejeu. Chaque prompt énonce chaque message, nom, signature et réponse de doublure que ses specs cachées lisent, et
 jamais la conception. Chaque tâche est prouvée de trois façons, toutes gratuites : le correctif de référence passe et l'arbre d'avant le correctif échoue (`verify`, dans le bac à sable de notation),
-et **une seconde solution, écrite autrement par une personne, passe** (`verify --alternates`). La seconde solution est un patch de fichiers source, `tests/bench/alternates/<ticket>.patch`, appliqué au
-commit précédant le correctif et noté comme un run de modèle (périmètre, tests notés deux fois, vérification des types). Le contrôle refuse un patch qui est le correctif de référence, à l'octet près,
-dans chacun des fichiers qu'il change. Une spec cachée que seule la référence pourrait satisfaire échoue ici, avant qu'un modèle ne soit facturé pour elle.
+et **une seconde solution, écrite autrement par l'auteur du banc (une IA, donc une seule lecture du ticket), passe** (`verify --alternates`). La seconde solution est un patch de fichiers source,
+`tests/bench/alternates/<ticket>.patch`, appliqué au commit précédant le correctif et noté comme un run de modèle (périmètre, tests notés deux fois, vérification des types). Le contrôle refuse un
+patch qui est le correctif de référence, à l'octet près, dans chacun des fichiers qu'il change. Une spec cachée que seule la référence pourrait satisfaire échoue ici, avant qu'un modèle ne soit
+facturé pour elle.
 
 Quand un modèle tourne à plusieurs niveaux d'effort, le rapport les met côte à côte, un tableau par modèle, dans une section nommée « Efforts of one model, side by side » : le taux de réussite avec
 son intervalle, le coût par tâche réussie, le coût par tentative et le temps réel par tâche réussie de chaque effort, du plus bas au plus haut, et une phrase qui ne dit que ce que ces chiffres
