@@ -1,0 +1,1156 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`number style: board and creation board, add-to-project 1`] = `
+"$ board-cli add-to-project 42
+exit 0
+[stdout]
+✓ Ticket #42 is already on project board 42 (status kept: In progress)
+[calls]
+gh project view 42 --owner FakeOrg --format json
+gh project field-list 42 --owner FakeOrg --format json
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api graphql -f query=query($o:String!,$r:String!,$n:Int!){ \\n repository(owner:$o,name:$r){ \\n issue(number:$n){ \\n title \\n state \\n projectItems(first:10){ \\n nodes{ \\n id \\n project{number} \\n fieldValueByName(name:"Status"){ \\n ... on ProjectV2ItemFieldSingleSelectValue{ name } \\n } \\n } \\n } \\n } \\n } \\n } -F o=FakeOrg -F r=FakeRepo -F n=42
+"
+`;
+
+exports[`number style: board and creation board, clear-ui 1`] = `
+"$ board-cli clear-ui 42
+exit 0
+[stdout]
+✓ Ticket #42 is no longer marked ui
+[calls]
+gh issue view 42 --json labels --jq .labels[].name
+gh issue edit 42 --remove-label ui
+"
+`;
+
+exports[`number style: board and creation board, comment 1`] = `
+"$ board-cli comment 42 README.md
+exit 0
+[stdout]
+✓ Comment recorded on #42
+[calls]
+gh issue comment 42 --body-file README.md
+  | sandbox
+"
+`;
+
+exports[`number style: board and creation board, edit-ticket 1`] = `
+"$ board-cli edit-ticket 42 --title New
+exit 0
+[stdout]
+✓ title of #42 rewritten
+[calls]
+gh issue edit 42 --title New
+"
+`;
+
+exports[`number style: board and creation board, edit-ticket refuses 1`] = `
+"$ board-cli edit-ticket PROJ-12 --title New
+exit 1
+[stderr]
+Usage: .claude/skills/sf-tool-github-projects/github-projects-cli.sh edit-ticket <ticket-number> [--title <title>] [--body-file <file|->] (at least one option)
+"
+`;
+
+exports[`number style: board and creation board, get-complexity 1`] = `
+"$ board-cli get-complexity 42
+exit 0
+[stdout]
+low
+[calls]
+gh issue view 42 --json labels --jq .labels[].name
+"
+`;
+
+exports[`number style: board and creation board, get-issue-type 1`] = `
+"$ board-cli get-issue-type 42
+exit 0
+[stdout]
+{"name":"sf-story"}
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api graphql -F owner=FakeOrg -F name=FakeRepo -F number=42 -f query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){issueType{name}}}}
+"
+`;
+
+exports[`number style: board and creation board, get-labels 1`] = `
+"$ board-cli get-labels 42
+exit 0
+[stdout]
+complexity: low
+ui
+[calls]
+gh issue view 42 --json labels --jq .labels[].name
+"
+`;
+
+exports[`number style: board and creation board, get-parent 1`] = `
+"$ board-cli get-parent 42
+exit 0
+[stdout]
+{"number":7,"title":"parent"}
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api -H Accept: application/vnd.github+json repos/FakeOrg/FakeRepo/issues/42/parent
+"
+`;
+
+exports[`number style: board and creation board, get-ticket 1`] = `
+"$ board-cli get-ticket 42
+exit 0
+[stdout]
+Title: Delivery
+Description:
+Body
+[calls]
+gh issue view 42 --json title,body
+"
+`;
+
+exports[`number style: board and creation board, get-ticket json 1`] = `
+"$ board-cli get-ticket 42 --json
+exit 0
+[stdout]
+{"number":42,"title":"Delivery","body":"Body","state":"OPEN","stateReason":null,"url":"https://github.com/FakeOrg/FakeRepo/issues/12","labels":["complexity: low","ui"],"boardStatus":"In progress","comments":[{"body":"<!-- sf-ui-validation:v1 -->\\n- Kind: mockup\\n- Mockup: m.html\\n- Approved by: Dev\\n- Approved on: 2026-01-01","authorAssociation":"OWNER"}]}
+[calls]
+gh issue view 42 --json number,title,body,state,stateReason,url,labels,comments
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api graphql -f query=query($o:String!,$r:String!,$n:Int!){ \\n repository(owner:$o,name:$r){ \\n issue(number:$n){ \\n title \\n state \\n projectItems(first:10){ \\n nodes{ \\n id \\n project{number} \\n fieldValueByName(name:"Status"){ \\n ... on ProjectV2ItemFieldSingleSelectValue{ name } \\n } \\n } \\n } \\n } \\n } \\n } -F o=FakeOrg -F r=FakeRepo -F n=42
+"
+`;
+
+exports[`number style: board and creation board, get-ticket unknown 1`] = `
+"$ board-cli get-ticket 99
+exit 1
+[stderr]
+Error: Could not find issue #99
+[calls]
+gh issue view 99 --json title,body
+"
+`;
+
+exports[`number style: board and creation board, get-ui-validation 1`] = `
+"$ board-cli get-ui-validation 42
+exit 0
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api --paginate --slurp -H Accept: application/vnd.github+json repos/FakeOrg/FakeRepo/issues/42/comments?per_page=100
+"
+`;
+
+exports[`number style: board and creation board, link-subtask 1`] = `
+"$ board-cli link-subtask 7 43
+exit 0
+[stdout]
+✓ Subtask #43 is already linked to parent #7
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api -H Accept: application/vnd.github+json repos/FakeOrg/FakeRepo/issues/43/parent
+"
+`;
+
+exports[`number style: board and creation board, link-subtask elsewhere 1`] = `
+"$ board-cli link-subtask 8 43
+exit 1
+[stderr]
+Error: subtask #43 already belongs to parent #7; refusing to reparent it.
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api -H Accept: application/vnd.github+json repos/FakeOrg/FakeRepo/issues/43/parent
+"
+`;
+
+exports[`number style: board and creation board, list-incomplete-children 1`] = `
+"$ board-cli list-incomplete-children 42
+exit 0
+[stdout]
+[{"number":43,"title":"Delivery","status":"In progress"}]
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api --paginate --slurp -H Accept: application/vnd.github+json repos/FakeOrg/FakeRepo/issues/42/sub_issues?per_page=100
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api graphql -f query=query($o:String!,$r:String!,$n:Int!){ \\n repository(owner:$o,name:$r){ \\n issue(number:$n){ \\n title \\n state \\n projectItems(first:10){ \\n nodes{ \\n id \\n project{number} \\n fieldValueByName(name:"Status"){ \\n ... on ProjectV2ItemFieldSingleSelectValue{ name } \\n } \\n } \\n } \\n } \\n } \\n } -F o=FakeOrg -F r=FakeRepo -F n=43
+"
+`;
+
+exports[`number style: board and creation board, milestone assign 1`] = `
+"$ board-cli milestone assign 42 v1.0.0
+exit 0
+[stdout]
+✓ #42 → milestone "v1.0.0"
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/milestones?state=all&per_page=100
+gh api repos/FakeOrg/FakeRepo/issues/42 -X PATCH -F milestone=3 --jq "\\(.number) \\(.milestone.number // "")"
+"
+`;
+
+exports[`number style: board and creation board, milestone of 1`] = `
+"$ board-cli milestone of 42
+exit 0
+[stdout]
+v1.0.0
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/issues/42 --jq .milestone.title // empty
+"
+`;
+
+exports[`number style: board and creation board, record-ui-validation 1`] = `
+"$ board-cli record-ui-validation 42 --mockup m.html --approved-by Dev --date 2026-01-01
+exit 0
+[stdout]
+✓ UI mockup validation recorded on #42
+[calls]
+gh issue comment 42 --body-file -
+  | <!-- sf-ui-validation:v1 -->
+  | ## UI mockup validation
+  | 
+  | - Kind: mockup
+  | - Mockup: m.html
+  | - Approved by: Dev
+  | - Approved on: 2026-01-01
+  | 
+  | \`workflow-cli.sh update-status\` reads this record before the ticket reaches the developer's review.
+gh issue view 42 --json labels --jq .labels[].name
+"
+`;
+
+exports[`number style: board and creation board, set-complexity 1`] = `
+"$ board-cli set-complexity 42 medium
+exit 0
+[stdout]
+✓ Ticket #42 complexity → medium
+[calls]
+gh issue view 42 --json labels --jq .labels[].name
+gh issue edit 42 --remove-label complexity: low
+gh issue edit 42 --add-label complexity: medium
+"
+`;
+
+exports[`number style: board and creation board, set-ui 1`] = `
+"$ board-cli set-ui 42
+exit 0
+[stdout]
+✓ Ticket #42 marked ui
+[calls]
+gh label create ui --color 5319E7 --description Workflow: ticket changes the user interface; a validated mockup is required before review
+gh issue edit 42 --add-label ui
+"
+`;
+
+exports[`number style: board and creation board, set-ui refuses 1`] = `
+"$ board-cli set-ui #42
+exit 1
+[stderr]
+Usage: .claude/skills/sf-tool-github-projects/github-projects-cli.sh set-ui <ticket-number>
+"
+`;
+
+exports[`number style: board and creation board, status 1`] = `
+"$ board-cli status 42
+exit 0
+[stdout]
+Issue #42: Delivery
+State: OPEN
+Status: In progress
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api graphql -f query=query($o:String!,$r:String!,$n:Int!){ \\n repository(owner:$o,name:$r){ \\n issue(number:$n){ \\n title \\n state \\n projectItems(first:10){ \\n nodes{ \\n id \\n project{number} \\n fieldValueByName(name:"Status"){ \\n ... on ProjectV2ItemFieldSingleSelectValue{ name } \\n } \\n } \\n } \\n } \\n } \\n } -F o=FakeOrg -F r=FakeRepo -F n=42
+"
+`;
+
+exports[`number style: board and creation board, status json 1`] = `
+"$ board-cli status 42 --json
+exit 0
+[stdout]
+{
+  "ticket": 42,
+  "title": "Delivery",
+  "state": "OPEN",
+  "status": "In progress",
+  "labels": [
+    "complexity: low",
+    "ui"
+  ]
+}
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api graphql -f query=query($o:String!,$r:String!,$n:Int!){ \\n repository(owner:$o,name:$r){ \\n issue(number:$n){ \\n title \\n state \\n projectItems(first:10){ \\n nodes{ \\n id \\n project{number} \\n fieldValueByName(name:"Status"){ \\n ... on ProjectV2ItemFieldSingleSelectValue{ name } \\n } \\n } \\n } \\n } \\n } \\n } -F o=FakeOrg -F r=FakeRepo -F n=42
+gh issue view 42 --json labels --jq [.labels[].name]
+"
+`;
+
+exports[`number style: board and creation board, unlink-subtask 1`] = `
+"$ board-cli unlink-subtask 7 43
+exit 0
+[stdout]
+✓ Subtask #43 unlinked from parent #7
+[calls]
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api -H Accept: application/vnd.github+json repos/FakeOrg/FakeRepo/issues/43/parent
+gh api -H Accept: application/vnd.github+json repos/FakeOrg/FakeRepo/issues/43 --jq .id
+gh api --method DELETE -H Accept: application/vnd.github+json repos/FakeOrg/FakeRepo/issues/7/sub_issue -F sub_issue_id=5
+"
+`;
+
+exports[`number style: board and creation board, update-status 1`] = `
+"$ board-cli update-status 42 Done
+exit 1
+[stdout]
+✓ Ticket #42 → Done
+[stderr]
+✗ #42 is Done on the board but its issue is still open (state: OPEN). Close it: gh issue close 42 --reason completed
+[calls]
+gh project view 42 --owner FakeOrg --format json
+gh project field-list 42 --owner FakeOrg --format json
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api graphql -f query=query($o:String!,$r:String!,$n:Int!){ \\n repository(owner:$o,name:$r){ \\n issue(number:$n){ \\n title \\n state \\n projectItems(first:10){ \\n nodes{ \\n id \\n project{number} \\n fieldValueByName(name:"Status"){ \\n ... on ProjectV2ItemFieldSingleSelectValue{ name } \\n } \\n } \\n } \\n } \\n } \\n } -F o=FakeOrg -F r=FakeRepo -F n=42
+gh project item-edit --id PVTI_1 --project-id PVT_1 --field-id F_1 --single-select-option-id o3
+gh issue view 42 --json state --jq .state
+gh issue close 42 --reason completed
+gh issue view 42 --json state --jq .state
+"
+`;
+
+exports[`number style: board and creation creation, epic 1`] = `
+"$ workflow-cli create-epic Epic --bypass-srs why
+exit 0
+[stdout]
+Creating Epic...
+  (bypassing rule 8 — reason: why)
+✓ Epic #12 created
+Issue URL: https://github.com/FakeOrg/FakeRepo/issues/12
+[calls]
+gh issue create --title Epic --body ## Goal \\n Epic \\n ## Business Value \\n _Describe the business impact of this Epic._ \\n ## Dates \\n - **Start:** _Set on the board (custom field: Start date)._ \\n - **End:** _Set on the board (custom field: End date)._ \\n ## Scope \\n ### Included \\n _List what is in scope._ \\n ### Excluded \\n _List what is out of scope._ \\n ## Specifications \\n _Link the Epic SRS page here once the spec is published._ \\n _No FR pages linked yet._ \\n ## Dependencies \\n _List upstream tickets or services this Epic depends on._ \\n ## Constraints \\n _List technical or business constraints._ \\n ## Assumptions \\n _List assumptions made while drafting this Epic._ \\n ## Definition of Done \\n _List the exit criteria for this Epic._
+gh issue comment 12 --body Created without an SRS source (\`--bypass-srs\`). Reason: why
+"
+`;
+
+exports[`number style: board and creation creation, subtask 1`] = `
+"$ workflow-cli create-subtask 42 Child --bypass-srs why
+exit 0
+[stdout]
+Creating subtask for parent issue #42...
+  (bypassing rule 8 — reason: why)
+✓ Subtask #12 linked to parent #42
+Issue URL: https://github.com/FakeOrg/FakeRepo/issues/12
+✓ #12 → milestone "v1.0.0" (inherited from #42)
+[calls]
+gh api repos/FakeOrg/FakeRepo/issues/42 --jq .milestone.title // empty
+gh issue view 42 --json id --jq .id
+gh issue create --title Child --body ## Objective \\n Implement Child. \\n ## Context (User Requirements) \\n _No UR references yet._ \\n ## Scope (Functional Requirements) \\n _List the FRs this Story covers._ \\n ## Acceptance Criteria \\n _No acceptance criteria yet._ \\n ## Specifications \\n - FR page: _Link the FR SRS page here once the spec is published._ \\n ## Dependencies \\n _List upstream tickets or services this Story depends on._ \\n ## Constraints \\n _List technical or business constraints._ \\n ## Design References \\n _No design references yet._
+gh issue comment 12 --body Created without an SRS source (\`--bypass-srs\`). Reason: why
+gh issue view 12 --json id --jq .id
+gh api graphql -H GraphQL-Features: sub_issues -f query=mutation { \\n addSubIssue(input: { \\n issueId: "I_1" \\n subIssueId: "I_1" \\n }) { \\n issue { number title } \\n subIssue { number title } \\n } \\n }
+gh issue view 12 --json url --jq .url
+gh api repos/FakeOrg/FakeRepo/milestones?state=all&per_page=100
+gh api repos/FakeOrg/FakeRepo/issues/12 -X PATCH -F milestone=3 --jq "\\(.number) \\(.milestone.number // "")"
+"
+`;
+
+exports[`number style: board and creation creation, subtask of a hash parent 1`] = `
+"$ workflow-cli create-subtask #42 Child body --type task --bypass-srs why
+exit 0
+[stdout]
+Creating subtask for parent issue ##42...
+  (bypassing rule 8 — reason: why)
+✓ Subtask #12 linked to parent ##42
+Issue URL: https://github.com/FakeOrg/FakeRepo/issues/12
+✓ #12 → milestone "v1.0.0" (inherited from ##42)
+[calls]
+gh api repos/FakeOrg/FakeRepo/issues/42 --jq .milestone.title // empty
+gh issue view #42 --json id --jq .id
+gh issue create --title Child --body body
+gh issue comment 12 --body Created without an SRS source (\`--bypass-srs\`). Reason: why
+gh issue view 12 --json id --jq .id
+gh api graphql -H GraphQL-Features: sub_issues -f query=mutation { \\n addSubIssue(input: { \\n issueId: "I_1" \\n subIssueId: "I_1" \\n }) { \\n issue { number title } \\n subIssue { number title } \\n } \\n }
+gh issue view 12 --json url --jq .url
+gh api repos/FakeOrg/FakeRepo/milestones?state=all&per_page=100
+gh api repos/FakeOrg/FakeRepo/issues/12 -X PATCH -F milestone=3 --jq "\\(.number) \\(.milestone.number // "")"
+"
+`;
+
+exports[`number style: board and creation creation, subtask on the board script 1`] = `
+"$ board-cli create-subtask 42 Child
+exit 2
+[stderr]
+✗ create-subtask is not run on the board script: the rules of ticket creation (rule 8, what a ticket cannot be, the milestone of a child) are applied by workflow-cli.sh, which then calls this script. Nothing was created.
+  Run: .claude/skills/sf-workflow/workflow-cli.sh create-subtask 42 Child
+  If workflow-cli.sh runs it and lands here again, its copy predates this routing: refresh the skills with \`sf update\` (a copy you edited is kept, and the new one is written next to it as <file>.saasfoundry.new: merge it).
+"
+`;
+
+exports[`number style: board and creation creation, subtask refused by rule 8 1`] = `
+"$ workflow-cli create-subtask 42 Child
+exit 2
+[stderr]
+✗ Rule 8: this project has SRS enabled (tools.srs.backend=notion).
+  Feature subtasks must be spawned from a drafted SRS page via:
+    .claude/skills/sf-srs/scripts/srs-cli.sh spawn --ticket <parent> --epic <page-url>
+
+  This is a story. Without an SRS page this project creates: bug, internal-task (sf srs ticket-gate status).
+  A bug is type issue or --complexity bug; an internal task is a task with --internal.
+  A ticket that drafts or amends the SRS is a task with --drafting <new|update>: it needs no SRS page.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "--bypass-srs <reason>").
+  See .claude/skills/sf-workflow/SKILL.md → Critical rule 8.
+"
+`;
+
+exports[`number style: board and creation creation, ticket 1`] = `
+"$ workflow-cli create-ticket task "A title" --complexity low --bypass-srs why
+exit 0
+[stdout]
+Creating task...
+  (bypassing rule 8 — reason: why)
+✓ Ticket #12 created
+Issue URL: https://github.com/FakeOrg/FakeRepo/issues/12
+✓ Ticket #12 is already on project board 42 (status kept: In progress)
+✓ Ticket #12 complexity → low
+[calls]
+gh project view 42 --owner FakeOrg --format json
+gh project field-list 42 --owner FakeOrg --format json
+gh issue create --title A title --body ## Objective \\n Deliver A title. \\n ## Context \\n _Describe the technical motivation or pre-existing state this Task changes._ \\n ## Scope \\n ### Included \\n _List what is in scope._ \\n ### Excluded \\n _List what is out of scope._ \\n ## Completion Criteria \\n _No completion criteria yet._ \\n ## Specifications \\n _Link the SRS pages or external specs this Task implements._ \\n ## Dependencies \\n _List upstream tickets or services this Task depends on._ \\n ## Constraints \\n _List technical or business constraints._
+gh issue comment 12 --body Created without an SRS source (\`--bypass-srs\`). Reason: why
+gh api graphql -f query=query($o:String!,$r:String!,$n:Int!){ \\n repository(owner:$o,name:$r){ \\n issue(number:$n){ \\n title \\n state \\n projectItems(first:10){ \\n nodes{ \\n id \\n project{number} \\n fieldValueByName(name:"Status"){ \\n ... on ProjectV2ItemFieldSingleSelectValue{ name } \\n } \\n } \\n } \\n } \\n } \\n } -F o=FakeOrg -F r=FakeRepo -F n=12
+gh issue view 12 --json labels --jq .labels[].name
+gh issue edit 12 --remove-label complexity: low
+gh issue edit 12 --add-label complexity: low
+"
+`;
+
+exports[`number style: board and creation creation, ticket refused by rule 8 1`] = `
+"$ workflow-cli create-ticket story "A title"
+exit 2
+[stderr]
+✗ Rule 8: this project has SRS enabled (tools.srs.backend=notion).
+  Feature tickets are spawned from a drafted SRS version page via:
+    sf srs spawn --epic <feature-url> --version <version>
+
+  This is a story. Without an SRS page this project creates: bug, internal-task (sf srs ticket-gate status).
+  A bug is type issue or --complexity bug; an internal task is a task with --internal.
+  A ticket that drafts or amends the SRS is a task with --drafting <new|update>: it needs no SRS page.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "--bypass-srs <reason>").
+  See .claude/skills/sf-workflow/SKILL.md → Critical rule 8.
+"
+`;
+
+exports[`number style: board and creation creation, ticket with everything 1`] = `
+"$ workflow-cli create-ticket story "A title" --nature internal --ui --milestone v1.0.0 --bypass-srs why
+exit 0
+[stdout]
+Creating story...
+  (bypassing rule 8 — reason: why)
+✓ Ticket #12 created
+Issue URL: https://github.com/FakeOrg/FakeRepo/issues/12
+✓ Ticket #12 is already on project board 42 (status kept: In progress)
+  (issue type 'sf-story' not assigned — run 'ensure-issue-types' or assign manually)
+✓ Ticket #12 nature → internal
+✓ #12 → milestone "v1.0.0"
+✓ Ticket #12 marked ui
+[calls]
+gh project view 42 --owner FakeOrg --format json
+gh project field-list 42 --owner FakeOrg --format json
+gh issue create --title A title --body ## Objective \\n Implement A title. \\n ## Context (User Requirements) \\n _No UR references yet._ \\n ## Scope (Functional Requirements) \\n _List the FRs this Story covers._ \\n ## Acceptance Criteria \\n _No acceptance criteria yet._ \\n ## Specifications \\n - FR page: _Link the FR SRS page here once the spec is published._ \\n ## Dependencies \\n _List upstream tickets or services this Story depends on._ \\n ## Constraints \\n _List technical or business constraints._ \\n ## Design References \\n _No design references yet._
+gh issue comment 12 --body Created without an SRS source (\`--bypass-srs\`). Reason: why
+gh api graphql -f query=query($o:String!,$r:String!,$n:Int!){ \\n repository(owner:$o,name:$r){ \\n issue(number:$n){ \\n title \\n state \\n projectItems(first:10){ \\n nodes{ \\n id \\n project{number} \\n fieldValueByName(name:"Status"){ \\n ... on ProjectV2ItemFieldSingleSelectValue{ name } \\n } \\n } \\n } \\n } \\n } \\n } -F o=FakeOrg -F r=FakeRepo -F n=12
+gh api graphql -f query=query($o:String!){organization(login:$o){issueTypes(first:50){nodes{id name description color isEnabled}}}} -F o=FakeOrg
+gh issue edit 12 --add-label nature:internal
+gh api repos/FakeOrg/FakeRepo/milestones?state=all&per_page=100
+gh api repos/FakeOrg/FakeRepo/issues/12 -X PATCH -F milestone=3 --jq "\\(.number) \\(.milestone.number // "")"
+gh label create ui --color 5319E7 --description Workflow: ticket changes the user interface; a validated mockup is required before review
+gh issue edit 12 --add-label ui
+"
+`;
+
+exports[`number style: board and creation creation, ticket, a late step fails 1`] = `
+"$ workflow-cli create-ticket issue "A title" --complexity low
+exit 1
+[stdout]
+Creating issue...
+✓ Ticket #12 created
+Issue URL: https://github.com/FakeOrg/FakeRepo/issues/12
+✓ Ticket #12 is already on project board 42 (status kept: In progress)
+[stderr]
+✗ Ticket #12 exists, but these steps failed — finish them with:
+    ./.claude/skills/sf-tool-github-projects/github-projects-cli.sh set-complexity 12 low
+[calls]
+gh project view 42 --owner FakeOrg --format json
+gh project field-list 42 --owner FakeOrg --format json
+gh issue create --title A title --body ## Behavior observed \\n _Describe the actual buggy behavior._ \\n ## Expected Behavior \\n _Describe what should happen instead._ \\n ## Steps to Reproduce / Trigger Conditions \\n _List the steps or conditions that trigger the bug._ \\n ## Environment / Configuration \\n _List relevant environment details (OS, browser, version, flags…)._ \\n ## Impact / Severity \\n _Describe who/what is affected and how severely._ \\n ## Evidence / Data \\n _Attach logs, screenshots, or stack traces here._
+gh api graphql -f query=query($o:String!,$r:String!,$n:Int!){ \\n repository(owner:$o,name:$r){ \\n issue(number:$n){ \\n title \\n state \\n projectItems(first:10){ \\n nodes{ \\n id \\n project{number} \\n fieldValueByName(name:"Status"){ \\n ... on ProjectV2ItemFieldSingleSelectValue{ name } \\n } \\n } \\n } \\n } \\n } \\n } -F o=FakeOrg -F r=FakeRepo -F n=12
+gh issue view 12 --json labels --jq .labels[].name
+gh issue edit 12 --remove-label complexity: low
+gh issue edit 12 --add-label complexity: low
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, already done 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Ticket #42 is already Done; nothing to synchronize.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+tool get-labels 42
+tool status 42 --json
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, bundled 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Ticket #42 does not follow the code delivery lifecycle; nothing to synchronize.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+tool get-labels 42
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, default branch closing references 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Pull request #100 resolves 2 tickets: #42 #43 
+── Ticket #42
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+── Ticket #43
+✓ Ticket #43 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 43
+Summary of pull request #100 (Done):
+  #42: milestone milestone progress 42
+  #43: milestone milestone progress 43
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+tool get-labels 42
+tool status 42 --json
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+tool get-labels 43
+tool status 43 --json
+tool get-labels 43
+tool status 43 --json
+tool list-incomplete-children 43
+tool get-labels 43
+tool get-labels 43
+tool get-labels 43
+tool get-issue-type 43
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool update-status 43 Done
+tool get-parent 43
+tool milestone progress 43
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, head names no ticket 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: the merged branch does not identify exactly one ticket under the configured branch naming; no ticket changed.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, in review 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+tool get-labels 42
+tool status 42 --json
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, into another branch 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Pull request #100 was not a delivery merged into the configured PR target or a line; nothing to synchronize.
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, landing 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+::notice::Pull request #100 lands the line stream/ui on develop: a landing delivers no ticket, so it is skipped.
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, no association 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: the merged pull request has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\`.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, not in review 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Ticket #42 is AI testing, not In Review: a merge does not skip review. Take it through the workflow, then to Done.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+tool get-labels 42
+tool status 42 --json
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, part of 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+::notice::Pull request #100 delivers part of ticket #42 (\`Part of #42\`, no \`Resolves\` line): the merge leaves the ticket open at its status; no ticket changed. The pull request that completes the ticket carries \`Resolves #42\`.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, release synchronization 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+::notice::Pull request #100 merges the release branch master back into develop: a synchronization delivers no ticket, so it is skipped. The release ticket moves to Done with workflow-cli.sh update-status <ticket> Done, whose guard checks this merge.
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, two tickets 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Pull request #100 resolves 2 tickets: #42 #43 
+── Ticket #42
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+── Ticket #43
+✓ Ticket #43 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 43
+Summary of pull request #100 (Done):
+  #42: milestone milestone progress 42
+  #43: milestone milestone progress 43
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+tool get-labels 42
+tool status 42 --json
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+tool get-labels 43
+tool status 43 --json
+tool get-labels 43
+tool status 43 --json
+tool list-incomplete-children 43
+tool get-labels 43
+tool get-labels 43
+tool get-labels 43
+tool get-issue-type 43
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool update-status 43 Done
+tool get-parent 43
+tool milestone progress 43
+"
+`;
+
+exports[`number style: review and merge syncs sync merge, unusable naming 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: the merged branch does not identify exactly one ticket under the configured branch naming; no ticket changed.
+  No branch can match: workflow.branchNaming.feature and .fix in .saasfoundry.json carry no ticket placeholder ({N}).
+  Run sf update to apply manifest migration 004, or set them to feature/{N}-{description} and fix/{N}-{description}.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync review, already in review 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Ticket #42 is already In review; nothing to synchronize.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+"
+`;
+
+exports[`number style: review and merge syncs sync review, another base 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: pull request #100 targets "feature/7-base", which is neither the PR target "develop" nor the release branch "master" nor a line (rc-{version}, milestone/{version}, stream/{name}); no ticket changed.
+"
+`;
+
+exports[`number style: review and merge syncs sync review, branch ticket 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: review and merge syncs sync review, closing reference of another repository 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: PR has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\` and has no \`Resolves\` line.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync review, draft 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: pull request #100 is a draft; no ticket changed.
+"
+`;
+
+exports[`number style: review and merge syncs sync review, edited 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: event action "edited" is not opened, reopened or ready_for_review; no ticket changed.
+"
+`;
+
+exports[`number style: review and merge syncs sync review, head names no ticket 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+::notice::docs/readme names no ticket under workflow.branchNaming: nothing to sync.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync review, in Backlog of another column 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: ticket #42 is not awaiting review (Parked); no ticket changed.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+"
+`;
+
+exports[`number style: review and merge syncs sync review, internal, team 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: review and merge syncs sync review, into a line 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: review and merge syncs sync review, into a line, other ticket resolved 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stdout]
+Pull request #100 resolves 2 tickets: #42 #43 
+── Ticket #42
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+── Ticket #43
+Error: ticket #43 is resolved by a pull request into the line stream/ui, which moves only the ticket of its branch (#42); no ticket changed. Deliver #43 with a pull request of its own.
+Summary of pull request #100 (In review):
+  #42: ✓ Ticket #42 → In review
+  #43: not synchronized — Error: ticket #43 is resolved by a pull request into the line stream/ui, which moves only the ticket of its branch (#42); no ticket changed. Deliver #43 with a pull request of its own.
+[stderr]
+Error: pull request #100 could not synchronize every ticket it resolves; see the summary above.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: review and merge syncs sync review, labels refuse 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: ticket labels do not permit the code review lifecycle.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+"
+`;
+
+exports[`number style: review and merge syncs sync review, landing 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Validated line landing pull request; no ticket transition is required.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync review, landing that closes 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: pull request #100 lands the line "stream/ui" on "develop": a landing delivers no ticket, so its body must hold no closing line (\`Closes\`, \`Fixes\` or \`Resolves #<ticket>\`; found 1); no ticket changed.
+"
+`;
+
+exports[`number style: review and merge syncs sync review, needs human testing 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+::notice::Ticket #42 is in AI testing and needs Human testing before review; no ticket changed. Convert the PR back to draft for Human testing, then mark it ready after validation.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+"
+`;
+
+exports[`number style: review and merge syncs sync review, no closing association 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: PR has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\` and has no \`Resolves\` line.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync review, no resolves line 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: pull request #100 targets "develop", not the default branch, so GitHub links no ticket: its body must contain one line per ticket that reads exactly \`Resolves #<ticket>\` and nothing else (found 0); a line such as \`Resolves #7 — summary\` does not count. A pull request that delivers only part of the ticket, which stays open, has no \`Resolves\` line and a line that reads \`Part of #<ticket>\` instead; no ticket changed.
+"
+`;
+
+exports[`number style: review and merge syncs sync review, one ticket twice 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: pull request #100 names the same ticket on several \`Resolves #<ticket>\` lines (#42): keep one line per ticket; no ticket changed.
+"
+`;
+
+exports[`number style: review and merge syncs sync review, opened ready 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: review and merge syncs sync review, part of 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+::notice::Pull request #100 delivers part of ticket #42 (\`Part of #42\`, no \`Resolves\` line): the ticket stays open and does not move to review; no ticket changed. The pull request that completes the ticket carries \`Resolves #42\`.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync review, part of on the default branch 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+::notice::Pull request #100 delivers part of ticket #42 (\`Part of #42\`, no \`Resolves\` line): the ticket stays open and does not move to review; no ticket changed. The pull request that completes the ticket carries \`Resolves #42\`.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync review, release 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: review and merge syncs sync review, release title without the ticket 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: PR has no verified closing association to ticket #42; no ticket changed. A pull request that delivers only part of it says \`Part of #42\` and has no \`Resolves\` line.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync review, release with two closes 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: a release pull request body must contain exactly one line that reads \`Closes #<ticket>\` (found 2); no ticket changed.
+"
+`;
+
+exports[`number style: review and merge syncs sync review, release without closes 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: a release pull request body must contain exactly one line that reads \`Closes #<ticket>\` (found 0); no ticket changed.
+"
+`;
+
+exports[`number style: review and merge syncs sync review, resolves lines 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Pull request #100 resolves 2 tickets: #42 #43 
+── Ticket #42
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+── Ticket #43
+✓ Ticket #43 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+Summary of pull request #100 (In review):
+  #42: ✓ Ticket #42 → In review
+  #43: ✓ Ticket #43 → In review
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+tool status 43 --json
+tool get-labels 43
+tool get-labels 43
+tool get-issue-type 43
+tool get-labels 43
+tool get-issue-type 43
+tool status 43 --json
+tool get-labels 43
+tool get-labels 43
+tool get-labels 43
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 43 In review
+"
+`;
+
+exports[`number style: review and merge syncs sync review, synchronization 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Validated release-to-working-branch synchronization PR; no ticket transition is required.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: review and merge syncs sync review, synchronization that closes 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 2
+[stderr]
+Error: the event could not be validated (malformed or stale payload); no ticket changed.
+"
+`;
+
+exports[`number style: review and merge syncs sync review, too early 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+::notice::Ticket #42 is In progress, not awaiting review yet; no ticket changed. Finish testing, then mark the PR ready again.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+"
+`;
+
+exports[`number style: review and merge syncs sync review, two tickets on the default branch 1`] = `
+"$ workflow-cli sync-pr-review 100
+exit 0
+[stdout]
+Pull request #100 resolves 2 tickets: #42 #43 
+── Ticket #42
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+── Ticket #43
+::notice::Ticket #43 is In progress, not awaiting review yet; no ticket changed. Finish testing, then mark the PR ready again.
+Summary of pull request #100 (In review):
+  #42: ✓ Ticket #42 → In review
+  #43: Ticket #43 is In progress, not awaiting review yet; no ticket changed. Finish testing, then mark the PR ready again.
+[calls]
+gh pr view 100 --repo FakeOrg/FakeRepo --json number,url,title,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,headRepository,headRepositoryOwner,isCrossRepository,body,closingIssuesReferences
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+tool status 43 --json
+"
+`;

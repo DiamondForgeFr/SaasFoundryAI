@@ -96,6 +96,8 @@
     { "name": "project key that is a path", "manifest": { "workflow": { "ticketKey": { "style": "key", "projectKey": "../AB" } } }, "refused": "projectKey" },
     { "name": "project key not a string", "manifest": { "workflow": { "ticketKey": { "style": "key", "projectKey": 12 } } }, "refused": "projectKey" },
     { "name": "key style on GitHub Projects", "manifest": { "workflow": { "tool": "github-projects", "ticketKey": { "style": "key", "projectKey": "PROJ" } } }, "refused": "tool" },
-    { "name": "workflow not an object", "manifest": { "workflow": "jira" }, "refused": "unreadable" }
+    { "name": "workflow not an object", "manifest": { "workflow": "jira" }, "refused": "unreadable" },
+    { "name": "workflow false", "manifest": { "workflow": false }, "refused": "unreadable" },
+    { "name": "workflow null", "manifest": { "workflow": null }, "key": "number" }
   ]
 }

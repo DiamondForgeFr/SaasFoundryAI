@@ -23,8 +23,8 @@ TICKET_KEY_STYLE="" TICKET_PROJECT_KEY="" TICKET_REF="" TICKET_ERE="" TICKET_JQ_
 
 # One word per verdict: number, key:<project key>, or the fault. `\A` and `\z`, because jq's `$` accepts a trailing newline.
 TICKET_KEY_READ_JQ='
-  if type != "object" or ((.workflow // {}) | type) != "object" then "unreadable"
-  else (.workflow // {}) as $workflow | $workflow.ticketKey as $field
+  if type != "object" or (.workflow != null and (.workflow | type) != "object") then "unreadable"
+  else (if .workflow == null then {} else .workflow end) as $workflow | $workflow.ticketKey as $field
     | if $field == null then "number"
       elif ($field | type) != "object" then "shape"
       elif $field.style == "number" then "number"

@@ -1,0 +1,1623 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`number style: label and hierarchy guards SRS guard 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 carries 'srs:drafting' — the code-path transition to 'AI testing' is blocked.
+
+  SRS tickets flow through the drafting lifecycle, not the code-path lifecycle.
+  Use instead:
+    .claude/skills/sf-workflow/workflow-cli.sh transition-drafting 42 <phase>
+  Phases: ai-draft → human-review → spawning → done
+  See .claude/skills/sf-workflow/statuses/2a-ai-drafting.md
+[calls]
+tool get-labels 42
+"
+`;
+
+exports[`number style: label and hierarchy guards SRS guard bypass is announced 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[stderr]
+⚠ Guard bypass for #42 → 'AI testing': SF_WORKFLOW_BYPASS_SRS_GUARD (reason: why)
+[calls]
+tool comment 42 -
+  | **Workflow guard bypassed** on the transition to \`AI testing\`.
+  | 
+  | - \`SF_WORKFLOW_BYPASS_SRS_GUARD=1\`
+  | 
+  | Reason: why
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: label and hierarchy guards UI guard with record 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-ui-validation 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: label and hierarchy guards UI guard without record 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+✗ Ticket #42 changes the user interface ('ui' marker) and has no mockup validation record — cannot move it to 'In review'.
+
+  The developer validates a mockup before the visual work reaches their review. Once they have approved it, record it:
+    .claude/skills/sf-workflow/workflow-cli.sh record-ui-validation 42 --mockup <link-or-path> --approved-by <name> [--date YYYY-MM-DD]
+
+  When the developer supplied the visuals themselves (their own mockup, or an exact target screenshot):
+    .claude/skills/sf-workflow/workflow-cli.sh record-ui-validation 42 --supplied "<what the developer supplied>"
+
+  If the ticket does not change the user interface after all, tell the developer, then clear the marker:
+    .claude/skills/sf-workflow/workflow-cli.sh clear-ui 42
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "UI mockup guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-ui-validation 42
+"
+`;
+
+exports[`number style: label and hierarchy guards bundled under a story 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-parent 42
+tool get-issue-type 7
+tool get-labels 42
+tool get-labels 42
+tool update-status 42 Done
+tool get-parent 42
+tool get-issue-type 7
+tool milestone progress 42
+"
+`;
+
+exports[`number style: label and hierarchy guards bundled under an epic 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+Error: bundled-PR ticket #42 cannot use an aggregate sf-epic or an sf-spike as its delivery parent: neither owns a branch.
+  Link it to a Story, Task or Issue that owns the branch and PR instead.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Bundled-PR parent guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-parent 42
+tool get-issue-type 7
+"
+`;
+
+exports[`number style: label and hierarchy guards bundled without parent 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+Error: unable to verify that bundled-PR ticket #42 is a native child issue.
+  If it has no parent yet, link it to its delivery parent:
+    .claude/skills/sf-workflow/workflow-cli.sh link-subtask <parent> 42
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Bundled-PR parent guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-parent 42
+"
+`;
+
+exports[`number style: label and hierarchy guards children guard 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Ticket #42 has 1 native child issue(s) not verified Done — cannot transition to 'Done'.
+  #43 child: In progress
+  Move every child to Done on the project board before completing its parent.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Children guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+"
+`;
+
+exports[`number style: label and hierarchy guards complexity guard 1`] = `
+"$ workflow-cli update-status 42 "In progress"
+exit 2
+[stderr]
+✗ Ticket #42 has no complexity label — cannot transition to 'In progress'.
+
+  Every ticket must be tagged with one of: bug | low | medium | complex
+  before it leaves Backlog. The adaptive workflow keys off this label.
+
+  Fix:
+    .claude/skills/sf-workflow/workflow-cli.sh detect-complexity 42
+    .claude/skills/sf-workflow/workflow-cli.sh retag 42 <level>
+
+  See .claude/skills/sf-workflow/complexity/README.md for level guidance.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Complexity guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+"
+`;
+
+exports[`number style: label and hierarchy guards delegated worktree hatch 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[stderr]
+⚠ Guard bypass for #42 → 'Done': SF_WORKFLOW_BYPASS_PR_MERGED_GUARD (reason: no reason given)
+[calls]
+tool comment 42 -
+  | **Workflow guard bypassed** on the transition to \`Done\`.
+  | 
+  | - \`SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1\`
+  | 
+  | Reason: no reason given
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: label and hierarchy guards epic cannot enter testing 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+Error: aggregate Epic #42 cannot enter 'AI testing'.
+  An Epic stays In progress while its children are delivered, then rolls to Done
+  only after every native child has project-board Status Done.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+"
+`;
+
+exports[`number style: label and hierarchy guards nature guard, Done from AI testing 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Ticket #42 is in 'AI Testing' and lacks 'nature:bundled-pr' — cannot skip 'In Review'.
+
+  Default workflow goes through 'In Review' (where the PR is opened, reviewed,
+  and merged). Only 'nature:bundled-pr' subs may go AI Testing → Done directly.
+
+  Next: open the PR, then follow AI Testing → Human testing → In Review:
+    .claude/skills/sf-workflow/workflow-cli.sh create-pr 42 --draft
+
+  Whether this ticket is delivered by its parent's PR ('nature:bundled-pr') is the
+  developer's call: ask the developer.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Nature guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool get-labels 42
+"
+`;
+
+exports[`number style: label and hierarchy guards nature guard, bundled into review 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+✗ Ticket #42 is 'nature:bundled-pr' — cannot enter 'In Review'.
+  Bundled-PR tickets go AI Testing → Done directly (PR at the delivery parent).
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+"
+`;
+
+exports[`number style: label and hierarchy guards nature guard, internal missing 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+✗ Ticket #42 is in 'AI Testing' and lacks 'nature:internal' — cannot skip Human Testing.
+
+  Default workflow requires AI Testing → Human Testing → In Review.
+  Next: open the draft PR if there is none, then move the ticket to Human testing:
+    .claude/skills/sf-workflow/workflow-cli.sh create-pr 42 --draft
+    .claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Human testing"
+
+  If the ticket has no user-visible surface, ask the developer whether it is internal:
+  only the developer labels a ticket 'nature:internal' (refactors, scaffolding, internal
+  tooling, non-terminal stories of a multi-step Epic that ship their own PR) or
+  'nature:bundled-pr' (native children delivered by their parent PR).
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Nature guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+"
+`;
+
+exports[`number style: label and hierarchy guards rollup of an epic into Done 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+✓ Ticket #7 → Done
+Derived rollup: Epic #7 → Done (all native children are Done).
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool update-status 42 Done
+tool get-parent 42
+tool get-issue-type 7
+tool list-incomplete-children 7
+tool update-status 7 Done
+tool milestone progress 42
+"
+`;
+
+exports[`number style: label and hierarchy guards rollup of an epic into In progress 1`] = `
+"$ workflow-cli update-status 42 "In progress"
+exit 0
+[stdout]
+✓ Ticket #42 → In progress
+✓ Ticket #7 → Ready
+Derived rollup: Epic #7 → Ready (child #42 entered In progress).
+✓ Ticket #7 → In progress
+Derived rollup: Epic #7 → In progress (child #42 entered In progress).
+▶ AI: do in-progress
+⏳ Dev: wait in-progress
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool update-status 42 In progress
+tool get-parent 42
+tool get-issue-type 7
+tool status 7 --json
+tool update-status 7 Ready
+tool update-status 7 In progress
+"
+`;
+
+exports[`number style: label and hierarchy guards spike cannot enter testing 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+Error: spike #42 cannot enter 'AI testing'.
+  A spike has no branch and no pull request: it ends on a decision (go, park or drop), and leaves In progress only through it:
+    .claude/skills/sf-workflow/workflow-cli.sh decide 42 <go|park|drop>
+  Only the developer's answer in the conversation is that decision.
+  A CLI that answers 'Unknown command' to it does not ship the decision yet: update it, then run sf update. Until then the spike stays where it is.
+  This project does not declare sf-spike in workflow.issueTypes: if #42 is typed sf-spike by mistake, give it its real type.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+"
+`;
+
+exports[`number style: label and hierarchy guards spike cannot go to Done 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+Error: spike #42 cannot enter 'Done'.
+  A spike has no branch and no pull request: it ends on a decision (go, park or drop), and leaves In progress only through it:
+    .claude/skills/sf-workflow/workflow-cli.sh decide 42 <go|park|drop>
+  Only the developer's answer in the conversation is that decision.
+  A CLI that answers 'Unknown command' to it does not ship the decision yet: update it, then run sf update. Until then the spike stays where it is.
+[calls]
+tool get-issue-type 42
+"
+`;
+
+exports[`number style: pull request guards PR guard, another ticket 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+✗ Ticket #42 has no open PR — cannot transition to 'In Review'.
+  Open a draft with workflow-cli.sh create-pr 42 --draft for Human Testing.
+  Delivered by another ticket's PR: add a body line to that PR that reads exactly 'Resolves #42'.
+  After the developer's approval (Ready for review, or workflow-cli.sh ready-pr 42 from the session on a route without Human Testing), the PR is ready for In Review.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR existence guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request guards PR guard, cross repository into develop 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: pull request guards PR guard, draft 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+Error: In Review requires a non-draft PR. Still a draft: #100 (feature/42-work). The developer takes it out of draft after Human Testing (Ready for review); on a route without Human Testing the session runs workflow-cli.sh ready-pr 42.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request guards PR guard, draft wanted 1`] = `
+"$ workflow-cli update-status 42 "Human testing"
+exit 2
+[stderr]
+Error: Human Testing requires an open draft PR. Not a draft: #100 (feature/42-work). Convert it to draft (workflow-cli.sh draft-pr 42) before continuing.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request guards PR guard, into the release branch 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+✗ Ticket #42 has no open PR — cannot transition to 'In Review'.
+  Open a draft with workflow-cli.sh create-pr 42 --draft for Human Testing.
+  Delivered by another ticket's PR: add a body line to that PR that reads exactly 'Resolves #42'.
+  After the developer's approval (Ready for review, or workflow-cli.sh ready-pr 42 from the session on a route without Human Testing), the PR is ready for In Review.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR existence guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request guards PR guard, naming without the alias 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: pull request guards PR guard, no draft 1`] = `
+"$ workflow-cli update-status 42 "Human testing"
+exit 2
+[stderr]
+✗ Ticket #42 has no open PR — cannot transition to 'Human Testing'.
+  Open a draft with workflow-cli.sh create-pr 42 --draft for Human Testing.
+  Delivered by another ticket's PR: add a body line to that PR that reads exactly 'Resolves #42'.
+  After the developer's approval (Ready for review, or workflow-cli.sh ready-pr 42 from the session on a route without Human Testing), the PR is ready for In Review.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR existence guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request guards PR guard, none 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+✗ Ticket #42 has no open PR — cannot transition to 'In Review'.
+  Open a draft with workflow-cli.sh create-pr 42 --draft for Human Testing.
+  Delivered by another ticket's PR: add a body line to that PR that reads exactly 'Resolves #42'.
+  After the developer's approval (Ready for review, or workflow-cli.sh ready-pr 42 from the session on a route without Human Testing), the PR is ready for In Review.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR existence guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request guards PR guard, ready 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: pull request guards PR guard, release 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: pull request guards PR guard, release title in brackets 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: pull request guards PR guard, resolved by closing reference 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: pull request guards PR guard, resolved from another branch 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: pull request guards PR guard, resolves line with a summary 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+✗ Ticket #42 has no open PR — cannot transition to 'In Review'.
+  Open a draft with workflow-cli.sh create-pr 42 --draft for Human Testing.
+  Delivered by another ticket's PR: add a body line to that PR that reads exactly 'Resolves #42'.
+  After the developer's approval (Ready for review, or workflow-cli.sh ready-pr 42 from the session on a route without Human Testing), the PR is ready for In Review.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR existence guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request guards PR guard, several, one draft 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+Error: In Review requires a non-draft PR (every open PR of ticket #42). Still a draft: #101 (fix/42-again). The developer takes it out of draft after Human Testing (Ready for review); on a route without Human Testing the session runs workflow-cli.sh ready-pr 42 --pr <number>.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request guards PR guard, stacked 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: pull request guards PR guard, two releases, none titled 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 2
+[stderr]
+Error: ambiguous release pull requests: #200 (rc-1.0.0), #201 (rc-1.1.0) all close ticket #42, and a release ticket ships one; no status transition was made.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request guards PR guard, two releases, one titled 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: pull request guards local CI guard green 1`] = `
+"$ workflow-cli update-status 42 "Human testing"
+exit 0
+[stdout]
+→ This checkout is on feature/42-work: using origin/feature/42-work, the head of ticket #42's open pull request #100.
+✓ Local CI green on 4241e355: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub)
+  where each ran, as its publisher states (not verified):
+    AI testing / Local CI: this computer (not stated)
+✓ Ticket #42 → Human testing
+▶ AI: do human-testing
+⏳ Dev: wait human-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+tool update-status 42 Human testing
+"
+`;
+
+exports[`number style: pull request guards local CI guard red 1`] = `
+"$ workflow-cli update-status 42 "Human testing"
+exit 2
+[stdout]
+→ This checkout is on feature/42-work: using origin/feature/42-work, the head of ticket #42's open pull request #100.
+[stderr]
+✗ The project's local CI is not green on 4241e355 (feature/42-work, PR #100):
+    AI testing / Local CI: failure, this computer (not stated)
+  Required statuses: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub).
+  Run npm test on this exact commit, then publish the verdict and retry:
+    workflow-cli.sh ai-status 42 "Local CI" success "<command, commit, result>"
+  A project with no local CI records that with: sf workflow set-local-ci --none
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Local CI guard").
+  Pull request #100 has not passed the local CI gate.
+✗ Ticket #42 cannot enter 'Human testing': its local CI is not green on the pull request head.
+  Make the statuses green (the gate above names the command), then retry.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Local CI guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, behind origin 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': origin/feature/42-work is at 4241e355, which this checkout (af7f0506) does not contain.
+  Integrate origin first, then push: git pull --rebase && git push
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, detached 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': HEAD is detached, so no branch holds the work.
+  Check out the ticket branch (or create it with git switch -c <branch>), commit and push, then retry.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, dirty 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': 1 tracked file(s) of <sandbox>/repo are modified and not committed:
+    work.txt
+  Commit them, then push:
+    git add <paths> && git commit -m "<type>(#42): <description>" && git push
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, naming with a dot and an alias 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, not on origin 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': feature/42-work is not on origin.
+  Push it: git push -u origin feature/42-work
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, on a host branch 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, on a host branch, no ticket branch 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': this checkout is on worktree-agent-1 and origin holds no branch of #42.
+  Push the work to the ticket branch: git push origin HEAD:<branch>   (pattern: workflow.branchNaming.feature / .fix)
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, on the branch of a longer number 1`] = `
+"$ workflow-cli update-status 420 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #420 cannot enter 'AI Testing': this checkout is on feature/42-work, which delivers another ticket (the commits of #420 are on its own branch), and no worktree of this repository holds a branch of #420.
+  Switch to the branch of #420, or run the command from the checkout that holds it.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 420
+tool get-issue-type 420
+tool get-labels 420
+tool get-issue-type 420
+tool status 420 --json
+tool get-labels 420
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, on the branch of another ticket 1`] = `
+"$ workflow-cli update-status 4 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #4 cannot enter 'AI Testing': this checkout is on feature/42-work, which delivers another ticket (the commits of #4 are on its own branch), and no worktree of this repository holds a branch of #4.
+  Switch to the branch of #4, or run the command from the checkout that holds it.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 4
+tool get-issue-type 4
+tool get-labels 4
+tool get-issue-type 4
+tool status 4 --json
+tool get-labels 4
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, on the working branch 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[stderr]
+⚠ Pushed-commits check for #42: this checkout is on develop and no worktree holds a branch of #42; only origin was checked, and origin has feature/42-work (4241e355). The work itself is not in this checkout.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, on the working branch, no ticket branch 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': origin holds no branch of #42, and no worktree of this repository holds one.
+  Push the ticket branch first: git push -u origin <branch>   (pattern: workflow.branchNaming.feature / .fix)
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, on the working branch, two ticket branches 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': origin holds several branches of #42 (feature/42-work fix/42-other) and no worktree here says which one has the work.
+  Run the command from the checkout that holds the work.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, other naming 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': this checkout is on feature/42-work and origin holds no branch of #42.
+  Push the work to the ticket branch: git push origin HEAD:<branch>   (pattern: workflow.branchNaming.feature / .fix)
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, pushed 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, release tie ambiguous 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': this checkout is on the RC branch rc-1.0.0, which is tied to #5, #42 and not to #42 alone, and no worktree of this repository holds a branch of #42.
+  An RC branch belongs to the ticket that its pull request into master names (title and \`Closes #<ticket>\`), or, with no pull request, that its own commits name.
+  Switch to the branch of #42, or run the command from the checkout that holds it.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, release tie by commits 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, release tie by pull request 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, release tie by title prefix 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, release tie less delivered tickets 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state merged --base rc-1.0.0 --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, release tie of another ticket 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': this checkout is on the RC branch rc-1.0.0, which is tied to #5 and not to #42 alone, and no worktree of this repository holds a branch of #42.
+  An RC branch belongs to the ticket that its pull request into master names (title and \`Closes #<ticket>\`), or, with no pull request, that its own commits name.
+  Switch to the branch of #42, or run the command from the checkout that holds it.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+gh pr list --state all --head rc-1.0.0 --limit 100 --json number,title,headRefName,baseRefName,isCrossRepository,body,state
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, resolved by another ticket branch 1`] = `
+"$ workflow-cli update-status 43 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #43 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[stderr]
+→ Ticket #43 is delivered by pull request #100, which resolves it from the branch of #42: checking that branch.
+[calls]
+tool get-labels 43
+tool get-issue-type 43
+tool get-labels 43
+tool get-issue-type 43
+tool status 43 --json
+tool get-labels 43
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+tool update-status 43 AI testing
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, unpushed 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': 1 commit(s) of feature/42-work (2635183a) are not on origin (4241e355).
+  Push them: git push
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, untracked 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[stderr]
+⚠ Untracked files in <sandbox>/repo are not committed (not blocking): note.txt
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: pushed-commits guard pushed guard, unusable naming 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 2
+[stderr]
+✗ Ticket #42 cannot enter 'AI Testing': no branch can be matched to #42.
+  No branch can match: workflow.branchNaming.feature and .fix in .saasfoundry.json carry no ticket placeholder ({N}).
+  Run sf update to apply manifest migration 004, or set them to feature/{N}-{description} and fix/{N}-{description}.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Pushed-commits guard").
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: status commands next from AI testing 1`] = `
+"$ workflow-cli next 42
+exit 0
+[stdout]
+Current status: AI testing
+Next: In review
+[calls]
+tool status 42 --json
+tool get-labels 42
+"
+`;
+
+exports[`number style: status commands next from AI testing, bundled 1`] = `
+"$ workflow-cli next 42
+exit 0
+[stdout]
+Current status: AI testing
+Next: Done (nature:bundled-pr — no individual PR, merge happens at the delivery parent)
+[calls]
+tool status 42 --json
+tool get-labels 42
+"
+`;
+
+exports[`number style: status commands next from AI testing, internal, team 1`] = `
+"$ workflow-cli next 42
+exit 0
+[stdout]
+Current status: AI testing
+Next: In Review (nature:internal — Human Testing skipped)
+[calls]
+tool status 42 --json
+tool get-labels 42
+"
+`;
+
+exports[`number style: status commands next from Done 1`] = `
+"$ workflow-cli next 42
+exit 0
+[stdout]
+Current status: Done
+Workflow complete - no next status
+[calls]
+tool status 42 --json
+"
+`;
+
+exports[`number style: status commands next of a spike 1`] = `
+"$ workflow-cli next 42
+exit 0
+[stdout]
+Current status: In progress
+Next: the developer's decision on this spike (go, park or drop):
+    .claude/skills/sf-workflow/workflow-cli.sh decide 42 <go|park|drop>
+  Only the developer's answer in the conversation is that decision.
+  A CLI that answers 'Unknown command' to it does not ship the decision yet: update it, then run sf update. Until then the spike stays where it is.
+[calls]
+tool status 42 --json
+tool get-issue-type 42
+"
+`;
+
+exports[`number style: status commands prepare 1`] = `
+"$ workflow-cli prepare 42 low
+exit 0
+[stdout]
+PREPARE PHASE: Backlog → Ready
+
+Running adaptive analyze + plan for complexity: low
+
+===================================================================
+ ANALYZE PHASE - Complexity: low
+===================================================================
+
+Depth: minimal
+Agents: 0
+
+MINIMAL ANALYSIS (Oneshot-style):
+
+1. **NO parallel agents** - use direct tools only
+   - Use Glob to find 2-3 key files by pattern
+   - Use Grep to search for specific code patterns
+   - Quick Read of relevant files
+
+2. **What to find:**
+   - Where the change needs to be made
+   - Existing pattern to follow
+   - Any utilities already available
+
+3. **What NOT to do:**
+   - NO exploration tours
+   - NO deep research
+   - NO multiple file reads
+   - Find examples and MOVE ON
+
+4. **Output:**
+   - 2-3 key file paths
+   - Pattern to follow (one example)
+   - Ready to implement
+
+
+===================================================================
+
+{"enabled": true, "depth": "minimal", "agents": 0}
+
+===================================================================
+ PLAN PHASE - Complexity: low
+===================================================================
+
+Depth: minimal
+Approval required: false
+
+MINIMAL PLANNING (Oneshot-style):
+
+1. **Quick mental plan** (no formal documentation needed):
+   - Identify what needs to change
+   - Note any dependencies
+   - Think through the approach
+
+2. **What to include:**
+   - Which file(s) to modify
+   - What pattern to follow
+   - Expected outcome
+
+3. **What NOT to do:**
+   - NO detailed file-by-file breakdown
+   - NO formal planning document
+   - NO approval workflow
+
+4. **Execute:**
+   - Go directly to implementation
+   - Follow existing patterns
+   - Stay in scope
+
+
+===================================================================
+
+{"enabled": true, "depth": "minimal", "approval": false}
+"
+`;
+
+exports[`number style: status commands status 1`] = `
+"$ workflow-cli status 42
+exit 0
+[stdout]
+═══════════════════════════════════════════════════════════════
+Ticket #42 is currently in status: In progress
+═══════════════════════════════════════════════════════════════
+
+---
+banner_ai: do in-progress
+banner_human: wait in-progress
+---
+# in-progress
+[calls]
+tool status 42 --json
+"
+`;
+
+exports[`number style: status commands status unknown to the board 1`] = `
+"$ workflow-cli status 42
+exit 1
+[stdout]
+═══════════════════════════════════════════════════════════════
+Ticket #42 is currently in status: Parked
+═══════════════════════════════════════════════════════════════
+
+Available statuses: Backlog,In progress AI testing,In review Done
+[stderr]
+Unknown status: Parked
+[calls]
+tool status 42 --json
+"
+`;
+
+exports[`number style: status commands test, complex 1`] = `
+"$ workflow-cli test 42 complex
+exit 0
+[stdout]
+AI TESTING PHASE: In Progress → AI Testing → next status (see \`next\`)
+
+Running adversarial review (complex ticket)...
+
+===================================================================
+ EXAMINE PHASE - Adversarial Code Review
+===================================================================
+
+This phase is ONLY for COMPLEX tickets requiring security and quality review.
+
+## Adversarial Review Process
+
+1. **Launch 3 parallel \`review\` delegations** (reference/delegation.md → Delegation routing):
+   \`\`\`
+   sf agents route --task review --provider <current-agent>   # names the sf-<tier> agent
+   review: "security review: analyze code for OWASP top 10 vulnerabilities"
+   review: "logic review: identify edge cases, race conditions, logic flaws"
+   review: "performance review: identify bottlenecks, N+1 queries, inefficiencies"
+   \`\`\`
+
+2. **Security Analysis (OWASP Top 10):**
+   - Injection (SQL, NoSQL, Command, etc.)
+   - Broken Authentication
+   - Sensitive Data Exposure
+   - XML External Entities (XXE)
+   - Broken Access Control
+   - Security Misconfiguration
+   - Cross-Site Scripting (XSS)
+   - Insecure Deserialization
+   - Using Components with Known Vulnerabilities
+   - Insufficient Logging & Monitoring
+
+3. **Logic Analysis:**
+   - Edge cases not covered by tests
+   - Race conditions in async code
+   - Off-by-one errors
+   - Null/undefined handling
+   - Type coercion issues
+   - Error propagation
+
+4. **Performance Analysis:**
+   - N+1 query problems
+   - Memory leaks
+   - Inefficient algorithms
+   - Unnecessary re-renders (frontend)
+   - Missing indexes (database)
+   - Large payload sizes
+
+5. **Classify Findings:**
+   For each finding:
+   - **Severity:** Critical | High | Medium | Low
+   - **Validity:** Real | False Positive
+   - **File:Line:** Exact location
+   - **Description:** Clear explanation
+   - **Recommendation:** How to fix
+
+6. **Present Findings Table:**
+   \`\`\`markdown
+   | Severity | File:Line | Issue | Recommendation |
+   |----------|-----------|-------|----------------|
+   | Critical | auth.ts:42 | SQL injection risk | Use parameterized queries |
+   | High | api.ts:18 | Missing input validation | Add Zod schema validation |
+   | Medium | service.ts:105 | N+1 query | Use eager loading |
+   \`\`\`
+
+7. **Auto-fix or Create Todos:**
+   - **Critical/High:** MUST fix before proceeding
+   - **Medium:** Fix or document reason to defer
+   - **Low:** Document for future consideration
+
+8. **Re-validate after fixes:**
+   - Run all tests again
+   - Verify fixes don't introduce new issues
+
+
+===================================================================
+
+"
+`;
+
+exports[`number style: status commands test, low 1`] = `
+"$ workflow-cli test 42 low
+exit 0
+[stdout]
+AI TESTING PHASE: In Progress → AI Testing → next status (see \`next\`)
+
+Skipping adversarial review (not complex)
+"
+`;
+
+exports[`number style: status commands transition-drafting ai-draft guide 1`] = `
+"$ workflow-cli transition-drafting 42 ai-draft
+exit 0
+[stdout]
+→ AI drafting phase for #42 (label: srs:drafting)
+  Draft the specification from ticket #42 and the conversation — no CLI drafts it for you:
+    1. Write a DraftCandidate[] JSON file: one epic candidate for the feature (with its id), one per
+       version (parentId = the feature id), and one fr candidate per FR (parentEpicId = its version id).
+       Reference: .claude/skills/sf-srs/templates/examples/example-three-levels.spec.json
+    2. Check it offline:  srs-cli.sh validate --spec <file>
+    3. Write it:          workflow-cli.sh transition-drafting 42 ai-draft --spec <file>
+  To start from existing material instead:
+    workflow-cli.sh transition-drafting 42 ai-draft --from notion-pages --ids <id,...>
+    workflow-cli.sh transition-drafting 42 ai-draft --from codebase [--path <dir>]
+▶ AI: do ai-drafting
+⏳ Dev: wait ai-drafting
+[calls]
+tool get-labels 42
+tool get-labels 42
+tool status 42 --json
+"
+`;
+
+exports[`number style: status commands transition-drafting done 1`] = `
+"$ workflow-cli transition-drafting 42 done
+exit 0
+[stdout]
+→ Closing drafting ticket #42
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+[calls]
+tool get-labels 42
+tool get-labels 42
+tool status 42 --json
+tool update-status 42 Done
+"
+`;
+
+exports[`number style: status commands transition-drafting two labels 1`] = `
+"$ workflow-cli transition-drafting 42 ai-draft
+exit 2
+[stderr]
+✗ Ticket #42 carries several srs:* labels (srs:drafting,srs:new) — which drafting lifecycle applies is ambiguous.
+  Keep one of them on the ticket, then run this command again.
+[calls]
+tool get-labels 42
+tool get-labels 42
+"
+`;
+
+exports[`number style: status commands transition-drafting without label 1`] = `
+"$ workflow-cli transition-drafting 42 ai-draft
+exit 2
+[stderr]
+✗ Ticket #42 has no srs:* label — transition-drafting does not apply.
+  Apply 'srs:drafting' (or srs:update / srs:new) before running this command.
+[calls]
+tool get-labels 42
+"
+`;
+
+exports[`number style: status commands transition-drafting wrong status 1`] = `
+"$ workflow-cli transition-drafting 42 spawning
+exit 2
+[stderr]
+✗ Ticket #42 must be in 'In progress' before running transition-drafting spawning (current: Backlog).
+[calls]
+tool get-labels 42
+tool get-labels 42
+tool status 42 --json
+"
+`;
