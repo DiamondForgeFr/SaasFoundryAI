@@ -410,6 +410,15 @@ export interface WorkflowConfig {
    */
   ticketKey?: { style: 'number' | 'key'; projectKey?: string }
   /**
+   * The Jira mapping (#1577): the Jira status of each status of `statuses`, and the Jira issue type of each type of `issueTypes`. Ids decide, a name is
+   * for people. Read with `readJiraMapping` (`src/workflow/jira-mapping.ts`), which refuses a block that does not hold.
+   */
+  jira?: {
+    statuses: Record<string, { id: string; name?: string }>
+    types: Record<string, { id: string }>
+    subtaskType: { id: string }
+  }
+  /**
    * The project's lines (#1432): how a line is kept current and how a milestone lands. Read with
    * `readLineSettings` (`src/lines/settings.ts`), which applies the defaults and reports a hand-edited value it
    * cannot use.

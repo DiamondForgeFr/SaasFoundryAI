@@ -536,7 +536,7 @@ describe('workflowConfigIssues: the line settings (#1432)', () => {
 
 // #1575 — a ticket key field that does not hold stops every workflow script, so `sf workflow validate` names it.
 describe('workflowConfigIssues: the ticket key (#1575)', () => {
-  const BASE = { tool: 'jira', projectUrl: 'https://example.atlassian.net/browse/PROJ', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const BASE = { tool: 'linear', projectUrl: 'https://linear.example.com/team/PROJ', workingBranch: 'develop', prTargetBranch: 'develop' }
   const issuesFor = (workflow: Record<string, unknown>) => workflowConfigIssues({ ...SOLO_MANIFEST, workflow: { ...BASE, ...workflow } } as unknown as Parameters<typeof workflowConfigIssues>[0])
 
   it.each([[{}], [{ ticketKey: { style: 'number' } }], [{ ticketKey: { style: 'key', projectKey: 'PROJ' } }]])('finds nothing to say about %j', (workflow) => {

@@ -33,6 +33,8 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/credentials.sh" || jira_die "lib/credentials.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/http.sh
 . "$JIRA_LIB_DIR/http.sh" || jira_die "lib/http.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/mapping.sh
+. "$JIRA_LIB_DIR/mapping.sh" || jira_die "lib/mapping.sh is missing next to jira-cli.sh: run sf update"
 
 show_help() {
   cat <<'HELP'

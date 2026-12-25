@@ -177,6 +177,9 @@ them. A project's edited `jira-cli.sh` keeps its copy beside a `.saasfoundry.new
 #1575 added `workflow.ticketKey` and the workflow skill's `lib/ticket-key.sh`. It ships **no migration**: the field is optional and its absence is the behaviour a project already has (the case of
 "When NOT to add a migration", as `workflow.lines` in #1432), and the file is a new deposit that no script sources yet.
 
+#1577 added `workflow.jira` and the Jira skill's `lib/mapping.sh`, which `jira-cli.sh` sources. It ships **no migration** for the same reason: the block is optional and additive, and only a Jira
+project, which no release can set up yet, is asked for it. The refresh deposits the new file with the script that sources it.
+
 Boundaries to respect:
 
 - The `sf-` prefix under `.claude/skills/` is reserved for deposits — user-authored skills outside it are never tracked nor touched.

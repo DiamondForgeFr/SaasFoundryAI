@@ -15,6 +15,7 @@ jq -r '.workflow.projectUrl'          .saasfoundry.json   # GitHub Projects URL 
 jq -r '.workflow.branchNaming.feature' .saasfoundry.json  # e.g. "feature/{N}-{description}"
 jq -r '.workflow.commitFormat.pattern' .saasfoundry.json  # e.g. "<type>(#<ticket>): <description>"
 jq -c '.workflow.ticketKey // null'     .saasfoundry.json  # { "style": "key", "projectKey": "PROJ" }: absent means number style (see "Ticket key" below)
+jq -c '.workflow.jira // null'          .saasfoundry.json  # { "statuses", "types", "subtaskType" }: the Jira ids of each status and type (see "Jira mapping" below)
 
 # Line settings — absent means the default shown (see "Line settings" below)
 jq -r '.workflow.lines.sync // "rebase"'                      .saasfoundry.json  # rebase | merge: how a line is updated on the line before it
@@ -204,6 +205,28 @@ This release reads and checks the field only: the workflow scripts still work on
 
 `projectKey` matches `^[A-Z][A-Z0-9_]+$`. Key style is refused with `workflow.tool: github-projects`, whose tickets are GitHub issues. Absent means the behaviour a project has today, so the field
 needs no migration.
+
+## Jira mapping
+
+`workflow.jira` says which Jira status stands for each status of `workflow.statuses`, and which Jira issue type for each type of `workflow.issueTypes`. Ids decide; `name` is there for the reader of
+the manifest, and no code compares it. The project key stays in `workflow.ticketKey.projectKey`. No command writes the block yet.
+
+```json
+"jira": {
+  "statuses": { "Backlog": { "id": "10001", "name": "To Do" }, "Done": { "id": "10005", "name": "Done" } },
+  "types": { "sf-epic": { "id": "10010" }, "sf-story": { "id": "10011" }, "sf-task": { "id": "10012" }, "sf-issue": { "id": "10013" } },
+  "subtaskType": { "id": "10014" }
+}
+```
+
+`sf workflow validate` names each fault, and the Jira adapter refuses the block with the same words:
+
+- an id is a string of digits; a `name` takes 1 to 255 characters, with no control character, URL, Jira site or `@`; any other key is refused, so the block never holds a site, an account or a token;
+- every status of `workflow.statuses` has an entry (its case is ignored), no entry names another status, and no two statuses share an id;
+- `sf-epic`, `sf-story`, `sf-task` and `sf-issue` have an entry. The other types may share an id, but `sf-epic` and `subtaskType` each have their own;
+- the block is refused beside a `workflow.tool` other than `jira`.
+
+Another declared type with no entry is not a fault: a ticket of that type cannot be created in Jira. The block is optional and additive, so it needs no migration.
 
 ## Line settings
 

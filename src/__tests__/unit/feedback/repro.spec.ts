@@ -148,6 +148,16 @@ describe('feedback/repro: the line settings (#1432)', () => {
   })
 })
 
+// #1577 — the ids and names of a Jira project describe a private workspace, and pick no code path.
+describe('feedback/repro: the Jira mapping (#1577)', () => {
+  it('never reaches the report', () => {
+    const jira = { statuses: { Backlog: { id: '987654', name: 'NameCanary' } }, types: { 'sf-epic': { id: '987654' } }, subtaskType: { id: '987654' } }
+    const summary = JSON.stringify(summarizeManifest({ version: '1.6.0', structure: 'cli', projectName: 'p', workflow: { tool: 'jira', jira } }))
+    expect(summary).not.toMatch(/987654|NameCanary/)
+    expect(summary).toContain('"tool":"jira"')
+  })
+})
+
 // #1415 — where the CI runs decides which path a CI command took, so it is kept; the machines the team lends are counted, because their labels name
 // the team's hardware, and a placement on one reads as `machine`.
 describe('feedback/repro: where the CI runs (#1415)', () => {

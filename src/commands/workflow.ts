@@ -20,12 +20,13 @@ import { hasWorkflowSection, installWorkflowSkill, RETIRED_STATUS_SUFFIX, WORKFL
 import { hashFileContent, readManifest } from '../utils'
 import { mutateProjectManifestSafe } from '../manifest-file'
 import { assertGitBranchName } from '../run'
-import { assertBoardUrl, boardRemediation, isMissingBoard } from '../utils/workflow-board'
+import { assertBoardUrl, boardRemediation, isMissingBoard, templateArgument } from '../utils/workflow-board'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, moltenPublishesToGithub, moltenStatusContexts } from '../local-ci-gate'
 import { readLineSettings } from '../lines/settings'
+import { readJiraMapping } from '../workflow/jira-mapping'
 import { readTicketKey } from '../workflow/ticket-key'
 import { definitionsStatus } from '../ci/generate'
 import { readCiPlacement } from '../ci/placement'
@@ -767,6 +768,14 @@ export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowCon
       issue: 'workflow.ticketKey.projectKey is set and workflow.ticketKey.style is "number", so it is not used',
       remediation: 'Remove workflow.ticketKey.projectKey, or set the style to "key".'
     })
+  }
+  // The Jira mapping (#1577): each fault stops the Jira adapter, so each is named. A declared type with no entry is a warning of `jira-cli.sh verify`.
+  const jira = readJiraMapping(manifest)
+  if (!jira.ok) {
+    // A workflow block that is no object is reported by the ticket key above
+    issues.push(...jira.faults.filter(({ code }) => code !== 'unreadable').map(({ issue, remediation }) => ({ issue, remediation })))
+  } else if (workflow.tool === 'jira' && !jira.mapping) {
+    issues.push({ issue: 'No Jira mapping (workflow.jira is missing)', remediation: `Run \`sf workflow use ${templateArgument(workflow)}\`.` })
   }
   issues.push(...overflowIssues)
   return issues
