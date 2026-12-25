@@ -20,6 +20,7 @@ can react uniformly.
 | ------------------------------------------------------------------- | ---------------------------- |
 | `sf-workflow/workflow-cli.sh`                                       | `0`, `1`, `2`                |
 | `sf-tool-github-projects/github-projects-cli.sh`                    | `0`, `1`, `2`                |
+| `sf-tool-jira/jira-cli.sh`                                          | `0`, `1`, `2`                |
 | `sf-srs/scripts/srs-cli.sh` (+ TS entrypoints under `src/srs/bin/`) | `0`, `1`, `2`, `3`, `4`, `5` |
 
 ## Board adapters (the contract, #1503)
@@ -79,6 +80,12 @@ what keeps that true, so it follows rules:
 3. **Bump `WF_CONTRACT_VERSION`, and `contract` in every adapter, only when an older reader cannot survive the change**: a renamed key, another shape, a command that means something else. Script and
    adapter then refuse each other whole until `sf update` brings both to one release, so it is never done to add a command. A change to the files an adapter deposits is a module-file-set change: read
    `.claude/docs/migration-framework.md` first.
+
+## The Jira project (`jira-cli.sh verify` and `describe`, #1577)
+
+`verify` exits `0` when no check fails (a warning is not a failure), `2` when at least one does, a refusal with its remediation, and `1` when it could not run: no credentials, `/myself` refused, no
+network, a rate limit, a manifest that cannot be read. With `--json`, a run that exits `1` writes nothing on stdout. A fact Jira would not give is a failed check, so it exits `2`. `describe` exits `2`
+with no project key, or when the project or its workflows cannot be read. `jira_type_id`, in `lib/mapping.sh`, returns `2` for a type with no Jira issue type.
 
 ## The queue of full runs (`sf ci queue run`, #1330)
 

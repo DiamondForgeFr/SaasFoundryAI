@@ -36,9 +36,10 @@ jira_parse_pairs() {
 
 # skillsAccounts.jira: a label, never an email (it names a keychain item and a file).
 jira_account_label() {
+  local manifest="${JIRA_MANIFEST:-.saasfoundry.json}"
   _jira_account=''
-  [[ -f .saasfoundry.json ]] || return 0
-  _jira_account="$(jq -r '.skillsAccounts.jira? // empty | tostring' .saasfoundry.json 2>/dev/null)" || jira_die "cannot read .saasfoundry.json"
+  [[ -f "$manifest" ]] || return 0
+  _jira_account="$(jq -r '.skillsAccounts.jira? // empty | tostring' "$manifest" 2>/dev/null)" || jira_die "cannot read .saasfoundry.json"
   if [[ -n "$_jira_account" && ! "$_jira_account" =~ ^[A-Za-z0-9_-]+$ ]]; then
     jira_die "skillsAccounts.jira of .saasfoundry.json must be a label of letters, digits, - and _ (an email is refused)"
   fi

@@ -248,6 +248,26 @@ token is sent to no other host, no redirect is followed, and it never appears in
 A request answered 429 is retried, up to 3 times and 60 s in all. A 503 is retried the same way for a read; a write is sent again only when Jira asks for it with `Retry-After`, since it may already
 have been applied.
 
+### Checking the project
+
+`workflow.jira` of `.saasfoundry.json` says which Jira status and which issue type, by id, stand for each one of the workflow. No command writes it yet; `sf workflow validate` checks its shape.
+`jira-cli.sh verify` then reads the Jira project and says whether it can carry the workflow. It writes nothing in Jira.
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh describe   # the ids of the issue types and statuses, as JSON
+.claude/skills/sf-tool-jira/jira-cli.sh verify     # add --json for a report a program reads
+```
+
+`verify` checks the permissions of the account, the issue types and their level, that every mapped status is in the workflow of every mapped type, that every move of the workflow has a transition, the
+start status, the Done category, the required fields, Fix versions and the board columns. Each check passes, warns or fails, and says what to change in Jira. A fact Jira refuses to give is a failure.
+It exits `0` when no check fails, `2` when one does and `1` when it could not run.
+
+It needs more access than `whoami`:
+
+- an account that does not administer the project needs the **View (read-only) workflow** project permission;
+- a scoped token also needs `read:workflow:jira` (in beta at Atlassian), and `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` and `read:project:jira` for the board columns. Its
+  write scope cannot be read without writing, so `verify` always warns about it.
+
 ### Coming from the first Jira script
 
 The earlier `jira-cli.sh` read its secrets from `~/.claude/credentials/jira/` and from `.claude/skills/sf-tool-jira/.env`. Neither is read any more: once `whoami` answers with the new source, delete
