@@ -17,6 +17,8 @@ const BOARD_SKILL = '.claude/skills/sf-tool-github-projects'
 /** Where a project keeps them, relative to its root. */
 export const WORKFLOW_SCRIPT = `${WORKFLOW_SKILL}/workflow-cli.sh`
 export const RULES_SCRIPT = `${WORKFLOW_SKILL}/ticket-rules.sh`
+/** The ticket key grammar the workflow scripts load (#1575). */
+export const TICKET_KEY_SCRIPT = `${WORKFLOW_SKILL}/lib/ticket-key.sh`
 export const BOARD_SCRIPT = `${BOARD_SKILL}/github-projects-cli.sh`
 
 /**
@@ -53,11 +55,11 @@ export interface CreationScripts {
 }
 
 /**
- * Copies the workflow script, its rules, the catalogue of escape hatches and the GitHub Projects adapter into `dir`. `rules: false` leaves the rules
+ * Copies the workflow script, its rules, the ticket key grammar, the catalogue of escape hatches and the GitHub Projects adapter into `dir`. `rules: false` leaves the rules
  * out, as a project whose workflow skill was refreshed in part would.
  */
 export function installCreationScripts(dir: string, { rules = true }: { rules?: boolean } = {}): CreationScripts {
-  const files = [WORKFLOW_SCRIPT, `${WORKFLOW_SKILL}/escape-hatches.md`, BOARD_SCRIPT]
+  const files = [WORKFLOW_SCRIPT, TICKET_KEY_SCRIPT, `${WORKFLOW_SKILL}/escape-hatches.md`, BOARD_SCRIPT]
   if (rules) files.push(RULES_SCRIPT)
   for (const relative of files) {
     mkdirSync(path.join(dir, path.dirname(relative)), { recursive: true })

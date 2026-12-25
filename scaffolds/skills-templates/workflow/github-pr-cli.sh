@@ -65,6 +65,31 @@ refuse_not_github() {
 }
 # <<< the code host
 
+# >>> the ticket key (#1575). This block is the same in workflow-cli.sh and github-pr-cli.sh: a spec compares them.
+#
+# How a ticket is written (`#12` or `PROJ-12`) is the grammar of lib/ticket-key.sh, next to this script, which reads `workflow.ticketKey`.
+# load_ticket_key <command>: loads it, or exits 2 before anything is read or changed. A guard that cannot read the style is never
+# skipped, and a style that does not hold is never taken for numbers.
+TICKET_KEY_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/ticket-key.sh"
+load_ticket_key() {
+  local command=$1 loaded=""
+  # In a subshell first: a copy that calls `exit` while loading would end this script with its exit code, `0` included
+  if [[ -f "$TICKET_KEY_HELPER" ]]; then
+    loaded=$({ source "$TICKET_KEY_HELPER" && declare -F ticket_key_load ticket_is_valid ticket_expected_form >/dev/null && echo loaded; } 2>/dev/null) || loaded=""
+  fi
+  # shellcheck source=lib/ticket-key.sh
+  if [[ "$loaded" != loaded ]] || ! source "$TICKET_KEY_HELPER" 2>/dev/null; then
+    echo -e "${ERR_RED}✗ ${command} refused: the ticket key grammar (${TICKET_KEY_HELPER}) is missing, or cannot be loaded.${ERR_NC}" >&2
+    echo "  A guard that cannot be read is never skipped, so nothing was done. Run: sf update   (it restores the workflow skill, this file included; a copy you edited is kept, and the new one is written next to it as <file>.saasfoundry.new: merge it)." >&2
+    exit 2
+  fi
+  ticket_key_load || {
+    echo "  ${command} refused: how this project writes a ticket cannot be read, so nothing was done." >&2
+    exit 2
+  }
+}
+# <<< the ticket key
+
 # Every gh call targets the repository the project lives in: its `origin`
 # remote. gh otherwise follows its own default repository, which a conventional
 # `upstream` remote silently retargets — "Could not find issue #3", or a pull
@@ -227,7 +252,7 @@ resolve_remote_ticket_branch() {
   short=${local_head:0:8}
   if [[ -n "$requested" ]]; then
     classify_pr_branch "$requested" "$allow_release" "$feature" "$fix" "$release" || {
-      echo "Error: --head ${requested} does not match ticket #${ticket}'s configured branch naming." >&2
+      echo "Error: --head ${requested} does not match ticket ${TICKET_REF}${ticket}'s configured branch naming." >&2
       return 1
     }
     tip=$(remote_branch_tip "$requested") || {
@@ -245,23 +270,23 @@ resolve_remote_ticket_branch() {
     CURRENT_BRANCH=$requested
   else
     matches=$(remote_ticket_branches_at "$local_head" "$feature" "$fix") || {
-      echo "Error: current branch does not match ticket #${ticket}'s configured branch naming, and origin could not be read to look for the pushed branch. Retry once origin is reachable, or name the branch with --head <branch>." >&2
+      echo "Error: current branch does not match ticket ${TICKET_REF}${ticket}'s configured branch naming, and origin could not be read to look for the pushed branch. Retry once origin is reachable, or name the branch with --head <branch>." >&2
       return 1
     }
     count=$(grep -c . <<<"$matches" || true)
     if [[ "$count" -eq 0 ]]; then
-      echo "Error: current branch does not match ticket #${ticket}'s configured branch naming, and no branch of origin that matches it is at the local HEAD ${short}. Push the work to the ticket branch (git push origin HEAD:<branch>) or name that branch with --head <branch>." >&2
+      echo "Error: current branch does not match ticket ${TICKET_REF}${ticket}'s configured branch naming, and no branch of origin that matches it is at the local HEAD ${short}. Push the work to the ticket branch (git push origin HEAD:<branch>) or name that branch with --head <branch>." >&2
       return 1
     fi
     if [[ "$count" -gt 1 ]]; then
-      echo "Error: several branches of origin match ticket #${ticket} at the local HEAD ${short}: $(paste -sd ',' - <<<"$matches" | sed 's/,/, /g'). Name the one to use with --head <branch>." >&2
+      echo "Error: several branches of origin match ticket ${TICKET_REF}${ticket} at the local HEAD ${short}: $(paste -sd ',' - <<<"$matches" | sed 's/,/, /g'). Name the one to use with --head <branch>." >&2
       return 1
     fi
     CURRENT_BRANCH=$matches
     classify_pr_branch "$CURRENT_BRANCH" false "$feature" "$fix" "$release" || return 1
   fi
   PR_HEAD_REMOTE=true
-  echo -e "${BLUE}→ This checkout is on ${host_branch}: using origin/${CURRENT_BRANCH} as ticket #${ticket}'s branch, it holds the same commit as HEAD (${short}).${NC}"
+  echo -e "${BLUE}→ This checkout is on ${host_branch}: using origin/${CURRENT_BRANCH} as ticket ${TICKET_REF}${ticket}'s branch, it holds the same commit as HEAD (${short}).${NC}"
 }
 
 # ready-pr and draft-pr from a checkout that is not on the ticket branch (#1125). With delegated
@@ -308,11 +333,13 @@ resolve_ticket_pr_on_origin() {
     found_number=$number
     found_branch=$branch
     found_resolves=$resolves
-  done < <(echo "$payload" | jq -r --arg t "$ticket" --arg base "$DELIVERY_TARGET_BRANCH" '
+  done < <(echo "$payload" | jq -r --arg t "$ticket" --arg base "$DELIVERY_TARGET_BRANCH" "${TICKET_JQ_DEFS}"'
     .[] | select(.isCrossRepository == false and (.number | type) == "number" and (.headRefName | type) == "string")
     | (.baseRefName == $base
-       and ((([(.body // "") | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]]
-             + [(.closingIssuesReferences // [])[] | .number | select(type == "number") | tostring]) | index($t)) != null)) as $resolves
+       and ((((.body | body_tickets("resolves"))
+             # GitHub links issues, which the tickets of a project in key style are not (#1575)
+             + (if ticket_ref == "#" then [(.closingIssuesReferences // [])[] | .number | select(type == "number") | tostring] else [] end))
+           | index($t)) != null)) as $resolves
     | "\(.number)\t\(.headRefName)\t\($resolves)"')
   # No pull request of its own: the one that resolves it among other tickets
   if [[ ${#candidates[@]} -eq 0 && ${#resolving[@]} -gt 0 ]]; then
@@ -327,21 +354,21 @@ resolve_ticket_pr_on_origin() {
     elif [[ -n "${PR_HEAD_OPTION:-}" ]]; then
       echo "Error: --head ${PR_HEAD_OPTION}: no open pull request of this repository has that head branch. Open it first with create-pr ${ticket} --draft." >&2
     else
-      echo "Error: this checkout is on ${host_branch}, and no open pull request of this repository has a head branch that follows ticket #${ticket}'s configured branch naming. Open it first with create-pr ${ticket} --draft, or name it with --pr <number>." >&2
+      echo "Error: this checkout is on ${host_branch}, and no open pull request of this repository has a head branch that follows ticket ${TICKET_REF}${ticket}'s configured branch naming. Open it first with create-pr ${ticket} --draft, or name it with --pr <number>." >&2
     fi
     return 1
   fi
   if [[ ${#candidates[@]} -gt 1 ]]; then
     local list
     list=$(printf '%s\n' "${candidates[@]}" | paste -sd ',' - | sed 's/,/, /g')
-    echo "Error: several open pull requests match ticket #${ticket}: ${list}. Name the one to use with --pr <number>." >&2
+    echo "Error: several open pull requests match ticket ${TICKET_REF}${ticket}: ${list}. Name the one to use with --pr <number>." >&2
     return 1
   fi
   local via_resolves=false
   if [[ -n "${PR_NUMBER_OPTION:-}" ]]; then
     if ! classify_pr_branch "$found_branch" "$allow_release" "$feature" "$fix" "$release"; then
       [[ "$found_resolves" == true ]] || {
-        echo "Error: --pr ${PR_NUMBER_OPTION}: its head branch ${found_branch} does not match ticket #${ticket}'s configured branch naming, and its body has no line that reads exactly 'Resolves #${ticket}'." >&2
+        echo "Error: --pr ${PR_NUMBER_OPTION}: its head branch ${found_branch} does not match ticket ${TICKET_REF}${ticket}'s configured branch naming, and its body has no line that reads exactly 'Resolves ${TICKET_REF}${ticket}'." >&2
         return 1
       }
       via_resolves=true
@@ -349,7 +376,7 @@ resolve_ticket_pr_on_origin() {
   elif [[ -n "${PR_HEAD_OPTION:-}" ]]; then
     if [[ "$head_own" != true ]]; then
       [[ "$found_resolves" == true ]] || {
-        echo "Error: --head ${PR_HEAD_OPTION} does not match ticket #${ticket}'s configured branch naming, and its pull request #${found_number} does not resolve #${ticket}." >&2
+        echo "Error: --head ${PR_HEAD_OPTION} does not match ticket ${TICKET_REF}${ticket}'s configured branch naming, and its pull request #${found_number} does not resolve ${TICKET_REF}${ticket}." >&2
         return 1
       }
       via_resolves=true
@@ -364,9 +391,9 @@ resolve_ticket_pr_on_origin() {
   PR_RESOLVED_NUMBER=$found_number
   PR_ORIGIN_RESOLVED=true
   if [[ "$via_resolves" == true ]]; then
-    echo -e "${BLUE}→ This checkout is on ${host_branch}: using origin/${CURRENT_BRANCH}, the head of open pull request #${found_number}, which resolves ticket #${ticket}.${NC}"
+    echo -e "${BLUE}→ This checkout is on ${host_branch}: using origin/${CURRENT_BRANCH}, the head of open pull request #${found_number}, which resolves ticket ${TICKET_REF}${ticket}.${NC}"
   else
-    echo -e "${BLUE}→ This checkout is on ${host_branch}: using origin/${CURRENT_BRANCH}, the head of ticket #${ticket}'s open pull request #${found_number}.${NC}"
+    echo -e "${BLUE}→ This checkout is on ${host_branch}: using origin/${CURRENT_BRANCH}, the head of ticket ${TICKET_REF}${ticket}'s open pull request #${found_number}.${NC}"
   fi
 }
 
@@ -379,35 +406,32 @@ pr_branch_context() {
   local ticket=$1 allow_release=${2:-false} mode=${3:-local}
   PR_ORIGIN_RESOLVED=false
   PR_RESOLVED_NUMBER=""
-  [[ "$ticket" =~ ^[1-9][0-9]*$ ]] || { echo "Error: ticket must be a positive issue number." >&2; return 1; }
+  if [[ "$TICKET_KEY_STYLE" == key ]]; then
+    ticket_is_valid "$ticket" || { printf 'Error: %q is not a ticket of this project. It takes %s.\n' "$ticket" "$(ticket_expected_form)" >&2; exit 2; }
+  else
+    [[ "$ticket" =~ ^[1-9][0-9]*$ ]] || { echo "Error: ticket must be a positive issue number." >&2; return 1; }
+  fi
   load_config
   CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD) || return 1
   PR_HEAD_REMOTE=false
   local feature fix release branch_patterns
-  branch_patterns=$(jq -ce --arg ticket "$ticket" '
-    def literal:
-      explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
-        then [92,$c] else [$c] end) | flatten | implode;
-    def delivery_pattern($ticket):
+  # One message per fault, where the shared definitions drop a pattern they cannot use
+  branch_patterns=$(jq -ce --arg ticket "$ticket" "${TICKET_JQ_DEFS}"'
+    def checked_delivery_pattern:
       if type != "string" then error("delivery branch pattern must be a string")
       elif ([scan("\\{(?:N|ticket|number|issue-number)\\}")] | length) != 1
         then error("delivery branch pattern requires exactly one ticket placeholder")
       elif ([scan("\\{(?:description|name)\\}")] | length) > 1
         then error("delivery branch pattern allows at most one description placeholder")
-      else
-        gsub("\\{(?:N|ticket|number|issue-number)\\}"; $ticket)
-        | gsub("\\{(?:description|name)\\}"; "\u0000")
-        | split("\u0000") | map(literal) | join(".+") | "^" + . + "$"
-      end;
-    def release_pattern:
+      else ticket_pattern($ticket) end;
+    def checked_release_pattern:
       if type != "string" then error("release branch pattern must be a string")
       elif (split("{version}") | length) != 2
         then error("release branch pattern requires exactly one {version}")
-      else split("{version}") | map(literal) | join(".+") | "^" + . + "$"
-      end;
-    [(.workflow.branchNaming.feature // "feature/{N}-{description}" | delivery_pattern($ticket)),
-     (.workflow.branchNaming.fix // "fix/{N}-{description}" | delivery_pattern($ticket)),
-     (.workflow.branchNaming.release // "rc-{version}" | release_pattern)]
+      else release_pattern end;
+    [(.workflow.branchNaming.feature // "feature/{N}-{description}" | checked_delivery_pattern),
+     (.workflow.branchNaming.fix // "fix/{N}-{description}" | checked_delivery_pattern),
+     (.workflow.branchNaming.release // "rc-{version}" | checked_release_pattern)]
     | if length == 3 and all(.[]; type == "string") then .
       else error("incomplete branch naming contract") end
   ' .saasfoundry.json) || {
@@ -432,7 +456,7 @@ pr_branch_context() {
   if [[ -z "${PR_HEAD_OPTION:-}" || "$PR_HEAD_OPTION" == "$CURRENT_BRANCH" ]]; then
     if ! classify_pr_branch "$CURRENT_BRANCH" "$allow_release" "$feature" "$fix" "$release"; then
       if [[ -n "${PR_HEAD_OPTION:-}" ]]; then
-        echo "Error: --head ${PR_HEAD_OPTION} does not match ticket #${ticket}'s configured branch naming." >&2
+        echo "Error: --head ${PR_HEAD_OPTION} does not match ticket ${TICKET_REF}${ticket}'s configured branch naming." >&2
         return 1
       fi
       # Not on a ticket branch: a checkout that pushed to one is accepted, a stranger's branch is not
@@ -463,20 +487,20 @@ read_branch_pr() {
   # work stream's (#1280): the base is not hardcoded, and only the release branch is refused, which a
   # delivery branch never goes to directly.
   if ! echo "$BRANCH_PRS" | jq -e \
-      --arg base "$PR_TARGET_BRANCH" --arg ticket "$PR_TICKET" --arg kind "$PR_CONTEXT_KIND" --arg release "$RELEASE_BRANCH" '
+      --arg base "$PR_TARGET_BRANCH" --arg ticket "$PR_TICKET" --arg kind "$PR_CONTEXT_KIND" --arg release "$RELEASE_BRANCH" "${TICKET_JQ_DEFS}"'
         length == 0
         or (length == 1
           and .[0].isCrossRepository == false
           and (if $kind == "release"
             then .[0].baseRefName == $base
-              and (.[0].title | test("^\\[#" + $ticket + "\\](?:\\s|$)|^[[:alnum:]_.-]+\\(#" + $ticket + "\\)(?:!)?:"))
-              and [.[] | .body | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$ticket]
+              and (.[0] | title_names_ticket($ticket))
+              and (.[0].body | body_tickets("closes")) == [$ticket]
             else .[0].baseRefName == $base
               or ((.[0].baseRefName | type) == "string" and (.[0].baseRefName | length) > 0 and .[0].baseRefName != $release)
             end))
       ' >/dev/null 2>&1; then
     if [[ "$PR_CONTEXT_KIND" == release ]]; then
-      echo "Error: release PR must target ${PR_TARGET_BRANCH}, use a [#${PR_TICKET}] or type(#${PR_TICKET}): title, and contain exactly 'Closes #${PR_TICKET}'." >&2
+      echo "Error: release PR must target ${PR_TARGET_BRANCH}, use a [${TICKET_REF}${PR_TICKET}] or type(${TICKET_REF}${PR_TICKET}): title, and contain exactly 'Closes ${TICKET_REF}${PR_TICKET}'." >&2
     else
       echo "Error: delivery PR must come from this repository and target ${PR_TARGET_BRANCH} or the branch it is stacked on, never the release branch ${RELEASE_BRANCH}." >&2
     fi
@@ -1187,8 +1211,10 @@ forge_checks_gate() {
 
 # `--skip-local-ci "<reason>"`, `--head <branch>` (#1036), `--pr <number>` (#1125, ready-pr and
 # draft-pr only), `--base <branch>` (#1434, create-pr only) and the remaining positional arguments,
-# for create-pr, ready-pr and draft-pr.
+# for create-pr, ready-pr and draft-pr. In key style, `--title <text>` as well (#1575, create-pr only): in number style the title
+# is the issue's, and the option stays what it always was, an argument too many.
 parse_local_ci_args() {
+  PR_TITLE_OPTION=""
   PR_ARGS=()
   PR_HEAD_OPTION=""
   PR_NUMBER_OPTION=""
@@ -1213,6 +1239,14 @@ parse_local_ci_args() {
       [[ -z "$PR_HEAD_OPTION" ]] || { echo "Error: --head can be given only once" >&2; return 1; }
       PR_HEAD_OPTION=$2
       shift 2
+    elif [[ "$1" == "--title" && "$TICKET_KEY_STYLE" == key ]]; then
+      [[ "$COMMAND" == create-pr ]] || { echo "Error: --title applies to create-pr; the pull request of the ticket already has its title." >&2; return 1; }
+      [[ -z "$PR_TITLE_OPTION" ]] || { echo "Error: --title can be given only once" >&2; return 1; }
+      # A title is any text, one that starts with -- included; a control character, a newline among them, is a space
+      PR_TITLE_OPTION=${2:-}
+      PR_TITLE_OPTION=${PR_TITLE_OPTION//[[:cntrl:]]/ }
+      [[ "$PR_TITLE_OPTION" == *[![:space:]]* ]] || { echo "Error: --title requires the title of the ticket" >&2; return 1; }
+      shift 2
     else
       PR_ARGS+=("$1")
       shift
@@ -1224,7 +1258,7 @@ cmd_create_pr() {
   parse_local_ci_args "$@" || return 1
   set -- ${PR_ARGS[@]+"${PR_ARGS[@]}"}
   if [[ "$#" -lt 1 || "$#" -gt 2 || ( "$#" -eq 2 && "$2" != "--draft" ) ]]; then
-    echo "Usage: $0 create-pr <ticket-number> [--draft] [--head <branch>] [--base <branch>] [--skip-local-ci \"<reason>\"]" >&2
+    echo "Usage: $0 create-pr <ticket-number>$([[ "$TICKET_KEY_STYLE" != key ]] || echo ' --title "<title>"') [--draft] [--head <branch>] [--base <branch>] [--skip-local-ci \"<reason>\"]" >&2
     return 1
   fi
   if [[ -n "$PR_NUMBER_OPTION" ]]; then
@@ -1234,6 +1268,11 @@ cmd_create_pr() {
   local TICKET_NUMBER=$1
   local draft_args=() head_args=()
   [[ "${2:-}" == "--draft" ]] && draft_args=(--draft)
+  # GitHub holds no issue for a key, so the title of the ticket is the caller's to give
+  if [[ "$TICKET_KEY_STYLE" == key && -z "$PR_TITLE_OPTION" ]] && ticket_is_valid "$TICKET_NUMBER"; then
+    echo "Error: create-pr needs the title of ${TICKET_REF}${TICKET_NUMBER}, which is not an issue of GitHub: give it with --title \"<title>\". No pull request was created." >&2
+    exit 2
+  fi
   pr_branch_context "$TICKET_NUMBER" true || return 1
   # The line a ticket belongs to, found by workflow-cli.sh (base-branch) and passed here (#1434): the pull request of a
   # delivery branch targets it. A release pull request always goes to the release branch, and a delivery one never does.
@@ -1247,8 +1286,12 @@ cmd_create_pr() {
   # A checkout on a host-owned branch (`worktree-agent-<id>`) has nothing of that name to push
   # or to open the pull request from: the ticket branch is already on origin at HEAD (#1036)
   [[ "$PR_HEAD_REMOTE" == true ]] && head_args=(--head "$CURRENT_BRANCH")
-  ISSUE_TITLE=$(gh issue view "$TICKET_NUMBER" --json title --jq ".title" 2>/dev/null) || return 1
-  [[ -n "$ISSUE_TITLE" ]] || { echo "Error: Could not find issue #${TICKET_NUMBER}" >&2; return 1; }
+  if [[ "$TICKET_KEY_STYLE" == key ]]; then
+    ISSUE_TITLE=$PR_TITLE_OPTION
+  else
+    ISSUE_TITLE=$(gh issue view "$TICKET_NUMBER" --json title --jq ".title" 2>/dev/null) || return 1
+  fi
+  [[ -n "$ISSUE_TITLE" ]] || { echo "Error: Could not find issue ${TICKET_REF}${TICKET_NUMBER}" >&2; return 1; }
 
   # The push is read, and then confirmed.
   #
@@ -1295,10 +1338,10 @@ cmd_create_pr() {
   fi
 
   local PR_CREATE_STATUS=0 PR_OUTPUT PR_URL PR_BODY
-  PR_BODY="Resolves #${TICKET_NUMBER}"
-  [[ "$PR_CONTEXT_KIND" == release ]] && PR_BODY="Closes #${TICKET_NUMBER}"
+  PR_BODY="Resolves ${TICKET_REF}${TICKET_NUMBER}"
+  [[ "$PR_CONTEXT_KIND" == release ]] && PR_BODY="Closes ${TICKET_REF}${TICKET_NUMBER}"
   [[ "$LOCAL_CI_SKIPPED" == true ]] && PR_BODY+=$'\n\n'"Local CI gate skipped: ${LOCAL_CI_SKIP_REASON}"
-  PR_OUTPUT=$(gh pr create --title "[#${TICKET_NUMBER}] $ISSUE_TITLE" \
+  PR_OUTPUT=$(gh pr create --title "[${TICKET_REF}${TICKET_NUMBER}] $ISSUE_TITLE" \
     --body "$PR_BODY" --base "$PR_TARGET_BRANCH" ${head_args[@]+"${head_args[@]}"} "${draft_args[@]}" 2>&1) || PR_CREATE_STATUS=$?
   PR_URL=$(echo "$PR_OUTPUT" | grep -oE 'https://[^[:space:]]+/pull/[0-9]+' | head -n 1 || true)
   if [[ "$PR_CREATE_STATUS" -eq 0 && -n "$PR_URL" ]]; then
@@ -1317,7 +1360,7 @@ cmd_create_pr() {
 resolve_ticket_pr_with_head() {
   pr_branch_context "$1" true origin || return 1
   read_branch_pr || return 1
-  [[ $(echo "$BRANCH_PRS" | jq length) -eq 1 ]] || { echo "Error: no open PR for ticket #$1 on ${CURRENT_BRANCH}." >&2; return 1; }
+  [[ $(echo "$BRANCH_PRS" | jq length) -eq 1 ]] || { echo "Error: no open PR for ticket ${TICKET_REF}$1 on ${CURRENT_BRANCH}." >&2; return 1; }
   if [[ "$PR_ORIGIN_RESOLVED" == true ]]; then
     verify_pr_head_on_origin || return 1
   else
@@ -1429,6 +1472,7 @@ case "$COMMAND" in
       refuse_not_github "$COMMAND"
       exit 2
     fi
+    load_ticket_key "$COMMAND"
     ;;
 esac
 

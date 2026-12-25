@@ -363,6 +363,53 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
       expect(ran.status).toBe(0)
       expect(await created(log)).toBe(true)
     })
+
+    // #1575: the workflow and pull request scripts read tickets through `lib/ticket-key.sh`, and refuse without it, naming `sf update`.
+    const TICKET_KEY = '.claude/skills/sf-workflow/lib/ticket-key.sh'
+    const PULL_REQUESTS = '.claude/skills/sf-workflow/github-pr-cli.sh'
+
+    it('restores the ticket key grammar that the refusal of the scripts sends to `sf update` for (#1575)', async () => {
+      const { hashes, manifest } = await previousRelease()
+      for (const gone of [TICKET_KEY, SHARED(TICKET_KEY)]) {
+        await rm(join(projectDir, gone), { force: true })
+        delete hashes[gone]
+      }
+      await writeManifest(manifest)
+      const { log, env } = await withGh()
+
+      const without = runScript(WORKFLOW_SCRIPT, ['create-epic', 'Exports - v1'], env)
+      expect(without.status).toBe(2)
+      expect(without.stderr).toContain('Run: sf update')
+      expect(await created(log)).toBe(false)
+
+      await updateCommand({ nonInteractive: true })
+
+      const template = await readFile(join(TEMPLATES, 'workflow/lib/ticket-key.sh'), 'utf8')
+      const after = await readManifest()
+      for (const added of [TICKET_KEY, SHARED(TICKET_KEY)]) {
+        expect({ added, content: await readFile(join(projectDir, added), 'utf8') }).toEqual({ added, content: template })
+        expect(after.fileHashes[added]).toBe(hashFileContent(template))
+      }
+      expect(runScript(WORKFLOW_SCRIPT, ['create-epic', 'Exports - v1'], env).status).toBe(0)
+      expect(await created(log)).toBe(true)
+    })
+
+    it('runs the refreshed pull request script behind a workflow script the project edited (#1575)', async () => {
+      const { hashes, manifest } = await previousRelease()
+      const edited = '#!/bin/bash\nexec /bin/bash "$(dirname "$0")/github-pr-cli.sh" "$@"\n'
+      await editedCopy(WORKFLOW_SCRIPT, edited, hashes)
+      await writeManifest(manifest)
+
+      await updateCommand({ nonInteractive: true })
+
+      expect(await readFile(join(projectDir, WORKFLOW_SCRIPT), 'utf8')).toBe(edited)
+      expect(existsSync(join(projectDir, `${WORKFLOW_SCRIPT}.saasfoundry.new`))).toBe(true)
+      expect(await readFile(join(projectDir, PULL_REQUESTS), 'utf8')).toBe(await readFile(join(TEMPLATES, 'workflow/github-pr-cli.sh'), 'utf8'))
+      const { env } = await withGh()
+      const refused = runScript(WORKFLOW_SCRIPT, ['ready-pr', '#12'], env)
+      expect(refused.status).toBe(1)
+      expect(refused.stderr).toContain('Error: ticket must be a positive issue number.')
+    })
   })
 
   it('gives a harness without an agents list its Claude Code tier agents, and leaves its other instruction files alone (#929)', async () => {

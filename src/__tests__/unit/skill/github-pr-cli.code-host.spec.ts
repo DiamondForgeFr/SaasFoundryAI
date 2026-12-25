@@ -21,14 +21,26 @@ const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOS
 const BLOCK_START = '# >>> the code host'
 const BLOCK_END = '# <<< the code host'
 
-/** The block of the code host of a script, markers included. */
-function codeHostBlock(script: string): string {
+/** The block of a script between two markers, markers included. */
+function markedBlock(script: string, from: string, to: string): string {
   const text = readFileSync(script, 'utf8')
-  const start = text.indexOf(BLOCK_START)
-  const end = text.indexOf(BLOCK_END)
+  const start = text.indexOf(from)
+  const end = text.indexOf(to)
   expect({ script: path.basename(script), found: start >= 0 && end > start }).toEqual({ script: path.basename(script), found: true })
-  return text.slice(start, end + BLOCK_END.length)
+  return text.slice(start, end + to.length)
 }
+
+const codeHostBlock = (script: string): string => markedBlock(script, BLOCK_START, BLOCK_END)
+
+describe('the ticket key block (#1575)', () => {
+  it('is the same in workflow-cli.sh and github-pr-cli.sh, so that neither runs without the grammar', () => {
+    const [from, to] = ['# >>> the ticket key', '# <<< the ticket key']
+    const block = markedBlock(WORKFLOW_CLI, from, to)
+
+    expect(block).toContain('load_ticket_key()')
+    expect(markedBlock(PR_CLI, from, to)).toBe(block)
+  })
+})
 
 const git = (dir: string, ...args: string[]): void => {
   execFileSync('git', args, { cwd: dir, env: GIT_ENV, stdio: 'ignore' })
