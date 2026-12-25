@@ -85,6 +85,10 @@ export async function readReportOfRun(gh: GhApi, repository: GithubRepository, d
 export interface ScanRun {
   /** `<workflow> / <job>` as a pull request shows it, or the name of a check that is no job of Actions, normalised. */
   group: string
+  /** The same as the forge writes it, cleaned, to be shown. */
+  label: string
+  /** The name of the check run alone, which a declaration may name too. */
+  name: string
   status: string
   conclusion: string | null
   jobId: number | null
@@ -111,7 +115,15 @@ export async function readScanRuns(gh: GhApi, repository: GithubRepository, patt
     }
     const whole = run === null ? check.name : `${run.workflow}${SEPARATOR}${check.name}`
     if (!declared(check.name) && !declared(whole)) continue
-    found.push({ group: normalizeCheck(whole), status: check.status, conclusion: check.conclusion, jobId: check.jobId, run })
+    found.push({ group: normalizeCheck(whole), label: clean(whole, 200), name: check.name, status: check.status, conclusion: check.conclusion, jobId: check.jobId, run })
   }
   return found
+}
+
+/** The declared checks that none of these runs is a run of. Each declared check needs one of its own: the others say nothing of what it would find. */
+export function unrunChecks(patterns: readonly string[], runs: readonly ScanRun[]): string[] {
+  return patterns.filter((pattern) => {
+    const matches = checkMatcher(pattern)
+    return !runs.some((run) => matches(run.name) || matches(run.group))
+  })
 }

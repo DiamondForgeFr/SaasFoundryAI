@@ -107,7 +107,7 @@ describe('sf security unblock, the commands (#1525)', () => {
     await securityUnblockVerifyCommand({ ticket: '41', fix: '20' }, depsOf(made))
     expect(output()).toContain('#12 green run 1201')
     expect(output()).toContain('The record was written into #41.')
-    expect(made.ticket.body).toContain('| #12 | green | 1201 | - |')
+    expect(made.ticket.body).toContain('| #12 | green | `222222222222` | 1201 | - |')
     expect(process.exitCode).toBe(0)
   })
 

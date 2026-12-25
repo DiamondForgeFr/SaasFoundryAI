@@ -1,7 +1,7 @@
 import { mergeBody } from '../../../security/blocker/ticket/body'
 import { testedMergeCommit } from '../../../security/blocker/unblock/evaluate'
 import { verifyUnblock } from '../../../security/blocker/unblock/run'
-import { blockedPull, FIX, fixPull, fixture, headOf, redRun, TICKET } from '../../helpers/unblock-run'
+import { auditRun, blockedPull, FIX, fixPull, fixture, headOf, redRun, TICKET, TWO_CHECKS } from '../../helpers/unblock-run'
 import { ADVISORY, DEVELOP, FIX_COMMIT, FIX_HEAD, OTHER_ADVISORY, sha, type FakePull, type FakeRun, type World } from '../../helpers/unblock-forge'
 
 // #1525, FR-WORKFLOW-12 — after the merge of the fix: AC-3 (a new scan run whose merge commit holds the fix, and a re-run only where it is proven to), AC-4
@@ -17,13 +17,17 @@ const state = (extra: Partial<World> & { pulls?: FakePull[]; runs?: FakeRun[] } 
   ...extra,
   pulls: [merged, ...(extra.pulls ?? [blockedPull(12)])],
   runs: extra.runs ?? [redRun(12)],
-  history: extra.history ?? after()
+  history: extra.history ?? after(),
+  branches: { develop: FIX_COMMIT, ...extra.branches }
 })
 
 /** A pull_request run of #12 whose checkout fetched a test merge commit built on `base`. */
 const checkout = (base: string, merge = sha('7')): FakeRun['checkout'] => ({ pullRequest: 12, merge, base })
 
 const rows = (body: string): string[] => body.split('\n').filter((line) => /^\| #\d+ \|/.test(line))
+
+/** A row of the record as written for a pull request at the head of its number. */
+const row = (pullRequest: number, state: string, run: number, advisories = '-') => `| #${pullRequest} | ${state} | \`${headOf(pullRequest).slice(0, 12)}\` | ${run} | ${advisories} |`
 
 describe('the merge commit a run checked out, read from its log', () => {
   // the line actions/checkout prints for a pull_request run, with a shallow and with a full history
@@ -81,20 +85,86 @@ describe('sf security unblock verify: a run that holds the fix (AC-3)', () => {
     expect(answer.pullRequests[0].needs).toContain('re-running')
   })
 
-  it.each([
+  it.each<[string, Partial<FakeRun>]>([
     ['a workflow_dispatch run, which checks out the head alone', { event: 'workflow_dispatch', checkout: checkout(sha('b')) }],
     ['a run whose log names no merge commit', {}],
-    ['a run whose merge commit is not one of this head', { checkout: { pullRequest: 12, merge: sha('8'), base: sha('b') }, head: headOf(12), log: `+${sha('8')}:refs/remotes/pull/99/merge` }]
+    ['a run whose log names the merge commit of another pull request', { checkout: checkout(sha('b'), sha('8')), log: `+${sha('8')}:refs/remotes/pull/99/merge` }],
+    ['a run whose merge commit is the merge of another head', { checkout: { pullRequest: 12, merge: sha('8'), base: sha('b'), parents: [sha('b'), sha('9')] } }],
+    ['a run whose log names a commit that is no merge', { checkout: { pullRequest: 12, merge: sha('8'), base: sha('b'), parents: [sha('b')] } }]
   ])('does not count %s', async (_label, extra) => {
     const { deps } = fixture(state({ runs: [redRun(12, { id: 1201, conclusion: 'success', ...extra })] }))
     expect((await verifyUnblock(verify, deps)).pullRequests[0]).toMatchObject({ state: 'needs-new-run' })
   })
 
-  it('says it could not tell when the log is gone, and never counts it', async () => {
+  it('says it could not tell when the log is gone, what to do then, and never counts it', async () => {
     const { deps } = fixture(state({ fail: { 'actions/jobs/12010/logs': 'gone' }, runs: [redRun(12, { id: 1201, conclusion: 'success', checkout: checkout(sha('b')) })] }))
     const answer = await verifyUnblock(verify, deps)
     expect(answer.unblocks).toEqual([])
     expect(answer.pullRequests[0]).toMatchObject({ state: 'unknown', reason: 'log-unreadable' })
+    expect(answer.pullRequests[0].needs).toContain('gh pr update-branch 12')
+  })
+
+  it('does not take an old run for a pull request retargeted since to a base without the fix', async () => {
+    const { deps } = fixture(state({ pulls: [blockedPull(12, { base: 'stream/x' })], runs: [redRun(12), redRun(12, { id: 1201, conclusion: 'success', checkout: checkout(sha('b')) })] }))
+    const answer = await verifyUnblock(verify, deps)
+    expect(answer.unblocks).toEqual([])
+    expect(answer.pullRequests[0]).toMatchObject({ state: 'other-base' })
+  })
+
+  it.each([
+    ['whose head holds the fix', { history: after(headOf(12)) }, { conclusion: 'success' }],
+    ['whose run checked out a merge that holds the fix', {}, { conclusion: 'success', checkout: checkout(sha('b')) }]
+  ])('is not green while a declared check of the scan has no run, on a pull request %s', async (_label, world, run) => {
+    const { deps } = fixture(state({ ...world, runs: [redRun(12, { id: 1201, ...run })] }))
+    deps.scan = TWO_CHECKS
+    const answer = await verifyUnblock(verify, deps)
+    expect(answer.unblocks).toEqual([])
+    expect(answer.pullRequests[0]).toMatchObject({ state: 'needs-new-run' })
+    expect(answer.pullRequests[0].needs).toContain('no run of `Audit / audit`')
+  })
+
+  describe('the runs of one check, newest first', () => {
+    /** A run of #12 that passed on a merge that holds the fix. */
+    const proven = (id: number, merge: string, extra: Partial<FakeRun> = {}) => redRun(12, { id, conclusion: 'success', checkout: checkout(sha('b'), merge), ...extra })
+    const gone = (id: number) => ({ [`actions/jobs/${id * 10}/logs`]: 'gone' as const })
+    const older = proven(1201, sha('7'))
+    const oneRead = async (runs: FakeRun[], fail: World['fail'] = {}) => (await verifyUnblock(verify, fixture(state({ runs, fail })).deps)).pullRequests[0]
+
+    it.each([
+      ['a skipped run, which has no log', redRun(12, { id: 1202, conclusion: 'skipped' })],
+      ['a cancelled run', redRun(12, { id: 1202, conclusion: 'cancelled' })],
+      ['a passing run that checked out the head alone', redRun(12, { id: 1202, conclusion: 'success', event: 'workflow_dispatch' })]
+    ])('keeps the older proven green run behind %s', async (_label, newer) => {
+      expect(await oneRead([older, newer])).toMatchObject({ state: 'green', run: 1201 })
+    })
+
+    it('keeps the older proven green run behind a passing one whose log is gone', async () => {
+      expect(await oneRead([older, proven(1202, sha('8'))], gone(1202))).toMatchObject({ state: 'green', run: 1201 })
+    })
+
+    it('says a newer run still running, not the older green one, whatever it checked out', async () => {
+      expect(await oneRead([older, redRun(12, { id: 1202, status: 'in_progress', conclusion: null, event: 'workflow_dispatch' })])).toMatchObject({ state: 'pending', run: 1202 })
+    })
+
+    it('does not hide a newer failing run that does not hold the fix behind an older green one', async () => {
+      expect(await oneRead([older, redRun(12, { id: 1202, event: 'workflow_dispatch' })])).toMatchObject({ state: 'needs-new-run', run: null })
+    })
+
+    it('says red for a newer failing run whose log is gone, not the older green one', async () => {
+      const entry = await oneRead([older, redRun(12, { id: 1202, checkout: checkout(sha('b'), sha('8')) })], gone(1202))
+      expect(entry).toMatchObject({ state: 'red', reason: 'log-unreadable', run: 1202 })
+      expect(entry.needs).toContain('gh pr update-branch 12')
+    })
+
+    it('says it cannot tell when the only thing older than an unreadable green run is a proven red one', async () => {
+      const red = redRun(12, { id: 1201, checkout: checkout(sha('b')) })
+      expect(await oneRead([red, proven(1202, sha('8'))], gone(1202))).toMatchObject({ state: 'unknown', reason: 'log-unreadable', run: 1202 })
+    })
+
+    it('still names the advisory of an older proven red run behind a newer one that does not hold the fix', async () => {
+      const red = redRun(12, { id: 1201, checkout: checkout(sha('b')) })
+      expect(await oneRead([red, redRun(12, { id: 1202, event: 'workflow_dispatch' })])).toMatchObject({ state: 'blocked', advisories: [ADVISORY], run: 1201 })
+    })
   })
 
   it('asks for a run, not for the base, when the head holds the fix and has none: a release pull request after the merge', async () => {
@@ -190,7 +260,7 @@ describe('sf security unblock verify: the record of the ticket (AC-4)', () => {
     const before = ticket.body
     const answer = await verifyUnblock(verify, deps)
     expect(answer.record).toBe('written')
-    expect(rows(ticket.body)).toEqual([`| #12 | green | 1201 | - |`, `| #14 | blocked | 1401 | \`${ADVISORY}\` |`])
+    expect(rows(ticket.body)).toEqual([row(12, 'green', 1201), row(14, 'blocked', 1401, `\`${ADVISORY}\``)])
     expect(ticket.body).toContain('<!-- sf-security-unblock:begin -->')
     expect(ticket.body).toContain('Fix: #20, merged into `develop`.')
     // what was there is kept byte for byte
@@ -215,21 +285,52 @@ describe('sf security unblock verify: the record of the ticket (AC-4)', () => {
     const fixed = { ...both(), runs: [redRun(12, { id: 1201, conclusion: 'success' }), redRun(14, { id: 1402, conclusion: 'success' })] }
     const again = fixture(fixed, { body: first.ticket.body })
     expect((await verifyUnblock(verify, again.deps)).record).toBe('written')
-    expect(rows(again.ticket.body)).toEqual(['| #12 | green | 1201 | - |', '| #14 | green | 1402 | - |'])
+    expect(rows(again.ticket.body)).toEqual([row(12, 'green', 1201), row(14, 'green', 1402)])
     expect(again.ticket.body.match(/sf-security-unblock:begin/g)).toHaveLength(1)
   })
+
+  const greenRow = row(12, 'green', 1201)
+
+  /** The record of `both()`, then a second reading of a world that differs by `extra`, and its row of #12. */
+  const readAgain = async (extra: Partial<World>) => {
+    const first = fixture(both())
+    await verifyUnblock(verify, first.deps)
+    const later = { ...both(), ...extra, pulls: extra.pulls === undefined ? both().pulls : [merged, ...extra.pulls] }
+    const again = fixture(later, { body: first.ticket.body })
+    await verifyUnblock(verify, again.deps)
+    return rows(again.ticket.body)[0]
+  }
 
   it.each([
     ['cannot be read', { fail: { 'pulls/12': 'rate-limited' as const } }],
     ['was merged since', { pulls: [blockedPull(12, { merged: true }), blockedPull(14)] }],
-    ['is running again', { runs: [redRun(12, { id: 1299, status: 'queued', conclusion: null }), redRun(14, { id: 1401 })] }]
+    ['was closed since', { pulls: [blockedPull(12, { state: 'closed' }), blockedPull(14)] }]
   ])('keeps a row that turned green when the pull request %s', async (_label, extra) => {
-    const first = fixture(both())
-    await verifyUnblock(verify, first.deps)
-    const later = { ...both(), ...extra, pulls: 'pulls' in extra ? [merged, ...extra.pulls] : both().pulls }
-    const again = fixture(later, { body: first.ticket.body })
+    expect(await readAgain(extra)).toBe(greenRow)
+  })
+
+  const moved = blockedPull(12, { head: sha('9') })
+
+  it.each([
+    ['is running its scan again', { runs: [redRun(12, { id: 1299, status: 'queued', conclusion: null }), redRun(14, { id: 1401 })] }, '| pending |'],
+    ['has a head nothing proves yet', { pulls: [moved, blockedPull(14)] }, '| needs-new-run |'],
+    ['was merged from another head', { pulls: [blockedPull(12, { merged: true, head: sha('9') }), blockedPull(14)] }, '| merged |'],
+    ['fails with a report that expired', { runs: [redRun(12, { id: 1299, expired: true }), redRun(14, { id: 1401 })] }, '| red |']
+  ])('takes back a row that turned green when the pull request %s', async (_label, extra, shown) => {
+    const said = await readAgain(extra)
+    expect(said).toContain(shown)
+    expect(said).not.toContain('green')
+  })
+
+  it('takes back a row that turned green when a second declared check fails after it', async () => {
+    const two = (audit: Partial<FakeRun>) => state({ history: after(headOf(12)), runs: [redRun(12, { id: 1201, conclusion: 'success' }), auditRun(1202, headOf(12), audit)] })
+    const first = fixture(two({}))
+    first.deps.scan = TWO_CHECKS
+    expect((await verifyUnblock(verify, first.deps)).unblocks).toEqual([12])
+    const again = fixture(two({ conclusion: 'failure', expired: true }), { body: first.ticket.body })
+    again.deps.scan = TWO_CHECKS
     await verifyUnblock(verify, again.deps)
-    expect(rows(again.ticket.body)[0]).toBe('| #12 | green | 1201 | - |')
+    expect(rows(again.ticket.body)[0]).toContain('| red |')
   })
 
   it('replaces a green row when an advisory blocks the pull request again, and marks one the ticket does not list', async () => {
@@ -237,14 +338,14 @@ describe('sf security unblock verify: the record of the ticket (AC-4)', () => {
     await verifyUnblock(verify, first.deps)
     const again = fixture({ ...both(), runs: [redRun(12, { id: 1299, blocking: [OTHER_ADVISORY] }), redRun(14, { id: 1401 })] }, { body: first.ticket.body })
     await verifyUnblock(verify, again.deps)
-    expect(rows(again.ticket.body)[0]).toBe(`| #12 | blocked | 1299 | \`${OTHER_ADVISORY}\` (not in this ticket) |`)
+    expect(rows(again.ticket.body)[0]).toBe(row(12, 'blocked', 1299, `\`${OTHER_ADVISORY}\` (not in this ticket)`))
   })
 
   it('keeps the record when sf security ticket rewrites its own block', async () => {
     const { deps, ticket } = fixture(both())
     await verifyUnblock(verify, deps)
     const next = mergeBody(ticket.body, { advisories: [], pullRequests: [99], earlier: [] })
-    expect(next.ok && next.body).toContain('| #12 | green | 1201 | - |')
+    expect(next.ok && next.body).toContain(row(12, 'green', 1201))
     expect(next.ok && next.body).toContain('- #99')
   })
 

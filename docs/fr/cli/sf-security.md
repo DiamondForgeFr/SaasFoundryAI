@@ -603,23 +603,25 @@ qu'elle ne vient pas d'un fork. `verify` écrit dans le ticket. Aucune des deux 
 
 ### Avant le merge
 
-`list` ne répond `ready` que lorsque le correctif est ouvert, sorti du brouillon et fusionnable, que son contrôle passe sur sa tête, que la vérification qu'applique `ready-pr` est verte sur cette tête
-(`local-ci-gate`, qui ne change rien) et que la tête est toujours la même à la fin de la lecture. Sinon la réponse est `not-ready`, avec la raison.
+`list` ne répond `ready` que lorsque le correctif est ouvert, sorti du brouillon et fusionnable, que chaque check de contrôle déclaré a un run qui passe sur sa tête, et que la vérification qu'applique
+`ready-pr` est verte sur cette tête (`local-ci-gate`, qui ne change rien). Le correctif est relu à la fin : il doit toujours être ouvert et sorti du brouillon, à la même tête et vers la même base.
+Sinon la réponse est `not-ready`, avec la raison.
 
-Quand il est prêt, `message` est ce que la session dit au développeur : `merge #20, it unblocks #12, #14.`, les pull requests étant celles que le ticket liste. Une pull request dont le dernier rapport
-ne peut pas être lu reste dans le message, avec une note disant qu'un autre blocage qui lui serait propre n'est pas écarté. Le message est une prévision : seul `verify` montre qu'une pull request est
-débloquée.
+Quand il est prêt, `message` est ce que la session dit au développeur : `merge #20, it unblocks #12, #14.`, les pull requests étant celles que le ticket liste. Un check en échec n'est le blocage du
+ticket que si le ticket liste ce qui le bloque : l'avis, pour le même paquet, la même version et le même emplacement. Une pull request dont le dernier rapport ne peut pas être lu reste dans le
+message, avec une note disant qu'un autre blocage qui lui serait propre n'est pas écarté. Le message est une prévision : seul `verify` montre qu'une pull request est débloquée.
 
-| État             | Dans le message | Signification                                                                                 |
-| ---------------- | --------------- | --------------------------------------------------------------------------------------------- |
-| `will-unblock`   | oui             | Son contrôle échoue sur les seuls avis du ticket, ou n'a pas encore rendu de verdict          |
-| `other-base`     | non             | Elle vise une autre branche que le correctif : cette branche a elle aussi besoin du correctif |
-| `conflicting`    | non             | Elle est en conflit avec sa base : GitHub n'y lance aucun workflow `pull_request`             |
-| `own-advisories` | non             | Un avis que le ticket ne liste pas la bloque aussi                                            |
-| `already-green`  | non             | Son dernier contrôle passe déjà                                                               |
-| `closed`         | non             | Fermée sans merge depuis                                                                      |
-| `merged`         | non             | Mergée depuis                                                                                 |
-| `unknown`        | non             | Elle n'a pas pu être lue (limite de débit, pas de réseau) : relancez la commande              |
+| État             | Dans le message | Signification                                                                                                    |
+| ---------------- | --------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `will-unblock`   | oui             | Chaque check de contrôle déclaré a un verdict, et ce qui échoue est ce que le ticket liste                       |
+| `other-base`     | non             | Elle vise une autre branche que le correctif : cette branche a elle aussi besoin du correctif                    |
+| `conflicting`    | non             | Elle est en conflit avec sa base : GitHub n'y lance aucun workflow `pull_request`                                |
+| `own-advisories` | non             | Autre chose que ce que le ticket liste la bloque aussi : un avis, ou le même dans un autre paquet ou dossier     |
+| `no-verdict`     | non             | Un check de contrôle déclaré n'a aucun run sur sa tête, ou un run en cours, annulé ou sauté : `needs` dit lequel |
+| `already-green`  | non             | Son dernier contrôle passe déjà                                                                                  |
+| `closed`         | non             | Fermée sans merge depuis                                                                                         |
+| `merged`         | non             | Mergée depuis                                                                                                    |
+| `unknown`        | non             | Elle n'a pas pu être lue (limite de débit, pas de réseau) : relancez la commande                                 |
 
 Une pull request de release, dont la branche de tête est la base du correctif, est atteinte par le merge et n'est pas `other-base`.
 
@@ -630,34 +632,40 @@ relancer un run reprend le même commit : une relance n'apporte jamais le correc
 
 - la tête de la pull request contient le merge du correctif : alors tout run sur cette tête le contient, y compris un run `workflow_dispatch` sur la branche (la façon dont un projet lance ses checks
   tant qu'une pull request est en brouillon) ;
-- le journal d'un run `pull_request` nomme le commit de merge qu'il a extrait (`+<sha>:refs/remotes/pull/<n>/merge`), et ce commit est le merge de la tête actuelle dans une base qui contient le
-  correctif.
+- le journal d'un run `pull_request` nomme le commit de merge qu'il a extrait (`+<sha>:refs/remotes/pull/<n>/merge`), ce commit est le merge de la tête actuelle dans une base qui contient le
+  correctif, et la branche que vise la pull request le contient à présent : redirigée depuis, un ancien run a été construit sur une autre base.
 
 Tout le reste ne compte pour rien, un run vert compris. Une pull request sans un tel run est `needs-new-run` : sa branche reprend la base (`gh pr update-branch <n>`), ce qui démarre un nouveau run.
 `verify` ne le fait pas : une branche que la session ne livre pas est celle de quelqu'un d'autre, on demande donc d'abord au développeur, et un fork est mis à jour par son auteur.
 
-| État            | Débloquée | Signification                                                                                  |
-| --------------- | --------- | ---------------------------------------------------------------------------------------------- |
-| `green`         | oui       | Un run qui contient le correctif passe                                                         |
-| `blocked`       | non       | Un run qui contient le correctif échoue sur un avis, qui est nommé                             |
-| `red`           | non       | Un run qui contient le correctif échoue pour une autre raison, ou son rapport ne peut être lu  |
-| `pending`       | non       | Le run est encore en cours                                                                     |
-| `no-verdict`    | non       | Le run a été annulé ou sauté                                                                   |
-| `needs-new-run` | non       | Aucun run dont il soit prouvé qu'il contient le correctif                                      |
-| `conflicting`   | non       | Elle est en conflit avec sa base : GitHub ne fait pas de commit de merge, donc aucun run       |
-| `other-base`    | non       | Sa base ne contient pas le correctif                                                           |
-| `closed`        | non       | Fermée sans merge depuis                                                                       |
-| `merged`        | non       | Mergée depuis                                                                                  |
-| `unknown`       | non       | Une lecture a échoué, ou le journal qui prouverait le run a disparu : jamais comptée débloquée |
+Chaque check de contrôle déclaré doit le montrer : un check sans run sur la tête laisse la pull request non `green`. Les runs d'un check sont lus du plus récent au plus ancien. Un run encore en cours
+est la réponse (`pending`), un run annulé ou sauté est passé, et le premier dont il est prouvé qu'il contient le correctif est la réponse. Un run en échec plus récent n'est jamais passé au profit d'un
+ancien run vert : s'il n'est pas prouvé qu'il contient le correctif, aucun ancien vert ne compte, et si son journal ne peut être lu il est `red`. Un run réussi plus récent dont le journal ne peut être
+lu ne masque aucun ancien run vert prouvé.
+
+| État            | Débloquée | Signification                                                                               |
+| --------------- | --------- | ------------------------------------------------------------------------------------------- |
+| `green`         | oui       | Chaque check de contrôle a un run qui contient le correctif et passe                        |
+| `blocked`       | non       | Un run qui contient le correctif échoue sur un avis, qui est nommé                          |
+| `red`           | non       | Un run échoue et aucun avis ne peut lui être nommé : aucun dans son rapport, ou rien de lu  |
+| `pending`       | non       | Un run est encore en cours                                                                  |
+| `no-verdict`    | non       | Sa tête contient le correctif, et le run a été annulé ou sauté                              |
+| `needs-new-run` | non       | Un check de contrôle n'a aucun run dont il soit prouvé qu'il contient le correctif          |
+| `conflicting`   | non       | Elle est en conflit avec sa base : GitHub ne fait pas de commit de merge, donc aucun run    |
+| `other-base`    | non       | Sa base ne contient pas le correctif                                                        |
+| `closed`        | non       | Fermée sans merge depuis                                                                    |
+| `merged`        | non       | Mergée depuis                                                                               |
+| `unknown`       | non       | Une lecture a échoué, ou le journal qui prouverait un run réussi a disparu : jamais comptée |
 
 Avec plusieurs checks de contrôle, une pull request est `green` quand tous le sont. Deux limites : `verify` lit ce que le contrôle a dit et ne regarde pas si la pull request a modifié le contrôle
 lui-même, ce dont sa relecture est chargée ; et GitHub ne garde les journaux et le rapport d'un run qu'un temps limité, après quoi un nouveau run est nécessaire.
 
 ### La trace dans le ticket
 
-`verify` écrit dans le ticket un second bloc généré, une ligne par pull request que le ticket liste. Le texte autour n'est jamais touché. Un second lancement sur les mêmes faits ne change rien (aucune
-date n'est écrite) ; une ligne devenue `green` le reste sauf si un avis bloque de nouveau la pull request, et une pull request illisible ne retire aucune ligne. La trace est écrite que le ticket soit
-encore ouvert ou que le merge l'ait fermé, avec les lectures et les reprises de `sf security ticket`, et seulement quand on sait que l'auteur du ticket peut écrire.
+`verify` écrit dans le ticket un second bloc généré, une ligne par pull request que le ticket liste, avec la tête à laquelle elle a été lue. Le texte autour n'est jamais touché. Un second lancement
+sur les mêmes faits ne change rien (aucune date n'est écrite). Une ligne est remplacée par ce qu'un lancement suivant lit, à deux exceptions près : une pull request illisible ne retire aucune ligne,
+et une ligne `green` survit à une lecture manquée, à un merge ou à une fermeture de la tête même à laquelle elle a été prouvée. Tout autre état, et toute autre tête, la remplacent. La trace est écrite
+que le ticket soit encore ouvert ou que le merge l'ait fermé, avec les lectures et les reprises de `sf security ticket`, et seulement quand on sait que l'auteur du ticket peut écrire.
 
 ```markdown
 <!-- sf-security-unblock:begin -->
@@ -666,10 +674,10 @@ encore ouvert ou que le merge l'ait fermé, avec les lectures et les reprises de
 
 Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write your own text outside the two markers, what is between them is rewritten.
 
-| Pull request | State         | Scan run | Still blocking |
-| ------------ | ------------- | -------- | -------------- |
-| #12          | green         | 1201     | -              |
-| #14          | needs-new-run | -        | -              |
+| Pull request | State         | Head           | Scan run | Still blocking |
+| ------------ | ------------- | -------------- | -------- | -------------- |
+| #12          | green         | `222222222222` | 1201     | -              |
+| #14          | needs-new-run | `444444444444` | -        | -              |
 
 <!-- sf-security-unblock:end -->
 ```
@@ -693,12 +701,13 @@ Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write 
 | `fix-draft`             | `not-ready`   | Le correctif est encore en brouillon : `ready-pr` vient d'abord                                       |
 | `fix-conflicting`       | `not-ready`   | Le correctif est en conflit avec sa base                                                              |
 | `mergeability-unknown`  | `not-ready`   | GitHub n'a pas encore calculé s'il peut être mergé : relancez la commande                             |
-| `scan-not-run`          | `not-ready`   | Aucun run du contrôle ne donne de verdict sur sa tête                                                 |
+| `scan-not-run`          | `not-ready`   | Un check de contrôle déclaré n'a aucun run qui donne un verdict sur sa tête                           |
 | `scan-pending`          | `not-ready`   | Le contrôle tourne encore sur sa tête                                                                 |
 | `scan-red`              | `not-ready`   | Le contrôle échoue sur sa tête                                                                        |
 | `gate-red`              | `not-ready`   | La vérification qu'applique `ready-pr` n'est pas verte : `workflow-cli.sh local-ci-gate` dit pourquoi |
 | `gate-unavailable`      | `not-ready`   | Cette vérification ne peut pas tourner ici (worktree délégué, pas de script de workflow)              |
 | `head-moved`            | `not-ready`   | Le correctif a été poussé pendant sa lecture                                                          |
+| `base-changed`          | `not-ready`   | Le correctif a été redirigé vers une autre base pendant sa lecture                                    |
 | `no-scan-declared`      | `refused`     | Le projet ne déclare aucun contrôle des dépendances                                                   |
 | `declaration-invalid`   | `refused`     | La déclaration du contrôle n'est pas exploitable                                                      |
 | `no-report-declared`    | `refused`     | Elle ne nomme aucun rapport : rien ne peut dire ce qui bloque une pull request                        |
@@ -747,8 +756,8 @@ toujours là, dans cet ordre.
 | `record`                 | `written`, `unchanged` ou `would-write` pour `verify` ; `null` quand il n'y en a pas        |
 | `warnings`               | Ce qui n'est pas comme il faudrait et que le résultat ne dit pas                            |
 
-Chaque élément de `pullRequests` contient `pullRequest`, `state`, `base`, `delivers` (les tickets qu'elle livre, ce qui dit à qui est la branche), `run` (le run sur lequel repose l'état), `advisories`
-(les avis qui la bloquent encore), `reason` (pourquoi elle est `unknown` ou `red`) et `needs` (ce qu'il lui faut encore, en mots).
+Chaque élément de `pullRequests` contient `pullRequest`, `state`, `base`, `head` (la tête à laquelle l'état a été lu), `delivers` (les tickets qu'elle livre, ce qui dit à qui est la branche), `run`
+(le run sur lequel repose l'état), `advisories` (les avis qui la bloquent encore), `reason` (pourquoi elle est `unknown` ou `red`) et `needs` (ce qu'il lui faut encore, en mots).
 
 ```json
 {
@@ -765,11 +774,22 @@ Chaque élément de `pullRequests` contient `pullRequest`, `state`, `base`, `del
   "fixCommit": null,
   "unblocks": [12],
   "pullRequests": [
-    { "pullRequest": 12, "state": "will-unblock", "base": "develop", "delivers": [12], "run": 1200, "advisories": [], "reason": null, "needs": null },
+    {
+      "pullRequest": 12,
+      "state": "will-unblock",
+      "base": "develop",
+      "head": "2222222222222222222222222222222222222222",
+      "delivers": [12],
+      "run": 1200,
+      "advisories": [],
+      "reason": null,
+      "needs": null
+    },
     {
       "pullRequest": 13,
       "state": "other-base",
       "base": "stream/billing",
+      "head": "3333333333333333333333333333333333333333",
       "delivers": [13],
       "run": null,
       "advisories": [],

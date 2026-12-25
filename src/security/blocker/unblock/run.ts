@@ -2,10 +2,11 @@ import { ticketsDeliveredBy } from '../../../harness/shared-blockers'
 import type { GithubRepository } from '../../../lines/protection'
 import { declarationProblems, parseDeclaration } from '../../scan-declaration'
 import { failureReason } from '../classify'
-import { ForgeFailure, readMergeBase, readPullRequest, type GhApi, type PullRequestFacts } from '../forge'
+import type { BlockingAdvisory } from '../contract'
+import { ForgeFailure, readPullRequest, type GhApi, type PullRequestFacts } from '../forge'
 import { clean } from '../text'
 import { BoardError, type TicketBoard } from '../ticket/board'
-import { parseBody } from '../ticket/body'
+import { listsFinding, parseBody } from '../ticket/body'
 import { canWriteTicket, isMaintainerTicket, type FoundTicket } from '../ticket/found'
 import { writeTicket } from '../ticket/write'
 import {
@@ -22,7 +23,7 @@ import {
   type UnblockUnsupportedReason,
   type VerifyState
 } from './contract'
-import { afterFix, blockingOf, latestRuns, type ScanContext } from './evaluate'
+import { afterFix, blockingOf, latestRuns, type LatestRuns, type ScanContext } from './evaluate'
 import { mergeRecord, type UnblockRecord } from './record'
 
 /**
@@ -84,6 +85,8 @@ interface Opened {
   /** The pull requests the ticket lists, the fix apart. */
   listed: number[]
   advisories: ReadonlySet<string>
+  /** The rows of the table of the ticket: which package, version and location it lists each advisory for. */
+  rows: Array<{ id: string; text: string }>
   fix: PullRequestFacts
 }
 
@@ -131,6 +134,7 @@ async function open(input: UnblockInput, deps: UnblockDeps): Promise<Opened> {
     ticket,
     listed: body.pullRequests.filter((number) => number !== input.fix),
     advisories: new Set(body.advisories),
+    rows: body.rows,
     fix
   }
 }
@@ -153,12 +157,9 @@ function stopped(step: UnblockStep, input: UnblockInput, error: unknown, fields:
 /** One pull request of the answer, its keys in the order of the contract. */
 function entryOf(pullRequest: number, facts: PullRequestFacts | null, patterns: readonly string[], fields: Pick<UnblockEntry, 'state'> & Partial<UnblockEntry>): UnblockEntry {
   const { state, run = null, advisories = [], reason = null, needs = null } = fields
-  const [base, delivers] = facts === null ? [null, []] : [clean(facts.base, 200), ticketsDeliveredBy(facts, patterns)]
-  return { pullRequest, state, base, delivers, run, advisories, reason, needs }
+  const [base, head, delivers] = facts === null ? [null, null, []] : [clean(facts.base, 200), facts.headSha, ticketsDeliveredBy(facts, patterns)]
+  return { pullRequest, state, base, head, delivers, run, advisories, reason, needs }
 }
-
-/** A branch as a path of the API, each segment encoded. */
-const refPath = (branch: string): string => branch.split('/').map(encodeURIComponent).join('/')
 
 /** Does the merge of the fix put it on this pull request: the same base, or a release pull request whose head is that base. */
 const reachedByMerge = (facts: PullRequestFacts, base: string): boolean => facts.base === base || (!facts.fork && facts.headRef === base)
@@ -167,9 +168,28 @@ const settledState = (facts: PullRequestFacts): 'closed' | 'merged' | null => (f
 
 const SETTLED_NEEDS = { closed: 'Closed without a merge since: nothing to unblock.', merged: 'Merged since: nothing to unblock.' }
 
+/** A declared check as the manifest writes it, for a sentence. */
+const checkName = (text: string): string => `\`${clean(text, 200)}\``
+
+/** What of the declared scan has no verdict on a head, in words; empty when every declared check has one. */
+function unsaid({ latest, unrun }: LatestRuns): string[] {
+  const waiting = latest.filter(({ result }) => result === 'pending' || result === 'none')
+  return [
+    ...unrun.map((pattern) => `no run of ${checkName(pattern)}`),
+    ...waiting.map(({ run, result }) => `${checkName(run.label)} ${result === 'pending' ? 'is still running' : 'was cancelled or skipped'}`)
+  ]
+}
+
+/** A finding the ticket does not list, as a person tells it apart: its id alone, or with where it is when the ticket has that id elsewhere. */
+function namedFinding(finding: BlockingAdvisory, listed: ReadonlySet<string>): string {
+  if (!listed.has(finding.id)) return finding.id
+  const version = finding.version === null ? '' : ` ${clean(finding.version, 64)}`
+  return `${finding.id} (${clean(finding.package, 100)}${version} in ${clean(finding.location, 200)})`
+}
+
 /** What the merge of the fix will do for one pull request the ticket lists. */
 async function beforeMerge(number: number, opened: Opened, deps: UnblockDeps): Promise<UnblockEntry> {
-  const { context, fix, advisories } = opened
+  const { context, fix, advisories, rows } = opened
   let facts: PullRequestFacts | null = null
   const entry = (fields: Parameters<typeof entryOf>[3]): UnblockEntry => entryOf(number, facts, deps.patterns, fields)
   try {
@@ -182,18 +202,26 @@ async function beforeMerge(number: number, opened: Opened, deps: UnblockDeps): P
     }
     if (facts.mergeable === false) return entry({ state: 'conflicting', needs: `It conflicts with ${base}: GitHub runs no pull_request workflow on it until the conflicts are resolved.` })
 
-    const latest = await latestRuns(context, facts.headSha)
-    const failing = latest.filter(({ result }) => result === 'failed')
-    if (failing.length === 0) {
-      const green = latest.length > 0 && latest.every(({ result }) => result === 'success')
-      return green ? entry({ state: 'already-green', run: latest[0].run.run?.id ?? null, needs: 'Its latest scan run passes already.' }) : entry({ state: 'will-unblock' })
-    }
+    const scan = await latestRuns(context, facts.headSha)
+    const failing = scan.latest.filter(({ result }) => result === 'failed')
     const blocking = await Promise.all(failing.map(({ run }) => blockingOf(context, run, facts?.headSha ?? '')))
-    const run = failing[0].run.run?.id ?? null
-    const others = [...new Set(blocking.flatMap((read) => read.advisories))].filter((id) => !advisories.has(id))
+    const run = (failing[0] ?? scan.latest[0])?.run.run?.id ?? null
+    const others = blocking.flatMap((read) => read.findings).filter((finding) => !advisories.has(finding.id) || !listsFinding(rows, finding))
     if (others.length > 0) {
-      return entry({ state: 'own-advisories', run, advisories: others, needs: `Also blocked by ${others.join(', ')}, which the ticket does not list: they stay after the merge.` })
+      const named = [...new Set(others.map((finding) => namedFinding(finding, advisories)))].join(', ')
+      return entry({
+        state: 'own-advisories',
+        run,
+        advisories: [...new Set(others.map((finding) => finding.id))],
+        needs: `Also blocked by ${named}, which the ticket does not list: it stays after the merge.`
+      })
     }
+    // a check that has not spoken may hold a blocker of its own: nothing is announced for it
+    const missing = unsaid(scan)
+    if (missing.length > 0) {
+      return entry({ state: 'no-verdict', run, needs: `No verdict yet on this head: ${missing.join(', ')}. Whether something of its own blocks it cannot be told: run this again once it has one.` })
+    }
+    if (failing.length === 0) return entry({ state: 'already-green', run, needs: 'Its latest scan run passes already.' })
     return entry({ state: 'will-unblock', run, reason: blocking.find((read) => read.reason !== null)?.reason ?? null })
   } catch (error) {
     if (!(error instanceof ForgeFailure)) throw error
@@ -212,7 +240,7 @@ const numbers = (list: readonly number[]): string => list.map((number) => `#${nu
 function mergeMessage(input: UnblockInput, entries: UnblockEntry[]): string {
   const unblocked = entries.filter((entry) => entry.state === 'will-unblock')
   if (entries.length === 0) return `merge #${input.fix}: #${input.ticket} lists no other pull request.`
-  if (unblocked.length === 0) return `merge #${input.fix}: the merge unblocks none of the pull requests #${input.ticket} lists, as they stand.`
+  if (unblocked.length === 0) return `merge #${input.fix}: the merge is not shown to unblock any pull request #${input.ticket} lists, as they stand.`
   const notes = unblocked.filter((entry) => entry.reason !== null).map(noteOf)
   return `merge #${input.fix}, it unblocks ${numbers(unblocked.map((entry) => entry.pullRequest))}.${notes.length === 0 ? '' : ` (${notes.join('; ')}.)`}`
 }
@@ -224,30 +252,35 @@ export async function listUnblock(input: UnblockInput, deps: UnblockDeps): Promi
     const opened = await open(input, deps)
     const { context, fix } = opened
     about = { base: clean(fix.base, 200), head: fix.headSha }
-    if (fix.merged === true) {
-      return answerOf('list', input, {
+    const mergedAlready = (): UnblockAnswer =>
+      answerOf('list', input, {
         ...about,
         outcome: 'merged',
         reason: null,
         message: `#${input.fix} is merged already: run \`sf security unblock verify --ticket ${input.ticket} --fix ${input.fix}\`.`
       })
-    }
+    if (fix.merged === true) return mergedAlready()
     if (!fix.open) throw notReady('fix-closed')
     if (fix.draft !== false) throw notReady('fix-draft')
     if (fix.mergeable === false) throw notReady('fix-conflicting')
     if (fix.mergeable === null) throw notReady('mergeability-unknown')
     const scan = await latestRuns(context, fix.headSha)
-    if (scan.some(({ result }) => result === 'failed')) throw notReady('scan-red')
-    if (scan.some(({ result }) => result === 'pending')) throw notReady('scan-pending')
-    if (scan.length === 0 || scan.some(({ result }) => result !== 'success')) throw notReady('scan-not-run')
+    if (scan.latest.some(({ result }) => result === 'failed')) throw notReady('scan-red')
+    if (scan.latest.some(({ result }) => result === 'pending')) throw notReady('scan-pending')
+    const missing = unsaid(scan)
+    if (missing.length > 0) throw notReady('scan-not-run', ` Missing: ${missing.join(', ')}.`)
     const gate = await deps.gate(input.ticket, input.fix)
     if (gate !== 'green') throw notReady(gate === 'red' ? 'gate-red' : 'gate-unavailable', ` \`workflow-cli.sh local-ci-gate ${input.ticket} --pr ${input.fix}\` says why.`)
 
     const entries: UnblockEntry[] = []
     for (const number of opened.listed) entries.push(await beforeMerge(number, opened, deps))
-    // what was found green is the head read first: a push since would ask for a merge of commits nothing checked
+    // what was found green is the fix as it was read first: pushed, closed, turned into a draft or retargeted since, it is not the one to merge
     const again = await readPullRequest(deps.gh, context.repository, input.fix)
+    if (again.merged === true) return mergedAlready()
+    if (!again.open) throw notReady('fix-closed')
+    if (again.draft !== false) throw notReady('fix-draft')
     if (again.headSha !== fix.headSha) throw notReady('head-moved')
+    if (again.base !== fix.base) throw notReady('base-changed')
     return answerOf('list', input, {
       ...about,
       outcome: 'ready',
@@ -261,20 +294,31 @@ export async function listUnblock(input: UnblockInput, deps: UnblockDeps): Promi
   }
 }
 
-/** What a pull request still needs when no run is proven to hold the fix, or when its run says it is still blocked. */
-function needsOf(state: VerifyState, number: number, facts: PullRequestFacts, advisories: string[]): string | null {
+/** How a pull request whose head does not hold the fix gets a run that does. */
+function newRunOf(number: number, facts: PullRequestFacts): string {
   const base = clean(facts.base, 200)
+  const act = facts.fork
+    ? `its author takes ${base} into their branch`
+    : `take ${base} into its branch (\`gh pr update-branch ${number}\`; ask the developer first for a branch the session does not deliver)`
+  return `${act}, then run verify again.`
+}
+
+/** What a pull request still needs when no run is proven to hold the fix, or when its run says it is still blocked. */
+function needsOf(state: VerifyState, number: number, facts: PullRequestFacts, said: { advisories: string[]; reason: string | null; unrun: string[] }): string | null {
+  const absent = said.unrun.map(checkName).join(', ')
   switch (state) {
     case 'needs-new-run': {
-      const act = facts.fork
-        ? `its author takes ${base} into their branch`
-        : `take ${base} into its branch (\`gh pr update-branch ${number}\`; ask the developer first for a branch the session does not deliver)`
-      return `No scan run on it is proven to hold the fix, and re-running a run reuses the commit it ran: ${act}, then run verify again.`
+      const none = absent === '' ? '' : `There is no run of ${absent} on its head. `
+      return `${none}Not every scan check has a run proven to hold the fix, and re-running a run reuses the commit it ran: ${newRunOf(number, facts)}`
     }
+    case 'unknown':
+      return `The log of its latest passing run cannot be read, so nothing proves that run held the fix: ${newRunOf(number, facts)}`
     case 'blocked':
-      return `Still blocked by ${advisories.join(', ')}.`
+      return `Still blocked by ${said.advisories.join(', ')}.`
     case 'red':
-      return 'Its scan check fails for another reason than an advisory: read the run.'
+      return said.reason === 'log-unreadable'
+        ? `Its scan check fails, and the log that would say whether that run held the fix cannot be read: ${newRunOf(number, facts)}`
+        : 'Its scan check fails and no advisory can be named from its report: read the run.'
     case 'pending':
       return 'A scan run is still running: run verify again when it ends.'
     case 'no-verdict':
@@ -293,15 +337,18 @@ async function afterMerge(number: number, opened: Opened, commit: string, deps: 
     facts = await readPullRequest(deps.gh, context.repository, number)
     const settled = settledState(facts)
     if (settled !== null) return entry({ state: settled, needs: SETTLED_NEEDS[settled] })
-    const result = await afterFix(context, facts.headSha, number, commit)
+    const result = await afterFix(context, { number, head: facts.headSha, base: facts.base }, commit)
     if (result.state !== 'unproven') {
-      return entry({ state: result.state, run: result.run, advisories: result.advisories, reason: result.reason, needs: needsOf(result.state, number, facts, result.advisories) })
+      return entry({ state: result.state, run: result.run, advisories: result.advisories, reason: result.reason, needs: needsOf(result.state, number, facts, result) })
     }
-    if (result.headHolds) return entry({ state: 'needs-new-run', needs: 'Its head holds the fix and no scan run on it gives a verdict yet: wait for one, or start one, then run verify again.' })
+    if (result.headHolds) {
+      const missing = result.unrun.length === 0 ? 'no scan run on it gives a verdict yet' : `there is no run of ${result.unrun.map(checkName).join(', ')} on it`
+      return entry({ state: 'needs-new-run', needs: `Its head holds the fix and ${missing}: wait for one, or start one, then run verify again.` })
+    }
     const base = clean(facts.base, 200)
     // another base that has not taken the fix in: no run of this pull request can hold it, and what blocked it still does
-    if (!reachedByMerge(facts, fix.base) && (await readMergeBase(deps.gh, context.repository, commit, refPath(facts.base))) !== commit) {
-      const last = (await latestRuns(context, facts.headSha)).find(({ result: said }) => said === 'failed')
+    if (!reachedByMerge(facts, fix.base) && !result.baseHolds) {
+      const last = (await latestRuns(context, facts.headSha)).latest.find(({ result: said }) => said === 'failed')
       const blocking = last === undefined ? { advisories: [] as string[] } : await blockingOf(context, last.run, facts.headSha)
       return entry({
         state: 'other-base',
@@ -312,7 +359,7 @@ async function afterMerge(number: number, opened: Opened, commit: string, deps: 
     }
     facts = await readSettled(deps, context.repository, number)
     if (facts.mergeable === false) return entry({ state: 'conflicting', needs: `It conflicts with ${base}: GitHub runs no pull_request workflow on it until the conflicts are resolved.` })
-    return entry({ state: 'needs-new-run', needs: needsOf('needs-new-run', number, facts, []) })
+    return entry({ state: 'needs-new-run', needs: needsOf('needs-new-run', number, facts, result) })
   } catch (error) {
     if (!(error instanceof ForgeFailure)) throw error
     return entry({ state: 'unknown', reason: failureReason(error.kind), needs: 'It could not be read: run verify again.' })
@@ -383,7 +430,7 @@ export async function verifyUnblock(input: UnblockInput & { dryRun: boolean }, d
       fix: input.fix,
       base: fix.base,
       listed: opened.advisories,
-      rows: entries.map((entry) => ({ pullRequest: entry.pullRequest, state: entry.state as VerifyState, run: entry.run, advisories: entry.advisories }))
+      rows: entries.map((entry) => ({ pullRequest: entry.pullRequest, state: entry.state as VerifyState, head: entry.head, run: entry.run, advisories: entry.advisories }))
     }
     try {
       if (input.dryRun) {

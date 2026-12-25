@@ -76,6 +76,8 @@ describe.each(RED_CHECK_DOCUMENTS)('the shared-blocker guidance — %s', (_label
     )
     expect(reference).toContain('After the merge, `verify`, same options, records each pull request in the ticket')
     expect(reference).toContain('ask first for a branch you do not deliver')
+    // what is run again is the reading, never a run of the forge: re-running one proves nothing
+    expect(reference).toContain('then run `verify` again.')
   })
 
   it('sends the session from the hand-backs of the delegation reference to it', () => {
