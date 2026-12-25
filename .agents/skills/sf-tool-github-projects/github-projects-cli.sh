@@ -494,12 +494,7 @@ require_spike_type() {
   local owner
   owner=$(_get_issue_types_owner)
   [ -n "$owner" ] || exit 1
-  # An organisation that cannot be asked is not one that lacks the type
-  if ! _get_org_issue_types "$owner" >/dev/null; then
-    echo -e "${ERR_RED}✗ The issue types of org '${owner}' could not be read, so no spike was created.${ERR_NC}" >&2
-    echo "  Check the network and 'gh auth status', then run the command again." >&2
-    exit 1
-  fi
+  _require_org_issue_types "$owner" "no spike was created"
   if [ -z "$(_find_type_id "$owner" sf-spike)" ]; then
     echo -e "${ERR_RED}✗ Issue type 'sf-spike' was not found on org '${owner}', so no spike was created.${ERR_NC}" >&2
     echo "  It is created once for the organisation (admin:org scope): $0 ensure-issue-types" >&2
@@ -2712,6 +2707,16 @@ _get_org_issue_types() {
   echo "$types"
 }
 
+# An organisation that cannot be asked is not one without types: nothing is decided, created or deleted from a failed read.
+# Called outside $(), so that the list it read stays cached for the lookups that follow.
+_require_org_issue_types() {
+  local owner=$1 outcome=$2
+  _get_org_issue_types "$owner" >/dev/null && return 0
+  echo -e "${ERR_RED}✗ The issue types of org '${owner}' could not be read, so ${outcome}.${ERR_NC}" >&2
+  echo "  Check the network and 'gh auth status', then run the command again." >&2
+  exit 1
+}
+
 # Reset the per-process cache (called after create/delete mutations).
 _invalidate_types_cache() {
   _TYPES_CACHE_OWNER=""
@@ -2772,8 +2777,8 @@ cmd_ensure_issue_types() {
   fi
 
   local existing_json
-  # A failed read reads as none here: each create then answers for itself
-  existing_json=$(_get_org_issue_types "$owner") || existing_json='[]'
+  _require_org_issue_types "$owner" "nothing was created"
+  existing_json=$(_get_org_issue_types "$owner")
 
   echo -e "${BLUE}Ensuring issue types on org '${owner}'...${NC}"
 
@@ -2849,6 +2854,7 @@ cmd_assign_type() {
   [ -z "$owner" ] && exit 1
 
   local type_id
+  _require_org_issue_types "$owner" "no type was assigned to #${issue}"
   type_id=$(_find_type_id "$owner" "$type_name")
   if [ -z "$type_id" ]; then
     echo -e "${ERR_RED}Error: Issue type '${type_name}' not found on org '${owner}'${ERR_NC}" >&2
@@ -2895,6 +2901,7 @@ cmd_delete_issue_type() {
   [ -z "$owner" ] && exit 1
 
   local type_id
+  _require_org_issue_types "$owner" "nothing was deleted"
   type_id=$(_find_type_id "$owner" "$type_name")
   if [ -z "$type_id" ]; then
     echo -e "${YELLOW}Type '${type_name}' not present on org '${owner}' — nothing to delete.${NC}"

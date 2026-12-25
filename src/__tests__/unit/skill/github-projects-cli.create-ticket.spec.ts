@@ -312,6 +312,18 @@ describe('workflow-cli.sh create-ticket spike', () => {
     expect(calls(sandbox.logPath).filter((call) => call.startsWith('issue comment 12') && call.includes('`srs-exempt: spike`'))).toHaveLength(1)
   })
 
+  // Like the other kinds, a ticket the developer let through by the hatch records the hatch alone
+  it('records the bypass only, on a spike created with --bypass-srs', async () => {
+    sandbox = await buildSandbox(manifest(DECLARED, { tools: { srs: { enabled: true, backend: 'notion' } } }))
+
+    const result = await run(['spike', 'Offline mode', '--bypass-srs', 'no page yet'])
+
+    expect(result.code).toBe(0)
+    const comments = calls(sandbox.logPath).filter((call) => call.startsWith('issue comment 12'))
+    expect(comments).toHaveLength(1)
+    expect(comments[0]).not.toContain('srs-exempt')
+  })
+
   it('refuses a nature on a spike: it delivers nothing', async () => {
     sandbox = await buildSandbox(manifest(DECLARED))
 
