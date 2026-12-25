@@ -95,6 +95,31 @@ describe('sf srs apply-update — update-epic', () => {
   })
   const mutating = (): string[] => srs.fake.mutations
 
+  // #1575 — a project whose tickets are keys
+  describe('in key style', () => {
+    const keyed = (ticketKey: unknown): void => writeFileSync(manifestPath, JSON.stringify({ tools: { srs: { backend: BACKEND, rootPage: { id: srs.root } } }, workflow: { tool: 'jira', ticketKey } }))
+
+    it('records the key on a version and on a feature', async () => {
+      keyed({ style: 'key', projectKey: 'PROJ' })
+      expect((await run(patch(srs.version, { scope: 'New scope.' }, { ticket: 'PROJ-12' }))).code).toBe(0)
+      expect((await run(patch(srs.feature, { scope: 'New scope.' }, { ticket: 'PROJ-12' }))).code).toBe(0)
+
+      expect(srs.fake.linesOf(srs.version)).toContain('Rescopes routing to delivered tickets (PROJ-12)')
+      expect(srs.fake.linesOf(srs.feature)).toContain('Changed for PROJ-12 — Rescopes routing to delivered tickets')
+    })
+
+    it.each([
+      ['a number', { style: 'key', projectKey: 'PROJ' }, '12', '`ticket` must be a ticket key such as PROJ-12 (got "12")'],
+      ['a field that does not hold', { style: 'key', projectKey: 'proj' }, 'PROJ-12', 'workflow.ticketKey.projectKey is not a project key']
+    ])('refuses %s, and writes nothing', async (_what, ticketKey, ticket, message) => {
+      keyed(ticketKey)
+      const { code, stderr } = await run(patch(srs.version, { scope: 'New scope.' }, { ticket }))
+      expect(code).toBe(2)
+      expect(stderr).toContain(message)
+      expect(mutating()).toEqual([])
+    })
+  })
+
   describe('a version', () => {
     it('rewords its Scope in place and ends the change line with the ticket', async () => {
       const { code, json } = await run(patch(srs.version, { scope: 'Routing by the cost of delivering a ticket.' }, { ticket: '2964' }))

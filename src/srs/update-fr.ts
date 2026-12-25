@@ -4,7 +4,19 @@ import { featureFrUpdates, RELATED_FR_COLUMN, VERSION_HEADINGS, versionAmendment
 import { FR_FIELDS, FrField, REFERENCE_FIELDS } from '../builders/srs/templates/pages/fr-fields'
 import { FR_CHANGES_HEADING, frChangeLine, FrPageHeadings, frPageUpdates, readFrDetail } from '../builders/srs/templates/pages/fr.tpl'
 import { COMPLEXITIES, FrItem, isComplexity, Priority, RawContent, SectionUpdate, SectionUpdateOutcome, SrsAdapter } from '../builders/srs/types'
-import { LineStatus, parseTicketNumber, plannedStatus, rewriteChangesLine, UpdateSections, VersionChangeLine, versionLineState, writeChangeLine, writeChangesLine } from './change-lines'
+import { showTicket, TicketKeyStyle } from '../workflow/ticket-key'
+import {
+  LineStatus,
+  parsePatchTicket,
+  patchTicketRefusal,
+  plannedStatus,
+  rewriteChangesLine,
+  UpdateSections,
+  VersionChangeLine,
+  versionLineState,
+  writeChangeLine,
+  writeChangesLine
+} from './change-lines'
 import { mergeRefs, planReferenceRows, ReferenceRowUpdate, RefsChange, validateRefChange } from './fr-references'
 import { parseFrChanges } from './spawn/page-content'
 import { ExistingSrsTicket, findTicketsForFr, ReconciliationRequirement } from './spawn/reconciliation'
@@ -187,9 +199,9 @@ function listChange(value: unknown, label: string, byId: boolean): string[] | Li
 
 /**
  * Checks an `update-fr` patch and returns it normalized (the id upper-cased, texts trimmed).
- * Everything it refuses is refused before the SRS is read.
+ * Everything it refuses is refused before the SRS is read. `ticketKey` says how the project writes a ticket.
  */
-export function validateUpdateFrPatch(input: unknown): UpdateFrPatch {
+export function validateUpdateFrPatch(input: unknown, ticketKey?: TicketKeyStyle): UpdateFrPatch {
   if (!isRecord(input)) return fail('patch must be a JSON object')
   const unknownKey = Object.keys(input).find((key) => !PATCH_KEYS.includes(key))
   if (unknownKey) return fail(`has unknown field "${unknownKey}" (expected ${PATCH_KEYS.join(', ')}); the fields to change go in "changes"`)
@@ -224,8 +236,8 @@ export function validateUpdateFrPatch(input: unknown): UpdateFrPatch {
 
   let ticket: string | undefined
   if (input.ticket !== undefined) {
-    ticket = parseTicketNumber(input.ticket)
-    if (!ticket) return fail(`\`ticket\` must be a ticket number such as "2964" (got ${JSON.stringify(input.ticket)})`)
+    ticket = parsePatchTicket(input.ticket, ticketKey)
+    if (!ticket) return fail(patchTicketRefusal(input.ticket, ticketKey))
   }
   if (Object.keys(changes).length === 0) {
     if (!ticket) fail('has empty `changes`: name at least one field to change')
@@ -496,6 +508,8 @@ export interface UpdateFrContext {
   backend?: string
   rootPageId?: string
   dryRun: boolean
+  /** How the project writes a ticket (`workflow.ticketKey`); a number when unset. */
+  ticketKey?: TicketKeyStyle
   /** Reads the board for the tickets that carry these FRs. Absent when the project has no board to read. */
   inspectTickets?: (requirements: ReconciliationRequirement[]) => ExistingSrsTicket[]
 }
@@ -623,7 +637,8 @@ function storyFollowUps(fr: SrsTreeFr, ctx: UpdateFrContext): string[] {
     const found = findTicketsForFr(requirement, ctx.inspectTickets([requirement]))
     if (found.length === 0) return [`No Story spawned from ${fr.id} was found on the board. One that exists elsewhere keeps the old text: ${tail}`]
     return found.map(
-      (ticket) => `Story #${ticket.number} (${ticket.state.toLowerCase()}) was spawned from ${fr.id} and keeps the old text: ${ticket.state === 'CLOSED' ? 'a closed Story is not re-synced.' : tail}`
+      (ticket) =>
+        `Story ${showTicket(ticket.number)} (${ticket.state.toLowerCase()}) was spawned from ${fr.id} and keeps the old text: ${ticket.state === 'CLOSED' ? 'a closed Story is not re-synced.' : tail}`
     )
   } catch (error) {
     return [`The board could not be read for the Story spawned from ${fr.id} (${shorten(messageOf(error))}). If there is one, it keeps the old text: ${tail}`]
@@ -637,7 +652,7 @@ function storyFollowUps(fr: SrsTreeFr, ctx: UpdateFrContext): string[] {
  * it: a cell already at its value is left alone and the change line is not repeated.
  */
 export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext): Promise<UpdateFrOutcome> {
-  const patch = validateUpdateFrPatch(input)
+  const patch = validateUpdateFrPatch(input, ctx.ticketKey)
   const { adapter } = ctx
   const updateSections: UpdateSections | undefined = adapter.updateSections?.bind(adapter)
   if (!updateSections) {
@@ -712,7 +727,7 @@ export async function applyUpdateFr(input: UpdateFrPatch, ctx: UpdateFrContext):
   // The ticket's amendment as the FR page already records it, worded the same: a patch of the same ticket completes that line
   // instead of adding a second one, and the same patch applied again changes nothing
   const wording = withoutAcChanges(change)
-  const recorded = patch.ticket ? parseFrChanges(page).find((record) => record.ticket === patch.ticket && record.change === wording) : undefined
+  const recorded = patch.ticket ? parseFrChanges(page, ctx.ticketKey).find((record) => record.ticket === patch.ticket && record.change === wording) : undefined
   const recordedChanges = recorded?.acChanges ?? []
   const lineChanges = mergeAcChanges(recordedChanges, mergeAcChanges(parseAcChanges(change), acEdits))
   const frLine = patch.ticket ? frChangeLine(patch.ticket, wording, lineChanges) : undefined

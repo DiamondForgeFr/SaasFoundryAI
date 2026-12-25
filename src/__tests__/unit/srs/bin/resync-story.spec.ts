@@ -777,6 +777,65 @@ describe('sf srs resync-story', () => {
     })
   })
 
+  // #1575 — a project whose tickets are keys
+  describe('in key style', () => {
+    const KEYED = { workflow: { statuses: STATUSES, tool: 'jira', ticketKey: { style: 'key', projectKey: 'PROJ' } } }
+
+    it('re-syncs the Story --ticket names, and writes the key as it is', async () => {
+      writeManifest(KEYED)
+      await spawnInto({ number: 'PROJ-17' })
+      await amendRouting()
+
+      const { code, json, stderr } = await resync({ ticket: 'PROJ-17' })
+
+      expect(code).toBe(0)
+      expect(json.stories[0]).toMatchObject({ number: 'PROJ-17', body: { status: 'written' } })
+      expect(stderr).toContain('  PROJ-17 (Backlog; rewrite)')
+      expect(board.writes.every((write) => write.ticket === 'PROJ-17')).toBe(true)
+    })
+
+    it('names the Stories it cannot choose between, and the step that failed, by their keys', async () => {
+      writeManifest(KEYED)
+      await spawnInto({ number: 'PROJ-17' })
+      await spawnInto({ number: 'PROJ-18' })
+      await amendRouting()
+
+      expect((await resync()).stderr).toContain('several open Stories (PROJ-17, PROJ-18)')
+      board.failOn = 'edit'
+      const { code, stderr, json } = await resync({ ticket: 'PROJ-17' })
+      expect(code).toBe(6)
+      expect(stderr).toContain('the re-sync of PROJ-17 stopped')
+      expect(json).toMatchObject({ applied: ['PROJ-17 comment'], pending: ['PROJ-17 title and body'] })
+    })
+
+    it.each(['17', 'OTHER-17'])('refuses --ticket %s before anything is read', async (ticket) => {
+      writeManifest(KEYED)
+      await expect(resync({ ticket })).rejects.toThrow(new SrsUsageError(`resync-story: --ticket must be a ticket key such as PROJ-12 (got "${ticket}")`))
+      expect(board.reads).toEqual([])
+    })
+
+    it('writes nothing when the board answers with a ticket of another project', async () => {
+      writeManifest(KEYED)
+      await spawnInto({ number: 'OTHER-17' })
+      await amendRouting()
+
+      expect((await resync()).code).toBe(5)
+      const story = board.get('OTHER-17')
+      const { code, stderr } = await resync({ ticket: 'PROJ-17' }, { readTicket: () => structuredClone(story) })
+      expect(code).toBe(5)
+      expect(stderr).toContain('"OTHER-17", which is no ticket of this project')
+      expect(board.writes).toEqual([])
+    })
+
+    it('refuses a key in number style in the words it always had, and a field that does not hold', async () => {
+      await expect(resync({ ticket: 'PROJ-17' })).rejects.toThrow(new SrsUsageError('resync-story: --ticket must be a ticket number (got "PROJ-17")'))
+      writeManifest({ workflow: { ticketKey: 'PROJ' } })
+      const { code, stderr } = await resync()
+      expect(code).toBe(2)
+      expect(stderr).toContain('workflow.ticketKey is not an object')
+    })
+  })
+
   describe('what stops it', () => {
     it('refuses an FR the SRS does not hold, before the board is read', async () => {
       const inspect = jest.fn(() => [])
@@ -933,6 +992,8 @@ describe('sf srs resync-story', () => {
         manifestPath: 'm.json'
       })
       expect(parseArgs(['--fr=FR-A-1', '--ticket=7', '--manifest=x.json'])).toMatchObject({ frId: 'FR-A-1', ticket: '7', manifestPath: 'x.json', dryRun: false })
+      // a key is checked against the project once the manifest is read (#1575)
+      expect(parseArgs(['--fr', 'FR-A-1', '--ticket', 'PROJ-7'])).toMatchObject({ ticket: 'PROJ-7' })
     })
 
     it.each([
@@ -942,6 +1003,8 @@ describe('sf srs resync-story', () => {
       [['--fr='], '--fr= requires a value'],
       [['--fr', 'FR-A-1', '--ticket', 'abc'], '--ticket must be a ticket number'],
       [['--fr', 'FR-A-1', '--ticket', '0'], '--ticket must be a ticket number'],
+      [['--fr', 'FR-A-1', '--ticket', '#PROJ-7'], '--ticket must be a ticket number (got "PROJ-7")'],
+      [['--fr', 'FR-A-1', '--ticket', 'proj-7'], '--ticket must be a ticket number (got "proj-7")'],
       [['--fr', 'FR-A-1', '--dry-run=true'], "unknown option '--dry-run=true'"],
       [['--fr', 'FR-A-1', '--force'], "unknown option '--force'"]
     ])('refuses %j as bad input', (argv, message) => {

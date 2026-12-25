@@ -1,5 +1,7 @@
 import { AcChange, formatAcChanges, parseAcChanges, withoutAcChanges } from '../../acceptance-criteria'
+import { showTicket, TicketKeyStyle } from '../../../../workflow/ticket-key'
 import { composeFrTitle } from '../../fr-title-format'
+import { NUMBER_STYLE, recordedTicketSource, ticketOfReference } from '../../ticket-refs'
 import { FrItem, FrSpec, isComplexity, PageBlock, PageContent, Priority, SectionAddition, SectionUpdate } from '../../types'
 import { EMPTY_CELL, FrField, listedCells, REFERENCE_COLUMNS, referenceCells, refsCell } from './fr-fields'
 
@@ -10,16 +12,16 @@ import { EMPTY_CELL, FrField, listedCells, REFERENCE_COLUMNS, referenceCells, re
  */
 export const FR_CHANGES_HEADING = 'Changes'
 
-/** `Changed for #2964 — Amends FR-X — title (priority) [acceptance criteria: AC-2 replaced]`. */
+/** `Changed for #2964 — Amends FR-X — title (priority) [acceptance criteria: AC-2 replaced]`; `Changed for PROJ-12 — …` in key style. */
 export function frChangeLine(ticket: string, change: string, acChanges: AcChange[] = []): string {
   const bracket = formatAcChanges(acChanges)
   // A change the caller already worded with its own bracket is not given a second one
   const worded = withoutAcChanges(change) !== change.trim()
-  return `Changed for #${ticket} — ${change}${bracket && !worded ? ` ${bracket}` : ''}`
+  return `Changed for ${showTicket(ticket)} — ${change}${bracket && !worded ? ` ${bracket}` : ''}`
 }
 
 export interface FrChangeRecord {
-  /** The ticket number, without `#`. */
+  /** The ticket number, without `#`, or the ticket key. */
   ticket: string
   /** The change as worded, without its acceptance-criteria bracket. */
   change: string
@@ -29,15 +31,23 @@ export interface FrChangeRecord {
   line: string
 }
 
-const CHANGE_LINE = /^Changed for #(\d+)\s+[—–-]\s+(.+)$/s
+function changeLinePattern(key: TicketKeyStyle): RegExp {
+  return new RegExp(`^Changed for (${recordedTicketSource(key)})\\s+[—–-]\\s+(.+)$`, 's')
+}
+
+/** The line of a record without its `Changed for #N — `, its acceptance-criteria bracket kept. */
+export function changeOfLine(line: string, key: TicketKeyStyle = NUMBER_STYLE): string {
+  return changeLinePattern(key).exec(line)?.[2] ?? line
+}
 
 /** The `Changed for #N` lines of a page's Changes section, in their order; any other line is left out. */
-export function parseFrChangeLines(items: string[]): FrChangeRecord[] {
+export function parseFrChangeLines(items: string[], key: TicketKeyStyle = NUMBER_STYLE): FrChangeRecord[] {
+  const pattern = changeLinePattern(key)
   const records: FrChangeRecord[] = []
   for (const item of items) {
-    const match = CHANGE_LINE.exec(item.trim())
+    const match = pattern.exec(item.trim())
     if (!match) continue
-    records.push({ ticket: match[1], change: withoutAcChanges(match[2]), acChanges: parseAcChanges(match[2]), line: item.trim() })
+    records.push({ ticket: ticketOfReference(match[1]), change: withoutAcChanges(match[2]), acChanges: parseAcChanges(match[2]), line: item.trim() })
   }
   return records
 }

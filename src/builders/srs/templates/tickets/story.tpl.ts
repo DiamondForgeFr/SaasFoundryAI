@@ -1,3 +1,4 @@
+import { showTicket } from '../../../../workflow/ticket-key'
 import { AcceptanceCriterion, AmendmentStoryBodySpec, AmendmentStoryFr, DsRef, StoryTicketBodySpec, UrItem } from '../../types'
 
 function bulletList(items: string[] | undefined, placeholder: string): string {
@@ -84,13 +85,13 @@ export function renderStoryTicketBody(spec: StoryTicketBodySpec): string {
  * ticket is found again by the amendment it was spawned for, and left out of the FR matching.
  */
 export function amendmentMarker(ticket: string): string {
-  return `<!-- sf-srs-amendment: #${ticket} -->`
+  return `<!-- sf-srs-amendment: ${showTicket(ticket)} -->`
 }
 
 /** `SRS amendment #2964 — FR-A, FR-B (+3)`: the ticket, and the first FRs it amends. */
 export function amendmentStoryTitle(ticket: string, frIds: string[], listed = 2): string {
   const shown = frIds.slice(0, listed).join(', ')
-  return `SRS amendment #${ticket} — ${shown}${frIds.length > listed ? ` (+${frIds.length - listed})` : ''}`
+  return `SRS amendment ${showTicket(ticket)} — ${shown}${frIds.length > listed ? ` (+${frIds.length - listed})` : ''}`
 }
 
 /** Every criterion the FR page lists now, with what the amendment did to it; the removed ones are quoted below, since no page holds them. */
@@ -127,7 +128,7 @@ function amendedFr(entry: AmendmentStoryFr): string {
 export function renderAmendmentStoryBody(spec: AmendmentStoryBodySpec): string {
   const sections: string[] = [amendmentMarker(spec.ticket)]
   sections.push(
-    `## Objective\n\nDeliver the SRS amendment made for #${spec.ticket}: ${spec.frs.length === 1 ? 'one FR was' : `${spec.frs.length} FRs were`} amended after ${spec.frs.length === 1 ? 'its' : 'their'} Story was spawned. The sections below state what to deliver now; the FR pages are the source of truth.`
+    `## Objective\n\nDeliver the SRS amendment made for ${showTicket(spec.ticket)}: ${spec.frs.length === 1 ? 'one FR was' : `${spec.frs.length} FRs were`} amended after ${spec.frs.length === 1 ? 'its' : 'their'} Story was spawned. The sections below state what to deliver now; the FR pages are the source of truth.`
   )
   sections.push(`## Scope (Functional Requirements)\n\n${spec.frs.map((entry) => `- **${entry.fr.id}** — ${entry.fr.title}`).join('\n')}`)
   for (const entry of spec.frs) sections.push(amendedFr(entry))

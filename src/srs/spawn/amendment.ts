@@ -1,11 +1,14 @@
 import { AcChange, readAcEntries } from '../../builders/srs/acceptance-criteria'
 import { ticketRefsOf } from '../../builders/srs/templates/pages/epic.tpl'
-import { FrChangeRecord } from '../../builders/srs/templates/pages/fr.tpl'
+import { changeOfLine, FrChangeRecord } from '../../builders/srs/templates/pages/fr.tpl'
 import { amendmentStoryTitle, renderAmendmentStoryBody } from '../../builders/srs/templates/tickets/story.tpl'
+import { ownTickets, ticketWriter } from '../../builders/srs/ticket-refs'
 import { AmendmentStoryFr, COMPLEXITIES, Complexity, PageRef, SrsAdapter } from '../../builders/srs/types'
+import { showTicket, TicketKeyStyle } from '../../workflow/ticket-key'
 import type { SpawnIO, SpawnOptions } from '../bin/spawn'
 import { samePage } from '../page-key'
 import { parseFrPageTitle } from '../tree/fr-title'
+import { finishStory, mayExistHint } from './creation'
 import { FrPageContent, parseEpicPage, parseFrPage } from './page-content'
 import { canonicalSrsIdentity, ExistingSrsTicket, isClosedAsNotPlanned, MAINTAINER_ASSOCIATIONS, ReconciliationRequirement } from './reconciliation'
 
@@ -20,6 +23,8 @@ export interface AmendmentRun {
   options: SpawnOptions
   io: SpawnIO
   adapter: SrsAdapter
+  /** How the project writes a ticket (`workflow.ticketKey`). */
+  ticketKey: TicketKeyStyle
   feature: { id: string; title: string; url?: string }
   /** The pages under the feature: its version pages, or its FR pages when it holds them directly. */
   children: PageRef[]
@@ -147,12 +152,13 @@ function narrow(sources: FrSource[], wanted: string[], featureTitle: string): Fr
 }
 
 /** Reads the candidates' pages and keeps those that record an amendment for the ticket. */
-async function readAmended(adapter: SrsAdapter, candidates: FrSource[], ticket: string, named: boolean, featureTitle: string): Promise<AmendedFr[]> {
+async function readAmended(adapter: SrsAdapter, candidates: FrSource[], ticket: string, key: TicketKeyStyle, named: boolean, featureTitle: string): Promise<AmendedFr[]> {
+  const show = ticketWriter(key)
   const amended: AmendedFr[] = []
   const unrecorded: string[] = []
   try {
     for (const source of candidates) {
-      const content = parseFrPage(await adapter.fetchPage(source.page.id))
+      const content = parseFrPage(await adapter.fetchPage(source.page.id), key)
       const records = content.changes.filter((record) => record.ticket === ticket)
       if (records.length > 0) amended.push({ ...source, content, records })
       else unrecorded.push(source.id)
@@ -162,13 +168,13 @@ async function readAmended(adapter: SrsAdapter, candidates: FrSource[], ticket: 
   }
   if (named && unrecorded.length > 0) {
     throw new Refusal(2, [
-      `✗ spawn: ${unrecorded.join(', ')} ${unrecorded.length === 1 ? 'has' : 'have'} no "Changed for #${ticket}" line on ${unrecorded.length === 1 ? 'its page' : 'their pages'}.`,
+      `✗ spawn: ${unrecorded.join(', ')} ${unrecorded.length === 1 ? 'has' : 'have'} no "Changed for ${show(ticket)}" line on ${unrecorded.length === 1 ? 'its page' : 'their pages'}.`,
       `  An FR is spawned for an amendment once the SRS records it: apply an update-fr patch with "ticket": "${ticket}" (and "changes": {} with a "change" to record one already applied). Nothing was created.`
     ])
   }
   if (amended.length === 0) {
     throw new Refusal(2, [
-      `✗ spawn: no FR page of « ${featureTitle} » records an amendment for #${ticket} (no "Changed for #${ticket}" line).`,
+      `✗ spawn: no FR page of « ${featureTitle} » records an amendment for ${show(ticket)} (no "Changed for ${show(ticket)}" line).`,
       `  Record each amendment with an update-fr patch carrying "ticket": "${ticket}", then spawn again. Nothing was created.`
     ])
   }
@@ -190,11 +196,11 @@ interface VersionRecords {
  * Reads the version pages before any FR page: their `(#N)` lines name the FRs amended for the ticket, so
  * only those pages need reading (a feature of 48 FRs costs a handful of reads, not 48).
  */
-async function readVersionRecords(adapter: SrsAdapter, versions: PageRef[], ticket: string, featureTitle: string): Promise<VersionRecords> {
+async function readVersionRecords(adapter: SrsAdapter, versions: PageRef[], ticket: string, key: TicketKeyStyle, featureTitle: string): Promise<VersionRecords> {
   const records: VersionRecords = { recorded: [], frIds: new Set(), unnamed: false }
   try {
     for (const version of versions) {
-      const lines = parseEpicPage(await adapter.fetchPage(version.id)).changes.filter((line) => ticketRefsOf(line).includes(ticket))
+      const lines = parseEpicPage(await adapter.fetchPage(version.id)).changes.filter((line) => ticketRefsOf(line, key).includes(ticket))
       if (lines.length === 0) continue
       records.recorded.push(version)
       for (const line of lines) {
@@ -225,17 +231,17 @@ function candidatesFor(pool: FrSource[], wanted: string[], records: VersionRecor
  * ends a line with `(#N)`, else the version every amended FR belongs to. One run makes one Story under one
  * Epic, so FRs amended on different versions are refused.
  */
-function selectVersion(records: VersionRecords, amended: AmendedFr[], ticket: string, requested: PageRef | undefined): PageRef {
+function selectVersion(records: VersionRecords, amended: AmendedFr[], reference: string, requested: PageRef | undefined): PageRef {
   if (requested) return requested
   const { recorded } = records
   const hint = `  One run makes one Story under one Epic: pass --version <title> to choose the version whose Epic holds it.`
   if (recorded.length === 1) return recorded[0]
-  if (recorded.length > 1) throw new Refusal(2, [`✗ spawn: the change for #${ticket} is recorded on several versions (${recorded.map((v) => `« ${v.title} »`).join(', ')}).`, hint])
+  if (recorded.length > 1) throw new Refusal(2, [`✗ spawn: the change for ${reference} is recorded on several versions (${recorded.map((v) => `« ${v.title} »`).join(', ')}).`, hint])
   // No version lists the ticket: the FRs' own versions decide, and must agree
   const own = new Map(amended.flatMap((entry) => (entry.version ? [[entry.version.id, entry.version] as const] : [])))
   if (own.size === 1) return [...own.values()][0]
   throw new Refusal(2, [
-    `✗ spawn: the FRs amended for #${ticket} belong to ${own.size} versions (${[...own.values()].map((v) => `« ${v.title} »`).join(', ')}) and no version lists (#${ticket}).`,
+    `✗ spawn: the FRs amended for ${reference} belong to ${own.size} versions (${[...own.values()].map((v) => `« ${v.title} »`).join(', ')}) and no version lists (${reference}).`,
     hint
   ])
 }
@@ -255,7 +261,8 @@ export async function runAmendmentSpawn(run: AmendmentRun): Promise<number> {
   }
 }
 
-async function spawnAmendment({ options, io, adapter, feature, children }: AmendmentRun): Promise<number> {
+async function spawnAmendment({ options, io, adapter, ticketKey, feature, children }: AmendmentRun): Promise<number> {
+  const show = ticketWriter(ticketKey)
   const ticket = options.draftingTicket
   if (!ticket) throw new Refusal(2, ['✗ spawn: --amendment needs --drafting-ticket <n>, the ticket the amendments are made for.'])
   if (options.reconciliationPlanPath) {
@@ -284,10 +291,10 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
     if (!requested) throw new Refusal(2, [`✗ spawn: no version "${options.version}" under « ${feature.title} ». Available:`, '', ...listVersions(children)])
   }
   // Every version is read, --version or not: the Story covers the FRs amended for the ticket on any of them
-  const records = versioned ? await readVersionRecords(adapter, children, ticket, feature.title) : undefined
-  const amended = await readAmended(adapter, candidatesFor(pool, wanted, records), ticket, wanted.length > 0, feature.title)
+  const records = versioned ? await readVersionRecords(adapter, children, ticket, ticketKey, feature.title) : undefined
+  const amended = await readAmended(adapter, candidatesFor(pool, wanted, records), ticket, ticketKey, wanted.length > 0, feature.title)
 
-  const version = records ? selectVersion(records, amended, ticket, requested) : undefined
+  const version = records ? selectVersion(records, amended, show(ticket), requested) : undefined
   const holderTitle = version ? `${feature.title} - ${version.title}` : feature.title
   const holderPageUrl = version?.url ?? feature.url
 
@@ -297,7 +304,7 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
   let tickets: ExistingSrsTicket[]
   let parentRecord: ExistingSrsTicket | undefined
   try {
-    const inspected = io.inspectTickets(options.ticket ?? null, requirements, { withParent: Boolean(options.ticket) })
+    const inspected = ownTickets(io.inspectTickets(options.ticket ?? null, requirements, { withParent: Boolean(options.ticket) }), ticketKey)
     parentRecord = inspected.find((candidate) => candidate.isParent)
     tickets = inspected.filter((candidate) => !candidate.isParent)
   } catch (error) {
@@ -312,7 +319,7 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
   const ignored = marked.filter((candidate) => !isTrusted(candidate, epicNumbers))
   if (stories.length > 1) {
     throw new Refusal(10, [
-      `✗ spawn: reconciliation blocked — ${stories.map((story) => `#${story.number}`).join(', ')} all amend #${ticket}.`,
+      `✗ spawn: reconciliation blocked — ${stories.map((story) => showTicket(story.number)).join(', ')} all amend ${show(ticket)}.`,
       '  Keep one and close the others as not planned, then retry. Nothing was created.'
     ])
   }
@@ -321,7 +328,7 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
   const open = epics.filter((epic) => !isDone(epic))
   const done = epics.filter(isDone)
   if (!options.ticket && open.length > 1) {
-    throw new Refusal(10, [`✗ spawn: « ${holderTitle} » has several open Epics (${open.map((epic) => `#${epic.number}`).join(', ')}); pass --ticket <n> to choose one`, '  Nothing was created.'])
+    throw new Refusal(10, [`✗ spawn: « ${holderTitle} » has several open Epics (${open.map((epic) => showTicket(epic.number)).join(', ')}); pass --ticket <n> to choose one`, '  Nothing was created.'])
   }
   const doneEpic = (what: string): Refusal =>
     new Refusal(10, [
@@ -332,7 +339,7 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
   if (existing?.parentNumber) {
     if (parent && parent !== existing.parentNumber) {
       throw new Refusal(10, [
-        `✗ spawn: reconciliation blocked — #${ticket} is amended by #${existing.number}, which already belongs to parent #${existing.parentNumber}; it will not be reparented implicitly.`,
+        `✗ spawn: reconciliation blocked — ${show(ticket)} is amended by ${showTicket(existing.number)}, which already belongs to parent ${showTicket(existing.parentNumber)}; it will not be reparented implicitly.`,
         '  Nothing was created.'
       ])
     }
@@ -340,10 +347,10 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
     parent = existing.parentNumber
   } else if (options.ticket && parentRecord && isDone(parentRecord)) {
     // --ticket names the Epic the Story would be created or linked under
-    throw doneEpic(`Epic #${options.ticket}, the one --ticket names, is Done`)
+    throw doneEpic(`Epic ${show(options.ticket)}, the one --ticket names, is Done`)
   }
   if (!parent) {
-    if (done.length > 0) throw doneEpic(`the Epic of « ${holderTitle} » is Done (${done.map((epic) => `#${epic.number}`).join(', ')})`)
+    if (done.length > 0) throw doneEpic(`the Epic of « ${holderTitle} » is Done (${done.map((epic) => showTicket(epic.number)).join(', ')})`)
     throw new Refusal(10, [
       `✗ spawn: « ${holderTitle} » has no Epic on the board: its FRs were never spawned, so their Stories will carry the amended text.`,
       '  Spawn the version first, or pass --ticket <epic> to hang the amendment Story under an Epic that exists. Nothing was created.'
@@ -365,24 +372,24 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
   const complexity = options.complexity ?? highest(amended.map((entry) => entry.content.complexity))
   const notCovered = existing ? amended.filter((entry) => !existing.srsLinks.some((link) => canonicalSrsIdentity(link) === canonicalSrsIdentity(entry.page.url))) : []
 
-  io.stdout(`spawn: amendment for #${ticket} — « ${holderTitle} » — ${amended.length} FR page(s) amended; planning one Story under Epic #${parent}\n`)
+  io.stdout(`spawn: amendment for ${show(ticket)} — « ${holderTitle} » — ${amended.length} FR page(s) amended; planning one Story under Epic ${show(parent)}\n`)
   for (const entry of amended) {
-    io.stdout(`  • ${entry.id} — ${entry.records.map((record) => record.line.replace(/^Changed for #\d+\s+[—–-]\s+/, '')).join('; ')} (${entry.page.url})\n`)
+    io.stdout(`  • ${entry.id} — ${entry.records.map((record) => changeOfLine(record.line, ticketKey)).join('; ')} (${entry.page.url})\n`)
   }
   io.stdout(
-    `  amendment Story: ${existing ? `exists #${existing.number}${existing.state === 'CLOSED' ? ' (closed)' : ''}, skipped${existing.parentNumber ? '' : ' (linked under the Epic)'}` : `new « ${title} » — ${complexity ? `complexity ${complexity}` : 'no complexity'}`}\n`
+    `  amendment Story: ${existing ? `exists ${showTicket(existing.number)}${existing.state === 'CLOSED' ? ' (closed)' : ''}, skipped${existing.parentNumber ? '' : ' (linked under the Epic)'}` : `new « ${title} » — ${complexity ? `complexity ${complexity}` : 'no complexity'}`}\n`
   )
   for (const stranger of ignored) {
     io.stdout(
-      `  ! #${stranger.number} carries the amendment marker of #${ticket} but no maintainer wrote it, the board does not hold it and no Epic of this version holds it: ignored, never adopted. Close it as not planned.\n`
+      `  ! ${showTicket(stranger.number)} carries the amendment marker of ${show(ticket)} but no maintainer wrote it, the board does not hold it and no Epic of this version holds it: ignored, never adopted. Close it as not planned.\n`
     )
   }
   for (const entry of notCovered) {
     io.stdout(
-      `  ! ${entry.id} is amended for #${ticket} but #${existing!.number} does not list its page: the body keeps the text it was spawned with, so add the FR to it by hand (\`sf srs resync-story\` re-syncs the Story spawned from an FR, not the Story of an amendment).\n`
+      `  ! ${entry.id} is amended for ${show(ticket)} but ${showTicket(existing!.number)} does not list its page: the body keeps the text it was spawned with, so add the FR to it by hand (\`sf srs resync-story\` re-syncs the Story spawned from an FR, not the Story of an amendment).\n`
     )
   }
-  if (options.milestone) io.stdout(`  release: « ${options.milestone} » — created or reused; the amendment Story joins it (Epic #${parent} keeps its milestone)\n`)
+  if (options.milestone) io.stdout(`  release: « ${options.milestone} » — created or reused; the amendment Story joins it (Epic ${show(parent)} keeps its milestone)\n`)
   else io.stdout(`  release: none — pass --milestone <name> to declare what this Story ships in\n`)
 
   if (options.dryRun) {
@@ -402,55 +409,65 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
     }
   }
 
-  let story: string
+  let story = ''
   let created = false
   if (existing) {
     story = existing.number
     if (!existing.parentNumber) {
       try {
         io.linkSubtask(parent, story)
-        io.stdout(`  ↳ #${story} linked under #${parent}\n`)
+        io.stdout(`  ↳ ${show(story)} linked under ${show(parent)}\n`)
       } catch (error) {
-        io.stderr(`  ✗ could not link #${story} under #${parent}: ${messageOf(error)}\n`)
+        io.stderr(`  ✗ could not link ${show(story)} under ${show(parent)}: ${messageOf(error)}\n`)
         return 8
       }
     }
   } else {
+    // The body of the Story links every amended page: one of them is enough to find it
+    const mayExist = mayExistHint(parent, requirements[0])
+    let answer: { childNumber: string; incomplete?: string } | undefined
     try {
-      const { childNumber } = io.createSubtask(parent, title, body, AMENDMENT_BYPASS_REASON)
-      if (!childNumber) {
-        io.stderr(`  ✗ could not determine the new ticket number from create-subtask output\n`)
-        return 8
-      }
-      story = childNumber
-      created = true
+      answer = io.createSubtask(parent, title, body, AMENDMENT_BYPASS_REASON)
     } catch (error) {
       // An uncertain create response is recovered from the board: the marker finds the Story, and a second blind create never happens
-      const recovered = recoverStory(io, parent, requirements, ticket)
+      const recovered = recoverStory(io, parent, requirements, ticket, ticketKey)
       if (!recovered) {
-        io.stderr(`  ✗ failed to create the amendment Story: ${messageOf(error)}\n`)
+        io.stderr(`  ✗ failed to create the amendment Story: ${messageOf(error)}\n${mayExist}`)
         return 8
       }
       story = recovered.number
-      io.stdout(`  ↻ #${story} recovered after an uncertain create response\n`)
+      io.stdout(`  ↻ ${show(story)} recovered after an uncertain create response\n`)
       if (!recovered.parentNumber) {
         try {
           io.linkSubtask(parent, story)
-          io.stdout(`  ↳ #${story} linked under #${parent}\n`)
+          io.stdout(`  ↳ ${show(story)} linked under ${show(parent)}\n`)
         } catch (linkError) {
-          io.stderr(`  ✗ could not link #${story} under #${parent}: ${messageOf(linkError)}\n`)
+          io.stderr(`  ✗ could not link ${show(story)} under ${show(parent)}: ${messageOf(linkError)}\n`)
           return 8
         }
       }
     }
+    if (answer) {
+      if (!answer.childNumber) {
+        io.stderr(`  ✗ could not determine the new ticket number from create-subtask output\n${mayExist}`)
+        return 8
+      }
+      story = answer.childNumber
+      created = true
+      const refusal = answer.incomplete ? finishStory(io, parent, story, answer.incomplete, show) : undefined
+      if (refusal) {
+        io.stderr(`  ✗ ${refusal}`)
+        return 8
+      }
+    }
   }
-  io.stdout(`\nspawn: ${created ? 'created' : 'reused'} the amendment Story #${story} under #${parent}.\n`)
+  io.stdout(`\nspawn: ${created ? 'created' : 'reused'} the amendment Story ${show(story)} under ${show(parent)}.\n`)
 
   try {
     const placement = io.addToProject(story)
-    io.stdout(`spawn: #${story} is on the project board in ${placement.status}.\n`)
+    io.stdout(`spawn: ${show(story)} is on the project board in ${placement.status}.\n`)
   } catch (error) {
-    io.stderr(`\n✗ spawn: #${story} could not join the project board — ${messageOf(error)}\n`)
+    io.stderr(`\n✗ spawn: ${show(story)} could not join the project board — ${messageOf(error)}\n`)
     io.stderr(
       `  The ticket exists. Finish with: workflow-cli.sh add-to-project ${story} --status Backlog${options.milestone ? `, then workflow-cli.sh milestone assign ${story} "${options.milestone}"` : ''}\n`
     )
@@ -463,11 +480,11 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
         io.setComplexity(story, complexity)
         io.stdout(`spawn: the Story carries its complexity (${complexity}).\n`)
       } catch (error) {
-        io.stderr(`  ✗ #${story}: complexity ${complexity} not set — ${messageOf(error)}\n`)
-        io.stdout(`spawn: #${story} has no complexity — tag it before it leaves Backlog: workflow-cli.sh retag ${story} <${COMPLEXITIES.join('|')}>\n`)
+        io.stderr(`  ✗ ${show(story)}: complexity ${complexity} not set — ${messageOf(error)}\n`)
+        io.stdout(`spawn: ${show(story)} has no complexity — tag it before it leaves Backlog: workflow-cli.sh retag ${story} <${COMPLEXITIES.join('|')}>\n`)
       }
     } else {
-      io.stdout(`spawn: #${story} has no complexity — tag it before it leaves Backlog: workflow-cli.sh retag ${story} <${COMPLEXITIES.join('|')}>\n`)
+      io.stdout(`spawn: ${show(story)} has no complexity — tag it before it leaves Backlog: workflow-cli.sh retag ${story} <${COMPLEXITIES.join('|')}>\n`)
     }
   }
 
@@ -475,9 +492,9 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
   if (options.milestone) {
     try {
       io.assignMilestone(story, options.milestone)
-      io.stdout(`spawn: #${story} joined « ${options.milestone} ». Epic #${parent} keeps its milestone.\n`)
+      io.stdout(`spawn: ${show(story)} joined « ${options.milestone} ». Epic ${show(parent)} keeps its milestone.\n`)
     } catch (error) {
-      io.stderr(`\n✗ spawn: #${story} could not join « ${options.milestone} » — ${messageOf(error)}\n`)
+      io.stderr(`\n✗ spawn: ${show(story)} could not join « ${options.milestone} » — ${messageOf(error)}\n`)
       io.stderr(`  The ticket exists. Finish with: workflow-cli.sh milestone assign ${story} "${options.milestone}"\n`)
       return 9
     }
@@ -486,9 +503,11 @@ async function spawnAmendment({ options, io, adapter, feature, children }: Amend
 }
 
 /** The one Story that amends the ticket, under the parent or none, when a create response was lost. A Story just created is recognised by who wrote it, as it holds no parent or board status yet. */
-function recoverStory(io: SpawnIO, parent: string, requirements: ReconciliationRequirement[], ticket: string): ExistingSrsTicket | undefined {
+function recoverStory(io: SpawnIO, parent: string, requirements: ReconciliationRequirement[], ticket: string, key: TicketKeyStyle): ExistingSrsTicket | undefined {
   try {
-    const found = io.inspectTickets(parent, requirements).filter((candidate) => candidate.amends === ticket && !isClosedAsNotPlanned(candidate) && isTrusted(candidate, new Set([parent])))
+    const found = ownTickets(io.inspectTickets(parent, requirements), key).filter(
+      (candidate) => candidate.amends === ticket && !isClosedAsNotPlanned(candidate) && isTrusted(candidate, new Set([parent]))
+    )
     return found.length === 1 && (!found[0].parentNumber || found[0].parentNumber === parent) ? found[0] : undefined
   } catch {
     // The original failure remains the useful diagnostic: recovery is a best-effort read, never a licence for a second blind create

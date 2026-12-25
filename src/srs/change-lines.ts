@@ -1,6 +1,8 @@
 import { VERSION_HEADINGS, versionAmendmentAdditions } from '../builders/srs/templates/pages/epic.tpl'
 import { FR_CHANGES_HEADING, frChangeAdditions } from '../builders/srs/templates/pages/fr.tpl'
+import { NUMBER_STYLE } from '../builders/srs/ticket-refs'
 import { SectionUpdate, SectionUpdateOptions, SectionUpdateOutcome, SrsAdapter } from '../builders/srs/types'
+import { expectedForm, parseTicket, TicketKeyStyle } from '../workflow/ticket-key'
 import { changesSectionItems, parseEpicPage } from './spawn/page-content'
 
 // The lines an amendment leaves on the pages it concerns (#945, #1445): the version's "What changed
@@ -20,10 +22,20 @@ export interface VersionChangeLine {
   status: LineStatus
 }
 
-/** The ticket number a patch names, as digits: `2964`, `"2964"` or `"#2964"`. Undefined for anything else. */
-export function parseTicketNumber(value: unknown): string | undefined {
+/**
+ * The ticket a patch names: as digits in number style, from `2964`, `"2964"` or `"#2964"`; the key, written as it is, in key style.
+ * Undefined for anything else.
+ */
+export function parsePatchTicket(value: unknown, key: TicketKeyStyle = NUMBER_STYLE): string | undefined {
   const written = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : ''
+  if (key.style === 'key') return parseTicket(written, key) === undefined ? undefined : written
   return /^#?(\d+)$/.exec(written)?.[1]
+}
+
+/** What a patch whose `ticket` is refused is told. */
+export function patchTicketRefusal(value: unknown, key: TicketKeyStyle = NUMBER_STYLE): string {
+  const expected = key.style === 'number' ? 'a ticket number such as "2964"' : expectedForm(key)
+  return `\`ticket\` must be ${expected} (got ${JSON.stringify(value)})`
 }
 
 /** The status a dry run reports for a line in this state. */

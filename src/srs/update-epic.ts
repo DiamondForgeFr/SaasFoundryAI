@@ -1,7 +1,8 @@
 import { EPIC_INTENT_HEADINGS, EpicIntent, epicIntentUpdates, withTicketRef } from '../builders/srs/templates/pages/epic.tpl'
 import { frChangeLine } from '../builders/srs/templates/pages/fr.tpl'
 import { SectionUpdate, SectionUpdateOutcome, SrsAdapter } from '../builders/srs/types'
-import { changesLineIsPresent, LineStatus, parseTicketNumber, plannedStatus, UpdateSections, versionLineState, writeChangeLine, writeChangesLine } from './change-lines'
+import type { TicketKeyStyle } from '../workflow/ticket-key'
+import { changesLineIsPresent, LineStatus, parsePatchTicket, patchTicketRefusal, plannedStatus, UpdateSections, versionLineState, writeChangeLine, writeChangesLine } from './change-lines'
 import { locatePage, readSrsTree } from './version-extension'
 
 // `update-epic` (#1445): the text of a feature or a version, reworded where it is written. An
@@ -50,7 +51,7 @@ function requiredText(value: unknown, label: string): string {
 }
 
 /** Checks an `update-epic` patch and returns it normalized (texts trimmed). Everything it refuses is refused before the SRS is read. */
-export function validateUpdateEpicPatch(input: unknown): UpdateEpicPatch {
+export function validateUpdateEpicPatch(input: unknown, ticketKey?: TicketKeyStyle): UpdateEpicPatch {
   if (!isRecord(input)) return fail('patch must be a JSON object')
   const unknownKey = Object.keys(input).find((key) => !PATCH_KEYS.includes(key))
   if (unknownKey) return fail(`has unknown field "${unknownKey}" (expected ${PATCH_KEYS.join(', ')}); the sections to reword go in "changes"`)
@@ -69,8 +70,8 @@ export function validateUpdateEpicPatch(input: unknown): UpdateEpicPatch {
 
   const patch: UpdateEpicPatch = { kind: 'update-epic', pageId, changes, change }
   if (input.ticket !== undefined) {
-    patch.ticket = parseTicketNumber(input.ticket)
-    if (!patch.ticket) return fail(`\`ticket\` must be a ticket number such as "2964" (got ${JSON.stringify(input.ticket)})`)
+    patch.ticket = parsePatchTicket(input.ticket, ticketKey)
+    if (!patch.ticket) return fail(patchTicketRefusal(input.ticket, ticketKey))
   }
   if (input.note !== undefined) patch.note = requiredText(input.note, '`note`')
   return patch
@@ -121,6 +122,8 @@ export interface UpdateEpicContext {
   backend?: string
   rootPageId?: string
   dryRun: boolean
+  /** How the project writes a ticket (`workflow.ticketKey`); a number when unset. */
+  ticketKey?: TicketKeyStyle
 }
 
 function refuse(code: 2 | 5, message: string): UpdateEpicOutcome {
@@ -143,7 +146,7 @@ interface Step {
  * is not repeated.
  */
 export async function applyUpdateEpic(input: UpdateEpicPatch, ctx: UpdateEpicContext): Promise<UpdateEpicOutcome> {
-  const patch = validateUpdateEpicPatch(input)
+  const patch = validateUpdateEpicPatch(input, ctx.ticketKey)
   const { adapter } = ctx
   const updateSections: UpdateSections | undefined = adapter.updateSections?.bind(adapter)
   if (!updateSections) {

@@ -622,6 +622,34 @@ record_srs_exemption() {
 }
 
 # ───────────────────────────────────────────────────────────────────────────
+# --json on the three creations (#1575)
+#
+# stdout then holds one object and nothing else, {"ticket":"12","url":"https://…"}, and every other line goes to stderr. The object is
+# written as soon as the ticket exists; a later step that fails still exits non-zero. The object says that the ticket exists, the exit
+# code whether its creation is complete, so a caller never creates a second ticket because a late step failed.
+# ───────────────────────────────────────────────────────────────────────────
+
+CREATION_JSON=0
+
+# From here on stdout is kept on descriptor 3 for the object, and what is said goes to stderr, in the colours of stderr.
+answer_creation_as_json() {
+  [ "$CREATION_JSON" = 0 ] || return 0
+  CREATION_JSON=1
+  exec 3>&1 1>&2
+  RED=$ERR_RED GREEN=$ERR_GREEN YELLOW=$ERR_YELLOW BLUE=$ERR_BLUE NC=$ERR_NC
+}
+
+# answer_created_ticket <number> <url>: the object, right after the ticket was created. Says nothing without --json.
+answer_created_ticket() {
+  [ "$CREATION_JSON" = 1 ] || return 0
+  jq -cn --arg ticket "$1" --arg url "$2" '{ticket: $ticket, url: $url}' >&3 || {
+    echo -e "${ERR_RED}✗ Ticket #$1 exists ($2), but the answer of --json could not be written.${ERR_NC}" >&2
+    exit 1
+  }
+  exec 3>&-
+}
+
+# ───────────────────────────────────────────────────────────────────────────
 # Command: create-subtask
 # ───────────────────────────────────────────────────────────────────────────
 
@@ -639,6 +667,10 @@ cmd_create_subtask() {
   local UI=0 INTERNAL=0 DRAFTING_LABEL=""
   while [ $# -gt 0 ]; do
     case "$1" in
+      --json)
+        answer_creation_as_json
+        shift
+        ;;
       --ui)
         UI=1
         shift
@@ -748,6 +780,7 @@ cmd_create_subtask() {
     echo -e "  It exists and is usable; it is not linked to #${PARENT_NUMBER}." >&2
     exit 1
   fi
+  answer_created_ticket "$CHILD_NUMBER" "$ISSUE_URL"
   record_srs_bypass "$CHILD_NUMBER" "$BYPASS_SRS_REASON"
   record_srs_exemption "$CHILD_NUMBER"
 
@@ -851,6 +884,10 @@ cmd_create_epic() {
   # The arguments and rule 8 (an Epic is never an exempt kind) were checked by workflow-cli.sh (ticket-rules.sh)
   while [ $# -gt 0 ]; do
     case "$1" in
+      --json)
+        answer_creation_as_json
+        shift
+        ;;
       --bypass-srs=*)
         BYPASS_SRS_REASON="${1#--bypass-srs=}"
         shift
@@ -891,6 +928,7 @@ cmd_create_epic() {
     echo -e "${ERR_RED}Error: could not determine the created issue number${ERR_NC}" >&2
     exit 1
   fi
+  answer_created_ticket "$EPIC_NUMBER" "$ISSUE_URL"
 
   echo -e "${GREEN}✓ Epic #${EPIC_NUMBER} created${NC}"
   echo "Issue URL: $ISSUE_URL"
@@ -922,6 +960,10 @@ cmd_create_ticket() {
   local BODY_FILE="" COMPLEXITY="" NATURE="" MILESTONE="" BYPASS_SRS_REASON="" UI=0 INTERNAL=0 DRAFTING_LABEL=""
   while [ $# -gt 0 ]; do
     case "$1" in
+      --json)
+        answer_creation_as_json
+        shift
+        ;;
       --ui)
         UI=1
         shift
@@ -993,6 +1035,7 @@ cmd_create_ticket() {
     echo -e "${ERR_RED}✗ The issue was created but its number could not be read from: ${ISSUE_URL}${ERR_NC}" >&2
     exit 1
   fi
+  answer_created_ticket "$TICKET_NUMBER" "$ISSUE_URL"
   echo -e "${GREEN}✓ Ticket #${TICKET_NUMBER} created${NC}"
   echo "Issue URL: $ISSUE_URL"
   record_srs_bypass "$TICKET_NUMBER" "$BYPASS_SRS_REASON"

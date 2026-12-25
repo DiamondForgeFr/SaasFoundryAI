@@ -115,7 +115,7 @@ interface Issue {
   authorAssociation: string | null
 }
 
-const AMENDMENT_MARKER = /<!--\s*sf-srs-amendment:\s*#(\d+)\s*-->/
+const AMENDMENT_MARKER = /<!--\s*sf-srs-amendment:\s*(?:#(?=\d)|(?=PROJ-))(\S+)\s*-->/
 
 /** The board spawn writes to, read back the way `inspect-srs-tickets` reads GitHub. */
 class FakeBoard {
@@ -133,11 +133,15 @@ class FakeBoard {
   createUnlinked = false
   /** Set to make every link of a Story under its parent fail. */
   failLinks = false
+  /** What a ticket is written with before its number: `PROJ-` in a project whose tickets are keys (#1575). */
+  prefix = ''
+  /** What the next Story creation answers besides the ticket: `incomplete`, or a number that cannot be read. */
+  answer: { childNumber?: string; incomplete?: string } = {}
   writes = 0
   private next = 10
 
   add(issue: Partial<Issue> & Pick<Issue, 'title' | 'issueType'>): string {
-    const number = String(this.next++)
+    const number = `${this.prefix}${this.next++}`
     this.issues.push({ number, body: '', parentNumber: null, state: 'OPEN', stateReason: null, boardStatus: 'Backlog', authorAssociation: 'OWNER', ...issue })
     this.writes++
     return number
@@ -212,7 +216,7 @@ class FakeBoard {
           this.loseNextCreateResponse = false
           throw new Error('the response of create-subtask was lost')
         }
-        return { childNumber }
+        return { childNumber, ...this.answer }
       },
       inspectTickets: (parent, requirements, options) => this.inspect(parent, requirements, options),
       linkSubtask: (parent, child) => {
@@ -885,6 +889,100 @@ describe('sf srs spawn --amendment (#1445)', () => {
         expect(read).toContain(await pageOf(version, frId))
       }
       expect(board.amendmentStories()[0].title).toBe(`SRS amendment #${TICKET} — FR-AEX-014`)
+    })
+  })
+
+  // #1575 — a creation that did not finish, or whose answer could not be read, never leads to a second Story
+  describe('a creation that did not finish', () => {
+    it('goes on with the Story that exists, linked under the Epic', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      board.createUnlinked = true
+      board.answer = { incomplete: 'create-subtask exited 1 after creating it' }
+
+      await expect(spawnAmendment({ milestone: 'v1.6.0' })).resolves.toBe(0)
+
+      const stories = board.amendmentStories()
+      expect(stories).toHaveLength(1)
+      expect(stories[0].parentNumber).toBe(epic)
+      const out = board.drain()
+      expect(out).toContain(`#${stories[0].number} exists but its creation did not finish (create-subtask exited 1 after creating it): linked under #${epic}`)
+      expect(out).toContain(`\nspawn: created the amendment Story #${stories[0].number} under #${epic}.\nspawn: #${stories[0].number} is on the project board in Backlog.\n`)
+      expect(out).toContain(`spawn: #${stories[0].number} joined « v1.6.0 ». Epic #${epic} keeps its milestone.\n`)
+    })
+
+    it('stops when it cannot be linked, and names the ticket', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      board.failLinks = true
+      board.answer = { incomplete: 'create-subtask exited 1 after creating it' }
+
+      await expect(spawnAmendment()).resolves.toBe(8)
+
+      const [story] = board.amendmentStories()
+      expect(board.amendmentStories()).toHaveLength(1)
+      expect(board.stderr()).toContain(`workflow-cli.sh link-subtask ${epic} ${story.number}\n`)
+    })
+
+    it('stops when no ticket can be read from the answer, and says how to look for it', async () => {
+      const { epic } = await spawnedV1()
+      await amendRouting()
+      board.answer = { childNumber: '' }
+
+      await expect(spawnAmendment()).resolves.toBe(8)
+
+      expect(board.amendmentStories()).toHaveLength(1)
+      expect(board.stderr()).toContain('A ticket may exist all the same.')
+      expect(board.stderr()).toContain(`inspect-srs-tickets ${epic} --fr 'FR-AEX-014=`)
+    })
+  })
+
+  // #1575 — the same flow in a project whose tickets are keys, whose pages may still hold numbers from before
+  describe('in key style', () => {
+    const KEY_TICKET = 'PROJ-2964'
+    const useKeys = (): void => {
+      board.prefix = 'PROJ-'
+      const workflow = { tool: 'jira', ticketKey: { style: 'key', projectKey: 'PROJ' } }
+      writeFileSync(manifestPath, JSON.stringify({ tools: { srs: { backend: BACKEND, rootPage: { id: srs.root } } }, workflow }))
+    }
+
+    it('records the key on the pages, spawns the one Story from them, and reuses it', async () => {
+      useKeys()
+      const { epic } = await spawnedV1()
+      await amend('FR-AEX-014', { priority: 'P2' }, { ticket: KEY_TICKET })
+      expect(srs.fake.linesOf(srs.v1)).toContain(`Amends FR-AEX-014 — routing by delivered ticket (${KEY_TICKET})`)
+
+      await expect(spawnAmendment({ draftingTicket: KEY_TICKET })).resolves.toBe(0)
+      await expect(spawnAmendment({ draftingTicket: KEY_TICKET })).resolves.toBe(0)
+
+      const stories = board.amendmentStories(KEY_TICKET)
+      expect(stories).toHaveLength(1)
+      expect(stories[0]).toMatchObject({ title: `SRS amendment ${KEY_TICKET} — FR-AEX-014`, parentNumber: epic })
+      const out = board.drain()
+      expect(out).toContain(`spawn: amendment for ${KEY_TICKET} — `)
+      expect(out).toContain('  • FR-AEX-014 — Amends FR-AEX-014 — routing by delivered ticket (')
+      expect(out).toContain(`amendment Story: exists ${stories[0].number}, skipped`)
+      expect(out).not.toMatch(/#(?:PROJ|\d)/)
+      expect(board.stderr()).toBe('')
+    })
+
+    it('does not take a line written for a number for one of the key with that number', async () => {
+      await amendRouting()
+      useKeys()
+      await spawnedV1()
+
+      await expect(spawnAmendment({ draftingTicket: KEY_TICKET })).resolves.toBe(2)
+
+      expect(board.stderr()).toContain(`records an amendment for ${KEY_TICKET} (no "Changed for ${KEY_TICKET}" line)`)
+      expect(board.amendmentStories(KEY_TICKET)).toEqual([])
+    })
+
+    it('refuses a patch whose ticket is no key of the project, before a page is written', async () => {
+      useKeys()
+      for (const ticket of ['2964', '#PROJ-2964', 'OTHER-2964']) {
+        await expect(amend('FR-AEX-014', { priority: 'P2' }, { ticket })).rejects.toThrow('`ticket` must be a ticket key such as PROJ-12')
+      }
+      expect(srs.fake.mutations).toEqual([])
     })
   })
 
