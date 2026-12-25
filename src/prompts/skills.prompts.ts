@@ -4,7 +4,7 @@ import { exec } from 'child_process'
 import { promisify } from 'util'
 
 import { PromptOptions, promptWithPrefill } from './helpers'
-import { atlassianSiteHost, fetchAtlassianCloudId } from '../tools/atlassian-site'
+import { atlassianSiteHost, fetchAtlassianCloudId, isAtlassianCloudId } from '../tools/atlassian-site'
 
 const execAsync = promisify(exec)
 
@@ -169,6 +169,7 @@ const atlassianCloudIdQuestion = {
   message: 'Enter your Atlassian Cloud ID (found in https://admin.atlassian.com)',
   validate: (input: string) => {
     if (!input) return 'Cloud ID is required'
+    if (!isAtlassianCloudId(input)) return 'A Cloud ID holds letters, digits and - only'
     return true
   }
 }

@@ -90,6 +90,24 @@ describe('sf tools credentials (FR-BRD-002)', () => {
     expect(logs.join('\n')).not.toContain('elsewhere')
   })
 
+  it.each(['atlassian', 'notion', 'figma'])('says how to replace an existing %s entry, which an earlier version may have written', async (tool) => {
+    await mkdir(join(HOME, '.claude/credentials', tool), { recursive: true })
+    await writeFile(fileOf(tool, 'acme'), 'OLDNAME=dummy\n')
+
+    await toolsCommand('add', tool, 'acme')
+
+    expect(logs.join('\n')).toContain('an earlier version')
+    expect(logs.join('\n')).toContain(`delete the file, then run: sf tools add ${tool} acme`)
+    expect(await readFile(fileOf(tool, 'acme'), 'utf8')).toBe('OLDNAME=dummy\n')
+  })
+
+  it('refuses an email as the atlassian account of a project', async () => {
+    await expect(toolsCommand('use', 'atlassian', 'dev@example.com')).rejects.toThrow('process.exit(1)')
+
+    expect(logs.join('\n')).toContain('an email is refused')
+    expect(logs.join('\n')).not.toContain('dev@example.com')
+  })
+
   it('records an atlassian account as skillsAccounts.jira', async () => {
     await mkdir(join(HOME, '.claude/credentials/atlassian'), { recursive: true })
     await writeFile(fileOf('atlassian', 'acme'), 'ATLASSIAN_EMAIL=dev@example.com\n')

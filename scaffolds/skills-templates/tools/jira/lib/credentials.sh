@@ -78,14 +78,22 @@ jira_env_is_ignored() {
   )
 }
 
+jira_in_git_repository() {
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    git rev-parse --is-inside-work-tree >/dev/null 2>&1
+  )
+}
+
 jira_no_credentials() {
   local account="${_jira_account:-<account>}" message
   message="no Jira credentials found. Run: sf tools add atlassian $account"
   message+=", then: sf tools use jira $account"
   message+=". In CI, set ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN (and ATLASSIAN_CLOUD_ID for a scoped token)."
-  if [[ -n "$1" ]]; then
-    message+=" The .env at the project root was not read: Git does not ignore it (add .env to .gitignore)."
-  fi
+  case "$1" in
+    not-ignored) message+=" The .env at the project root was not read: Git does not ignore it (add .env to .gitignore)." ;;
+    no-repository) message+=" The .env at the project root was not read: this folder is not a Git repository, so nothing shows that the file is kept out of one." ;;
+  esac
   jira_die "$message"
 }
 
@@ -94,6 +102,7 @@ jira_find_credentials() {
   jira_reset_values
   _jira_source='' _jira_account=''
 
+  # Copied, then unset before anything is started: no child process inherits the token.
   if [[ -n "${ATLASSIAN_API_TOKEN:-}" ]]; then
     _jira_source='environment'
     _jira_site="${ATLASSIAN_SITE:-}"
@@ -101,8 +110,9 @@ jira_find_credentials() {
     _jira_token="$ATLASSIAN_API_TOKEN"
     _jira_cloud="${ATLASSIAN_CLOUD_ID:-}"
     _jira_kind="${ATLASSIAN_TOKEN_KIND:-}"
-    return 0
   fi
+  unset ATLASSIAN_SITE ATLASSIAN_EMAIL ATLASSIAN_API_TOKEN ATLASSIAN_CLOUD_ID ATLASSIAN_TOKEN_KIND
+  [[ -z "$_jira_source" ]] || return 0
 
   jira_account_label
   if [[ -n "$_jira_account" ]]; then
@@ -134,8 +144,10 @@ jira_find_credentials() {
         return 0
       fi
       jira_reset_values
+    elif jira_in_git_repository; then
+      env_refused=not-ignored
     else
-      env_refused=yes
+      env_refused=no-repository
     fi
   fi
 
