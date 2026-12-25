@@ -46,6 +46,8 @@ describe('sf workflow line move through the compiled CLI', () => {
       join(toolDir, 'workflow-cli.sh'),
       `#!/usr/bin/env bash
 here="$(cd "$(dirname "$0")" && pwd)"
+# the one call a spec wants to fail, by how it starts
+[ -f "$here/fail.txt" ] && case "$*" in "$(cat "$here/fail.txt")"*) echo "the tool refused" >&2; exit 1 ;; esac
 case "$*" in
   "milestone list --state open --json") cat "$here/open.json"; exit 0 ;;
   "milestone list --state closed --json") cat "$here/closed.json"; exit 0 ;;
@@ -632,6 +634,25 @@ esac
       expect(run.stdout).toMatch(/ticket\s+failed\s+PROJ-42 is at AI Testing but its issue is still closed/)
       expect(run.stdout).toContain('Reopen PROJ-42 yourself in the ticket tool.')
       expect(run.stdout).not.toContain('gh issue reopen')
+    })
+
+    it.each([
+      ['a child whose milestone could not be set', 'milestone assign PROJ-43', 'PROJ-43 (the tool refused)'],
+      ['a ticket whose comment was not posted', 'comment PROJ-42', 'The comment on PROJ-42 was not posted']
+    ])('names by its key %s', async (_, call, message) => {
+      await writeProjectManifest(KEY)
+      squashedOnEight()
+      writeFileSync(join(toolDir, 'fail.txt'), call)
+      const run = sf('PROJ-42', '1.7.0')
+      expect(run.stdout).toContain(message)
+      expect(run.stdout).not.toContain('#PROJ')
+    })
+
+    it('names by its key a ticket whose issue could not be read back', async () => {
+      await writeProjectManifest(KEY)
+      squashedOnEight()
+      writeFileSync(join(toolDir, 'issue-state.txt'), 'UNKNOWN')
+      expect(sf('PROJ-42', '1.7.0').stdout).toMatch(/ticket\s+failed\s+PROJ-42 is at AI Testing, and whether its issue is open could not be read back/)
     })
 
     it('says "already" for a ticket that is in the milestone, by its key', async () => {
