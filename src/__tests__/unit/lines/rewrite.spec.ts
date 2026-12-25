@@ -336,6 +336,18 @@ describe('which branch is a ticket branch', () => {
     for (const branch of ['feature/1438-line-sync', 'feature/OTHER-12-x', 'feature/proj-12-x', 'feature/PROJ-012-x', 'feature/PROJ-12', 'feature/XPROJ-12-x']) expect(matches(branch)).toBe(false)
   })
 
+  it('does not read the key of another project as one of this project where only a placeholder comes before it', () => {
+    const of = (feature: string, ticketKey: object = { style: 'key', projectKey: 'PROJ' }) => ticketBranchMatcher({ workflow: { tool: 'jira', ticketKey, branchNaming: { feature } } })
+
+    expect(of('{description}{N}')('fix-PROJ-1')).toBe(true)
+    for (const branch of ['fix-A_PROJ-1', 'fix-XPROJ-1', 'fix-9PROJ-1']) expect(of('{description}{N}')(branch)).toBe(false)
+    expect(of('T{N}-{description}')('TPROJ-1-x')).toBe(true)
+    // the documented limit: with a `_` of the pattern before it, the name does not say which project it is
+    expect(of('{description}_{N}')('fix-A_PROJ-1')).toBe(true)
+    // number style matches as it always did
+    expect(of('{description}{N}', { style: 'number' })('fix-A1')).toBe(true)
+  })
+
   it('does not take a key for a number in number style', () => {
     expect(ticketBranchMatcher({ workflow: { ticketKey: { style: 'number' } } })('feature/PROJ-12-x')).toBe(false)
     expect(ticketBranchMatcher({ workflow: { ticketKey: { style: 'number' } } })('feature/12-x')).toBe(true)

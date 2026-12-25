@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -86,6 +86,29 @@ describe('parseTicketArgument (#1575)', () => {
   it('refuses a manifest that is no JSON with exit 2: how the project writes a ticket cannot be told', async () => {
     await writeFile(join(root, '.saasfoundry.json'), '{')
     expect(exitCodeOf(await failure('12'))).toBe(2)
+  })
+
+  // The shell helper refuses the same (`lib/ticket-key.sh`): what is there and cannot be read is never "no manifest"
+  it.each<[string, (path: string) => Promise<unknown>]>([
+    ['a link to nothing', (path) => symlink(join(root, 'gone.json'), path)],
+    ['a link to itself', (path) => symlink(path, path)],
+    ['a folder', (path) => mkdir(path)]
+  ])('refuses a manifest that is %s with exit 2, where the command runs and at the top of the checkout', async (_, make) => {
+    execFileSync('git', ['init', '-q'], { cwd: root, env: cleanEnv })
+    const inner = join(root, 'inner')
+    await mkdir(inner)
+    await make(join(root, '.saasfoundry.json'))
+    for (const cwd of [root, inner]) {
+      const error = await failure('12', cwd)
+      expect(error.message).toContain('.saasfoundry.json could not be read as a manifest. Fix the manifest')
+      expect(exitCodeOf(error)).toBe(2)
+    }
+  })
+
+  it('reads a manifest through a link that leads to one', async () => {
+    await writeFile(join(root, 'real.json'), JSON.stringify({ workflow: KEY }))
+    await symlink(join(root, 'real.json'), join(root, '.saasfoundry.json'))
+    expect(await parseTicketArgument('PROJ-12', '--ticket', root)).toBe('PROJ-12')
   })
 
   it('reads nothing when no ticket was given: a broken field does not stop a command that names no ticket', async () => {

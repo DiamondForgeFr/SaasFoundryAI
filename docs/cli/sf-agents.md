@@ -764,8 +764,8 @@ not the delegation's own. The claim names no pull request: when several of the t
 what is checked refuses the claim, and one whose check passed leaves the others standing. The run is then recorded with no outcome, **censored**: neither a success nor a failure, with the evidence
 reference `shared-blocker:<ticket>`. A later `sf agents outcome mark <ticket> rework` or `human-defect`, or a retry with `--retry-of`, still counts it as a failure. A claim that does not hold stays a
 failure and says why in `shared-blocker-unverified:<ticket>:<reason>`: `not-filed`, `other-delivery`, `before-route`, `own-advisories`, `no-longer-blocked` (a later run found no advisory blocking the
-check any more), `no-longer-verifiable` (a later run found that the pull request changes the scan or its declaration), `own-blocker`, or `no-delegation-ticket` when no route names the ticket the
-delegation serves. On a `pass` the key changes nothing.
+check any more), `no-longer-verifiable` (a later run found that the pull request changes the scan or its declaration), `own-blocker`, `no-delegation-ticket` when no route names the ticket the
+delegation serves, or `ticket-key-unsupported` when that ticket is named by a key such as `PROJ-12`: blockers are filed under issue numbers only. On a `pass` the key changes nothing.
 
 A resumed agent is judged on its latest verdict. A failure whose claim did not hold is left out once a later stop of the same agent is excused on the same blocker: the claim was early, not false. A
 success and any other failure stand. The routing report counts each delegation once, on that outcome, and not at all once it went past the block.

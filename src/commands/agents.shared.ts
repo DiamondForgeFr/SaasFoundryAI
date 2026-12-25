@@ -1,4 +1,4 @@
-import { readFile } from 'fs/promises'
+import { lstat, readFile } from 'fs/promises'
 import { join } from 'path'
 
 import { resolveGitRoot } from '../harness/git-agent-scope'
@@ -41,15 +41,19 @@ export const exitCodeOf = (error: unknown): 1 | 2 => (error instanceof TicketKey
 
 /**
  * How the project of `cwd` writes a ticket (#1575). The manifest is looked for where the command runs, then at the top of the checkout: read from a
- * subdirectory, a project with keys must not pass for one with numbers. No manifest at all is number style; one that cannot be read is refused.
+ * subdirectory, a project with keys must not pass for one with numbers. No manifest at all is number style; one that cannot be read is refused, and so
+ * is a link to nothing, as `lib/ticket-key.sh` of the workflow skill refuses it.
  */
 async function ticketKeyOf(cwd: string): Promise<TicketKeyStyle> {
   const read = async (dir: string): Promise<string | undefined> => {
+    const path = join(dir, '.saasfoundry.json')
     try {
-      return await readFile(join(dir, '.saasfoundry.json'), 'utf8')
+      return await readFile(path, 'utf8')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-      throw error
+      const absent = (cause: unknown) => (cause as NodeJS.ErrnoException).code === 'ENOENT'
+      if (absent(error) && (await lstat(path).then(() => false, absent))) return undefined
+      // Something is there and is no text: the empty text is no manifest either, and the reader words the refusal
+      return ''
     }
   }
   let text = await read(cwd)
