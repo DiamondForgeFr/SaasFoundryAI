@@ -192,6 +192,13 @@ or it runs in a delegated worktree. It exits `1` for a call that cannot be used 
 is recorded and not carried out to its end (a created ticket that still lacks its board place, type or complexity, or two runs that each created one, included): the message then says what was done and
 names the `--finish` command. A decision that was already carried out exits `0`.
 
+## The ticket key (`sf workflow set-ticket-key`, #1575)
+
+`0`: the project is as asked, changed now or already; a generated file the project edited is kept beside its `.saasfoundry.new`, and the command says so. `2`: refused and nothing was written (no
+argument or more than one, a value that is no project key, a key with `workflow.tool: github-projects`, no `workflow` block, an app of a multirepo project beside its root); the remediation is printed.
+`1`: a step failed (a manifest that is a link or changed during the run, a file that cannot be written) and every file was put back; the message names a file that could not be, and says when the
+change did land and only the check after it failed.
+
 ## Rules for new CLIs
 
 1. **Prefer `2` for "the CLI said no on purpose"** — reserve `1` for actual errors. This lets agents recognise a rule refusal and try the remediation path (e.g. add `--bypass-srs <reason>`) without

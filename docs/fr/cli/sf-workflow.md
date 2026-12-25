@@ -18,6 +18,7 @@ sf workflow [subcommand] [args...]
 | `set-working-branch <branch>`    | Définir la branche de travail Git ; une cible de PR qui la suivait la suit encore                                                                                                                                                                                                     | -                 |
 | `set-pr-target-branch <branch>`  | Définir la branche visée par les pull requests                                                                                                                                                                                                                                        | -                 |
 | `set-local-ci <context...>`      | Enregistrer les statuts de commit qui doivent être verts avant la revue (garde-fou de CI locale) ; `--from-molten`, `--none` ou `--clear` à la place d'une liste                                                                                                                      | -                 |
+| `set-ticket-key <KEY\|--number>` | Définir comment un ticket s'écrit : par les clés d'un projet (`PROJ-12`), ou par un numéro d'issue (`#12`), la valeur par défaut                                                                                                                                                      | -                 |
 | `set-ai-rules`                   | Configurer les règles de développement des agents                                                                                                                                                                                                                                     | -                 |
 | `validate`                       | Valider la configuration du workflow                                                                                                                                                                                                                                                  | -                 |
 | `line list`                      | Trouver la ligne de release, la branche de travail, les lignes de milestone et les streams, dans l'ordre où ils sortent ; `--json`, `--no-network`, `--fetch`, `--timeout`                                                                                                            | -                 |
@@ -74,6 +75,18 @@ sf workflow set-local-ci local-unit local-e2e
 # Enregistrer les statuts local-<job> des jobs que .molten/project.json déclare
 sf workflow set-local-ci --from-molten
 ```
+
+```bash
+# Nommer les tickets par les clés du projet PROJ (PROJ-12)
+sf workflow set-ticket-key PROJ
+```
+
+```bash
+# Revenir aux numéros d'issue (#12)
+sf workflow set-ticket-key --number
+```
+
+Voir [Clés de ticket](#cles-de-ticket) pour ce que ces deux commandes écrivent.
 
 ```bash
 # Trouver les lignes du projet et l'ordre dans lequel elles sortent
@@ -173,6 +186,40 @@ Une liste enregistrée est figée : un job ajouté ensuite à `.molten/project.j
 Tant qu'un pipeline qui publie vers GitHub exécute un job dont la liste omet le statut `local-<job>`, `sf status` et `sf workflow show` terminent la ligne du garde-fou de CI locale par un
 avertissement qui nomme ces statuts. La commande écrit un champ qui existe déjà dans le manifeste : aucune migration de manifeste. Versionnez la modification avec votre branche. Seul l'outil GitHub
 Projects applique le garde-fou.
+
+### Clés de ticket
+
+`sf workflow set-ticket-key` définit comment s'écrivent les tickets du projet. Un projet sans ce champ utilise les numéros d'issue, et rien ne change pour lui.
+
+|               | Numéros d'issue (par défaut) | Clés (`set-ticket-key PROJ`)               |
+| ------------- | ---------------------------- | ------------------------------------------ |
+| Branche       | `feature/12-login`           | `feature/PROJ-12-login`                    |
+| Commit        | `feat(#12): add the login`   | `feat(PROJ-12): add the login`             |
+| Dans le corps | `Resolves #12`               | `Resolves PROJ-12`                         |
+| Manifeste     | pas de `workflow.ticketKey`  | `{ "style": "key", "projectKey": "PROJ" }` |
+
+Un dépôt a une seule clé de projet, en majuscules : une lettre, puis des lettres, des chiffres ou `_`. Les clés sont refusées avec `github-projects`, dont les tickets sont des issues GitHub.
+L'adaptateur Jira ne peut pas encore être sélectionné ([autres outils](/fr/workflow/github-integration#autres-outils)) : aujourd'hui, les clés servent donc à un projet dont `workflow.tool` vaut
+`none`, dont les hooks contrôlent les branches et les commits.
+
+La commande change tout ceci ensemble, ou rien du tout :
+
+- `workflow.ticketKey` et `workflow.commitFormat.pattern` dans le manifeste, et dans les manifestes des applications d'un projet multirepo ;
+- la configuration commitlint que la CLI a générée. Avec des clés, elle refuse aussi un `#` dans l'en-tête d'un commit, sauf le `(#45)` que GitHub ajoute à un commit squashé ;
+- les phrases que la CLI a écrites dans `AGENTS.md` et `README.md` sur le format des commits ;
+- le garde-fou de branche, `.husky/workflow-branch-guard.mjs`, quand une version antérieure l'a généré.
+
+Un fichier généré que vous avez modifié est conservé, et la nouvelle version est posée à côté sous le nom `<fichier>.saasfoundry.new`. Une configuration commitlint que la CLI n'a pas générée n'est pas
+écrite : la commande la nomme et dit quoi y changer. Terminez d'abord le travail ouvert : une branche ou une pull request nommée d'après un ticket écrit de l'autre façon n'est plus reconnue. Dans un
+projet multirepo, lancez la commande à la racine du projet.
+
+`sf workflow use` avec un modèle GitHub Projects ramène un projet à clés aux numéros d'issue, dans les mêmes fichiers. Tout autre modèle garde la clé.
+
+| Code de sortie | Signification                                                                                                                                                |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`            | Le projet est comme demandé (changé maintenant, ou déjà)                                                                                                     |
+| `2`            | Refus, et rien n'a été écrit : une valeur qui n'est pas une clé de projet, des clés avec GitHub Projects, pas de workflow, ou une application d'un multirepo |
+| `1`            | Une étape a échoué et chaque fichier a été remis comme il était. Si l'un n'a pas pu l'être, ou si le contrôle final du manifeste a échoué, le message le dit |
 
 ### Trouver les lignes (`line list`)
 

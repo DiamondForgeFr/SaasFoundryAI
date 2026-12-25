@@ -251,7 +251,8 @@ Code style issues found in the above file(s). Run Prettier with --write to fix.
 **Fix**
 
 - **commitlint failure** — Rewrite the commit message with the right shape: `feat(#317): SRS calibration` etc. The ticket scope is required, and it is a number: `fix(#TBD): …` fails the
-  `ticket-reference` rule. Create the ticket first.
+  `ticket-reference` rule. Create the ticket first. In a project whose tickets have keys ([`set-ticket-key`](cli/sf-workflow.md#ticket-keys)), the scope is the key, `fix(PROJ-12): …`, and the header
+  holds no `#`.
 - **`Workflow branch guard (#1232): commit refused on "…"`** (or `push refused`) — The branch is not one the workflow names: `.saasfoundry.json` → `workflow.branchNaming` (`feature/{N}-…`,
   `fix/{N}-…`, `rc-{version}`), the main, working and release branches. Rename it after its ticket, `git branch -m fix/<N>-<description>`. A detached HEAD and a `worktree-agent-<id>` branch commit
   freely and are checked at push: push them to the ticket branch, `git push origin HEAD:fix/<N>-<description>`. For a deliberate one-off branch, the developer sets `SF_WORKFLOW_BYPASS_BRANCH_GUARD=1`
