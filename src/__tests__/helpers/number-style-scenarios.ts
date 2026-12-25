@@ -180,10 +180,10 @@ function prGuards(): Scenario[] {
   ]
 }
 
-const releaseRules = (message: string, syncParents: string[] = [OID]): GhRule[] => [
+const releaseRules = (message: string, syncParents: string[] = [OID], syncMessage = 'sync'): GhRule[] => [
   { on: `git/commits/${OID}`, out: { message, tree: { sha: 'e'.repeat(40) }, parents: [{ sha: 'a'.repeat(40) }, { sha: 'd'.repeat(40) }] } },
   { on: `git/commits/${'d'.repeat(40)}`, out: { message: 'RC head', tree: { sha: 'e'.repeat(40) }, parents: [] } },
-  { on: `git/commits/${'f'.repeat(40)}`, out: { message: 'sync', parents: [{ sha: 'a'.repeat(40) }, ...syncParents.map((sha) => ({ sha }))] } },
+  { on: `git/commits/${'f'.repeat(40)}`, out: { message: syncMessage, parents: [{ sha: 'a'.repeat(40) }, ...syncParents.map((sha) => ({ sha }))] } },
   { on: '/compare/', out: { status: 'ahead' } }
 ]
 const shippedRelease = rcPr({ state: 'MERGED', mergedAt: '2026-01-02T00:00:00Z', mergeCommit: { oid: OID }, headRefOid: 'd'.repeat(40) })
@@ -602,8 +602,9 @@ function edgeScenarios(world: NumberStyleWorld): Scenario[] {
     review('synchronization with close', { headRefName: 'master', baseRefName: 'develop', body: 'Close #3', closes: [] }),
     review('synchronization with fixed', { headRefName: 'master', baseRefName: 'develop', body: 'Fixed #3', closes: [] }),
     review('landing with resolve', { headRefName: 'stream/ui', baseRefName: 'develop', body: 'resolve #3', closes: [] }, lines),
-    releaseDone('closing directive, fixed', `${canonical}\n\nFixed #3`),
-    releaseDone('closing directive, close with repository', `${canonical}\n\nClose ${REPO}#3`),
+    releaseDone('closing directive, fixed', `${rcTitle}\n\nFixed #3`),
+    releaseDone('closing directive, close with repository', `${rcTitle}\n\nClose ${REPO}#3`),
+    done('release, synchronization commit closes with repository', [shippedRelease, syncPr()], { rules: releaseRules(canonical, [OID], `sync\n\nResolved ${REPO}#3`) }),
     releaseDone('synchronization closes with repository', canonical, [shippedRelease, syncPr({ body: 'Closed: other/repo#3' })]),
 
     // Closing references of another repository

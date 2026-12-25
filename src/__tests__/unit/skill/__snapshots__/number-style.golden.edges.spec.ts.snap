@@ -188,7 +188,7 @@ exports[`number style: guard edges edge, merged guard, release, closing directiv
 "$ workflow-cli update-status 42 Done
 exit 2
 [stderr]
-✗ Release PR body and immutable merge title do not agree on ticket #42 — cannot transition to 'Done'.
+✗ Release merge commit embeds a closing directive that would close the ticket during working-branch synchronization — cannot transition to 'Done'.
 [calls]
 tool get-labels 42
 tool status 42 --json
@@ -209,7 +209,7 @@ exports[`number style: guard edges edge, merged guard, release, closing directiv
 "$ workflow-cli update-status 42 Done
 exit 2
 [stderr]
-✗ Release PR body and immutable merge title do not agree on ticket #42 — cannot transition to 'Done'.
+✗ Release merge commit embeds a closing directive that would close the ticket during working-branch synchronization — cannot transition to 'Done'.
 [calls]
 tool get-labels 42
 tool status 42 --json
@@ -245,6 +245,29 @@ gh repo view --json nameWithOwner --jq .nameWithOwner
 gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
 gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
 gh pr list --state merged --base develop --head master --limit 100 --json number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,body,closingIssuesReferences,isCrossRepository
+"
+`;
+
+exports[`number style: guard edges edge, merged guard, release, synchronization commit closes with repository 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Release synchronization merge commit embeds a closing directive — cannot transition to 'Done'.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+gh pr list --state merged --base develop --head master --limit 100 --json number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,body,closingIssuesReferences,isCrossRepository
+gh api repos/FakeOrg/FakeRepo/git/commits/ffffffffffffffffffffffffffffffffffffffff
 "
 `;
 
