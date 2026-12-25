@@ -124,6 +124,23 @@ describe('sf srs apply-update — update-fr', () => {
   const rowOf = (pageId: string, heading: string, id = 'FR-AEX-014') => srs.fake.tableUnder(pageId, heading).find((row) => row[0] === id)
   const wheres = (json: { changes: Array<{ where: string }> }) => json.changes.map((change) => change.where)
 
+  // #1575 — a project whose tickets are keys: the line is found again by the key, and a Story is named by it
+  it('records a key once, and names the Story of the FR by its key', async () => {
+    const workflow = { tool: 'jira', ticketKey: { style: 'key', projectKey: 'PROJ' } }
+    writeFileSync(manifestPath, JSON.stringify({ tools: { srs: { backend: BACKEND, rootPage: { id: srs.root } } }, workflow }))
+    const keyed = patch({ priority: 'P2' }, { ticket: 'PROJ-12', change: 'Amends FR-AEX-014 — priority' })
+    const inspectTickets = () => [ticketFor(srs.fr14, { number: 'PROJ-7' })]
+
+    const first = await run(keyed, { inspectTickets })
+    expect(first.code).toBe(0)
+    expect(`${first.stdout}${first.stderr}`).toContain('Story PROJ-7 (open) was spawned from FR-AEX-014')
+    expect((await run(keyed, { inspectTickets })).code).toBe(0)
+
+    const recorded = srs.fake.linesOf(srs.fr14).filter((line) => line.startsWith('Changed for '))
+    expect(recorded).toHaveLength(1)
+    expect(recorded[0]).toMatch(/^Changed for PROJ-12 — Amends FR-AEX-014 — priority/)
+  })
+
   // FR-AEX-014 is the first FR this is meant for: its criteria gain one, its description is reworded
   it('changes the description and gains a criterion in the detail table only, and records one line', async () => {
     const { code, json } = await run(

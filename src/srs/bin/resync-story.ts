@@ -2,7 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+import { isOwnTicket, ownTickets } from '../../builders/srs/ticket-refs'
 import { SrsAdapter } from '../../builders/srs/types'
+import { expectedForm, isTicketRef, readTicketKey, showTicket } from '../../workflow/ticket-key'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { parseEpicPage, parseFrPage } from '../spawn/page-content'
 import { ExistingSrsTicket, findTicketsForFr, ReconciliationRequirement } from '../spawn/reconciliation'
@@ -46,6 +48,10 @@ function takeValue(argv: string[], i: number, flag: string): string {
   return next
 }
 
+function notATicketNumber(ticket: string): SrsUsageError {
+  return new SrsUsageError(`resync-story: --ticket must be a ticket number (got "${ticket}")`)
+}
+
 export function parseArgs(argv: string[]): ResyncOptions {
   const opts: ResyncOptions = { frId: '', dryRun: false, manifestPath: '.saasfoundry.json' }
   for (let i = 0; i < argv.length; i++) {
@@ -64,8 +70,10 @@ export function parseArgs(argv: string[]): ResyncOptions {
     else if (flag === '--page') opts.pageId = value()
     else if (flag === '--manifest') opts.manifestPath = value()
     else if (flag === '--ticket') {
-      const ticket = value().trim().replace(/^#/, '')
-      if (!/^[1-9][0-9]*$/.test(ticket)) throw new SrsUsageError(`resync-story: --ticket must be a ticket number (got "${ticket}")`)
+      const written = value().trim()
+      const ticket = written.replace(/^#/, '')
+      // Whether the project writes its tickets as keys is in the manifest, read later: a well-formed key is checked there
+      if (!/^[1-9][0-9]*$/.test(ticket) && !isTicketRef(written)) throw notATicketNumber(ticket)
       opts.ticket = ticket
     } else rejectUnknownOption('resync-story', arg)
   }
@@ -80,7 +88,7 @@ function callWorkflow(args: string[], input?: string): string {
   return execFileSync(WORKFLOW_CLI, args, { encoding: 'utf8', ...(input !== undefined ? { input } : {}), stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'inherit'] })
 }
 
-function parseTicket(output: string): TicketRecord {
+function readTicketAnswer(output: string): TicketRecord {
   const parsed = JSON.parse(output.trim().split('\n').pop() ?? '') as Partial<Omit<TicketRecord, 'number'>> & { number?: number | string }
   if (parsed.number === undefined || typeof parsed.title !== 'string' || typeof parsed.body !== 'string' || (parsed.state !== 'OPEN' && parsed.state !== 'CLOSED')) {
     throw new Error('get-ticket returned an unexpected response')
@@ -108,7 +116,7 @@ function defaultIO(): ResyncIO {
       if (!Array.isArray(parsed)) throw new Error('inspect-srs-tickets returned a non-array response')
       return parsed as ExistingSrsTicket[]
     },
-    readTicket: (number) => parseTicket(callWorkflow(['get-ticket', number, '--json'])),
+    readTicket: (number) => readTicketAnswer(callWorkflow(['get-ticket', number, '--json'])),
     editTicket: (number, change) => {
       callWorkflow(['edit-ticket', number, ...(change.title !== undefined ? ['--title', change.title] : []), ...(change.body !== undefined ? ['--body-file', '-'] : [])], change.body)
     },
@@ -148,7 +156,7 @@ async function holderUrlOf(adapter: SrsAdapter, tree: SrsTree, fr: SrsTreeFr): P
 /** One line a person reads, on stderr: the JSON on stdout is for the caller. */
 function summarize(story: ResyncStory, dryRun: boolean): string {
   const place = story.boardStatus ?? 'not on the board'
-  if (story.mode === 'closed') return `  #${story.number} (closed): left as it is. ${story.hint ?? ''}\n`
+  if (story.mode === 'closed') return `  ${showTicket(story.number)} (closed): left as it is. ${story.hint ?? ''}\n`
   const fields = story.sections
     .filter((section) => section.outcome !== 'unchanged')
     .map((section) => `${section.heading} ${section.outcome.replace('would-rewrite', dryRun ? 'would be rewritten' : 'rewritten')}${section.reason ? ` (${section.reason})` : ''}`)
@@ -156,7 +164,7 @@ function summarize(story: ResyncStory, dryRun: boolean): string {
   if (story.complexity && story.complexity.action !== 'none' && story.complexity.action !== 'keep')
     fields.push(`complexity ${story.complexity.label ?? 'none'} → ${story.complexity.proposed} (${story.complexity.action})`)
   const what = fields.length > 0 ? fields.join('; ') : 'already what the FR page says'
-  return `  #${story.number} (${place}; ${story.mode}): ${what}; comment ${story.comment.status}\n`
+  return `  ${showTicket(story.number)} (${place}; ${story.mode}): ${what}; comment ${story.comment.status}\n`
 }
 
 export async function runResyncStory(options: ResyncOptions, io: ResyncIO = defaultIO()): Promise<number> {
@@ -167,6 +175,18 @@ export async function runResyncStory(options: ResyncOptions, io: ResyncIO = defa
   } catch (error) {
     io.stderr(`resync-story: could not read ${manifestPath} — ${messageOf(error)}\n`)
     return 2
+  }
+
+  const style = readTicketKey(manifest)
+  if (!style.ok) {
+    io.stderr(`✗ resync-story: ${style.issue}.\n  ${style.remediation}\n`)
+    return 2
+  }
+  const ticketKey = style.key
+  if (options.ticket !== undefined) {
+    // A number was checked with the arguments: what is left to refuse here is a key
+    if (ticketKey.style === 'number' && isTicketRef(options.ticket)) throw notATicketNumber(options.ticket)
+    if (!isOwnTicket(options.ticket, ticketKey)) throw new SrsUsageError(`resync-story: --ticket must be ${expectedForm(ticketKey)} (got "${options.ticket}")`)
   }
 
   let adapter
@@ -212,7 +232,7 @@ export async function runResyncStory(options: ResyncOptions, io: ResyncIO = defa
     const feature = parseEpicPage(await adapter.fetchPage(fr.featurePageId))
     const holderPageUrl = await holderUrlOf(adapter, tree, fr)
     frPageUrl = fr.url
-    fresh = freshStory(fr.id, storySpecFromPages({ fr: { id: fr.id, title: fr.title }, page: parseFrPage(raw), feature, frPageUrl: fr.url, holderPageUrl }))
+    fresh = freshStory(fr.id, storySpecFromPages({ fr: { id: fr.id, title: fr.title }, page: parseFrPage(raw, ticketKey), feature, frPageUrl: fr.url, holderPageUrl }))
   } catch (error) {
     io.stderr(`✗ resync-story: could not read the SRS pages of ${options.frId} — ${messageOf(error)}. No Story was touched.\n`)
     return 5
@@ -221,8 +241,10 @@ export async function runResyncStory(options: ResyncOptions, io: ResyncIO = defa
   let selection
   try {
     const requirement: ReconciliationRequirement = { frId: fresh.frId, title: fresh.title, frPageUrl }
-    const candidates = options.ticket ? [] : findTicketsForFr(requirement, io.inspectTickets([requirement]))
+    const candidates = options.ticket ? [] : findTicketsForFr(requirement, ownTickets(io.inspectTickets([requirement]), ticketKey))
     selection = selectStories(fresh.frId, frPageUrl, candidates, options.ticket, io)
+    // `get-ticket` names the ticket every write below goes to
+    if ('refs' in selection) ownTickets(selection.refs, ticketKey)
   } catch (error) {
     io.stderr(`✗ resync-story: the board could not be read for the Story of ${fresh.frId} (${messageOf(error)}). Nothing was written.\n`)
     return 5

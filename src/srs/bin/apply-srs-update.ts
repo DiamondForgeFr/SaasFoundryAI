@@ -8,6 +8,7 @@ import { ExistingSrsTicket, ReconciliationRequirement } from '../spawn/reconcili
 import { applyUpdateEpic, UpdateEpicPatch, validateUpdateEpicPatch } from '../update-epic'
 import { applyUpdateFr, UpdateFrPatch, validateUpdateFrPatch } from '../update-fr'
 import { locatePage, PageLocation, placeFrInExistingVersion, placeItemInFeature, readSrsTree, RequirementItem } from '../version-extension'
+import { readTicketKey, TicketKeyStyle } from '../../workflow/ticket-key'
 import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 
 // The conversational eval hook (SUB-10 / #170) lives inside SKILL.md as
@@ -139,18 +140,18 @@ function parsePatchJson(raw: string): SrsUpdatePatch {
   }
 }
 
-export function assertPatchShape(patch: SrsUpdatePatch): void {
+export function assertPatchShape(patch: SrsUpdatePatch, ticketKey?: TicketKeyStyle): void {
   if (!patch || typeof patch !== 'object') throw new Error('apply-srs-update: patch must be a JSON object')
   const kind = (patch as { kind?: unknown }).kind
   if (!KINDS.includes(kind as SrsUpdateKind)) {
     throw new Error(`apply-srs-update: unknown kind="${String(kind)}" (expected ${KINDS.join(' | ')})`)
   }
   if (patch.kind === 'update-fr') {
-    validateUpdateFrPatch(patch)
+    validateUpdateFrPatch(patch, ticketKey)
     return
   }
   if (patch.kind === 'update-epic') {
-    validateUpdateEpicPatch(patch)
+    validateUpdateEpicPatch(patch, ticketKey)
     return
   }
   if (!patch.pageId || typeof patch.pageId !== 'string') throw new Error('apply-srs-update: patch is missing `pageId`')
@@ -193,11 +194,15 @@ export async function runApplyUpdate(options: ApplyOptions, io: ApplyIO = defaul
   const manifestPath = resolve(options.manifestPath)
   let manifest: ApplyManifest
   let patch: SrsUpdatePatch
+  let ticketKey: TicketKeyStyle
   try {
     manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as ApplyManifest
+    const style = readTicketKey(manifest)
+    if (!style.ok) throw new Error(`✗ apply-srs-update: ${style.issue}. ${style.remediation}`)
+    ticketKey = style.key
     const raw = options.patchPath ? readFileSync(resolve(options.patchPath), 'utf8') : io.readStdin()
     patch = parsePatchJson(raw)
-    assertPatchShape(patch)
+    assertPatchShape(patch, ticketKey)
   } catch (error) {
     io.stderr(`${error instanceof Error ? error.message : String(error)}\n`)
     return 2
@@ -225,7 +230,7 @@ export async function runApplyUpdate(options: ApplyOptions, io: ApplyIO = defaul
   }
 
   if (patch.kind === 'update-fr' || patch.kind === 'update-epic') {
-    const context = { adapter, backend: manifest.tools?.srs?.backend, rootPageId: manifest.tools?.srs?.rootPage?.id, dryRun: options.dryRun === true }
+    const context = { adapter, backend: manifest.tools?.srs?.backend, rootPageId: manifest.tools?.srs?.rootPage?.id, dryRun: options.dryRun === true, ticketKey }
     try {
       const outcome = patch.kind === 'update-fr' ? await applyUpdateFr(patch, { ...context, inspectTickets: io.inspectTickets }) : await applyUpdateEpic(patch, context)
       if (outcome.code === 0) {

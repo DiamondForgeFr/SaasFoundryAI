@@ -26,7 +26,7 @@ Ticket titles, bodies and comments follow `language.tickets` in `.saasfoundry.js
 
 - `create-ticket <story|task|issue|spike> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui] [--internal | --drafting <new|update>]`: a top-level ticket on the board
   in Backlog.
-- `create-epic <title> [body]`: a top-level Epic.
+- `create-epic <title> [body]`: a top-level Epic. All creations take `--json`.
 - `create-subtask <parent> <title> [body] [--milestone <m>] [--ui]`: a native sub-issue of `<parent>`, typed, in the parent's milestone unless `--milestone` names another. A checkbox, a title prefix
   or a `gh issue create` makes no child: the Done guard reads native links only.
 - `unlink-subtask <parent> <child>`: detach a child; the issue stays open, and a child of another parent is refused.

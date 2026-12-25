@@ -1,4 +1,5 @@
 import { Complexity, isComplexity } from '../builders/srs/types'
+import { showTicket } from '../workflow/ticket-key'
 import { canonicalSrsIdentity, ExistingSrsTicket, MAINTAINER_ASSOCIATIONS } from './spawn/reconciliation'
 import { BodySync, canon, FieldResult, FreshStory, hashOf, parseStoryBody, syncStoryBody } from './story-body'
 
@@ -253,15 +254,16 @@ export function linksFrPage(body: string, frPageUrl: string): boolean {
 export function selectStories(frId: string, frPageUrl: string, candidates: ExistingSrsTicket[], only: string | undefined, io: TicketIO): Selection {
   if (only) {
     const ticket = io.readTicket(only)
-    if (!linksFrPage(ticket.body, frPageUrl)) return { code: 2, error: `#${only} does not link the page of ${frId} (${frPageUrl}): it is not the Story spawned from it.` }
-    if (/^<!--\s*sf-srs-amendment:/.test(ticket.body.trimStart())) return { code: 2, error: `#${only} is the Story of an SRS amendment, not the Story spawned from ${frId}: it is not re-synced.` }
+    if (!linksFrPage(ticket.body, frPageUrl)) return { code: 2, error: `${showTicket(only)} does not link the page of ${frId} (${frPageUrl}): it is not the Story spawned from it.` }
+    if (/^<!--\s*sf-srs-amendment:/.test(ticket.body.trimStart()))
+      return { code: 2, error: `${showTicket(only)} is the Story of an SRS amendment, not the Story spawned from ${frId}: it is not re-synced.` }
     const marker = parseStoryBody(ticket.body).marker
-    if (marker && !sameText(marker.frId, frId)) return { code: 2, error: `#${only} carries the sync marker of ${marker.frId}, not of ${frId}.` }
+    if (marker && !sameText(marker.frId, frId)) return { code: 2, error: `${showTicket(only)} carries the sync marker of ${marker.frId}, not of ${frId}.` }
     return { refs: [{ number: ticket.number, state: ticket.state, boardStatus: ticket.boardStatus }] }
   }
   const open = candidates.filter((candidate) => candidate.state === 'OPEN')
   if (open.length > 1) {
-    return { code: 2, error: `${frId} has several open Stories (${open.map((candidate) => `#${candidate.number}`).join(', ')}): name the one to re-sync with --ticket <n>.` }
+    return { code: 2, error: `${frId} has several open Stories (${open.map((candidate) => showTicket(candidate.number)).join(', ')}): name the one to re-sync with --ticket <n>.` }
   }
   return { refs: candidates.map((candidate) => ({ number: candidate.number, state: candidate.state, boardStatus: candidate.boardStatus })) }
 }
@@ -392,8 +394,8 @@ export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
       const left = [
         ...stepsOf(plan)
           .filter((step) => !done.has(step))
-          .map((step) => `#${story.number} ${step}`),
-        ...toWrite.slice(index + 1).flatMap((other) => stepsOf(plans.get(other.number)!).map((step) => `#${other.number} ${step}`))
+          .map((step) => `${showTicket(story.number)} ${step}`),
+        ...toWrite.slice(index + 1).flatMap((other) => stepsOf(plans.get(other.number)!).map((step) => `${showTicket(other.number)} ${step}`))
       ]
       const failure: ResyncFailure = {
         kind: 'resync-story',
@@ -404,7 +406,7 @@ export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
         rollbackHint:
           "Run the same command again: a comment already recorded is not posted twice, and the body is rewritten from what the ticket holds then. The body as it was is in the ticket's edit history."
       }
-      return { code: 6, message: `✗ resync-story: the re-sync of #${story.number} stopped — ${error}\n`, payload: failure }
+      return { code: 6, message: `✗ resync-story: the re-sync of ${showTicket(story.number)} stopped — ${error}\n`, payload: failure }
     }
     try {
       if (stepsOf(plan).length > 0) {
@@ -419,19 +421,19 @@ export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
         io.comment(story.number, plan.commentBody)
         story.comment = { status: 'posted' }
         done.add('comment')
-        applied.push(`#${story.number} comment`)
+        applied.push(`${showTicket(story.number)} comment`)
       }
       if (plan.writes.title !== undefined || plan.writes.body !== undefined) {
         io.editTicket(story.number, { ...(plan.writes.title !== undefined ? { title: plan.writes.title } : {}), ...(plan.writes.body !== undefined ? { body: plan.writes.body } : {}) })
         story.body = { status: 'written' }
         done.add('title and body')
-        applied.push(`#${story.number} title and body`)
+        applied.push(`${showTicket(story.number)} title and body`)
       }
       if (plan.writes.complexity) {
         io.setComplexity(story.number, plan.writes.complexity)
         if (story.complexity) story.complexity.applied = true
         done.add('complexity label')
-        applied.push(`#${story.number} complexity label`)
+        applied.push(`${showTicket(story.number)} complexity label`)
       }
     } catch (error) {
       return stop(messageOf(error))

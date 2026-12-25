@@ -1,6 +1,8 @@
 import { EPIC_INTENT_HEADINGS } from '../../builders/srs/templates/pages/epic.tpl'
 import { FR_CHANGES_HEADING, FrChangeRecord, parseFrChangeLines } from '../../builders/srs/templates/pages/fr.tpl'
+import { NUMBER_STYLE } from '../../builders/srs/ticket-refs'
 import { Complexity, isComplexity, Priority, RawContent } from '../../builders/srs/types'
+import { TicketKeyStyle } from '../../workflow/ticket-key'
 
 /**
  * Reads back what `sf srs write` put on an FR page and on a feature or version page, so the
@@ -85,8 +87,8 @@ export function changesSectionItems(raw: RawContent): string[] {
 }
 
 /** The amendments an FR page records, one `Changed for #N` line each, in the order the page lists them (#1445). */
-export function parseFrChanges(raw: RawContent): FrChangeRecord[] {
-  return parseFrChangeLines(changesSectionItems(raw))
+export function parseFrChanges(raw: RawContent, key: TicketKeyStyle = NUMBER_STYLE): FrChangeRecord[] {
+  return parseFrChangeLines(changesSectionItems(raw), key)
 }
 
 export interface FrPageContent {
@@ -103,8 +105,8 @@ export interface FrPageContent {
   changes: FrChangeRecord[]
 }
 
-/** The FR page's Field/Value table, under the heading that names the FR. */
-export function parseFrPage(raw: RawContent): FrPageContent {
+/** The FR page's Field/Value table, under the heading that names the FR. `key` says which tickets its change lines may name. */
+export function parseFrPage(raw: RawContent, key: TicketKeyStyle = NUMBER_STYLE): FrPageContent {
   const fields = new Map<string, string>()
   for (const block of raw.blocks) {
     if (block.kind !== 'table' || !block.rows || block.rows[0]?.[0]?.trim() !== 'Field') continue
@@ -122,7 +124,7 @@ export function parseFrPage(raw: RawContent): FrPageContent {
     tcRefs: cellRefs(fields.get('Related TC')),
     validationRules: cellList(fields.get('Validation Rules')),
     securityRationale: text(fields.get('Security Rationale')),
-    changes: parseFrChanges(raw)
+    changes: parseFrChanges(raw, key)
   }
 }
 

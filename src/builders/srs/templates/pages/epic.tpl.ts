@@ -1,3 +1,5 @@
+import { showTicket, TicketKeyStyle } from '../../../../workflow/ticket-key'
+import { NUMBER_STYLE, recordedTicketSource, ticketOfReference } from '../../ticket-refs'
 import { DsItem, EpicSpec, FrItem, NfrItem, PageBlock, PageContent, Priority, SectionAddition, SectionUpdate, TcItem, UrItem } from '../../types'
 import { EMPTY_CELL, FrField, listedCells, ReferenceField, referenceCells, refsCell } from './fr-fields'
 
@@ -52,18 +54,20 @@ export function versionAmendmentLine(fr: Pick<FrItem, 'id' | 'title'>, fields: s
 }
 
 /**
- * The line "What changed" holds for a change made for a ticket (#1445): the line followed by `(#N)`.
+ * The line "What changed" holds for a change made for a ticket (#1445): the line followed by `(#N)`, or `(PROJ-N)` in key style.
  * That suffix is how a later spawn finds the version that records the ticket's amendments.
  */
 export function withTicketRef(line: string, ticket: string): string {
   const text = line.trim()
-  return new RegExp(`\\(#${ticket}\\)$`).test(text) ? text : `${text} (#${ticket})`
+  const reference = `(${showTicket(ticket)})`
+  return text.endsWith(reference) ? text : `${text} ${reference}`
 }
 
-/** The ticket numbers a "What changed" line names with the `(#N)` it ends with; a `(#N)` inside the text is part of what the line says. */
-export function ticketRefsOf(line: string): string[] {
-  const trailing = /((?:\s*\(#\d+\))+)$/.exec(line.trim())
-  return trailing ? [...trailing[1].matchAll(/\(#(\d+)\)/g)].map((match) => match[1]) : []
+/** The tickets a "What changed" line names with the `(#N)` it ends with; a `(#N)` inside the text is part of what the line says. */
+export function ticketRefsOf(line: string, key: TicketKeyStyle = NUMBER_STYLE): string[] {
+  const reference = recordedTicketSource(key)
+  const trailing = new RegExp(`((?:\\s*\\(${reference}\\))+)$`).exec(line.trim())
+  return trailing ? [...trailing[1].matchAll(new RegExp(`\\((${reference})\\)`, 'g'))].map((match) => ticketOfReference(match[1])) : []
 }
 
 /** The change line alone: an amended FR keeps its row in the version's FR table. */

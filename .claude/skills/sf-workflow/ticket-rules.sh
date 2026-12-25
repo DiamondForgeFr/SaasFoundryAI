@@ -143,9 +143,11 @@ check_marker_options() {
 # it cannot read, leaves the child without a milestone and says nothing. The adapter assigns it after the child exists and is linked.
 #
 # The parent is read here, once: `#42` names the same ticket as `42` (the adapter links a child either way), so a single leading `#`
-# is dropped and nothing else is touched. A key that is not a number (another tool's) goes to the adapter as it was written.
+# is dropped and nothing else is touched. A key that is not a number (another tool's) goes to the adapter as it was written, and in key
+# style (TICKET_KEY_STYLE of lib/ticket-key.sh, #1575) so does everything: `#PROJ-42` names no ticket.
 inherit_parent_milestone() {
-  local parent=${1#\#}
+  local parent=$1
+  [ "${TICKET_KEY_STYLE:-number}" = key ] || parent=${parent#\#}
   TICKET_INHERITED_MILESTONE=""
   adapter_declares "${WORKFLOW_TOOL:-}" milestone || return 0
   TICKET_INHERITED_MILESTONE=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$parent" 2>/dev/null) || TICKET_INHERITED_MILESTONE=""
@@ -157,6 +159,8 @@ inherit_parent_milestone() {
 
 rules_create_subtask() {
   if [ "$#" -lt 2 ]; then
+    # With --json stdout is the adapter's, for the object that says a ticket exists (#1575)
+    [ "${1:-}" != --json ] || exec 1>&2
     echo -e "${RED}Error: Missing arguments${NC}"
     echo "Usage: $0 create-subtask <parent-number> <title> [body] [--type <epic|story|task|issue>] [--milestone <name>] [--ui] [--internal] [--drafting <new|update>] [--bypass-srs <reason>]"
     exit 1
@@ -168,10 +172,14 @@ rules_create_subtask() {
   local BYPASS_SRS_REASON=""
   local TICKET_TYPE="story"
   local MILESTONE=""
-  local INTERNAL=0 DRAFTING_LABEL=""
+  local INTERNAL=0 DRAFTING_LABEL="" JSON=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --ui)
+        shift
+        ;;
+      --json)
+        JSON=1
         shift
         ;;
       --internal)
@@ -242,6 +250,7 @@ rules_create_subtask() {
   esac
 
   if [ "${#POSITIONAL[@]}" -lt 2 ]; then
+    [ "$JSON" = 0 ] || exec 1>&2
     echo -e "${RED}Error: Missing arguments${NC}"
     echo "Usage: $0 create-subtask <parent-number> <title> [body] [--type <epic|story|task|issue>] [--milestone <name>] [--ui] [--internal] [--drafting <new|update>] [--bypass-srs <reason>]"
     exit 1
@@ -285,8 +294,11 @@ rules_create_epic() {
         fi
         shift
         ;;
+      --json)
+        shift
+        ;;
       --bypass-srs)
-        if [ -z "${2:-}" ]; then
+        if [ -z "${2:-}" ] || [ "$2" = --json ]; then
           echo -e "${ERR_RED}Error: --bypass-srs requires a reason${ERR_NC}" >&2
           exit 1
         fi
@@ -328,7 +340,7 @@ rules_create_ticket() {
   local BODY_FILE="" COMPLEXITY="" NATURE="" BYPASS_SRS_REASON="" INTERNAL=0 DRAFTING="" DRAFTING_LABEL=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --ui)
+      --ui | --json)
         shift
         ;;
       --internal)

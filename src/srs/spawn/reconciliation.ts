@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 
+import { showTicket } from '../../workflow/ticket-key'
+
 export type ReconciliationClassification = 'delivered' | 'partial' | 'missing' | 'superseded'
 
 export interface ReconciliationSourceEvidence {
@@ -46,7 +48,8 @@ export interface ExistingSrsTicket {
   srsLinks: string[]
   /**
    * The ticket an SRS amendment Story was spawned for: its body OPENS with `<!-- sf-srs-amendment: #N -->`
-   * (#1445). Such a Story links the pages of the FRs it amends without being the Story of any of them.
+   * (#1445). A number is without its `#`; in key style it is the key (#1575). Such a Story links the pages of
+   * the FRs it amends without being the Story of any of them.
    * Absent from tickets inspected by a CLI that predates the field, which then all count as they always did.
    */
   amends?: string | null
@@ -243,7 +246,7 @@ function ignoredMatches(requirement: ReconciliationRequirement, tickets: Existin
 }
 
 function ambiguousPageReason(frId: string, exact: ExistingSrsTicket[]): string | undefined {
-  if (exact.length > 1) return `${frId} is ambiguous: canonical SRS page matches tickets ${exact.map((ticket) => `#${ticket.number}`).join(', ')}`
+  if (exact.length > 1) return `${frId} is ambiguous: canonical SRS page matches tickets ${exact.map((ticket) => showTicket(ticket.number)).join(', ')}`
   return undefined
 }
 
@@ -267,14 +270,14 @@ function declaredFrIds(ticket: ExistingSrsTicket): string[] {
 function unsafeReuseReason(requirement: ReconciliationRequirement, frId: string, tickets: ExistingSrsTicket[], exact: ExistingSrsTicket[], parentTicket: string | null): string | undefined {
   const idOnly = tickets.filter(isFrDeliveryTicket).filter((ticket) => declaredFrIds(ticket).includes(frId) && !matchesCanonicalPage(ticket, requirement))
   if (exact.length === 0 && idOnly.length > 0) {
-    return `${frId} is ambiguous: ticket ${idOnly.map((ticket) => `#${ticket.number}`).join(', ')} matches the id but not the canonical SRS page`
+    return `${frId} is ambiguous: ticket ${idOnly.map((ticket) => showTicket(ticket.number)).join(', ')} matches the id but not the canonical SRS page`
   }
   const ticket = exact[0]
   if (ticket?.parentNumber && ticket.parentNumber !== parentTicket) {
     // No delivery parent yet means no Epic was recognised: the Story's own parent may well be the
     // version's Epic, and naming it is how the user says so
     const hint = parentTicket === null ? `; pass --ticket ${ticket.parentNumber} if that is this version's Epic` : ''
-    return `${frId} already belongs to parent #${ticket.parentNumber} through ticket #${ticket.number}; it will not be reparented implicitly${hint}`
+    return `${frId} already belongs to parent ${showTicket(ticket.parentNumber)} through ticket ${showTicket(ticket.number)}; it will not be reparented implicitly${hint}`
   }
   return undefined
 }
