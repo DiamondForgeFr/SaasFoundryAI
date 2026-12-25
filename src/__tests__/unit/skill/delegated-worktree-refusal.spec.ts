@@ -1,5 +1,5 @@
 import { execFile } from 'child_process'
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
+import { chmodSync, copyFileSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, realpath, rm, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
@@ -65,6 +65,7 @@ esac
     const workflow = path.join(skillDir, 'workflow-cli.sh')
     copyFileSync(WORKFLOW, workflow)
     chmodSync(workflow, 0o755)
+    cpSync(path.join(path.dirname(WORKFLOW), 'lib'), path.join(skillDir, 'lib'), { recursive: true })
     const prStub = path.join(skillDir, 'github-pr-cli.sh')
     writeFileSync(prStub, `#!/bin/bash\nprintf '%s\\n' "$*" >> '${prLog}'\nprintf 'ran %s\\n' "$1"\n`)
     chmodSync(prStub, 0o755)

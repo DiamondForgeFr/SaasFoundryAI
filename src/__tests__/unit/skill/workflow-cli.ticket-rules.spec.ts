@@ -236,8 +236,8 @@ describe('workflow-cli.sh applies the rules, whatever it is called from and what
     it.each(SIBLINGS)('%s, from the Codex and Kimi copy', async (_command, args, tail) => {
       const box = project()
       const agents = path.join(box.dir, '.agents/skills/sf-workflow')
-      mkdirSync(agents, { recursive: true })
-      for (const file of ['workflow-cli.sh', 'ticket-rules.sh', 'escape-hatches.md']) {
+      mkdirSync(path.join(agents, 'lib'), { recursive: true })
+      for (const file of ['workflow-cli.sh', 'ticket-rules.sh', 'lib/ticket-key.sh', 'escape-hatches.md']) {
         copyFileSync(path.join(REPO_ROOT, '.claude/skills/sf-workflow', file), path.join(agents, file))
       }
 

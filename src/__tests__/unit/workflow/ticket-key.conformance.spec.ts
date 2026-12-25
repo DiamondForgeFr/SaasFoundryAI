@@ -214,11 +214,14 @@ describe('the shell definitions against those of the scripts today', () => {
     expect(jq('key', 'title_names_ticket("PROJ-12")', { title: 'chore(PROJ-12): x' })).toBe('true')
   })
 
-  // Slice 2 puts the definitions of the helper in the script: this test and the frozen copy are what it then no longer needs to compare
-  it('compares with the definitions workflow-cli.sh holds', () => {
-    const script = readFileSync(path.join(ROOT, 'scaffolds/skills-templates/workflow/workflow-cli.sh'), 'utf8')
-    const held = ['DELIVERY_BRANCH_JQ_DEFS', 'RELEASE_TIE_JQ_DEFS'].map((name) => new RegExp(`^${name}='\\n([\\s\\S]*?)^'\\n`, 'm').exec(script)?.[1])
-    expect(held.join('')).toBe(TODAY)
+  // The frozen copy is what the scripts held before they loaded the helper: it stays the reference, and no script keeps a definition of its own
+  it.each(['workflow-cli.sh', 'github-pr-cli.sh'])('is the only one: %s defines none of them again', (name) => {
+    const script = readFileSync(path.join(ROOT, 'scaffolds/skills-templates/workflow', name), 'utf8')
+    const defined = [...script.matchAll(/^\s*def (\w+)/gm)].map((match) => match[1])
+    const shared = [...TODAY.matchAll(/^\s*def (\w+)/gm)].map((match) => match[1]).filter((definition) => definition !== 'prefer_titled_release')
+    expect(shared).toContain('ticket_pattern')
+    expect(defined.filter((definition) => shared.includes(definition))).toEqual([])
+    expect(script).toContain('load_ticket_key "$COMMAND"')
   })
 })
 

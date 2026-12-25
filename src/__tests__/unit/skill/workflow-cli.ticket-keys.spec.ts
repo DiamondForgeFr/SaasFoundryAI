@@ -1,0 +1,312 @@
+import { NumberStyleWorld, REPO, SCENARIO_LIMIT_MS, type FakePr, type Scenario } from '../../helpers/number-style-world'
+import { KEY_ADAPTER, onKeys } from '../../helpers/ticket-styles'
+import { stubDeclares } from '../../helpers/board-contract'
+
+/**
+ * What the guards of a project whose tickets are keys do that a project with numbers never meets (#1575, AC-2): the issues and closing references of
+ * GitHub are not its tickets, the tickets of a pull request into the default branch are in its body, PROJ-4 is not PROJ-42, the key of another project is
+ * no ticket, and a value that was written to be evaluated is not. What the two styles share is in ticket-style.parity.*.spec.ts.
+ */
+jest.setTimeout(SCENARIO_LIMIT_MS)
+
+const world = new NumberStyleWorld()
+afterAll(() => world.cleanup())
+const run = (argv: string[], rest: Partial<Scenario> = {}): Promise<string> => world.run(onKeys({ name: argv.join(' '), argv, ...rest }))
+
+const OWN = 'feature/PROJ-42-work'
+const OID = 'c'.repeat(40)
+const pr = (rest: Partial<FakePr> = {}): FakePr => ({ number: 100, headRefName: OWN, title: '[PROJ-42] Delivery', body: 'Resolves PROJ-42', ...rest })
+const merged = (rest: Partial<FakePr> = {}): FakePr => pr({ state: 'MERGED', mergedAt: '2026-01-02T00:00:00Z', mergeCommit: { oid: OID }, ...rest })
+const MOVED = (ticket: string, status: string): string => `tool update-status ${ticket} ${status}`
+
+/** The `sync-pr-review` of a pull request, ready for review or merged. */
+const sync = (kind: 'review' | 'merge', live: Partial<FakePr>, rest: Partial<Scenario> = {}, defaultBranch = 'develop'): Promise<string> => {
+  const head = world.sha('feature/42-work')
+  const request = (kind === 'merge' ? merged : pr)({ headRefOid: head, ...live })
+  const repo = { full_name: REPO }
+  return run(['sync-pr-review', '100'], {
+    prs: [request],
+    env: { STATUS: kind === 'merge' ? 'In review' : 'AI testing' },
+    event: {
+      action: kind === 'merge' ? 'closed' : 'ready_for_review',
+      number: 100,
+      repository: { ...repo, default_branch: defaultBranch },
+      pull_request: {
+        number: 100,
+        title: request.title,
+        state: 'open',
+        draft: false,
+        merged: kind === 'merge',
+        merge_commit_sha: OID,
+        body: request.body,
+        head: { ref: request.headRefName, sha: head, repo },
+        base: { ref: request.baseRefName ?? 'develop', sha: world.sha('develop'), repo }
+      }
+    },
+    ...rest
+  })
+}
+
+describe('the tickets of a pull request into the default branch', () => {
+  it('are the ones its body resolves, which GitHub does not link', async () => {
+    const body = 'Resolves PROJ-42\nResolves PROJ-43'
+    const review = await sync('review', { body, closes: [] })
+    expect(review).toContain('Pull request #100 resolves 2 tickets: PROJ-42 PROJ-43')
+    expect(review).toContain('── Ticket PROJ-43')
+
+    const merge = await sync('merge', { body, closes: [] })
+    expect(merge).toContain('Pull request #100 resolves 2 tickets: PROJ-42 PROJ-43')
+    expect(merge).toContain(MOVED('PROJ-42', 'Done'))
+  })
+
+  it.each(['review', 'merge'] as const)('are never the issues GitHub links to it (%s)', async (kind) => {
+    const transcript = await sync(kind, { body: '', closes: [42, 12] })
+    expect(transcript).toContain('\nexit 2\n')
+    expect(transcript).toContain('no ticket changed')
+    expect(transcript).not.toContain('tool update-status')
+
+    const beside = await sync(kind, { closes: [43] })
+    expect(beside).toContain(MOVED('PROJ-42', kind === 'merge' ? 'Done' : 'In review'))
+    expect(beside).not.toMatch(/\b43\b/)
+  })
+
+  it('has to be written in the form of the project, and the refusal shows it', async () => {
+    const refusal = await sync('review', { body: 'Resolves #42' })
+    expect(refusal).toContain('\nexit 2\n')
+    expect(refusal).toContain('pull request #100 links no ticket, since GitHub knows none of this project')
+    expect(refusal).toContain('reads exactly `Resolves <ticket>`')
+    expect(refusal).toContain('such as `Resolves PROJ-7 — summary`')
+    expect(refusal).toContain('a line that reads `Part of <ticket>`')
+    const twice = await sync('review', { body: 'Resolves PROJ-42\nResolves PROJ-42' })
+    expect(twice).toContain('names the same ticket on several `Resolves <ticket>` lines (PROJ-42)')
+  })
+
+  it.each(['resolves proj-42', 'Resolves OTHER-42', 'Resolves PROJ-042', 'Resolves PROJ-420', 'Resolves XPROJ-42', 'Resolves PROJ-42x'])('is not named by %s', async (body) => {
+    const transcript = await sync('merge', { body })
+    expect(transcript).toContain('\nexit 2\n')
+    expect(transcript).not.toContain('tool update-status')
+  })
+})
+
+describe('a pull request that has to close nothing', () => {
+  const lines = { lines: { streams: [{ name: 'ui', label: 'stream:ui' }] } }
+  it.each(['Closes PROJ-12', 'Closes #12', 'fixes PROJ-12', 'Fixed #12'])('is refused with %s, a ticket or an issue GitHub closes', async (body) => {
+    const landing = await sync('review', { headRefName: 'stream/ui', body }, { workflow: lines })
+    expect(landing).toContain('\nexit 2\n')
+    expect(landing).toContain('found 1')
+    const synchronization = await sync('review', { headRefName: 'master', body })
+    expect(synchronization).toContain('\nexit 2\n')
+  })
+
+  it.each(['Lands the stream', 'Closes PROJ-12 — note', 'Closes OTHER-12'])('is taken with %s', async (body) => {
+    expect(await sync('review', { headRefName: 'stream/ui', body }, { workflow: lines })).toContain('Validated line landing pull request')
+  })
+
+  const release = (message: string, syncBody: string): Promise<string> => {
+    const commit = (letter: string): string => letter.repeat(40)
+    return run(['update-status', 'PROJ-42', 'Done'], {
+      prs: [
+        merged({ number: 200, headRefName: 'rc-1.0.0', baseRefName: 'master', title: 'chore(PROJ-42): release', body: 'Closes PROJ-42', headRefOid: commit('d') }),
+        merged({ number: 201, headRefName: 'master', headRefOid: OID, mergeCommit: { oid: commit('f') }, body: syncBody })
+      ],
+      rules: [
+        { on: `git/commits/${OID}`, out: { message, tree: { sha: commit('e') }, parents: [{ sha: commit('a') }, { sha: commit('d') }] } },
+        { on: `git/commits/${commit('d')}`, out: { message: 'RC head', tree: { sha: commit('e') }, parents: [] } },
+        { on: `git/commits/${commit('f')}`, out: { message: 'sync', parents: [{ sha: commit('a') }, { sha: OID }] } },
+        { on: '/compare/', out: { status: 'ahead' } }
+      ]
+    })
+  }
+  it('takes a release whose merge commit and synchronization close nothing', async () => {
+    expect(await release('chore(PROJ-42): release', 'Synchronization of PROJ-42')).toContain(MOVED('PROJ-42', 'Done'))
+  })
+  it.each(['Closes PROJ-3', 'Closes #3', `Closes: ${REPO}#3`])('refuses the release whose merge commit, or its synchronization, says %s', async (directive) => {
+    const commit = await release(`chore(PROJ-42): release\n\nand ${directive}.`, 'Synchronization')
+    expect(commit).toContain('embeds a closing directive')
+    const body = await release('chore(PROJ-42): release', `It ${directive}.`)
+    expect(body).toContain('No unique clean master → develop synchronization PR')
+    for (const transcript of [commit, body]) expect(transcript).not.toContain('tool update-status')
+  })
+})
+
+describe('the release branch of a ticket', () => {
+  const rc = (...subjects: string[]): string[][] => [
+    ['push', '-q', 'origin', '--delete', OWN],
+    ['checkout', '-q', '-b', 'rc-1.0.0', 'develop'],
+    ...subjects.map((subject) => ['commit', '--allow-empty', '-qm', subject]),
+    ['push', '-q', 'origin', 'rc-1.0.0']
+  ]
+  const test = (git: string[][], ticket = 'PROJ-42'): Promise<string> => run(['update-status', ticket, 'AI testing'], { git })
+
+  it('is its own when every commit names it', async () => {
+    expect(await test(rc('chore(PROJ-42): bump', '[PROJ-42] notes'))).toContain(MOVED('PROJ-42', 'AI testing'))
+  })
+
+  it('keeps two keys apart, in the order of their numbers', async () => {
+    const transcript = await test(rc('chore(PROJ-42): bump', 'fix(PROJ-5): other', 'fix(PROJ-10): another', 'fix(PROJ-5): again'))
+    expect(transcript).toContain('\nexit 2\n')
+    expect(transcript).toContain('PROJ-5, PROJ-10, PROJ-42')
+  })
+
+  it.each(['chore(PROJ-420): bump', 'chore(#42): bump', 'chore(OTHER-42): bump', 'chore(proj-42): bump', 'chore(PROJ-42/x): bump'])('is not its own by the commit %s', async (subject) => {
+    const transcript = await test(rc(subject))
+    expect(transcript).toContain('\nexit 2\n')
+    expect(transcript).not.toContain('tool update-status')
+  })
+})
+
+describe('another ticket, whose key holds this one', () => {
+  it.each([
+    ['PROJ-4', OWN],
+    ['PROJ-42', 'feature/PROJ-420-work'],
+    ['PROJ-42', 'feature/42-work'],
+    ['PROJ-42', 'feature/OTHER-42-work'],
+    ['PROJ-42', 'feature/proj-42-work']
+  ])('%s has no pull request in the one of %s', async (ticket, headRefName) => {
+    const prs = [pr({ headRefName, body: '' })]
+    const review = await run(['update-status', ticket, 'In review'], { prs })
+    expect(review).toContain(`✗ Ticket ${ticket} has no open PR`)
+    const done = await run(['update-status', ticket, 'Done'], { prs: [merged({ headRefName, body: '' })] })
+    expect(done).toContain(`✗ Ticket ${ticket} has no verified merged PR`)
+  })
+
+  it('is not the one a release title names', async () => {
+    const release = (number: number, title: string): FakePr => pr({ number, headRefName: `rc-1.${number}.0`, baseRefName: 'master', title, body: 'Closes PROJ-42' })
+    const prs = [release(200, '[PROJ-42] release'), release(201, '[PROJ-420] release')]
+    expect(await run(['update-status', 'PROJ-42', 'In review'], { prs: [prs[0]] })).toContain(MOVED('PROJ-42', 'In review'))
+    const ready = await run(['ai-status', 'PROJ-42', 'lint', 'success', 'green'], { prs })
+    expect(ready).not.toContain('several open pull requests')
+  })
+})
+
+describe('create-pr', () => {
+  const board = (title: string): Record<string, string> => ({
+    [KEY_ADAPTER]: `#!/bin/bash\n${stubDeclares()}printf 'tool %s\\n' "$*" >> "$SF_CALLS"\n[ "$1" = status ] && { cat <<'JSON'\n${JSON.stringify({ status: 'In progress', title })}\nJSON\n}\n[ "$1" = get-issue-type ] && echo '{"name":"sf-story"}'\nexit 0\n`
+  })
+  const create = (rest: Partial<Scenario> = {}, extra: string[] = []): Promise<string> => run(['create-pr', 'PROJ-42', '--draft', ...extra], rest)
+
+  it('takes the title from the board, and never asks GitHub for an issue', async () => {
+    const transcript = await create()
+    expect(transcript).toContain('\nexit 0\n')
+    expect(transcript).toContain('tool status PROJ-42 --json')
+    expect(transcript).toContain('gh pr create --title [PROJ-42] Delivery --body Resolves PROJ-42 --base develop --draft')
+    expect(transcript).not.toContain('gh issue')
+  })
+
+  it('closes the ticket of a release', async () => {
+    const git = [
+      ['checkout', '-q', '-b', 'rc-1.0.0'],
+      ['push', '-q', 'origin', 'rc-1.0.0']
+    ]
+    expect(await create({ git })).toContain('gh pr create --title [PROJ-42] Delivery --body Closes PROJ-42 --base master --draft')
+  })
+
+  it('takes the title of the caller, and does not read the board for it', async () => {
+    const transcript = await create({}, ['--title', 'Mine'])
+    expect(transcript).toContain('--title [PROJ-42] Mine ')
+    expect(transcript).not.toContain('tool status')
+  })
+
+  it.each([
+    ['an empty title', board('')],
+    ['a blank title', board(' \n')],
+    ['no answer', { [KEY_ADAPTER]: `#!/bin/bash\n${stubDeclares()}exit 1\n` }]
+  ])('is refused with %s, and names --title', async (_name, files) => {
+    const transcript = await create({ files })
+    expect(transcript).toContain('\nexit 2\n')
+    expect(transcript).toContain('create-pr PROJ-42 --title "<title>"')
+    expect(transcript).not.toContain('gh pr create')
+  })
+
+  it('is refused without a board, unless the title is given', async () => {
+    const workflow = { tool: 'none' }
+    expect(await create({ workflow })).toContain('create-pr PROJ-42 --title "<title>"')
+    expect(await create({ workflow }, ['--title', 'Mine'])).toContain('--title [PROJ-42] Mine ')
+  })
+
+  it('is refused by the pull request script without a title, or with a blank one', async () => {
+    const missing = await create({ script: 'pr' })
+    expect(missing).toContain('\nexit 2\n')
+    expect(missing).toContain('--title "<title>"')
+    expect(await create({ script: 'pr' }, ['--title', ' '])).toContain('--title requires the title of the ticket')
+    expect(await create({ script: 'pr' }, ['--title', 'a', '--title', 'b'])).toContain('--title can be given only once')
+    for (const transcript of [missing]) expect(transcript).not.toContain('[calls]')
+    expect(await run(['ready-pr', 'PROJ-42', '--title', 'x'], { script: 'pr' })).toContain('--title applies to create-pr')
+  })
+
+  it('takes no --title in number style, where the title is the issue’s', async () => {
+    const transcript = await world.run({ name: 'number', argv: ['create-pr', '42', '--draft', '--title', 'Mine'], script: 'pr' })
+    expect(transcript).toContain('\nexit 1\n')
+    expect(transcript).toContain('Usage: ')
+    expect(transcript).not.toContain('gh pr create')
+  })
+
+  // One argument that starts with the key, whatever the board holds
+  it.each([
+    ['--repo evil/repo', '--title [PROJ-42] --repo evil/repo --body'],
+    ['$(echo PWNED >> "$SF_CALLS")', '--title [PROJ-42] $(echo PWNED >> "$SF_CALLS") --body'],
+    ['`echo PWNED`"; echo \'', '--title [PROJ-42] `echo PWNED`"; echo \' --body'],
+    ['two\nlines\tand \u001b[31mcolour', '--title [PROJ-42] two lines and  [31mcolour --body']
+  ])('writes the title %j as text', async (title, call) => {
+    expect(await create({ files: board(title) })).toContain(call)
+  })
+})
+
+describe('text that was written to be evaluated', () => {
+  const COMMAND = '$(echo PWNED >> "$SF_CALLS")'
+  const BODIES = [`Resolves ${COMMAND}`, 'Resolves PROJ-42\u0000', 'Resolves `echo PWNED`', 'Resolves "PROJ-42"', 'Resolves PROJ-[0-9]+', 'Resolves ../PROJ-42', 'Resolves --repo', 'Resolves PROJ-４2']
+  it.each(BODIES)('names no ticket in a body: %j', async (body) => {
+    const transcript = await sync('merge', { body })
+    expect(transcript).toContain('\nexit 2\n')
+    expect(transcript).not.toContain('tool ')
+    expect(transcript).not.toMatch(/^PWNED/m)
+  })
+
+  it.each(['feature/$(echo${IFS}PWNED)-x', 'feature/PROJ-.*-x', 'feature/PROJ-４2-x', 'feature/--repo-x', 'feature/PROJ-42\nx'])('names no ticket in a branch: %j', async (headRefName) => {
+    const transcript = await sync('merge', { headRefName })
+    expect(transcript).not.toContain('tool ')
+    expect(transcript).not.toMatch(/^PWNED/m)
+  })
+
+  it.each([`chore(${COMMAND}): x`, 'chore(PROJ-.*): x', "chore(PROJ-42'): x", 'chore(../PROJ-42): x'])('names no ticket in a commit: %j', async (subject) => {
+    const git = [
+      ['push', '-q', 'origin', '--delete', OWN],
+      ['checkout', '-q', '-b', 'rc-1.0.0', 'develop'],
+      ['commit', '--allow-empty', '-qm', subject],
+      ['push', '-q', 'origin', 'rc-1.0.0']
+    ]
+    const transcript = await run(['update-status', 'PROJ-42', 'AI testing'], { git })
+    expect(transcript).toContain('\nexit 2\n')
+    expect(transcript).not.toMatch(/^PWNED/m)
+  })
+
+  it('names no ticket as the parent or the child the board gives', async () => {
+    const parent = await run(['update-status', 'PROJ-42', 'AI testing'], { env: { LABELS: 'complexity: low\nnature:bundled-pr', PARENT: JSON.stringify({ number: COMMAND }) } })
+    expect(parent).toContain('unable to find the delivery parent')
+    for (const number of [COMMAND, 43, 'OTHER-1', 'PROJ-1\n']) {
+      const facts = await run(['ticket-facts', 'PROJ-42'], { env: { CHILDREN: JSON.stringify([{ number, title: 'x', status: 'Backlog' }]) } })
+      expect(facts).toContain('\nexit 1\n')
+      expect(facts).toContain('the child tickets of PROJ-42 are not a list of tickets of this project')
+      expect(facts).not.toContain('[stdout]')
+      expect(facts).not.toMatch(/^PWNED/m)
+    }
+  })
+})
+
+describe('what is written for a ticket', () => {
+  it('names the key in the commit of an empty repository, and reads it back', async () => {
+    const orphan = (subject: string): string[][] => [
+      ['checkout', '-q', '--orphan', 'main'],
+      ['commit', '--allow-empty', '-qm', subject],
+      ['checkout', '-qf', OWN]
+    ]
+    const done = (subject: string): Promise<string> => run(['update-status', 'PROJ-42', 'Done'], { git: orphan(subject) })
+    expect(await done('chore(PROJ-42): bootstrap the repository')).toContain(MOVED('PROJ-42', 'Done'))
+    expect(await done('chore(#42): bootstrap the repository')).not.toContain('tool update-status')
+  })
+
+  it('is sent to the ledger of the project', async () => {
+    const transcript = await run(['update-status', 'PROJ-42', 'In progress'], { cli: 'exit 0' })
+    expect(transcript).toMatch(/^cli .*PROJ-42/m)
+  })
+})

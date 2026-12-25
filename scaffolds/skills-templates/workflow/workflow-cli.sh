@@ -56,6 +56,49 @@ refuse_not_github() {
 }
 # <<< the code host
 
+# >>> the ticket key (#1575). This block is the same in workflow-cli.sh and github-pr-cli.sh: a spec compares them.
+#
+# How a ticket is written (`#12` or `PROJ-12`) is the grammar of lib/ticket-key.sh, next to this script, which reads `workflow.ticketKey`.
+# load_ticket_key <command>: loads it, or exits 2 before anything is read or changed. A guard that cannot read the style is never
+# skipped, and a style that does not hold is never taken for numbers.
+TICKET_KEY_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/ticket-key.sh"
+load_ticket_key() {
+  local command=$1 loaded=""
+  # In a subshell first: a copy that calls `exit` while loading would end this script with its exit code, `0` included
+  if [[ -f "$TICKET_KEY_HELPER" ]]; then
+    loaded=$({ source "$TICKET_KEY_HELPER" && declare -F ticket_key_load ticket_is_valid ticket_expected_form >/dev/null && echo loaded; } 2>/dev/null) || loaded=""
+  fi
+  # shellcheck source=lib/ticket-key.sh
+  if [[ "$loaded" != loaded ]] || ! source "$TICKET_KEY_HELPER" 2>/dev/null; then
+    echo -e "${ERR_RED}✗ ${command} refused: the ticket key grammar (${TICKET_KEY_HELPER}) is missing, or cannot be loaded.${ERR_NC}" >&2
+    echo "  A guard that cannot be read is never skipped, so nothing was done. Run: sf update   (it restores the workflow skill, this file included; a copy you edited is kept, and the new one is written next to it as <file>.saasfoundry.new: merge it)." >&2
+    exit 2
+  fi
+  ticket_key_load || {
+    echo "  ${command} refused: how this project writes a ticket cannot be read, so nothing was done." >&2
+    exit 2
+  }
+}
+# <<< the ticket key
+
+# names_ticket <value> [<expression>]: whether a value is written as a ticket of this project. In number style each command keeps the
+# expression it always had (#1575).
+names_ticket() {
+  local number_ere=${2:-'^[1-9][0-9]*$'}
+  if [[ "$TICKET_KEY_STYLE" == key ]]; then ticket_is_valid "$1"; else [[ "$1" =~ $number_ere ]]; fi
+}
+
+# The jq side of the two styles, after TICKET_JQ_DEFS. A ticket that is a number is an issue of GitHub, which GitHub links to a pull
+# request, closes by a keyword and has a page for; it knows nothing of a key, so in key style its links are links to something else.
+TICKET_STYLE_JQ_DEFS='
+  def tickets_are_issues: ticket_ref == "#";
+  def ticket_id: if tickets_are_issues then type == "number"
+    else type == "string" and test("\\A(?:" + ticket_re + ")\\z") end;
+  def ticket_example: ticket_ref + (ticket_re | split("[")[0]) + "7";
+  # Whether the tickets of a pull request are read in its body lines: GitHub links the ones into the default branch, when they are issues
+  def body_holds_tickets($base; $default_branch): $base != $default_branch or (tickets_are_issues | not);
+'
+
 # Every gh call targets the repository the project lives in: its `origin`
 # remote. gh otherwise follows its own default repository, which a conventional
 # `upstream` remote silently retargets — "Could not find issue #3", or a pull
@@ -578,7 +621,7 @@ print_status_banner() {
 # discarded, and a project without one records nothing.
 record_status_event() {
   local ticket=$1 status=$2
-  [[ "$ticket" =~ ^[0-9]+$ && -n "$status" ]] || return 0
+  names_ticket "$ticket" '^[0-9]+$' && [[ -n "$status" ]] || return 0
   resolve_sf_cli || return 0
   ("${SF_CLI[@]}" agents outcome status-event "$ticket" "$status" >/dev/null 2>&1 &) 2>/dev/null || true
   return 0
@@ -679,7 +722,7 @@ announce_bypasses() {
   [[ ${#active[@]} -eq 0 ]] && return 0
 
   local reason="${SF_WORKFLOW_BYPASS_REASON:-no reason given}"
-  echo -e "${ERR_YELLOW}⚠ Guard bypass for #${ticket} → '${target}': ${active[*]} (reason: ${reason})${ERR_NC}" >&2
+  echo -e "${ERR_YELLOW}⚠ Guard bypass for ${TICKET_REF}${ticket} → '${target}': ${active[*]} (reason: ${reason})${ERR_NC}" >&2
   {
     echo "**Workflow guard bypassed** on the transition to \`${target}\`."
     echo ""
@@ -687,7 +730,7 @@ announce_bypasses() {
     echo ""
     echo "Reason: ${reason}"
   } | route_to_tool "$WORKFLOW_TOOL" comment "$ticket" - >/dev/null 2>&1 ||
-    echo -e "${ERR_YELLOW}  The bypass could not be recorded on #${ticket}; record it by hand.${ERR_NC}" >&2
+    echo -e "${ERR_YELLOW}  The bypass could not be recorded on ${TICKET_REF}${ticket}; record it by hand.${ERR_NC}" >&2
 }
 
 # A refusal never teaches how to get past its guard. An escape hatch is the developer's to apply
@@ -749,7 +792,7 @@ check_srs_guard() {
   label=$(get_ticket_srs_label "$ticket") || return 0   # fail-open on fetch error — don't punish offline/auth issues
 
   if [[ -n "$label" ]]; then
-    echo -e "${ERR_RED}✗ Ticket #${ticket} carries '${label}' — the code-path transition to '${target}' is blocked.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} carries '${label}' — the code-path transition to '${target}' is blocked.${ERR_NC}" >&2
     echo "" >&2
     echo "  SRS tickets flow through the drafting lifecycle, not the code-path lifecycle." >&2
     echo "  Use instead:" >&2
@@ -818,7 +861,7 @@ check_complexity_guard() {
       if [[ "$issue_type" == "sf-spike" ]] && project_declares_spikes; then return 0; fi
     fi
 
-    echo -e "${ERR_RED}✗ Ticket #${ticket} has no complexity label — cannot transition to '${target}'.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} has no complexity label — cannot transition to '${target}'.${ERR_NC}" >&2
     echo "" >&2
     echo "  Every ticket must be tagged with one of: bug | low | medium | complex" >&2
     echo "  before it leaves Backlog. The adaptive workflow keys off this label." >&2
@@ -897,7 +940,7 @@ check_nature_guard() {
     # review is the human gate).
     if ! status_in_sequence "Human Testing"; then
       if [[ "$nature" == "bundled-pr" ]]; then
-        echo -e "${ERR_RED}✗ Ticket #${ticket} is 'nature:bundled-pr' — cannot enter 'In Review'.${ERR_NC}" >&2
+        echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} is 'nature:bundled-pr' — cannot enter 'In Review'.${ERR_NC}" >&2
         echo "  Bundled-PR tickets go AI Testing → Done directly (PR at the delivery parent)." >&2
         return 1
       fi
@@ -907,7 +950,7 @@ check_nature_guard() {
       return 0
     fi
     if [[ "$nature" == "bundled-pr" ]]; then
-      echo -e "${ERR_RED}✗ Ticket #${ticket} is 'nature:bundled-pr' — cannot enter 'In Review'.${ERR_NC}" >&2
+      echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} is 'nature:bundled-pr' — cannot enter 'In Review'.${ERR_NC}" >&2
       echo "" >&2
       echo "  Bundled-PR tickets have no individual PR (merge happens via the verified" >&2
       echo "  non-Epic delivery parent). They go AI Testing → Done directly." >&2
@@ -918,7 +961,7 @@ check_nature_guard() {
       developer_hatch_line "Nature guard"
       return 1
     fi
-    echo -e "${ERR_RED}✗ Ticket #${ticket} is in 'AI Testing' and lacks 'nature:internal' — cannot skip Human Testing.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} is in 'AI Testing' and lacks 'nature:internal' — cannot skip Human Testing.${ERR_NC}" >&2
     echo "" >&2
     echo "  Default workflow requires AI Testing → Human Testing → In Review." >&2
     echo "  Next: open the draft PR if there is none, then move the ticket to Human testing:" >&2
@@ -937,7 +980,7 @@ check_nature_guard() {
     if [[ "$nature" == "bundled-pr" ]]; then
       return 0
     fi
-    echo -e "${ERR_RED}✗ Ticket #${ticket} is in 'AI Testing' and lacks 'nature:bundled-pr' — cannot skip 'In Review'.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} is in 'AI Testing' and lacks 'nature:bundled-pr' — cannot skip 'In Review'.${ERR_NC}" >&2
     echo "" >&2
     echo "  Default workflow goes through 'In Review' (where the PR is opened, reviewed," >&2
     echo "  and merged). Only 'nature:bundled-pr' subs may go AI Testing → Done directly." >&2
@@ -996,7 +1039,7 @@ check_ui_mockup_guard() {
 
   local record
   if ! record=$(route_to_tool "$WORKFLOW_TOOL" get-ui-validation "$ticket" 2>/dev/null); then
-    echo -e "${ERR_RED}✗ Ticket #${ticket} carries the 'ui' marker and its mockup validation could not be read — no status transition was made.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} carries the 'ui' marker and its mockup validation could not be read — no status transition was made.${ERR_NC}" >&2
     echo "  Retry once the comments of the ticket can be read." >&2
     developer_hatch_line "UI mockup guard"
     return 1
@@ -1004,7 +1047,7 @@ check_ui_mockup_guard() {
   [[ -n "$record" ]] && return 0
 
   local workflow=".claude/skills/sf-workflow/workflow-cli.sh"
-  echo -e "${ERR_RED}✗ Ticket #${ticket} changes the user interface ('ui' marker) and has no mockup validation record — cannot move it to '${target}'.${ERR_NC}" >&2
+  echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} changes the user interface ('ui' marker) and has no mockup validation record — cannot move it to '${target}'.${ERR_NC}" >&2
   echo "" >&2
   echo "  The developer validates a mockup before the visual work reaches their review. Once they have approved it, record it:" >&2
   echo "    ${workflow} record-ui-validation ${ticket} --mockup <link-or-path> --approved-by <name> [--date YYYY-MM-DD]" >&2
@@ -1044,8 +1087,8 @@ check_incomplete_children_guard() {
   count=$(printf '%s' "$children" | jq 'length')
   [[ "$count" -eq 0 ]] && return 0
 
-  echo -e "${ERR_RED}✗ Ticket #${ticket} has ${count} native child issue(s) not verified Done — cannot transition to 'Done'.${ERR_NC}" >&2
-  printf '%s' "$children" | jq -r '.[] | "  #\(.number) \(.title // "untitled"): \(.status // "status unavailable")"' >&2
+  echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} has ${count} native child issue(s) not verified Done — cannot transition to 'Done'.${ERR_NC}" >&2
+  printf '%s' "$children" | jq -r "${TICKET_JQ_DEFS}"'.[] | "  \(ticket_ref)\(.number) \(.title // "untitled"): \(.status // "status unavailable")"' >&2
   echo "  Move every child to Done on the project board before completing its parent." >&2
   developer_hatch_line "Children guard"
   return 1
@@ -1054,7 +1097,7 @@ check_incomplete_children_guard() {
 get_native_parent_number() {
   local ticket=$1 parent
   parent=$(route_to_tool "$WORKFLOW_TOOL" get-parent "$ticket" 2>/dev/null) || return 1
-  printf '%s' "$parent" | jq -er 'if type == "object" and (.number | type == "number") then .number else error("Expected parent issue") end'
+  printf '%s' "$parent" | jq -er "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'if type == "object" and (.number | ticket_id) then .number else error("Expected parent issue") end'
 }
 
 get_ticket_issue_type() {
@@ -1083,7 +1126,7 @@ check_epic_derived_status_guard() {
   issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null || true)
   [[ "$issue_type" == "sf-epic" ]] || return 0
 
-  echo "Error: aggregate Epic #${ticket} cannot enter '${target}'." >&2
+  echo "Error: aggregate Epic ${TICKET_REF}${ticket} cannot enter '${target}'." >&2
   echo "  An Epic stays In progress while its children are delivered, then rolls to Done" >&2
   echo "  only after every native child has project-board Status Done." >&2
   return 1
@@ -1120,7 +1163,7 @@ check_spike_guard() {
     [[ -z "$status" || "$status" == "in progress" ]] || return 0
   fi
 
-  echo "Error: spike #${ticket} cannot enter '${target}'." >&2
+  echo "Error: spike ${TICKET_REF}${ticket} cannot enter '${target}'." >&2
   echo "  A spike has no branch and no pull request: it ends on a decision (go, park or drop), and leaves In progress only through it:" >&2
   explain_spike_decision "$ticket" >&2
   explain_spike_mistype "$ticket" >&2
@@ -1136,14 +1179,14 @@ explain_spike_decision() {
 
 # The one message of everything that would deliver a spike: the pull request commands and bootstrap
 refuse_spike_delivery() {
-  echo "Error: spike #$1 owns no branch or pull request: it ends on a decision, and what it leads to is delivered by another ticket." >&2
+  echo "Error: spike ${TICKET_REF}$1 owns no branch or pull request: it ends on a decision, and what it leads to is delivered by another ticket." >&2
   explain_spike_mistype "$1" >&2
   exit 2
 }
 
 # Where no spike is declared, a ticket typed sf-spike is more likely a mistake: the refusal says how to get out of it
 explain_spike_mistype() {
-  project_declares_spikes || echo "  This project does not declare sf-spike in workflow.issueTypes: if #$1 is typed sf-spike by mistake, give it its real type."
+  project_declares_spikes || echo "  This project does not declare sf-spike in workflow.issueTypes: if ${TICKET_REF}$1 is typed sf-spike by mistake, give it its real type."
 }
 
 # A spike owns no branch: bootstrap refuses it before anything is committed or pushed, or it would be left short of Done
@@ -1156,13 +1199,14 @@ refuse_spike_bootstrap() {
 
 # create-subtask and link-subtask: nothing is delivered below a spike. Read only where the project declares spikes.
 refuse_spike_parent() {
-  # `#7` names the same parent as `7`, as inherit_parent_milestone reads it
-  local parent=${1#\#} command=$2 issue_type
+  local parent=$1 command=$2 issue_type
+  # `#7` names the same parent as `7`, as inherit_parent_milestone reads it; a key has no such second form
+  [[ "$TICKET_KEY_STYLE" == key ]] || parent=${parent#\#}
   project_declares_spikes || return 0
   require_adapter_commands "$command" get-issue-type
   issue_type=$(get_ticket_issue_type "$parent" 2>/dev/null || true)
   [[ "$issue_type" == "sf-spike" ]] || return 0
-  echo "Error: spike #${parent} takes no child ticket: it delivers nothing, so what it leads to is a ticket of its own." >&2
+  echo "Error: spike ${TICKET_REF}${parent} takes no child ticket: it delivers nothing, so what it leads to is a ticket of its own." >&2
   exit 2
 }
 
@@ -1631,7 +1675,7 @@ check_bundled_pr_parent_guard() {
   [[ "$nature" == "bundled-pr" ]] || return 0
 
   parent_number=$(get_native_parent_number "$ticket") || {
-    echo "Error: unable to verify that bundled-PR ticket #${ticket} is a native child issue." >&2
+    echo "Error: unable to verify that bundled-PR ticket ${TICKET_REF}${ticket} is a native child issue." >&2
     explain_unread get-parent
     echo "  If it has no parent yet, link it to its delivery parent:" >&2
     echo "    .claude/skills/sf-workflow/workflow-cli.sh link-subtask <parent> ${ticket}" >&2
@@ -1639,14 +1683,14 @@ check_bundled_pr_parent_guard() {
     return 1
   }
   parent_type=$(get_ticket_issue_type "$parent_number") || {
-    echo "Error: unable to verify native parent #${parent_number} for bundled-PR ticket #${ticket}." >&2
+    echo "Error: unable to verify native parent ${TICKET_REF}${parent_number} for bundled-PR ticket ${TICKET_REF}${ticket}." >&2
     explain_unread get-issue-type
-    echo "  Retry once the issue type of #${parent_number} can be read." >&2
+    echo "  Retry once the issue type of ${TICKET_REF}${parent_number} can be read." >&2
     developer_hatch_line "Bundled-PR parent guard"
     return 1
   }
   if [[ "$parent_type" == "sf-epic" || "$parent_type" == "sf-spike" ]]; then
-    echo "Error: bundled-PR ticket #${ticket} cannot use an aggregate sf-epic or an sf-spike as its delivery parent: neither owns a branch." >&2
+    echo "Error: bundled-PR ticket ${TICKET_REF}${ticket} cannot use an aggregate sf-epic or an sf-spike as its delivery parent: neither owns a branch." >&2
     echo "  Link it to a Story, Task or Issue that owns the branch and PR instead." >&2
     developer_hatch_line "Bundled-PR parent guard"
     return 1
@@ -1805,7 +1849,7 @@ pr_list_complete() {
 
 # What to say of a list that is full, for the reads of the pull requests of ticket $1 ($2: open or merged).
 report_full_pr_list() {
-  echo -e "${ERR_RED}The ${2} pull requests of #${1} cannot be told: the repository has ${PR_LIST_LIMIT} or more, as many as one read takes, and a pull request of #${1} may be among the ones not read.${ERR_NC}" >&2
+  echo -e "${ERR_RED}The ${2} pull requests of ${TICKET_REF}${1} cannot be told: the repository has ${PR_LIST_LIMIT} or more, as many as one read takes, and a pull request of ${TICKET_REF}${1} may be among the ones not read.${ERR_NC}" >&2
 }
 
 # The merged pull requests that delivered ticket $1, whatever branch they went into (a line, the working branch): the
@@ -1819,7 +1863,7 @@ merged_prs_of_ticket() {
     return 2
   }
   printf '%s' "$payload" | jq -r --arg t "$ticket" --slurpfile manifest .saasfoundry.json \
-    "${DELIVERY_BRANCH_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}"'
+    "${TICKET_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}"'
     . as $payload
     | ($manifest[0].workflow.prTargetBranch // $manifest[0].workflow.workingBranch // "develop") as $delivery_branch
     | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
@@ -1856,17 +1900,17 @@ ticket_work_on() {
   target="origin/${branch}"
   if [[ -n "$merged_file" ]]; then
     records=$(merged_records_from_file "$merged_file") || {
-      echo "The merged pull requests of #${ticket} given with --merged-from could not be read." >&2
+      echo "The merged pull requests of ${TICKET_REF}${ticket} given with --merged-from could not be read." >&2
       return 2
     }
   else
     records=$(merged_prs_of_ticket "$ticket") || {
-      echo "The merged pull requests of #${ticket} could not be read." >&2
+      echo "The merged pull requests of ${TICKET_REF}${ticket} could not be read." >&2
       return 2
     }
   fi
   if [[ -z "$records" ]]; then
-    echo "#${ticket} has no merged pull request, so none of its work is on ${branch}."
+    echo "${TICKET_REF}${ticket} has no merged pull request, so none of its work is on ${branch}."
     return 1
   fi
   while IFS=$'\t' read -r number merged_at oid; do
@@ -1890,13 +1934,13 @@ ticket_work_on() {
       verdict=0
     fi
     case "$verdict" in
-      0) echo "  #${ticket}, pull request #${number} (merged ${merged_at}): on ${branch}" ;;
+      0) echo "  ${TICKET_REF}${ticket}, pull request #${number} (merged ${merged_at}): on ${branch}" ;;
       1)
-        echo "  #${ticket}, pull request #${number} (merged ${merged_at}): not on ${branch}, by ancestry or by content"
+        echo "  ${TICKET_REF}${ticket}, pull request #${number} (merged ${merged_at}): not on ${branch}, by ancestry or by content"
         absent=$((absent + 1))
         ;;
       *)
-        echo "  #${ticket}, pull request #${number} (merged ${merged_at}): cannot be told (its commits or ${branch} are out of reach)"
+        echo "  ${TICKET_REF}${ticket}, pull request #${number} (merged ${merged_at}): cannot be told (its commits or ${branch} are out of reach)"
         undecided=$((undecided + 1))
         ;;
     esac
@@ -1944,23 +1988,23 @@ work_present_command() {
         ;;
     esac
   done
-  if [[ ! "$ticket" =~ ^[1-9][0-9]*$ || "$usage" -eq 1 ]]; then
+  if ! names_ticket "$ticket" || [[ "$usage" -eq 1 ]]; then
     echo "Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]" >&2
     return 1
   fi
   load_config
   [[ -n "$branch" ]] || branch=$WORKING_BRANCH
   if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    echo -e "${ERR_RED}Error: this directory is not a git repository, so the work of #${ticket} cannot be looked for.${ERR_NC}" >&2
+    echo -e "${ERR_RED}Error: this directory is not a git repository, so the work of ${TICKET_REF}${ticket} cannot be looked for.${ERR_NC}" >&2
     return 2
   fi
-  echo "Work of #${ticket} on ${branch}:"
+  echo "Work of ${TICKET_REF}${ticket} on ${branch}:"
   ticket_work_on "$ticket" "$branch" "$(pwd)" "$merged_file"
   verdict=$?
   case "$verdict" in
-    0) echo "#${ticket} is on ${branch}." ;;
-    1) echo "#${ticket} is not (fully) on ${branch}." ;;
-    *) echo "Whether #${ticket} is on ${branch} cannot be told: see above." >&2 ;;
+    0) echo "${TICKET_REF}${ticket} is on ${branch}." ;;
+    1) echo "${TICKET_REF}${ticket} is not (fully) on ${branch}." ;;
+    *) echo "Whether ${TICKET_REF}${ticket} is on ${branch} cannot be told: see above." >&2 ;;
   esac
   return "$verdict"
 }
@@ -1997,7 +2041,7 @@ content_behind_command() {
 own_prs_of_ticket() {
   local ticket=$1 payload=$2
   printf '%s' "$payload" | jq -c --arg t "$ticket" --slurpfile manifest .saasfoundry.json \
-    "${DELIVERY_BRANCH_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}"'
+    "${TICKET_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}"'
     . as $payload
     | ($manifest[0].workflow.prTargetBranch // $manifest[0].workflow.workingBranch // "develop") as $delivery_branch
     | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
@@ -2018,7 +2062,7 @@ own_prs_of_ticket() {
 ticket_facts_command() {
   local ticket=${1:-} issue milestone issue_type open_payload merged_payload open_own merged_own number patch_id numbers patches='{}'
   local child_payload nature child_milestone children='[]'
-  if [[ ! "$ticket" =~ ^[1-9][0-9]*$ || $# -gt 1 ]]; then
+  if ! names_ticket "$ticket" || [[ $# -gt 1 ]]; then
     echo "Usage: workflow-cli.sh ticket-facts <ticket-number>" >&2
     return 1
   fi
@@ -2037,11 +2081,11 @@ ticket_facts_command() {
   fi
   require_adapter_commands "ticket-facts" get-labels get-issue-type list-incomplete-children
   issue=$(route_to_tool "$WORKFLOW_TOOL" get-ticket "$ticket" --json 2>/dev/null) || {
-    echo -e "${ERR_RED}Error: #${ticket} could not be read.${ERR_NC}" >&2
+    echo -e "${ERR_RED}Error: ${TICKET_REF}${ticket} could not be read.${ERR_NC}" >&2
     return 1
   }
   milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || {
-    echo -e "${ERR_RED}Error: the milestone of #${ticket} could not be read (an adapter older than this workflow CLI may lack \`milestone of\`: run sf update).${ERR_NC}" >&2
+    echo -e "${ERR_RED}Error: the milestone of ${TICKET_REF}${ticket} could not be read (an adapter older than this workflow CLI may lack \`milestone of\`: run sf update).${ERR_NC}" >&2
     return 1
   }
   # A type that cannot be read is no type: the Epic refusal is a courtesy, as in the guard that keeps an Epic out of AI testing
@@ -2071,19 +2115,27 @@ ticket_facts_command() {
   done
   # The children that are not Done: a child that lands its one commit on this ticket's branch (nature bundled-pr) moves with it
   child_payload=$(route_to_tool "$WORKFLOW_TOOL" list-incomplete-children "$ticket" 2>/dev/null) || {
-    echo -e "${ERR_RED}Error: the child tickets of #${ticket} could not be read.${ERR_NC}" >&2
+    echo -e "${ERR_RED}Error: the child tickets of ${TICKET_REF}${ticket} could not be read.${ERR_NC}" >&2
     return 1
   }
-  for number in $(printf '%s' "$child_payload" | jq -r 'if type == "array" then .[].number else error("Expected child issue array") end' 2>/dev/null); do
+  # In key style a child that is not written as a ticket of this project stops the read; in number style the list is read as it always was
+  numbers=$(printf '%s' "$child_payload" | jq -r "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'if type != "array" then error("Expected child issue array")
+    elif tickets_are_issues or all(.[]; .number | ticket_id) then .[].number else error("A child is no ticket of this project") end' 2>/dev/null) || {
+    if [[ "$TICKET_KEY_STYLE" == key ]]; then
+      echo -e "${ERR_RED}Error: the child tickets of ${TICKET_REF}${ticket} are not a list of tickets of this project.${ERR_NC}" >&2
+      return 1
+    fi
+  }
+  for number in $numbers; do
     nature=$(get_ticket_nature_label "$number" 2>/dev/null) || {
-      echo -e "${ERR_RED}Error: the labels of child #${number} could not be read.${ERR_NC}" >&2
+      echo -e "${ERR_RED}Error: the labels of child ${TICKET_REF}${number} could not be read.${ERR_NC}" >&2
       return 1
     }
     child_milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$number" 2>/dev/null) || {
-      echo -e "${ERR_RED}Error: the milestone of child #${number} could not be read.${ERR_NC}" >&2
+      echo -e "${ERR_RED}Error: the milestone of child ${TICKET_REF}${number} could not be read.${ERR_NC}" >&2
       return 1
     }
-    children=$(printf '%s' "$children" | jq -c --argjson c "$(printf '%s' "$child_payload" | jq -c --argjson n "$number" '.[] | select(.number == $n)')" --arg nature "$nature" --arg milestone "$child_milestone" \
+    children=$(printf '%s' "$children" | jq -c --argjson c "$(printf '%s' "$child_payload" | jq -c --arg n "$number" '.[] | select((.number | tostring) == $n)')" --arg nature "$nature" --arg milestone "$child_milestone" \
       '. + [{number: ($c.number | tostring), title: ($c.title // ""), status: ($c.status // null), bundled: ($nature == "bundled-pr"), milestone: (if $milestone == "" then null else $milestone end)}]')
   done
   jq -cn --argjson issue "$issue" --arg milestone "$milestone" --arg type "$issue_type" --argjson open "$open_own" --argjson merged "$merged_own" --argjson patches "$patches" --argjson children "$children" '
@@ -2101,7 +2153,7 @@ ticket_facts_command() {
       mergedPullRequests: [$merged[] | {number, head: .headRefName, base: .baseRefName, mergedAt, mergeCommit: .mergeCommit.oid, patchId: ($patches[(.number | tostring)] // null)}],
       children: $children
     }' || {
-    echo -e "${ERR_RED}Error: the facts of #${ticket} could not be put together.${ERR_NC}" >&2
+    echo -e "${ERR_RED}Error: the facts of ${TICKET_REF}${ticket} could not be put together.${ERR_NC}" >&2
     return 1
   }
 }
@@ -2196,7 +2248,7 @@ warn_assign_leaves_work() {
     *) return 0 ;;
   esac
   [[ -n "$base" && -n "$expected" && "$base" != "$expected" ]] || return 0
-  echo -e "${ERR_YELLOW}⚠ #${ticket} is now in ${name}, whose line is ${expected}, and its open pull request #${number} still goes into ${base}: \`milestone assign\` moves the ticket only.${ERR_NC}" >&2
+  echo -e "${ERR_YELLOW}⚠ ${TICKET_REF}${ticket} is now in ${name}, whose line is ${expected}, and its open pull request #${number} still goes into ${base}: \`milestone assign\` moves the ticket only.${ERR_NC}" >&2
   echo "  To move the ticket and its work together: sf workflow line move ${ticket} ${name}" >&2
   return 0
 }
@@ -2263,14 +2315,14 @@ base_branch_of_ticket() {
     }
   fi
   if [[ -n "$unread" ]]; then
-    echo -e "${ERR_YELLOW}⚠ Ticket #${ticket}: ${unread} could not be read${older}, so a line it belongs to may be missed.${ERR_NC}" >&2
+    echo -e "${ERR_YELLOW}⚠ Ticket ${TICKET_REF}${ticket}: ${unread} could not be read${older}, so a line it belongs to may be missed.${ERR_NC}" >&2
   fi
 
   # A stream, by its label or its milestone
   names=$(ticket_streams "$milestone" "$labels") || names=""
   count=$(grep -c . <<<"$names" || true)
   if [[ "$count" -gt 1 ]]; then
-    echo -e "${ERR_RED}✗ Ticket #${ticket} belongs to several streams ($(paste -sd ',' - <<<"$names" | sed 's/,/, /g')), by its labels or its milestone: no base can be chosen.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} belongs to several streams ($(paste -sd ',' - <<<"$names" | sed 's/,/, /g')), by its labels or its milestone: no base can be chosen.${ERR_NC}" >&2
     echo "  Keep one of them on the ticket (workflow.lines.streams in .saasfoundry.json), then retry." >&2
     return 2
   elif [[ "$count" -eq 1 ]]; then
@@ -2278,14 +2330,14 @@ base_branch_of_ticket() {
     branch=$(jq -r --arg n "$stream" "${LINE_SETTINGS_JQ_DEFS}"'stream_pattern | sub("\\{name\\}"; $n)' .saasfoundry.json 2>/dev/null)
     if heads=$(git ls-remote --heads origin "refs/heads/${branch}" 2>/dev/null </dev/null); then
       if ! awk -v ref="refs/heads/${branch}" '$2 == ref {found = 1} END {exit found ? 0 : 1}' <<<"$heads"; then
-        echo -e "${ERR_RED}✗ Ticket #${ticket} belongs to the stream ${stream}, whose branch ${branch} is not on origin: there is nothing to branch from.${ERR_NC}" >&2
+        echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} belongs to the stream ${stream}, whose branch ${branch} is not on origin: there is nothing to branch from.${ERR_NC}" >&2
         echo "  Create and push ${branch} (the line the stream grows out of), then retry. A pull request into ${target} would deliver the stream's work to the wrong line." >&2
         return 2
       fi
     else
       echo -e "${ERR_YELLOW}⚠ Origin could not be read, so ${branch} (the stream ${stream}) was not checked to be there.${ERR_NC}" >&2
     fi
-    echo "→ Ticket #${ticket} belongs to the stream ${stream}: it branches from ${branch} and its pull request targets it." >&2
+    echo "→ Ticket ${TICKET_REF}${ticket} belongs to the stream ${stream}: it branches from ${branch} and its pull request targets it." >&2
     echo "$branch"
     return 0
   fi
@@ -2298,22 +2350,22 @@ base_branch_of_ticket() {
       line)
         branch=$(jq -r '.branch' <<<"$verdict")
         if [[ "$(jq -r '.origin' <<<"$verdict")" != true ]]; then
-          echo -e "${ERR_RED}✗ Ticket #${ticket} is in the milestone ${milestone}, whose $(jq -r '.kind' <<<"$verdict") line ${branch} is only in this clone: a pull request needs it on origin.${ERR_NC}" >&2
+          echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} is in the milestone ${milestone}, whose $(jq -r '.kind' <<<"$verdict") line ${branch} is only in this clone: a pull request needs it on origin.${ERR_NC}" >&2
           echo "  Push it (git push -u origin ${branch}), then retry." >&2
           return 2
         fi
-        echo "→ Ticket #${ticket} is in the milestone ${milestone}, whose line is ${branch}: it branches from it and its pull request targets it." >&2
+        echo "→ Ticket ${TICKET_REF}${ticket} is in the milestone ${milestone}, whose line is ${branch}: it branches from it and its pull request targets it." >&2
         echo "$branch"
         return 0
         ;;
       unavailable)
-        echo -e "${ERR_YELLOW}⚠ Ticket #${ticket} is in the milestone ${milestone}, but its line is unknown ($(jq -r '.reason' <<<"$verdict")): ${target} is used. If the milestone has a line, branch from it and open the pull request against it.${ERR_NC}" >&2
+        echo -e "${ERR_YELLOW}⚠ Ticket ${TICKET_REF}${ticket} is in the milestone ${milestone}, but its line is unknown ($(jq -r '.reason' <<<"$verdict")): ${target} is used. If the milestone has a line, branch from it and open the pull request against it.${ERR_NC}" >&2
         ;;
-      working) echo "→ Ticket #${ticket} is in ${milestone}, the active milestone: it branches from ${target} and its pull request targets it." >&2 ;;
-      *) echo "→ Ticket #${ticket} is in the milestone ${milestone}, which has no line: it branches from ${target} and its pull request targets it." >&2 ;;
+      working) echo "→ Ticket ${TICKET_REF}${ticket} is in ${milestone}, the active milestone: it branches from ${target} and its pull request targets it." >&2 ;;
+      *) echo "→ Ticket ${TICKET_REF}${ticket} is in the milestone ${milestone}, which has no line: it branches from ${target} and its pull request targets it." >&2 ;;
     esac
   else
-    echo "→ Ticket #${ticket} belongs to no stream and to no milestone: it branches from ${target} and its pull request targets it." >&2
+    echo "→ Ticket ${TICKET_REF}${ticket} belongs to no stream and to no milestone: it branches from ${target} and its pull request targets it." >&2
   fi
   echo "$target"
 }
@@ -2367,7 +2419,7 @@ line_base_args() {
   local ticket=$1 arg head="" prev="" base release
   shift
   LINE_BASE_ARGS=()
-  [[ "$ticket" =~ ^[1-9][0-9]*$ ]] || return 0
+  names_ticket "$ticket" || return 0
   for arg in "$@"; do
     [[ "$arg" == --base ]] && return 0
     [[ "$prev" == --head ]] && head=$arg
@@ -2382,6 +2434,26 @@ line_base_args() {
   return 0
 }
 
+# For create-pr in key style (#1575): the title of the ticket, as the board gives it, in TICKET_TITLE_ARGS. GitHub has no issue to read
+# it from. Empty when the caller gave one; exits 2, naming --title, when the board does not give any.
+ticket_title_args() {
+  local ticket=$1 arg title=""
+  TICKET_TITLE_ARGS=()
+  for arg in "$@"; do
+    [[ "$arg" == --title ]] && return 0
+  done
+  if [[ "$BOARD_ASKED" -eq 1 ]]; then
+    require_adapter_commands create-pr status
+    title=$(route_to_tool "$WORKFLOW_TOOL" status "$ticket" --json 2>/dev/null </dev/null | jq -r '.title | strings' 2>/dev/null) || title=""
+  fi
+  if [[ "$title" != *[![:space:]]* ]]; then
+    echo -e "${ERR_RED}✗ The title of ${TICKET_REF}${ticket} could not be read from the board, and its pull request carries it. No pull request was created.${ERR_NC}" >&2
+    echo "  Give it: workflow-cli.sh create-pr ${ticket} --title \"<title>\"" >&2
+    exit 2
+  fi
+  TICKET_TITLE_ARGS=(--title "$title")
+}
+
 # For ready-pr (#1436): a release pull request leaves draft only when the milestone of its line holds no open ticket.
 # The ticket's release pull request is the open one into the release branch whose head follows the release pattern and
 # whose body has one line that reads `Closes #<ticket>`, from its own listing; --pr and --head narrow it. Nothing is
@@ -2394,7 +2466,7 @@ release_milestone_gate() {
   local -a numbers=() heads=()
   shift
   adapter_declares "$WORKFLOW_TOOL" milestone || return 0
-  [[ "$ticket" =~ ^[1-9][0-9]*$ ]] || return 0
+  names_ticket "$ticket" || return 0
   patterns=$(delivery_branch_patterns release)
   [[ -n "$patterns" ]] || return 0
   for arg in "$@"; do
@@ -2414,14 +2486,14 @@ release_milestone_gate() {
   [[ -n "$release_branch" ]] || release_branch=master
   # An empty answer is no list: jq would print nothing and succeed, and no pull request would be found
   if ! payload=$(gh pr list --state open --base "$release_branch" --limit 1000 --json number,headRefName,body,isCrossRepository 2>/dev/null) || [[ -z "$payload" ]] \
-    || ! listing=$(jq -r --arg t "$ticket" '
+    || ! listing=$(jq -r --arg t "$ticket" "${TICKET_JQ_DEFS}"'
       if type != "array" then error("not a list") else
         .[] | select(.isCrossRepository == false and (.number | type) == "number"
             and (.headRefName | type) == "string" and (.headRefName | test("[\\t\\r\\n]") | not)
-            and [(.body // "") | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$t])
+            and (.body | body_tickets("closes")) == [$t])
           | "\(.number)\t\(.headRefName)"
       end' <<<"$payload" 2>/dev/null); then
-    echo -e "${ERR_RED}✗ Cannot tell whether #${ticket} has a release pull request: the open pull requests into ${release_branch} could not be read. Nothing was changed; run it again once GitHub answers.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Cannot tell whether ${TICKET_REF}${ticket} has a release pull request: the open pull requests into ${release_branch} could not be read. Nothing was changed; run it again once GitHub answers.${ERR_NC}" >&2
     return 2
   fi
   while IFS=$'\t' read -r number head; do
@@ -2455,7 +2527,7 @@ release_milestone_gate() {
 # `base-branch <ticket>`: the branch the ticket branches from, and its pull request targets. Read-only.
 base_branch_command() {
   local ticket=${1:-}
-  if [[ ! "$ticket" =~ ^[1-9][0-9]*$ || $# -gt 1 ]]; then
+  if ! names_ticket "$ticket" || [[ $# -gt 1 ]]; then
     echo "Usage: workflow-cli.sh base-branch <ticket-number>" >&2
     return 1
   fi
@@ -2476,40 +2548,43 @@ base_branch_command() {
 # less the tickets of the pull requests merged into that branch, #1435), and whether a release ticket with no
 # branch left is verified merged (release_ticket_shipped, #1321). Escape hatch: SF_WORKFLOW_BYPASS_PUSHED_GUARD=1.
 
-# The jq definitions that turn workflow.branchNaming into branch regexes, as the PR guards read them: the
-# ticket placeholder is replaced by the ticket's number, `{description}` by `.+`, and everything else is
-# literal text. `any_ticket_pattern` matches a branch of any ticket.
-DELIVERY_BRANCH_JQ_DEFS='
-  def literal: explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
-    then [92,$c] else [$c] end) | flatten | implode;
-  def usable: select(type == "string")
-    | select(([scan("\\{(?:N|ticket|number|issue-number)\\}")] | length) == 1)
-    | select(([scan("\\{(?:description|name)\\}")] | length) <= 1);
-  def ticket_pattern($ticket): usable
-    | gsub("\\{(?:N|ticket|number|issue-number)\\}"; $ticket)
-    | gsub("\\{(?:description|name)\\}"; "\u0000")
-    | split("\u0000") | map(literal) | join(".+") | "^" + . + "$";
-  def any_ticket_pattern: usable
-    | gsub("\\{(?:N|ticket|number|issue-number)\\}"; "\u0001")
-    | gsub("\\{(?:description|name)\\}"; "\u0000")
-    | split("\u0000") | map(split("\u0001") | map(literal) | join("[1-9][0-9]*")) | join(".+") | "^" + . + "$";
-  def ticket_capture_pattern: usable
-    | gsub("\\{(?:N|ticket|number|issue-number)\\}"; "\u0001")
-    | gsub("\\{(?:description|name)\\}"; "\u0000")
-    | split("\u0000") | map(split("\u0001") | map(literal) | join("(?<ticket>[1-9][0-9]*)")) | join(".+") | "^" + . + "$";
-  def release_pattern: select(type == "string") | select((split("{version}") | length) == 2)
-    | split("{version}") | map(literal) | join(".+") | "^" + . + "$";
+# The jq definitions that turn workflow.branchNaming into branch regexes, and the ones that read a ticket in a title or a
+# body line, are TICKET_JQ_DEFS, which load_ticket_key fills from lib/ticket-key.sh (#1575). Every program below that names a
+# ticket starts with them.
+
+# The release pattern for the guards that must not guess: `release_pattern` drops a pattern without exactly one {version}, and
+# here it stops the read. After TICKET_JQ_DEFS.
+STRICT_RELEASE_JQ_DEFS='
+  def strict_release_pattern: select(type == "string")
+    | if (split("{version}") | length) == 2 then release_pattern
+      else error("Release branch pattern must contain exactly one {version}") end;
 '
 
 # The tickets a pull request resolves (#1093): a PR that delivers several tickets carries one body line per
 # ticket that reads exactly `Resolves #<ticket>`, and GitHub links the tickets of a PR into the default branch
-# in closingIssuesReferences. Read on a PR object of `gh pr list|view --json body,closingIssuesReferences`.
+# in closingIssuesReferences, when a ticket is an issue (linked_tickets). Read on a PR object of `gh pr list|view --json body,closingIssuesReferences`.
 PR_RESOLVES_JQ_DEFS='
-  def body_resolved_tickets: [(.body // "") | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]];
-  def resolved_tickets: (body_resolved_tickets
-    + [(.closingIssuesReferences // [])[] | .number | select(type == "number") | tostring]) | unique;
+  def body_resolved_tickets: .body | body_tickets("resolves");
+  def linked_tickets: if tickets_are_issues
+    then [(.closingIssuesReferences // [])[] | .number | select(type == "number") | tostring] else [] end;
+  def resolved_tickets: (body_resolved_tickets + linked_tickets) | unique;
   def resolves_ticket($t): resolved_tickets | index($t) != null;
 '
+PR_RESOLVES_JQ_DEFS="${TICKET_STYLE_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}"
+
+# The body lines that would close something, for a pull request that delivers no ticket (a synchronization, the landing of a line):
+# the input is the body. In key style both forms count: a key names a ticket, and GitHub still closes its own issue on `Closes #12`.
+# After TICKET_JQ_DEFS; it holds TICKET_STYLE_JQ_DEFS.
+#   closing_lines      the lines that hold nothing else
+#   closing_directives  every directive, wherever it stands in the text (holds_closing_directive, for jq)
+CLOSING_LINES_JQ_DEFS='
+  def closing_verb: "(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)";
+  def closing_lines: body_tickets(closing_verb)
+    + (if tickets_are_issues then [] else [(. // "") | scan("(?im)^\\s*" + closing_verb + "\\s+#([1-9][0-9]*)\\s*$") | .[0]] end);
+  def closing_directives: [(. // "") | scan("(?i)(?:^|[^[:alnum:]_])" + closing_verb + "[[:space:]]*:?[[:space:]]+(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[1-9][0-9]*"
+    + (if tickets_are_issues then "" else "|" + ticket_re end) + ")")];
+'
+CLOSING_LINES_JQ_DEFS="${TICKET_STYLE_JQ_DEFS}${CLOSING_LINES_JQ_DEFS}"
 
 # Whether a pull request is the ticket's own (#1280): its head branch follows the ticket's delivery naming
 # (`$patterns`, from ticket_pattern) and it comes from this repository, whatever branch it targets. A pull
@@ -2531,8 +2606,6 @@ PR_OWN_BRANCH_JQ_DEFS='
 # reads it), and nothing else: when it narrows them to none or leaves several, they stay as they were and the caller
 # refuses the ambiguity as before. Read on an array of {pr: <gh pr object>}.
 RELEASE_TIE_JQ_DEFS='
-  def title_names_ticket($t): (.title // "") | type == "string"
-    and test("^\\[#" + $t + "\\](?:\\s|$)|^[[:alnum:]_.-]+\\(#" + $t + "\\)!?:");
   def prefer_titled_release($t):
     if length > 1 and ([.[] | select(.pr | title_names_ticket($t))] | length) == 1
     then [.[] | select(.pr | title_names_ticket($t))] else . end;
@@ -2543,7 +2616,7 @@ RELEASE_TIE_JQ_DEFS='
 delivery_branch_patterns() {
   local which=$1
   [[ -f .saasfoundry.json ]] || return 0
-  jq -r --arg t "$which" "${DELIVERY_BRANCH_JQ_DEFS}"'
+  jq -r --arg t "$which" "${TICKET_JQ_DEFS}"'
     if $t == "release" then (.workflow.branchNaming.release // "rc-{version}" | release_pattern)
     else [(.workflow.branchNaming.feature // "feature/{N}-{description}"), (.workflow.branchNaming.fix // "fix/{N}-{description}")]
       | .[] | if $t == "any" then any_ticket_pattern else ticket_pattern($t) end
@@ -2557,6 +2630,11 @@ branch_follows() {
     if [[ -n "$re" && "$branch" =~ $re ]]; then return 0; fi
   done <<<"$patterns"
   return 1
+}
+
+# Tickets, one per line: in the order of their numbers, each once. `sort -un` reads every key as 0 and would keep one of them.
+sort_tickets() {
+  if [[ "$TICKET_KEY_STYLE" == key ]]; then sort -t- -k2,2n -u; else sort -un; fi
 }
 
 # The tickets an RC branch is tied to (#1347). Its name carries no ticket number, so an RC branch counts only for
@@ -2578,13 +2656,12 @@ release_branch_tickets() {
     echo "?"
     return 0
   }
-  tickets=$(printf '%s' "$payload" | jq -r --arg b "$branch" --arg release "$release" '
+  tickets=$(printf '%s' "$payload" | jq -r --arg b "$branch" --arg release "$release" "${TICKET_JQ_DEFS}"'
     if type != "array" then error("Expected PR array") else . end
     | [.[] | select(.headRefName == $b and .baseRefName == $release and .isCrossRepository == false
         and (.state == "OPEN" or .state == "MERGED"))]
     | if length == 0 then "none"
-      else [.[] | ([(.body // "") | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]]
-               + [(.title // "") | capture("^\\[#(?<a>[1-9][0-9]*)\\](?:\\s|$)|^[[:alnum:]_.-]+\\(#(?<b>[1-9][0-9]*)\\)!?:") | (.a // .b)])[]]
+      else [.[] | ((.body | body_tickets("closes")) + [.title | title_ticket])[]]
         | unique | join(" ") end' 2>/dev/null) || {
     echo "?"
     return 0
@@ -2602,8 +2679,8 @@ release_branch_tickets() {
   # Its own commits are those no base has by id or by content: a base that took them by rebase holds copies (#1441)
   subjects=$(content_missing_subjects "$dir" "$sha" "${known[@]}") || return 0
   tickets=$(printf '%s\n' "$subjects" \
-    | sed -nE -e 's/^\[#([1-9][0-9]*)\]([[:space:]].*)?$/\1/p' -e 's/^[[:alnum:]_.-]+\(#([1-9][0-9]*)\)!?:.*/\1/p' \
-    | sort -un)
+    | sed -nE -e "s/^\\[${TICKET_REF}(${TICKET_ERE})\\]([[:space:]].*)?\$/\\1/p" -e "s/^[[:alnum:]_.-]+\\(${TICKET_REF}(${TICKET_ERE})\\)!?:.*/\\1/p" \
+    | sort_tickets)
   # The tickets of the pull requests merged into this branch: their fixes are theirs. A list that cannot be read subtracts nothing.
   delivered=$(merged_into_branch_tickets "$branch") || delivered=""
   if [[ -n "$delivered" && -n "$tickets" ]]; then
@@ -2619,7 +2696,7 @@ merged_into_branch_tickets() {
   local branch=$1 payload
   payload=$(gh pr list --state merged --base "$branch" --limit 1000 \
     --json number,headRefName,baseRefName,isCrossRepository,body 2>/dev/null </dev/null) || return 1
-  printf '%s' "$payload" | jq -r --arg b "$branch" --slurpfile manifest .saasfoundry.json "${DELIVERY_BRANCH_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}"'
+  printf '%s' "$payload" | jq -r --arg b "$branch" --slurpfile manifest .saasfoundry.json "${TICKET_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}"'
     . as $prs
     | if ($prs | type) != "array" then error("Expected PR array") else . end
     | [$manifest[0].workflow.branchNaming.feature // "feature/{N}-{description}",
@@ -2649,7 +2726,7 @@ describe_release_tie() {
   case "$1" in
     "?") echo "pull requests that could not be read" ;;
     "") echo "no ticket" ;;
-    *) local t=$1; echo "#${t// /, #}" ;;
+    *) local t=$1 next=", ${TICKET_REF}"; echo "${TICKET_REF}${t// /$next}" ;;
   esac
 }
 
@@ -2658,8 +2735,8 @@ describe_release_tie() {
 report_unsettled_release_branches() {
   local refusal=$1 owner=$2 release_branch=$3
   shift 3
-  echo -e "${ERR_RED}${refusal}: origin holds no branch of #${owner} alone, and its RC branch(es) $* cannot be told apart from #${owner}'s work.${ERR_NC}" >&2
-  echo "  An RC branch belongs to one ticket: its pull request into ${release_branch} names it in its title and on one line that reads \`Closes #<ticket>\`, or, with no pull request, its own commits name it (\`chore(#<ticket>): …\`)." >&2
+  echo -e "${ERR_RED}${refusal}: origin holds no branch of ${TICKET_REF}${owner} alone, and its RC branch(es) $* cannot be told apart from ${TICKET_REF}${owner}'s work.${ERR_NC}" >&2
+  echo "  An RC branch belongs to one ticket: its pull request into ${release_branch} names it in its title and on one line that reads \`Closes ${TICKET_REF}<ticket>\`, or, with no pull request, its own commits name it (\`chore(${TICKET_REF}<ticket>): …\`)." >&2
   echo "  Make that tie name one ticket (or retry once GitHub answers), then retry." >&2
 }
 
@@ -2669,7 +2746,7 @@ report_unsettled_release_branches() {
 resolving_pr_owner() {
   local ticket=$1 payload
   payload=$(gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences 2>/dev/null) || return 0
-  printf '%s' "$payload" | jq -r --arg t "$ticket" --slurpfile manifest .saasfoundry.json "${DELIVERY_BRANCH_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}"'
+  printf '%s' "$payload" | jq -r --arg t "$ticket" --slurpfile manifest .saasfoundry.json "${TICKET_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}"'
     ($manifest[0].workflow.prTargetBranch // $manifest[0].workflow.workingBranch // "develop") as $delivery_branch
     | [$manifest[0].workflow.branchNaming.feature // "feature/{N}-{description}",
        $manifest[0].workflow.branchNaming.fix // "fix/{N}-{description}"] as $naming
@@ -2692,11 +2769,11 @@ check_pushed_commits_guard() {
 
   local hatch
   hatch=$(developer_hatch_line "Pushed-commits guard" 2>&1)
-  local refusal="✗ Ticket #${ticket} cannot enter 'AI Testing'"
+  local refusal="✗ Ticket ${TICKET_REF}${ticket} cannot enter 'AI Testing'"
   local nature owner=$ticket parent patterns release_patterns any_patterns current origin_heads
   local target_branch release_branch mode dir branch="" host_status base_shas current_tie="" current_is_rc=false
   local -a unsettled_rcs=()
-  local shipped_notice="→ Ticket #${ticket} is a release ticket and its RC branch is gone from origin: its pull request is verified merged into the release branch"
+  local shipped_notice="→ Ticket ${TICKET_REF}${ticket} is a release ticket and its RC branch is gone from origin: its pull request is verified merged into the release branch"
 
   if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo -e "${ERR_RED}${refusal}: this directory is not a git repository, so the push of its work cannot be checked.${ERR_NC}" >&2
@@ -2709,7 +2786,7 @@ check_pushed_commits_guard() {
   nature=$(get_ticket_nature_label "$ticket" 2>/dev/null) || nature=""
   if [[ "$nature" == "bundled-pr" ]]; then
     parent=$(get_native_parent_number "$ticket") || {
-      echo "Error: unable to find the delivery parent of bundled-PR ticket #${ticket}, whose branch carries its commit." >&2
+      echo "Error: unable to find the delivery parent of bundled-PR ticket ${TICKET_REF}${ticket}, whose branch carries its commit." >&2
       explain_unread get-parent
       echo "$hatch" >&2
       return 1
@@ -2721,12 +2798,12 @@ check_pushed_commits_guard() {
     resolver=$(resolving_pr_owner "$ticket")
     if [[ -n "$resolver" ]]; then
       owner=${resolver%%$'\t'*}
-      echo "→ Ticket #${ticket} is delivered by pull request #${resolver#*$'\t'}, which resolves it from the branch of #${owner}: checking that branch." >&2
+      echo "→ Ticket ${TICKET_REF}${ticket} is delivered by pull request #${resolver#*$'\t'}, which resolves it from the branch of ${TICKET_REF}${owner}: checking that branch." >&2
     fi
   fi
   patterns=$(delivery_branch_patterns "$owner")
   if [[ -z "$patterns" ]]; then
-    echo -e "${ERR_RED}${refusal}: no branch can be matched to #${owner}.${ERR_NC}" >&2
+    echo -e "${ERR_RED}${refusal}: no branch can be matched to ${TICKET_REF}${owner}.${ERR_NC}" >&2
     report_unusable_delivery_patterns
     echo "$hatch" >&2
     return 1
@@ -2819,7 +2896,7 @@ check_pushed_commits_guard() {
       esac
     done < <(git worktree list --porcelain 2>/dev/null)
     if [[ "$found" -gt 1 ]]; then
-      echo -e "${ERR_RED}${refusal}: several worktrees hold a branch of #${owner}; run the command from the one that has the work.${ERR_NC}" >&2
+      echo -e "${ERR_RED}${refusal}: several worktrees hold a branch of ${TICKET_REF}${owner}; run the command from the one that has the work.${ERR_NC}" >&2
       echo "$hatch" >&2
       return 1
     elif [[ "$found" -eq 1 ]]; then
@@ -2829,16 +2906,16 @@ check_pushed_commits_guard() {
     elif [[ "$mode" == other ]]; then
       # Only the working branch falls back on origin alone: a checkout on another ticket's branch may hold this work by mistake
       if [[ "$current_is_rc" == true ]]; then
-        echo -e "${ERR_RED}${refusal}: this checkout is on the RC branch ${current}, which is tied to $(describe_release_tie "$current_tie") and not to #${owner} alone, and no worktree of this repository holds a branch of #${owner}.${ERR_NC}" >&2
-        echo "  An RC branch belongs to the ticket that its pull request into ${release_branch} names (title and \`Closes #<ticket>\`), or, with no pull request, that its own commits name." >&2
+        echo -e "${ERR_RED}${refusal}: this checkout is on the RC branch ${current}, which is tied to $(describe_release_tie "$current_tie") and not to ${TICKET_REF}${owner} alone, and no worktree of this repository holds a branch of ${TICKET_REF}${owner}.${ERR_NC}" >&2
+        echo "  An RC branch belongs to the ticket that its pull request into ${release_branch} names (title and \`Closes ${TICKET_REF}<ticket>\`), or, with no pull request, that its own commits name." >&2
       else
-        echo -e "${ERR_RED}${refusal}: this checkout is on ${current}, which delivers another ticket (the commits of #${owner} are on its own branch), and no worktree of this repository holds a branch of #${owner}.${ERR_NC}" >&2
+        echo -e "${ERR_RED}${refusal}: this checkout is on ${current}, which delivers another ticket (the commits of ${TICKET_REF}${owner} are on its own branch), and no worktree of this repository holds a branch of ${TICKET_REF}${owner}.${ERR_NC}" >&2
       fi
-      echo "  Switch to the branch of #${owner}, or run the command from the checkout that holds it." >&2
+      echo "  Switch to the branch of ${TICKET_REF}${owner}, or run the command from the checkout that holds it." >&2
       echo "$hatch" >&2
       return 1
     elif [[ ${#names[@]} -eq 1 ]]; then
-      echo -e "${ERR_YELLOW}⚠ Pushed-commits check for #${ticket}: this checkout is on ${current} and no worktree holds a branch of #${owner}; only origin was checked, and origin has ${names[0]} (${shas[0]:0:8}). The work itself is not in this checkout.${ERR_NC}" >&2
+      echo -e "${ERR_YELLOW}⚠ Pushed-commits check for ${TICKET_REF}${ticket}: this checkout is on ${current} and no worktree holds a branch of ${TICKET_REF}${owner}; only origin was checked, and origin has ${names[0]} (${shas[0]:0:8}). The work itself is not in this checkout.${ERR_NC}" >&2
       return 0
     elif [[ ${#names[@]} -eq 0 ]]; then
       if [[ ${#unsettled_rcs[@]} -gt 0 ]]; then
@@ -2850,12 +2927,12 @@ check_pushed_commits_guard() {
         echo "$shipped_notice (#${RELEASE_PR}, ${RELEASE_HEAD_REF} at ${RELEASE_HEAD_SHA:0:8})." >&2
         return 0
       fi
-      echo -e "${ERR_RED}${refusal}: origin holds no branch of #${owner}, and no worktree of this repository holds one.${ERR_NC}" >&2
+      echo -e "${ERR_RED}${refusal}: origin holds no branch of ${TICKET_REF}${owner}, and no worktree of this repository holds one.${ERR_NC}" >&2
       echo "  Push the ticket branch first: git push -u origin <branch>   (pattern: workflow.branchNaming.feature / .fix)" >&2
       echo "$hatch" >&2
       return 1
     else
-      echo -e "${ERR_RED}${refusal}: origin holds several branches of #${owner} (${names[*]}) and no worktree here says which one has the work.${ERR_NC}" >&2
+      echo -e "${ERR_RED}${refusal}: origin holds several branches of ${TICKET_REF}${owner} (${names[*]}) and no worktree here says which one has the work.${ERR_NC}" >&2
       echo "  Run the command from the checkout that holds the work." >&2
       echo "$hatch" >&2
       return 1
@@ -2882,7 +2959,7 @@ check_pushed_commits_guard() {
         fi
         echo "  Its release PR #${RELEASE_PR} is merged, but this checkout holds work that is not committed, or that neither the release nor origin is known to have." >&2
       fi
-      echo -e "${ERR_RED}${refusal}: this checkout is on ${current} and origin holds no branch of #${owner}.${ERR_NC}" >&2
+      echo -e "${ERR_RED}${refusal}: this checkout is on ${current} and origin holds no branch of ${TICKET_REF}${owner}.${ERR_NC}" >&2
       echo "  Push the work to the ticket branch: git push origin HEAD:<branch>   (pattern: workflow.branchNaming.feature / .fix)" >&2
       echo "$hatch" >&2
       return 1
@@ -2896,7 +2973,7 @@ check_pushed_commits_guard() {
     if [[ "$at_head" -eq 0 && ${#names[@]} -eq 1 ]]; then
       pick=0
     elif [[ "$at_head" -ne 1 ]]; then
-      echo -e "${ERR_RED}${refusal}: origin holds several branches of #${owner} (${names[*]}) and none is the only one at HEAD.${ERR_NC}" >&2
+      echo -e "${ERR_RED}${refusal}: origin holds several branches of ${TICKET_REF}${owner} (${names[*]}) and none is the only one at HEAD.${ERR_NC}" >&2
       echo "  Push the work to the right one: git push origin HEAD:<branch>" >&2
       echo "$hatch" >&2
       return 1
@@ -2936,7 +3013,7 @@ check_pushed_commits_guard() {
     echo "$shown" >&2
     [[ "$(printf '%s\n' "$paths" | grep -c .)" -gt 5 ]] && echo "    ..." >&2
     echo "  Commit them, then push:" >&2
-    echo "    git ${git_dir_arg}add <paths> && git ${git_dir_arg}commit -m \"<type>(#${ticket}): <description>\" && $([[ -n "$remote" ]] && echo "$push_cmd" || echo "$push_new_cmd")" >&2
+    echo "    git ${git_dir_arg}add <paths> && git ${git_dir_arg}commit -m \"<type>(${TICKET_REF}${ticket}): <description>\" && $([[ -n "$remote" ]] && echo "$push_cmd" || echo "$push_new_cmd")" >&2
     echo "$hatch" >&2
     return 1
   fi
@@ -3001,19 +3078,19 @@ rollup_parent_status() {
 
   # The rollup is a rule, not a guard: an adapter that cannot name a parent leaves it undone, and says so instead of looking silent (#1503)
   if ! adapter_declares "$WORKFLOW_TOOL" get-parent; then
-    echo "Notice: child #${child} moved; the '${WORKFLOW_TOOL}' adapter does not declare 'get-parent', so no parent was looked for to roll up." >&2
+    echo "Notice: child ${TICKET_REF}${child} moved; the '${WORKFLOW_TOOL}' adapter does not declare 'get-parent', so no parent was looked for to roll up." >&2
     return 0
   fi
   parent=$(get_native_parent_number "$child") || return 0
   parent_type=$(get_ticket_issue_type "$parent") || {
-    echo "Warning: child #${child} moved, but parent #${parent} type could not be verified for rollup." >&2
+    echo "Warning: child ${TICKET_REF}${child} moved, but parent ${TICKET_REF}${parent} type could not be verified for rollup." >&2
     return 0
   }
   [[ "$parent_type" == "sf-epic" ]] || return 0
 
   if [[ "$normalized" == "in progress" ]]; then
     parent_status=$(get_current_status "$parent" 2>/dev/null) || {
-      echo "Warning: child #${child} moved, but parent #${parent} status could not be read for rollup." >&2
+      echo "Warning: child ${TICKET_REF}${child} moved, but parent ${TICKET_REF}${parent} status could not be read for rollup." >&2
       return 0
     }
     case "$(echo "$parent_status" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')" in
@@ -3023,22 +3100,22 @@ rollup_parent_status() {
         # statuses assumes the Team set) must not leave the Epic in Backlog (#965).
         if manifest_declares_status "Ready"; then
           if route_to_tool "$WORKFLOW_TOOL" update-status "$parent" "Ready"; then
-            echo "Derived rollup: Epic #${parent} → Ready (child #${child} entered In progress)."
+            echo "Derived rollup: Epic ${TICKET_REF}${parent} → Ready (child ${TICKET_REF}${child} entered In progress)."
           else
-            echo "Notice: Epic #${parent} skipped Ready, which the board refused; rolling it straight to In progress." >&2
+            echo "Notice: Epic ${TICKET_REF}${parent} skipped Ready, which the board refused; rolling it straight to In progress." >&2
             echo "  Declare the board's statuses in .saasfoundry.json → workflow.statuses to skip this attempt." >&2
           fi
         fi
         route_to_tool "$WORKFLOW_TOOL" update-status "$parent" "In progress" || {
-          echo "Warning: could not roll parent Epic #${parent} to In progress." >&2; return 0;
+          echo "Warning: could not roll parent Epic ${TICKET_REF}${parent} to In progress." >&2; return 0;
         }
-        echo "Derived rollup: Epic #${parent} → In progress (child #${child} entered In progress)."
+        echo "Derived rollup: Epic ${TICKET_REF}${parent} → In progress (child ${TICKET_REF}${child} entered In progress)."
         ;;
       ready)
         route_to_tool "$WORKFLOW_TOOL" update-status "$parent" "In progress" || {
-          echo "Warning: could not roll parent Epic #${parent} to In progress." >&2; return 0;
+          echo "Warning: could not roll parent Epic ${TICKET_REF}${parent} to In progress." >&2; return 0;
         }
-        echo "Derived rollup: Epic #${parent} → In progress (child #${child} entered In progress)."
+        echo "Derived rollup: Epic ${TICKET_REF}${parent} → In progress (child ${TICKET_REF}${child} entered In progress)."
         ;;
       *) return 0 ;;
     esac
@@ -3046,17 +3123,17 @@ rollup_parent_status() {
   fi
 
   pending=$(route_to_tool "$WORKFLOW_TOOL" list-incomplete-children "$parent" 2>/dev/null) || {
-    echo "Warning: child #${child} moved, but parent Epic #${parent} could not be checked for Done rollup." >&2
+    echo "Warning: child ${TICKET_REF}${child} moved, but parent Epic ${TICKET_REF}${parent} could not be checked for Done rollup." >&2
     return 0
   }
   if ! printf '%s' "$pending" | jq -e 'type == "array" and length == 0' >/dev/null 2>&1; then
     return 0
   fi
   route_to_tool "$WORKFLOW_TOOL" update-status "$parent" "Done" || {
-    echo "Warning: all children are Done, but parent Epic #${parent} could not be rolled up to Done." >&2
+    echo "Warning: all children are Done, but parent Epic ${TICKET_REF}${parent} could not be rolled up to Done." >&2
     return 0
   }
-  echo "Derived rollup: Epic #${parent} → Done (all native children are Done)."
+  echo "Derived rollup: Epic ${TICKET_REF}${parent} → Done (all native children are Done)."
 }
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -3093,28 +3170,13 @@ get_pr_for_ticket() {
     --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences 2>/dev/null) || return 1
   echo "$payload" | jq -r \
     --arg t "$ticket" --arg working "$WORKING_BRANCH" --arg state "$state" --arg listing "$listing" \
-    --slurpfile manifest .saasfoundry.json "${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}${RELEASE_TIE_JQ_DEFS}${LINE_SETTINGS_JQ_DEFS}"'
-      def literal:
-        explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
-          then [92,$c] else [$c] end) | flatten | implode;
-      def delivery_pattern($ticket):
-        select(type == "string")
-        | select(([scan("\\{(?:N|ticket|number|issue-number)\\}")] | length) == 1)
-        | select(([scan("\\{(?:description|name)\\}")] | length) <= 1)
-        | gsub("\\{(?:N|ticket|number|issue-number)\\}"; $ticket)
-        | gsub("\\{(?:description|name)\\}"; "\u0000")
-        | split("\u0000") | map(literal) | join(".+") | "^" + . + "$";
-      def release_pattern:
-        select(type == "string")
-        | if (split("{version}") | length) == 2
-          then split("{version}") | map(literal) | join(".+") | "^" + . + "$"
-          else error("Release branch pattern must contain exactly one {version}") end;
+    --slurpfile manifest .saasfoundry.json "${TICKET_JQ_DEFS}${STRICT_RELEASE_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}${RELEASE_TIE_JQ_DEFS}${LINE_SETTINGS_JQ_DEFS}"'
       . as $payload
       | [$manifest[0].workflow.branchNaming.feature // "feature/{N}-{description}",
          $manifest[0].workflow.branchNaming.fix // "fix/{N}-{description}"]
-      | map(delivery_pattern($t)) as $delivery_patterns
+      | map(ticket_pattern($t)) as $delivery_patterns
       | ($manifest[0].workflow.prTargetBranch // $manifest[0].workflow.workingBranch // $working) as $delivery_branch
-      | ($manifest[0].workflow.branchNaming.release // "rc-{version}" | release_pattern) as $release_pattern
+      | ($manifest[0].workflow.branchNaming.release // "rc-{version}" | strict_release_pattern) as $release_pattern
       | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
       | if ($payload | type) == "array" and $listing == "lines" then
           # The own merged pull requests of the ticket that went into a line (#1435): neither the delivery nor the release branch
@@ -3131,7 +3193,7 @@ get_pr_for_ticket() {
            | ((.headRefName | type) == "string"
                and (.headRefName | test($release_pattern))
                and .baseRefName == $release_branch
-               and [.body // "" | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$t]) as $is_release
+               and (.body | body_tickets("closes")) == [$t]) as $is_release
            | select(own_branch_pr($delivery_patterns; $delivery_branch; $release_branch; $state == "open") or $is_release)
            | {pr: ., is_release: $is_release}] as $own
           | (if ($own | length) > 0 then $own
@@ -3195,7 +3257,7 @@ get_merged_pr_for_ticket() {
 # The message `bootstrap` commits with. The PR-merged guard recognises the first ticket of
 # an empty repository by it, on the repository's single root commit (#833).
 bootstrap_commit_message() {
-  echo "chore(#$1): bootstrap the repository"
+  echo "chore(${TICKET_REF}$1): bootstrap the repository"
 }
 
 # The single root commit of the main branch (origin's when it exists), or nothing.
@@ -3218,8 +3280,12 @@ is_bootstrap_ticket() {
   [[ "$(git log -1 --format=%s "$root" 2>/dev/null)" == "$(bootstrap_commit_message "$1")" ]]
 }
 
-# The closing directives GitHub acts on, as an extended regex for `grep -Ei`.
-CLOSING_DIRECTIVE_RE='(^|[^[:alnum:]_])(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[1-9][0-9]*'
+# Whether the text on stdin holds a closing directive GitHub acts on, wherever it stands; in key style, one that names a ticket too.
+holds_closing_directive() {
+  local reference='([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[1-9][0-9]*'
+  [[ "$TICKET_KEY_STYLE" != key ]] || reference="(${reference}|${TICKET_ERE})"
+  grep -Eqi "(^|[^[:alnum:]_])(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]+${reference}"
+}
 
 # What verify_release_merge proved about the release pull request of a ticket.
 RELEASE_PR="" RELEASE_REPO="" RELEASE_MERGE_SHA="" RELEASE_HEAD_SHA="" RELEASE_HEAD_REF=""
@@ -3271,15 +3337,15 @@ verify_release_merge() {
   merge_first_line=${merge_message%%$'\n'*}
   expected_github_message=$(printf 'Merge pull request #%s from %s/%s\n\n%s' "$number" "$head_owner" "$head_ref" "$title")
   if [[ "$merge_message" == "$expected_github_message" ]]; then
-    if ! printf '%s\n' "$title" | grep -Eq "^(\\[#${ticket}\\]([[:space:]]|$)|[[:alnum:]_.-]+\\(#${ticket}\\)(!)?:)"; then
-      echo -e "${ERR_RED}✗ Verified release PR #${number} does not have a ticket-aware title for #${ticket} — ${outcome}.${ERR_NC}" >&2
+    if ! printf '%s\n' "$title" | grep -Eq "^(\\[${TICKET_REF}${ticket}\\]([[:space:]]|$)|[[:alnum:]_.-]+\\(${TICKET_REF}${ticket}\\)(!)?:)"; then
+      echo -e "${ERR_RED}✗ Verified release PR #${number} does not have a ticket-aware title for ${TICKET_REF}${ticket} — ${outcome}.${ERR_NC}" >&2
       return 1
     fi
-  elif ! printf '%s\n' "$merge_first_line" | grep -Eq "^(\\[#${ticket}\\]([[:space:]]|$)|[[:alnum:]_.-]+\\(#${ticket}\\)(!)?:)"; then
-    echo -e "${ERR_RED}✗ Release PR body and immutable merge title do not agree on ticket #${ticket} — ${outcome}.${ERR_NC}" >&2
+  elif ! printf '%s\n' "$merge_first_line" | grep -Eq "^(\\[${TICKET_REF}${ticket}\\]([[:space:]]|$)|[[:alnum:]_.-]+\\(${TICKET_REF}${ticket}\\)(!)?:)"; then
+    echo -e "${ERR_RED}✗ Release PR body and immutable merge title do not agree on ticket ${TICKET_REF}${ticket} — ${outcome}.${ERR_NC}" >&2
     return 1
   fi
-  if printf '%s\n' "$merge_message" | grep -Eqi "$CLOSING_DIRECTIVE_RE"; then
+  if printf '%s\n' "$merge_message" | holds_closing_directive; then
     echo -e "${ERR_RED}✗ Release merge commit embeds a closing directive that would close the ticket during working-branch synchronization — ${outcome}.${ERR_NC}" >&2
     return 1
   fi
@@ -3295,7 +3361,7 @@ verify_release_merge() {
 release_ticket_shipped() {
   local ticket=$1 open record release_branch ancestry outcome="the merged release does not stand in for its branch"
   open=$(get_open_pr_for_ticket "$ticket" 2>/dev/null) && record=$(get_merged_pr_for_ticket "$ticket" 2>/dev/null) || {
-    echo "  Whether #${ticket} is a release ticket that is already merged could not be verified: its pull requests are unreadable or ambiguous." >&2
+    echo "  Whether ${TICKET_REF}${ticket} is a release ticket that is already merged could not be verified: its pull requests are unreadable or ambiguous." >&2
     return 1
   }
   [[ -z "$open" && "$record" == *$'\t'* ]] || return 1
@@ -3338,7 +3404,7 @@ merged_into_own_line() {
   }
   [[ -n "$merged" ]] || return 2
   if ! read_ticket_line_facts "$ticket"; then
-    echo -e "${ERR_RED}✗ Ticket #${ticket} has a pull request merged into a line, but ${LINE_FACT_UNREAD} could not be read, so whether it is the ticket's own line cannot be verified — cannot transition to 'Done'.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} has a pull request merged into a line, but ${LINE_FACT_UNREAD} could not be read, so whether it is the ticket's own line cannot be verified — cannot transition to 'Done'.${ERR_NC}" >&2
     if [[ "$LINE_FACT_UNREAD" == *milestone* ]]; then
       echo "  Retry once the ticket tool answers. An adapter older than this workflow CLI may lack \`milestone of\`: run sf update." >&2
     else
@@ -3353,12 +3419,12 @@ merged_into_own_line() {
     verdict=${line%%$'\t'*}
     reason=${line#*$'\t'}
     if [[ "$verdict" == own ]]; then
-      echo "→ Ticket #${ticket}: pull request #${number} merged into ${base}, ${reason}." >&2
+      echo "→ Ticket ${TICKET_REF}${ticket}: pull request #${number} merged into ${base}, ${reason}." >&2
       return 0
     fi
     refused+=("  #${number} merged into ${base}: ${reason}")
   done <<<"$merged"
-  echo -e "${ERR_RED}✗ Ticket #${ticket} has no verified merged PR into its line — cannot transition to 'Done'. Its own pull requests merged into other lines:${ERR_NC}" >&2
+  echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} has no verified merged PR into its line — cannot transition to 'Done'. Its own pull requests merged into other lines:${ERR_NC}" >&2
   printf '%s\n' "${refused[@]}" >&2
   echo "  A line is the ticket's when it is the stream the ticket belongs to, or, with no stream, the release or milestone line of the version of its milestone." >&2
   developer_hatch_line "PR merged guard"
@@ -3403,7 +3469,7 @@ check_pr_merged_guard() {
   }
 
   if [[ -n "$pr_number" ]]; then
-    echo -e "${ERR_RED}✗ Ticket #${ticket} has an open PR (#${pr_number}) — cannot transition to 'Done'.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} has an open PR (#${pr_number}) — cannot transition to 'Done'.${ERR_NC}" >&2
     echo "" >&2
     echo "  An open PR means its configured target branch doesn't have the commits yet." >&2
     echo "  The PR merge event is what should trigger 'Done' — not reviewer approval." >&2
@@ -3426,7 +3492,7 @@ check_pr_merged_guard() {
     merged_into_own_line "$ticket" || line_status=$?
     [[ "$line_status" -eq 0 ]] && return 0
     [[ "$line_status" -eq 1 ]] && return 1
-    echo -e "${ERR_RED}✗ Ticket #${ticket} has no verified merged PR into its configured working or release branch, or into its line — cannot transition to 'Done'.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} has no verified merged PR into its configured working or release branch, or into its line — cannot transition to 'Done'.${ERR_NC}" >&2
     echo "  Open and merge the ticket PR before marking the ticket Done." >&2
     developer_hatch_line "PR merged guard"
     report_unusable_delivery_patterns
@@ -3448,12 +3514,12 @@ check_pr_merged_guard() {
     # Several merged synchronization pull requests can head the release commit: one merged by rebase or squash, when
     # the trees were already the same, adds nothing and GitHub records the previous head of the working branch as its
     # merge commit (#1321). The commits decide which one counts.
-    sync_candidates=$(jq -re --arg head "$release_branch" --arg base "$working_branch" --arg release "$merge_sha" '
+    sync_candidates=$(jq -re --arg head "$release_branch" --arg base "$working_branch" --arg release "$merge_sha" "${TICKET_JQ_DEFS}${CLOSING_LINES_JQ_DEFS}"'
       [.[]
        | select(.headRefName == $head and .baseRefName == $base and .headRefOid == $release)
        | select(.isCrossRepository == false and (.mergedAt | type) == "string" and (.mergedAt | length) > 0)
        | select((.closingIssuesReferences | type) == "array" and (.closingIssuesReferences | length) == 0)
-       | select(([.body // "" | scan("(?i)(?:^|[^[:alnum:]_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[[:space:]]*:?[[:space:]]+(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[1-9][0-9]*")] | length) == 0)
+       | select((.body | closing_directives | length) == 0)
        | select((.mergeCommit.oid | type) == "string" and (.mergeCommit.oid | test("^[0-9a-f]{40}$")))]
       | if length > 0 and all(.[]; (.number | type) == "number") then .[] | "\(.number)\t\(.mergeCommit.oid)"
         else error("Expected a release synchronization PR") end
@@ -3496,7 +3562,7 @@ check_pr_merged_guard() {
     fi
     [[ -n "$sync_ignored" ]] && echo "→ Ignored synchronization PR ${sync_ignored}: its merge commit does not merge the release commit." >&2
     sync_message=$(jq -r '.message' <<< "$sync_commit")
-    if printf '%s\n' "$sync_message" | grep -Eqi "$CLOSING_DIRECTIVE_RE"; then
+    if printf '%s\n' "$sync_message" | holds_closing_directive; then
       echo -e "${ERR_RED}✗ Release synchronization merge commit embeds a closing directive — cannot transition to 'Done'.${ERR_NC}" >&2
       return 1
     fi
@@ -3567,35 +3633,20 @@ check_pr_existence_guard() {
   }
   # The ticket's own branch whatever it targets (#1280), or else the PR that resolves it among others (#1093).
   # Several open release PRs that close it: the one whose title names it (#1347).
-  matches=$(echo "$payload" | jq -ce --arg t "$ticket" --slurpfile manifest .saasfoundry.json "${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}${RELEASE_TIE_JQ_DEFS}"'
-    def literal:
-      explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
-        then [92,$c] else [$c] end) | flatten | implode;
-    def delivery_pattern($ticket):
-      select(type == "string")
-      | select(([scan("\\{(?:N|ticket|number|issue-number)\\}")] | length) == 1)
-      | select(([scan("\\{(?:description|name)\\}")] | length) <= 1)
-      | gsub("\\{(?:N|ticket|number|issue-number)\\}"; $ticket)
-      | gsub("\\{(?:description|name)\\}"; "\u0000")
-      | split("\u0000") | map(literal) | join(".+") | "^" + . + "$";
-    def release_pattern:
-      select(type == "string")
-      | if (split("{version}") | length) == 2
-        then split("{version}") | map(literal) | join(".+") | "^" + . + "$"
-        else error("Release branch pattern must contain exactly one {version}") end;
+  matches=$(echo "$payload" | jq -ce --arg t "$ticket" --slurpfile manifest .saasfoundry.json "${TICKET_JQ_DEFS}${STRICT_RELEASE_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}${PR_OWN_BRANCH_JQ_DEFS}${RELEASE_TIE_JQ_DEFS}"'
     . as $payload
     | [$manifest[0].workflow.branchNaming.feature // "feature/{N}-{description}",
        $manifest[0].workflow.branchNaming.fix // "fix/{N}-{description}"]
-    | map(delivery_pattern($t)) as $patterns
+    | map(ticket_pattern($t)) as $patterns
     | ($manifest[0].workflow.prTargetBranch // $manifest[0].workflow.workingBranch // "develop") as $delivery_branch
-    | ($manifest[0].workflow.branchNaming.release // "rc-{version}" | release_pattern) as $release_pattern
+    | ($manifest[0].workflow.branchNaming.release // "rc-{version}" | strict_release_pattern) as $release_pattern
     | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
     | if ($payload | type) == "array" then
         ([$payload[] | select(own_branch_pr($patterns; $delivery_branch; $release_branch; true))]
          + ([$payload[] | select((.headRefName | type) == "string"
               and (.headRefName | test($release_pattern))
               and .baseRefName == $release_branch
-              and [.body // "" | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$t])
+              and (.body | body_tickets("closes")) == [$t])
             | {pr: .}] | prefer_titled_release($t) | map(.pr + {sf_release: true}))) as $own
         | if ($own | length) > 0 then $own
           else [$payload[] | select(.baseRefName == $delivery_branch and .isCrossRepository == false
@@ -3606,13 +3657,13 @@ check_pr_existence_guard() {
   count=$(echo "$matches" | jq length)
   if [[ "$count" -eq 0 && "$normalized" == "in review" ]] && release_ticket_shipped "$ticket"; then
     # A release ticket that did not move while its RC PR was open (#1321). Human Testing keeps asking for a draft PR.
-    echo "→ Ticket #${ticket} is a release ticket and its pull request #${RELEASE_PR} (${RELEASE_HEAD_REF}) is verified merged: 'In Review' needs no open PR." >&2
+    echo "→ Ticket ${TICKET_REF}${ticket} is a release ticket and its pull request #${RELEASE_PR} (${RELEASE_HEAD_REF}) is verified merged: 'In Review' needs no open PR." >&2
     return 0
   fi
   if [[ "$count" -eq 0 ]]; then
-    echo "✗ Ticket #${ticket} has no open PR — cannot transition to '$(if [[ "$normalized" == 'in review' ]]; then echo 'In Review'; else echo 'Human Testing'; fi)'." >&2
+    echo "✗ Ticket ${TICKET_REF}${ticket} has no open PR — cannot transition to '$(if [[ "$normalized" == 'in review' ]]; then echo 'In Review'; else echo 'Human Testing'; fi)'." >&2
     echo "  Open a draft with workflow-cli.sh create-pr ${ticket} --draft for Human Testing." >&2
-    echo "  Delivered by another ticket's PR: add a body line to that PR that reads exactly 'Resolves #${ticket}'." >&2
+    echo "  Delivered by another ticket's PR: add a body line to that PR that reads exactly 'Resolves ${TICKET_REF}${ticket}'." >&2
     echo "  After the developer's approval (Ready for review, or workflow-cli.sh ready-pr ${ticket} from the session on a route without Human Testing), the PR is ready for In Review." >&2
     developer_hatch_line "PR existence guard"
     report_unusable_delivery_patterns
@@ -3623,7 +3674,7 @@ check_pr_existence_guard() {
   releases=$(echo "$matches" | jq -r '[.[] | select(.sf_release == true)] | if length > 1
     then map("#\(.number) (\(.headRefName))") | join(", ") else empty end')
   if [[ -n "$releases" ]]; then
-    echo "Error: ambiguous release pull requests: ${releases} all close ticket #${ticket}, and a release ticket ships one; no status transition was made." >&2
+    echo "Error: ambiguous release pull requests: ${releases} all close ticket ${TICKET_REF}${ticket}, and a release ticket ships one; no status transition was made." >&2
     return 1
   fi
   # Several open pull requests of one ticket are a legitimate shape (#1403): stacked pull requests, a follow-up.
@@ -3638,7 +3689,7 @@ check_pr_existence_guard() {
   local want_draft wrong every="" pick=""
   if [[ "$normalized" == "human testing" ]]; then want_draft=true; else want_draft=false; fi
   wrong=$(echo "$matches" | jq -r --argjson draft "$want_draft" '[.[] | select(.isDraft != $draft) | "#\(.number) (\(.headRefName // "?"))"] | join(", ")')
-  if [[ "$count" -gt 1 ]]; then every=" (every open PR of ticket #${ticket})"; pick=" --pr <number>"; fi
+  if [[ "$count" -gt 1 ]]; then every=" (every open PR of ticket ${TICKET_REF}${ticket})"; pick=" --pr <number>"; fi
   if [[ "$normalized" == "human testing" && -n "$wrong" ]]; then
     echo "Error: Human Testing requires an open draft PR${every}. Not a draft: ${wrong}. Convert it to draft (workflow-cli.sh draft-pr ${ticket}${pick}) before continuing." >&2
     return 1
@@ -3689,18 +3740,18 @@ check_local_ci_guard() {
   fi
   # The PR existence guard was bypassed, so no pull request is known to carry the skip: record it on the ticket
   if [[ -n "$LOCAL_CI_SKIP_REASON" && ${#prs[@]} -eq 0 ]]; then
-    echo -e "${ERR_YELLOW}⚠ No pull request could be resolved for #${ticket}; the skip is recorded on the ticket.${ERR_NC}" >&2
+    echo -e "${ERR_YELLOW}⚠ No pull request could be resolved for ${TICKET_REF}${ticket}; the skip is recorded on the ticket.${ERR_NC}" >&2
     printf 'Local CI gate skipped: %s\n\nThe move to Human testing could not read a pull request head (the PR existence guard was bypassed).\n' "$LOCAL_CI_SKIP_REASON" |
       route_to_tool "$WORKFLOW_TOOL" comment "$ticket" - >/dev/null 2>&1 ||
-      echo -e "${ERR_YELLOW}  The skip could not be recorded on #${ticket}; record it by hand.${ERR_NC}" >&2
+      echo -e "${ERR_YELLOW}  The skip could not be recorded on ${TICKET_REF}${ticket}; record it by hand.${ERR_NC}" >&2
     return 0
   fi
   if [[ ${#prs[@]} -gt 1 ]]; then
     local red
     red=$(printf '%s, ' "${failed[@]}")
-    echo -e "${ERR_RED}✗ Ticket #${ticket} cannot enter 'Human testing': its local CI is not green on the head of pull request ${red%, }.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} cannot enter 'Human testing': its local CI is not green on the head of pull request ${red%, }.${ERR_NC}" >&2
   else
-    echo -e "${ERR_RED}✗ Ticket #${ticket} cannot enter 'Human testing': its local CI is not green on the pull request head.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} cannot enter 'Human testing': its local CI is not green on the pull request head.${ERR_NC}" >&2
   fi
   if [[ -z "$LOCAL_CI_SKIP_REASON" ]]; then
     echo "  Make the statuses green (the gate above names the command), then retry." >&2
@@ -3782,7 +3833,7 @@ show_next_status() {
 # `Resolves #7` (#846).
 explain_pr_event_rejection() {
   local repo=$1 number=$2 event_path=$3
-  jq -r --arg repo "$repo" --argjson n "$number" --slurpfile manifest .saasfoundry.json "${LINE_SETTINGS_JQ_DEFS}"'
+  jq -r --arg repo "$repo" --argjson n "$number" --slurpfile manifest .saasfoundry.json "${TICKET_JQ_DEFS}${CLOSING_LINES_JQ_DEFS}${LINE_SETTINGS_JQ_DEFS}"'
     ($manifest[0].workflow.workingBranch // "develop") as $working
     | ($manifest[0].workflow.prTargetBranch // $working) as $target
     | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release
@@ -3791,12 +3842,15 @@ explain_pr_event_rejection() {
     | is_line_delivery($manifest[0]; $pr.head.ref; $pr.base.ref; $working; $target; $release) as $on_line
     | is_line_base($manifest[0]; $pr.base.ref; $working; $target; $release) as $line_base
     | is_line_landing($manifest[0]; $pr.head.ref; $pr.base.ref; $working; $target) as $landing
-    | ([$pr.body // "" | scan("(?im)^\\s*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+#([1-9][0-9]*)\\s*$")] | length) as $closing
+    | ($pr.body | closing_lines | length) as $closing
     | ($manifest[0] | [release_line_pattern, milestone_line_pattern, stream_pattern] | join(", ")) as $line_patterns
-    | [$pr.body // "" | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]] as $resolved
+    | ($pr.body | body_tickets("resolves")) as $resolved
     | ($resolved | length) as $resolves
-    | ([$pr.body // "" | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$")] | length) as $closes
-    | ([$pr.body // "" | scan("(?im)^\\s*part\\s+of\\s+#([1-9][0-9]*)\\s*$")] | length) as $parts
+    | ($pr.body | body_tickets("closes") | length) as $closes
+    | ($pr.body | body_tickets("part\\s+of") | length) as $parts
+    # In key style every delivery holds its tickets in its body, and the release branch brought back into the working branch is none
+    | (body_holds_tickets($pr.base.ref; .repository.default_branch)
+       and (tickets_are_issues or $pr.head.ref != $release or $pr.base.ref != $working)) as $holds
     | if ((.action // "") | IN("ready_for_review", "opened", "reopened") | not) then
         "event action \"\(.action)\" is not opened, reopened or ready_for_review"
       elif .number != $n or .repository.full_name != $repo then "the event belongs to another pull request or repository"
@@ -3804,17 +3858,17 @@ explain_pr_event_rejection() {
       elif $pr.draft != false then "pull request #\($n) is a draft"
       elif $pr.head.repo.full_name != $repo or $pr.base.repo.full_name != $repo then "pull request #\($n) comes from another repository"
       elif $landing and $closing > 0 then
-        "pull request #\($n) lands the line \"\($pr.head.ref)\" on \"\($pr.base.ref)\": a landing delivers no ticket, so its body must hold no closing line (`Closes`, `Fixes` or `Resolves #<ticket>`; found \($closing))"
+        "pull request #\($n) lands the line \"\($pr.head.ref)\" on \"\($pr.base.ref)\": a landing delivers no ticket, so its body must hold no closing line (`Closes`, `Fixes` or `Resolves \(ticket_ref)<ticket>`; found \($closing))"
       elif $line_base and ($on_line | not) then
         "pull request #\($n) brings the line \"\($pr.head.ref)\" onto the line \"\($pr.base.ref)\": a line brought onto another delivers no ticket, and this check leaves it to the cascade"
       elif ($pr.base.ref | IN($target, $release, $working) | not) and ($on_line | not) then
         "pull request #\($n) targets \"\($pr.base.ref)\", which is neither the PR target \"\($target)\" nor the release branch \"\($release)\" nor a line (\($line_patterns))"
       elif $pr.base.ref == $release and $closes != 1 then
-        "a release pull request body must contain exactly one line that reads `Closes #<ticket>` (found \($closes))"
-      elif ($landing | not) and $pr.base.ref != .repository.default_branch and ($pr.base.ref == $target or $on_line) and $resolves == 0 and $parts == 0 then
-        "pull request #\($n) targets \"\($pr.base.ref)\", not the default branch, so GitHub links no ticket: its body must contain one line per ticket that reads exactly `Resolves #<ticket>` and nothing else (found 0); a line such as `Resolves #7 — summary` does not count. A pull request that delivers only part of the ticket, which stays open, has no `Resolves` line and a line that reads `Part of #<ticket>` instead"
-      elif ($landing | not) and $pr.base.ref != .repository.default_branch and ($pr.base.ref == $target or $on_line) and ($resolved | unique | length) != $resolves then
-        "pull request #\($n) names the same ticket on several `Resolves #<ticket>` lines (\([$resolved | group_by(.)[] | select(length > 1) | "#" + .[0]] | join(", "))): keep one line per ticket"
+        "a release pull request body must contain exactly one line that reads `Closes \(ticket_ref)<ticket>` (found \($closes))"
+      elif ($landing | not) and $holds and ($pr.base.ref == $target or $on_line) and $resolves == 0 and $parts == 0 then
+        "pull request #\($n) \(if tickets_are_issues then "targets \"\($pr.base.ref)\", not the default branch, so GitHub links no ticket" else "links no ticket, since GitHub knows none of this project" end): its body must contain one line per ticket that reads exactly `Resolves \(ticket_ref)<ticket>` and nothing else (found 0); a line such as `Resolves \(ticket_example) — summary` does not count. A pull request that delivers only part of the ticket, which stays open, has no `Resolves` line and a line that reads `Part of \(ticket_ref)<ticket>` instead"
+      elif ($landing | not) and $holds and ($pr.base.ref == $target or $on_line) and ($resolved | unique | length) != $resolves then
+        "pull request #\($n) names the same ticket on several `Resolves \(ticket_ref)<ticket>` lines (\([$resolved | group_by(.)[] | select(length > 1) | ticket_ref + .[0]] | join(", "))): keep one line per ticket"
       else "the event could not be validated (malformed or stale payload)" end
   ' "$event_path" 2>/dev/null || echo "the event payload could not be read"
 }
@@ -3825,7 +3879,7 @@ explain_pr_event_rejection() {
 # show nothing outside the chat, and a status without a link led nowhere (#883).
 AI_STATUS_MARKER='<!-- sf-ai-testing-progress -->'
 ai_status() {
-  if [[ "$#" -ne 4 || ! "$1" =~ ^[1-9][0-9]*$ || ! "$3" =~ ^(pending|success|failure)$ || -z "$2" ]]; then
+  if [[ "$#" -ne 4 ]] || ! names_ticket "$1" || [[ ! "$3" =~ ^(pending|success|failure)$ || -z "$2" ]]; then
     echo "Usage: workflow-cli.sh ai-status <ticket> <step> <pending|success|failure> \"<description>\"" >&2
     return 2
   fi
@@ -3838,10 +3892,10 @@ ai_status() {
   [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Error: unable to resolve the repository." >&2; return 2; }
   # The ticket's pull request is found by its head branch whatever it targets (#1280); several are refused,
   # because the status belongs on the head of the one the local CI gate reads
-  prs=$(get_open_prs_for_ticket "$ticket") || { echo "Error: unable to look up the pull request of ticket #${ticket}." >&2; return 2; }
-  [[ -n "$prs" ]] || { echo "Error: ticket #${ticket} has no open pull request — open one first: workflow-cli.sh create-pr ${ticket} --draft" >&2; return 2; }
+  prs=$(get_open_prs_for_ticket "$ticket") || { echo "Error: unable to look up the pull request of ticket ${TICKET_REF}${ticket}." >&2; return 2; }
+  [[ -n "$prs" ]] || { echo "Error: ticket ${TICKET_REF}${ticket} has no open pull request — open one first: workflow-cli.sh create-pr ${ticket} --draft" >&2; return 2; }
   if [[ "$prs" == *" "* ]]; then
-    echo "Error: several open pull requests match ticket #${ticket}: #${prs// /, #}. Close or merge the extra ones, then retry: the status goes on the head of the ticket's one pull request." >&2
+    echo "Error: several open pull requests match ticket ${TICKET_REF}${ticket}: #${prs// /, #}. Close or merge the extra ones, then retry: the status goes on the head of the ticket's one pull request." >&2
     return 2
   fi
   pr=$prs
@@ -3878,15 +3932,15 @@ ai_status() {
 # that developers learned to distrust (#1065).
 pr_declares_partial_delivery() {
   local live=$1 ticket=$2
-  echo "$live" | jq -e --arg t "$ticket" '
-    ([.body | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$")] | length) == 0
-    and any(.body | scan("(?im)^\\s*part\\s+of\\s+#([1-9][0-9]*)\\s*$") | .[0]; . == $t)
+  echo "$live" | jq -e --arg t "$ticket" "${TICKET_JQ_DEFS}"'
+    (.body | body_tickets("resolves") | length) == 0
+    and (.body | body_tickets("part\\s+of") | index($t) != null)
   ' >/dev/null 2>&1
 }
 
 partial_delivery_notice() {
   local pr_number=$1 ticket=$2 when=$3
-  echo "::notice::Pull request #${pr_number} delivers part of ticket #${ticket} (\`Part of #${ticket}\`, no \`Resolves\` line): ${when}; no ticket changed. The pull request that completes the ticket carries \`Resolves #${ticket}\`."
+  echo "::notice::Pull request #${pr_number} delivers part of ticket ${TICKET_REF}${ticket} (\`Part of ${TICKET_REF}${ticket}\`, no \`Resolves\` line): ${when}; no ticket changed. The pull request that completes the ticket carries \`Resolves ${TICKET_REF}${ticket}\`."
 }
 
 # A pull request merged into the configured PR target moves its delivery ticket
@@ -3943,23 +3997,11 @@ sync_pr_merge() {
     echo "Error: the live pull request does not confirm this merge; no ticket changed." >&2
     return 2
   fi
-  ticket=$(echo "$live" | jq -er --slurpfile manifest .saasfoundry.json '
-    def literal:
-      explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
-        then [92,$c] else [$c] end) | flatten | implode;
-    def pattern_piece: split("\u0000") | map(literal) | join(".+");
-    def ticket_pattern:
-      select(type == "string")
-      | select(([scan("\\{(?:N|ticket|number|issue-number)\\}")] | length) == 1)
-      | select(([scan("\\{(?:description|name)\\}")] | length) <= 1)
-      | gsub("\\{(?:N|ticket|number|issue-number)\\}"; "\u0001")
-      | gsub("\\{(?:description|name)\\}"; "\u0000")
-      | split("\u0001")
-      | "^" + (.[0] | pattern_piece) + "(?<ticket>[1-9][0-9]*)" + (.[1] | pattern_piece) + "$";
+  ticket=$(echo "$live" | jq -er --slurpfile manifest .saasfoundry.json "${TICKET_JQ_DEFS}"'
     . as $live
     | [$manifest[0].workflow.branchNaming.feature // "feature/{N}-{description}",
        $manifest[0].workflow.branchNaming.fix // "fix/{N}-{description}"]
-    | map(ticket_pattern)
+    | map(ticket_capture_pattern)
     | [.[] as $pattern | $live.headRefName | try capture($pattern).ticket catch empty]
     | unique
     | if length == 1 then .[0] else error("No single delivery ticket") end
@@ -3968,24 +4010,24 @@ sync_pr_merge() {
     report_unusable_delivery_patterns
     return 2
   }
-  if ! echo "$live" | jq -e --arg t "$ticket" '
-    ([.body | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]] | index($t) != null)
-    or any(.closingIssuesReferences[]; (.number | tostring) == $t)
+  if ! echo "$live" | jq -e --arg t "$ticket" "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'
+    (.body | body_tickets("resolves") | index($t) != null)
+    or (tickets_are_issues and any(.closingIssuesReferences[]; (.number | tostring) == $t))
   ' >/dev/null 2>&1; then
     if pr_declares_partial_delivery "$live" "$ticket"; then
       partial_delivery_notice "$pr_number" "$ticket" "the merge leaves the ticket open at its status"
       return 0
     fi
-    echo "Error: the merged pull request has no verified closing association to ticket #${ticket}; no ticket changed. A pull request that delivers only part of it says \`Part of #${ticket}\`." >&2
+    echo "Error: the merged pull request has no verified closing association to ticket ${TICKET_REF}${ticket}; no ticket changed. A pull request that delivers only part of it says \`Part of ${TICKET_REF}${ticket}\`." >&2
     return 2
   fi
   # The other tickets it delivers (#1093), read as the ready sync reads them: GitHub's closing references
   # to this repository's issues into the default branch, the exact `Resolves #<ticket>` lines elsewhere.
   local server=${GITHUB_SERVER_URL:-https://github.com} t
   local -a tickets=()
-  while IFS= read -r t; do [[ "$t" =~ ^[1-9][0-9]*$ ]] && tickets+=("$t"); done < <(echo "$live" | jq -r --argjson event "$event" --arg t "$ticket" --arg prefix "${server%/}/${repo}/issues/" '
-    ([$t] + (if $event.defaultBranch != null and $event.base != $event.defaultBranch
-        then [.body | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]]
+  while IFS= read -r t; do names_ticket "$t" && tickets+=("$t"); done < <(echo "$live" | jq -r --argjson event "$event" --arg t "$ticket" --arg prefix "${server%/}/${repo}/issues/" "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'
+    ([$t] + (if body_holds_tickets($event.base; $event.defaultBranch // $event.base)
+        then (.body | body_tickets("resolves"))
         else [.closingIssuesReferences[] | select((.number | type) == "number" and .url == $prefix + (.number | tostring)) | .number | tostring] end))
     | reduce .[] as $x ([]; if index($x) then . else . + [$x] end) | .[]' 2>/dev/null)
   [[ ${#tickets[@]} -gt 0 ]] || tickets=("$ticket")
@@ -4002,7 +4044,7 @@ SYNC_LINE_BASE="" SYNC_LINE_TICKET=""
 refuse_line_resolved_ticket() {
   local ticket=$1
   [[ -n "$SYNC_LINE_BASE" && "$ticket" != "$SYNC_LINE_TICKET" ]] || return 1
-  echo "Error: ticket #${ticket} is resolved by a pull request into the line ${SYNC_LINE_BASE}, which moves only the ticket of its branch (#${SYNC_LINE_TICKET}); no ticket changed. Deliver #${ticket} with a pull request of its own." >&2
+  echo "Error: ticket ${TICKET_REF}${ticket} is resolved by a pull request into the line ${SYNC_LINE_BASE}, which moves only the ticket of its branch (${TICKET_REF}${SYNC_LINE_TICKET}); no ticket changed. Deliver ${TICKET_REF}${ticket} with a pull request of its own." >&2
   return 0
 }
 
@@ -4015,15 +4057,15 @@ sync_ticket_merge() {
     echo "Error: unable to verify ticket labels; no ticket changed." >&2; return 2;
   }
   if echo "$labels" | grep -Eq '^srs:|^nature:bundled-pr$'; then
-    echo "Ticket #${ticket} does not follow the code delivery lifecycle; nothing to synchronize."
+    echo "Ticket ${TICKET_REF}${ticket} does not follow the code delivery lifecycle; nothing to synchronize."
     return 0
   fi
   status=$(get_current_status "$ticket") || return 2
   case "$(status_slug "$status")" in
-    done) echo "Ticket #${ticket} is already Done; nothing to synchronize."; return 0 ;;
+    done) echo "Ticket ${TICKET_REF}${ticket} is already Done; nothing to synchronize."; return 0 ;;
     in-review) ;;
     *)
-      echo "Ticket #${ticket} is ${status:-without a status}, not In Review: a merge does not skip review. Take it through the workflow, then to Done."
+      echo "Ticket ${TICKET_REF}${ticket} is ${status:-without a status}, not In Review: a merge does not skip review. Take it through the workflow, then to Done."
       return 0
       ;;
   esac
@@ -4054,19 +4096,11 @@ sync_pr_review() {
     return $?
   fi
   local event live
-  event=$(jq -ce --arg repo "$repo" --argjson n "$pr_number" --slurpfile manifest .saasfoundry.json "${LINE_SETTINGS_JQ_DEFS}"'
-    def literal:
-      explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
-        then [92,$c] else [$c] end) | flatten | implode;
-    def release_pattern:
-      select(type == "string")
-      | if (split("{version}") | length) == 2
-        then split("{version}") | map(literal) | join(".+") | "^" + . + "$"
-        else error("Release branch pattern must contain exactly one {version}") end;
+  event=$(jq -ce --arg repo "$repo" --argjson n "$pr_number" --slurpfile manifest .saasfoundry.json "${TICKET_JQ_DEFS}${STRICT_RELEASE_JQ_DEFS}${CLOSING_LINES_JQ_DEFS}${LINE_SETTINGS_JQ_DEFS}"'
     ($manifest[0].workflow.workingBranch // "develop") as $working_branch
     | ($manifest[0].workflow.prTargetBranch // $working_branch) as $target_branch
     | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
-    | ($manifest[0].workflow.branchNaming.release // "rc-{version}" | release_pattern) as $release_pattern
+    | ($manifest[0].workflow.branchNaming.release // "rc-{version}" | strict_release_pattern) as $release_pattern
     # A PR opened (or reopened) ready for review never emits ready_for_review (#876).
     | select((.action == "ready_for_review" or .action == "opened" or .action == "reopened") and .number == $n and .repository.full_name == $repo
       and (.repository.default_branch | type) == "string" and (.repository.default_branch | length) > 0)
@@ -4087,7 +4121,7 @@ sync_pr_review() {
        else "delivery" end) as $kind
     # A synchronization and a landing deliver no ticket: a closing reference in their body would close one behind the workflow
     | select(if $kind == "sync" or $kind == "landing" then
-        ([.body // "" | scan("(?im)^\\s*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+#([1-9][0-9]*)\\s*$")] | length) == 0
+        (.body | closing_lines | length) == 0
       else true end)
     | {number, title, kind: $kind, head: .head.ref, headSha: .head.sha, base: .base.ref, baseSha: .base.sha,
        defaultBranch: $default_branch,
@@ -4096,20 +4130,19 @@ sync_pr_review() {
        # A partial delivery (#1065) has no Resolves line and a `Part of #N` one instead.
        bodyVerb: (if $kind == "release" then "closes"
          elif $kind == "landing" then null
-         elif .base.ref != $default_branch then
-           (if ([.body // "" | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$")] | length) == 0
-              and ([.body // "" | scan("(?im)^\\s*part\\s+of\\s+#([1-9][0-9]*)\\s*$")] | length) > 0
+         elif body_holds_tickets(.base.ref; $default_branch) then
+           (if (.body | body_tickets("resolves") | length) == 0 and (.body | body_tickets("part\\s+of") | length) > 0
             then "part-of" else "resolves" end)
          else null end),
        bodyTicket: (if $kind == "release" then
-         ([.body // "" | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]]
+         (.body | body_tickets("closes")
           | if length == 1 then .[0] else error("Invalid release ticket association") end)
        else null end),
        # One line per ticket the PR delivers (#1093); one ticket twice is refused, and none only
        # passes as a partial delivery (#1065), which names its ticket on a `Part of #N` line instead
-       bodyTickets: (if $kind == "delivery" and .base.ref != $default_branch then
-         ([.body // "" | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]] as $resolved
-          | ([.body // "" | scan("(?im)^\\s*part\\s+of\\s+#([1-9][0-9]*)\\s*$")] | length) as $parts
+       bodyTickets: (if $kind == "delivery" and body_holds_tickets(.base.ref; $default_branch) then
+         ((.body | body_tickets("resolves")) as $resolved
+          | (.body | body_tickets("part\\s+of") | length) as $parts
           | if ($resolved | length) > 0 and ($resolved | unique | length) == ($resolved | length) then $resolved
             elif ($resolved | length) == 0 and $parts > 0 then null
             else error("Invalid non-default delivery ticket association") end)
@@ -4132,22 +4165,22 @@ sync_pr_review() {
     echo "Error: malformed live PR metadata; no ticket changed." >&2
     return 2
   fi
-  if ! echo "$live" | jq -e --argjson event "$event" --arg repo "$repo" '
+  if ! echo "$live" | jq -e --argjson event "$event" --arg repo "$repo" "${TICKET_JQ_DEFS}${CLOSING_LINES_JQ_DEFS}"'
     .number == $event.number and .title == $event.title and .state == "OPEN" and .isDraft == false and .isCrossRepository == false
     and .headRefName == $event.head and .baseRefName == $event.base
     and .headRefOid == $event.headSha and .baseRefOid == $event.baseSha
     and (if $event.kind == "sync" or $event.kind == "landing" then
         .body == $event.body
-        and ([.body | scan("(?im)^\\s*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+#([1-9][0-9]*)\\s*$")] | length) == 0
+        and (.body | closing_lines | length) == 0
         and (.closingIssuesReferences | length) == 0
       elif $event.bodyVerb == null then true
       elif $event.bodyVerb == "closes" then
-        [.body | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$event.bodyTicket]
+        (.body | body_tickets("closes")) == [$event.bodyTicket]
       elif $event.bodyVerb == "resolves" then
-        [.body | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]] == $event.bodyTickets
+        (.body | body_tickets("resolves")) == $event.bodyTickets
       elif $event.bodyVerb == "part-of" then
-        ([.body | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$")] | length) == 0
-        and ([.body | scan("(?im)^\\s*part\\s+of\\s+#([1-9][0-9]*)\\s*$")] | length) > 0
+        (.body | body_tickets("resolves") | length) == 0
+        and (.body | body_tickets("part\\s+of") | length) > 0
       else false end)
     and ((.headRepositoryOwner.login + "/" + .headRepository.name) == $repo)
     and (.closingIssuesReferences | type) == "array"
@@ -4164,36 +4197,19 @@ sync_pr_review() {
     return 0
   fi
   local ticket server=${GITHUB_SERVER_URL:-https://github.com}
-  ticket=$(echo "$live" | jq -er --slurpfile manifest .saasfoundry.json --arg server "${server%/}" --arg repo "$repo" '
-    def literal:
-      explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
-        then [92,$c] else [$c] end) | flatten | implode;
-    def pattern_piece: split("\u0000") | map(literal) | join(".+");
-    def ticket_pattern:
-      select(type == "string")
-      | select(([scan("\\{(?:N|ticket|number|issue-number)\\}")] | length) == 1)
-      | select(([scan("\\{(?:description|name)\\}")] | length) <= 1)
-      | gsub("\\{(?:N|ticket|number|issue-number)\\}"; "\u0001")
-      | gsub("\\{(?:description|name)\\}"; "\u0000")
-      | split("\u0001")
-      | "^" + (.[0] | pattern_piece) + "(?<ticket>[1-9][0-9]*)" + (.[1] | pattern_piece) + "$";
-    def release_pattern:
-      select(type == "string")
-      | if (split("{version}") | length) == 2
-        then split("{version}") | map(literal) | join(".+") | "^" + . + "$"
-        else error("Release branch pattern must contain exactly one {version}") end;
+  ticket=$(echo "$live" | jq -er --slurpfile manifest .saasfoundry.json "${TICKET_JQ_DEFS}${STRICT_RELEASE_JQ_DEFS}"'
     . as $live
     | [$manifest[0].workflow.branchNaming.feature // "feature/{N}-{description}",
        $manifest[0].workflow.branchNaming.fix // "fix/{N}-{description}"]
-    | map(ticket_pattern)
+    | map(ticket_capture_pattern)
     | [.[] as $pattern | $live.headRefName | try capture($pattern).ticket catch empty]
     | unique as $branch_tickets
-    | ($manifest[0].workflow.branchNaming.release // "rc-{version}" | release_pattern) as $release_pattern
+    | ($manifest[0].workflow.branchNaming.release // "rc-{version}" | strict_release_pattern) as $release_pattern
     | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
     | if ($branch_tickets | length) == 1 then $branch_tickets[0]
       elif ($branch_tickets | length) > 1 then error("Ambiguous ticket branch")
       elif ($live.headRefName | test($release_pattern)) and $live.baseRefName == $release_branch then
-        [$live.body | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]]
+        ($live.body | body_tickets("closes"))
         | if length == 1 then .[0] else error("Ambiguous release ticket") end
       # A head that names no ticket (chore/sync-back-*, docs/*) has nothing to sync (#1016).
       elif ($live.headRefName | test($release_pattern)) then error("Unrecognized ticket branch")
@@ -4205,35 +4221,26 @@ sync_pr_review() {
     echo "::notice::$(echo "$live" | jq -r .headRefName) names no ticket under workflow.branchNaming: nothing to sync."
     return 0
   fi
-  if ! echo "$live" | jq -e --slurpfile manifest .saasfoundry.json --argjson n "$ticket" --arg url "${server%/}/${repo}/issues/${ticket}" '
-    def literal:
-      explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
-        then [92,$c] else [$c] end) | flatten | implode;
-    def release_pattern:
-      select(type == "string")
-      | if (split("{version}") | length) == 2
-        then split("{version}") | map(literal) | join(".+") | "^" + . + "$"
-        else error("Release branch pattern must contain exactly one {version}") end;
-    ($manifest[0].workflow.branchNaming.release // "rc-{version}" | release_pattern) as $release_pattern
+  if ! echo "$live" | jq -e --slurpfile manifest .saasfoundry.json --arg t "$ticket" --arg url "${server%/}/${repo}/issues/${ticket}" "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}${STRICT_RELEASE_JQ_DEFS}"'
+    ($manifest[0].workflow.branchNaming.release // "rc-{version}" | strict_release_pattern) as $release_pattern
     | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
     | if (.headRefName | test($release_pattern)) and .baseRefName == $release_branch then
-        (.title | test("^\\[#" + ($n | tostring) + "\\](?:\\s|$)|^[[:alnum:]_.-]+\\(#" + ($n | tostring) + "\\)(?:!)?:"))
-        and [.body | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [($n | tostring)]
-      else (any(.closingIssuesReferences[]; .number == $n and .url == $url)
-        or ([.body | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]] | index($n | tostring) != null)) end
+        title_names_ticket($t) and (.body | body_tickets("closes")) == [$t]
+      else (tickets_are_issues and any(.closingIssuesReferences[]; (.number | type) == "number" and (.number | tostring) == $t and .url == $url)
+        or (.body | body_tickets("resolves") | index($t) != null)) end
   ' >/dev/null 2>&1; then
     if [[ "$(echo "$event" | jq -r .kind)" != release ]] && pr_declares_partial_delivery "$live" "$ticket"; then
       partial_delivery_notice "$pr_number" "$ticket" "the ticket stays open and does not move to review"
       return 0
     fi
-    echo "Error: PR has no verified closing association to ticket #${ticket}; no ticket changed. A pull request that delivers only part of it says \`Part of #${ticket}\` and has no \`Resolves\` line." >&2
+    echo "Error: PR has no verified closing association to ticket ${TICKET_REF}${ticket}; no ticket changed. A pull request that delivers only part of it says \`Part of ${TICKET_REF}${ticket}\` and has no \`Resolves\` line." >&2
     return 2
   fi
   # The other tickets the PR delivers (#1093): GitHub's closing references to this repository's issues on
   # the default branch, the exact `Resolves #<ticket>` lines elsewhere. A release PR keeps its one ticket.
   local -a tickets=()
   local t
-  while IFS= read -r t; do [[ "$t" =~ ^[1-9][0-9]*$ ]] && tickets+=("$t"); done < <(echo "$live" | jq -r --argjson event "$event" --arg t "$ticket" --arg prefix "${server%/}/${repo}/issues/" '
+  while IFS= read -r t; do names_ticket "$t" && tickets+=("$t"); done < <(echo "$live" | jq -r --argjson event "$event" --arg t "$ticket" --arg prefix "${server%/}/${repo}/issues/" '
     ([$t] + (if $event.kind != "delivery" then []
       elif $event.bodyTickets != null then $event.bodyTickets
       else [.closingIssuesReferences[] | select((.number | type) == "number" and .url == $prefix + (.number | tostring)) | .number | tostring] end))
@@ -4258,10 +4265,10 @@ sync_pr_tickets() {
     "$fn" "$repo" "$1"
     return $?
   fi
-  echo "Pull request #${pr_number} resolves $# tickets: $(printf '#%s ' "$@")"
+  echo "Pull request #${pr_number} resolves $# tickets: $(printf "${TICKET_REF}%s " "$@")"
   local -a summary=()
   for t in "$@"; do
-    echo "── Ticket #${t}"
+    echo "── Ticket ${TICKET_REF}${t}"
     output=$("$fn" "$repo" "$t" 2>&1)
     rc=$?
     printf '%s\n' "$output"
@@ -4270,9 +4277,9 @@ sync_pr_tickets() {
       failed=1
       line=$(printf '%s\n' "$plain" | grep -E '^(Error|✗)' | head -n 1)
       [[ -n "$line" ]] || line=$(printf '%s\n' "$plain" | tail -n 1)
-      summary+=("  #${t}: not synchronized — ${line:-no output}")
+      summary+=("  ${TICKET_REF}${t}: not synchronized — ${line:-no output}")
     else
-      summary+=("  #${t}: $(printf '%s\n' "$plain" | grep -Ev '^(▶|⏳)' | tail -n 1)")
+      summary+=("  ${TICKET_REF}${t}: $(printf '%s\n' "$plain" | grep -Ev '^(▶|⏳)' | tail -n 1)")
     fi
   done
   echo "Summary of pull request #${pr_number} (${target}):"
@@ -4293,17 +4300,17 @@ sync_ticket_review() {
   status=$(get_current_status "$ticket") || return 2
   case "$(status_slug "$status")" in
     in-review|done)
-      echo "Ticket #${ticket} is already ${status}; nothing to synchronize."
+      echo "Ticket ${TICKET_REF}${ticket} is already ${status}; nothing to synchronize."
       return 0
       ;;
     human-testing|ai-testing) ;;
     # A ready click that comes too early is not a failure (#1003): nothing moves, and the
     # Human testing guard still requires a draft PR.
     backlog|ready|in-progress)
-      echo "::notice::Ticket #${ticket} is ${status}, not awaiting review yet; no ticket changed. Finish testing, then mark the PR ready again."
+      echo "::notice::Ticket ${TICKET_REF}${ticket} is ${status}, not awaiting review yet; no ticket changed. Finish testing, then mark the PR ready again."
       return 0
       ;;
-    *) echo "Error: ticket #${ticket} is not awaiting review (${status:-unknown}); no ticket changed." >&2; return 2 ;;
+    *) echo "Error: ticket ${TICKET_REF}${ticket} is not awaiting review (${status:-unknown}); no ticket changed." >&2; return 2 ;;
   esac
   # Unlike interactive legacy guards, this privileged event path must never
   # infer permission from unavailable labels or inherited bypass flags.
@@ -4316,7 +4323,7 @@ sync_ticket_review() {
   fi
   nature=$(echo "$labels" | sed -n 's/^nature://p')
   if [[ "$(status_slug "$status")" == ai-testing ]] && status_in_sequence "Human Testing" && [[ "$nature" != internal ]]; then
-    echo "::notice::Ticket #${ticket} is in ${status} and needs Human testing before review; no ticket changed. Convert the PR back to draft for Human testing, then mark it ready after validation."
+    echo "::notice::Ticket ${TICKET_REF}${ticket} is in ${status} and needs Human testing before review; no ticket changed. Convert the PR back to draft for Human testing, then mark it ready after validation."
     return 0
   fi
   # The normal workflow command owns mutations and all status guards.
@@ -4327,8 +4334,93 @@ sync_ticket_review() {
   )
 }
 
+# ───────────────────────────────────────────────────────────────────────────
+# The tickets a command is given (#1575)
+# ───────────────────────────────────────────────────────────────────────────
+#
+# ticket_args <command> [<argument>...]: what a command does with tickets, in TICKET_ARGS_USE. Every command of the dispatcher is
+# named here (a spec compares the two), so that a new one says whether a value it is given is a ticket.
+#   named    its arguments name tickets: TICKET_ARGS holds them, an empty one for a ticket that was left out
+#   read     it is given none, and reads or writes them elsewhere: a branch, a title, a body line
+#   none     it has nothing to do with a ticket: the way tickets are written is not read
+#   unknown  not a command of this script
+TICKET_ARGS=() TICKET_ARGS_USE=""
+ticket_args() {
+  local command=${1:-} index next
+  shift || true
+  TICKET_ARGS=() TICKET_ARGS_USE=named
+  case "$command" in
+    status | next | detect-complexity | retag | prepare | test | bootstrap) TICKET_ARGS=("${1:-}") ;;
+    work-present | base-branch | ticket-facts | ai-status) TICKET_ARGS=("${1:-}") ;;
+    create-pr | ready-pr | draft-pr | local-ci-gate) TICKET_ARGS=("${1:-}") ;;
+    add-to-project | get-labels | get-ticket | edit-ticket | comment) TICKET_ARGS=("${1:-}") ;;
+    set-ui | clear-ui | record-ui-validation | get-ui-validation) TICKET_ARGS=("${1:-}") ;;
+    link-subtask | unlink-subtask) TICKET_ARGS=("${1:-}" "${2:-}") ;;
+    inspect-srs-tickets) if [[ "${1:-}" == --no-parent ]]; then TICKET_ARGS_USE=read; else TICKET_ARGS=("${1:-}"); fi ;;
+    # The ticket is the first argument that is no option: `--skip-local-ci "<reason>"` may stand before it
+    update-status)
+      while [[ "${1:-}" == --skip-local-ci && $# -gt 1 ]]; do shift 2; done
+      TICKET_ARGS=("${1:-}")
+      ;;
+    # The parent is the first argument that is no option, as ticket-rules.sh reads them
+    create-subtask)
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --type | --milestone | --drafting | --bypass-srs) if [[ $# -gt 1 ]]; then shift 2; else shift; fi ;;
+          --ui | --internal | --type=* | --milestone=* | --bypass-srs=*) shift ;;
+          *) break ;;
+        esac
+      done
+      TICKET_ARGS=("${1:-}")
+      ;;
+    # The drafting ticket, and the version Epic that `--ticket` names among the options of the phase
+    transition-drafting)
+      TICKET_ARGS=("${1:-}")
+      for ((index = 3; index <= $#; index++)); do
+        next=$((index + 1))
+        if [[ "${!index}" == --ticket ]]; then TICKET_ARGS+=("${!next:-}"); fi
+      done
+      ;;
+    milestone)
+      case "${1:-}" in
+        assign | of | progress) TICKET_ARGS=("${2:-}") ;;
+        *) TICKET_ARGS_USE=none ;;
+      esac
+      ;;
+    sync-pr-review | create-ticket | create-epic) TICKET_ARGS_USE=read ;;
+    help | content-behind | list | label | "") TICKET_ARGS_USE=none ;;
+    *) TICKET_ARGS_USE=unknown ;;
+  esac
+}
+
+# The one check of the tickets a command is given, before the board, git or GitHub is asked anything. In key style only: the commands
+# of a project whose tickets are numbers keep the checks and the messages they each have.
+refuse_malformed_tickets() {
+  local command=$1 value
+  [[ "$TICKET_KEY_STYLE" == key && ${#TICKET_ARGS[@]} -gt 0 ]] || return 0
+  for value in "${TICKET_ARGS[@]}"; do
+    ticket_is_valid "$value" && continue
+    if [[ -z "$value" ]]; then
+      printf '%b✗ %s refused: it was given no ticket. It takes %s.%b\n' "$ERR_RED" "$command" "$(ticket_expected_form)" "$ERR_NC" >&2
+    else
+      # Quoted as a shell word: the value may hold anything, a control character included
+      printf '%b✗ %s refused: %q is not a ticket of this project. It takes %s.%b\n' "$ERR_RED" "$command" "$value" "$(ticket_expected_form)" "$ERR_NC" >&2
+    fi
+    echo "  Nothing was read or changed." >&2
+    exit 2
+  done
+}
+
 COMMAND=$1
 shift || true
+
+ticket_args "$COMMAND" "$@"
+case "$TICKET_ARGS_USE" in
+  named | read)
+    load_ticket_key "$COMMAND"
+    refuse_malformed_tickets "$COMMAND"
+    ;;
+esac
 
 case "$COMMAND" in
   sync-pr-review)
@@ -4374,7 +4466,7 @@ case "$COMMAND" in
     fi
 
     echo "═══════════════════════════════════════════════════════════════"
-    echo "Ticket #$TICKET is currently in status: $STATUS"
+    echo "Ticket ${TICKET_REF}$TICKET is currently in status: $STATUS"
     echo "═══════════════════════════════════════════════════════════════"
     echo ""
     show_status_description "$STATUS"
@@ -4420,7 +4512,7 @@ case "$COMMAND" in
       echo "Complexity: bug | low | medium | complex" >&2
       exit 1
     fi
-    echo -e "${YELLOW}Retagging ticket #${TICKET} to complexity: ${NEW_COMPLEXITY}${NC}"
+    echo -e "${YELLOW}Retagging ticket ${TICKET_REF}${TICKET} to complexity: ${NEW_COMPLEXITY}${NC}"
     echo ""
     echo "This will adjust remaining workflow steps to match the new complexity level."
     echo ""
@@ -4480,7 +4572,7 @@ case "$COMMAND" in
     # every later ticket keeps every guard. Re-running after a failed push resumes.
     load_config
     TICKET=${1:-}
-    if [[ ! "$TICKET" =~ ^[0-9]+$ ]] || [[ $# -ne 1 ]]; then
+    if ! names_ticket "$TICKET" '^[0-9]+$' || [[ $# -ne 1 ]]; then
       echo "Usage: workflow-cli.sh bootstrap <ticket>" >&2
       exit 1
     fi
@@ -4500,13 +4592,13 @@ case "$COMMAND" in
       ROOT=$(git rev-list --max-parents=0 HEAD 2>/dev/null)
       if [[ "$(printf '%s\n' "$ROOT" | wc -l | tr -d ' ')" != "1" || "$(git log -1 --format=%s "$ROOT")" != "$MESSAGE" ]]; then
         echo -e "${ERR_RED}✗ This repository already has commits: bootstrap only starts an empty repository.${ERR_NC}" >&2
-        echo "  Ticket #${TICKET} follows the normal workflow: branch from ${WORKING_BRANCH} and open a pull request." >&2
+        echo "  Ticket ${TICKET_REF}${TICKET} follows the normal workflow: branch from ${WORKING_BRANCH} and open a pull request." >&2
         exit 2
       fi
       # Before anything is pushed: the first start (below) is guarded by `update-status`, which asks for the contract itself
       require_adapter_contract
       refuse_spike_bootstrap "$TICKET"
-      echo -e "${BLUE}Resuming the bootstrap of #${TICKET} (root commit $(git rev-parse --short "$ROOT")).${NC}"
+      echo -e "${BLUE}Resuming the bootstrap of ${TICKET_REF}${TICKET} (root commit $(git rev-parse --short "$ROOT")).${NC}"
     else
       CURRENT=$(git symbolic-ref --short -q HEAD)
       if [[ "$CURRENT" != "$MAIN_BRANCH" ]]; then
@@ -4822,7 +4914,7 @@ case "$COMMAND" in
       note_board_not_asked "$COMMAND"
     fi
     if [[ "$ISSUE_TYPE" == "sf-epic" ]]; then
-      echo "Error: aggregate Epic #${TICKET} owns no branch or pull request; deliver work through its child tickets." >&2
+      echo "Error: aggregate Epic ${TICKET_REF}${TICKET} owns no branch or pull request; deliver work through its child tickets." >&2
       exit 2
     fi
     [[ "$ISSUE_TYPE" != "sf-spike" ]] || refuse_spike_delivery "$TICKET"
@@ -4834,6 +4926,10 @@ case "$COMMAND" in
     # A release pull request leaves draft once the milestone of its line holds no open ticket (#1436)
     if [[ "$COMMAND" == ready-pr && "$BOARD_ASKED" -eq 1 ]]; then
       release_milestone_gate "$@" || exit $?
+    fi
+    if [[ "$COMMAND" == create-pr && "$TICKET_KEY_STYLE" == key ]]; then
+      ticket_title_args "$@"
+      set -- "$@" ${TICKET_TITLE_ARGS[@]+"${TICKET_TITLE_ARGS[@]}"}
     fi
     route_to_pr_cli "$COMMAND" "$@"
     ;;
@@ -4917,14 +5013,14 @@ case "$COMMAND" in
     # Validate ticket is in the drafting lifecycle (has a srs:* label).
     SRS_LABEL=$(get_ticket_srs_label "$TICKET" || true)
     if [[ -z "$SRS_LABEL" ]]; then
-      echo -e "${ERR_RED}✗ Ticket #${TICKET} has no srs:* label — transition-drafting does not apply.${ERR_NC}" >&2
+      echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${TICKET} has no srs:* label — transition-drafting does not apply.${ERR_NC}" >&2
       echo "  Apply 'srs:drafting' (or srs:update / srs:new) before running this command." >&2
       exit 2
     fi
     # Two lifecycles at once is no lifecycle: the first label listed must not decide which one runs
     SRS_LABELS_ALL=$(ticket_srs_labels "$TICKET" | paste -sd, - || true)
     if [[ "$SRS_LABELS_ALL" == *,* ]]; then
-      echo -e "${ERR_RED}✗ Ticket #${TICKET} carries several srs:* labels (${SRS_LABELS_ALL}) — which drafting lifecycle applies is ambiguous.${ERR_NC}" >&2
+      echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${TICKET} carries several srs:* labels (${SRS_LABELS_ALL}) — which drafting lifecycle applies is ambiguous.${ERR_NC}" >&2
       echo "  Keep one of them on the ticket, then run this command again." >&2
       exit 2
     fi
@@ -4939,13 +5035,13 @@ case "$COMMAND" in
     case "$PHASE" in
       done)
         if [[ "$BOARD_STATUS_NORMALIZED" != "in progress" && "$BOARD_STATUS_NORMALIZED" != "done" ]]; then
-          echo -e "${ERR_RED}✗ Ticket #${TICKET} must be in 'In progress' (or already 'Done') before running transition-drafting done (current: ${BOARD_STATUS:-unknown}).${ERR_NC}" >&2
+          echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${TICKET} must be in 'In progress' (or already 'Done') before running transition-drafting done (current: ${BOARD_STATUS:-unknown}).${ERR_NC}" >&2
           exit 2
         fi
         ;;
       *)
         if [[ "$BOARD_STATUS_NORMALIZED" != "in progress" ]]; then
-          echo -e "${ERR_RED}✗ Ticket #${TICKET} must be in 'In progress' before running transition-drafting ${PHASE} (current: ${BOARD_STATUS:-unknown}).${ERR_NC}" >&2
+          echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${TICKET} must be in 'In progress' before running transition-drafting ${PHASE} (current: ${BOARD_STATUS:-unknown}).${ERR_NC}" >&2
           exit 2
         fi
         ;;
@@ -4968,11 +5064,11 @@ case "$COMMAND" in
     }
     case "$PHASE" in
       ai-draft)
-        echo -e "${BLUE}→ AI drafting phase for #${TICKET} (label: ${SRS_LABEL})${NC}"
+        echo -e "${BLUE}→ AI drafting phase for ${TICKET_REF}${TICKET} (label: ${SRS_LABEL})${NC}"
         # No drafter takes a ticket: the agent drafts the DraftCandidate[] from the ticket and
         # the conversation, then this phase writes it (#849). `draft --ticket` failed everywhere.
         if [[ "${#DRAFTING_ARGS[@]}" -eq 0 ]]; then
-          echo "  Draft the specification from ticket #${TICKET} and the conversation — no CLI drafts it for you:"
+          echo "  Draft the specification from ticket ${TICKET_REF}${TICKET} and the conversation — no CLI drafts it for you:"
           echo "    1. Write a DraftCandidate[] JSON file: one epic candidate for the feature (with its id), one per"
           echo "       version (parentId = the feature id), and one fr candidate per FR (parentEpicId = its version id)."
           echo "       Reference: .claude/skills/sf-srs/templates/examples/example-three-levels.spec.json"
@@ -5005,7 +5101,7 @@ case "$COMMAND" in
               [[ "${#DRAFT_ACTION[@]}" -eq 0 ]] && DRAFT_ACTION=(draft)
               ;;
             --ticket)
-              echo -e "${ERR_RED}✗ No drafter takes a ticket: draft the spec from #${TICKET}, then pass --spec <file>.${ERR_NC}" >&2
+              echo -e "${ERR_RED}✗ No drafter takes a ticket: draft the spec from ${TICKET_REF}${TICKET}, then pass --spec <file>.${ERR_NC}" >&2
               exit 2
               ;;
           esac
@@ -5020,14 +5116,14 @@ case "$COMMAND" in
         print_status_banner "drafting:ai-draft"
         ;;
       human-review)
-        echo -e "${BLUE}→ Human review phase for #${TICKET}${NC}"
+        echo -e "${BLUE}→ Human review phase for ${TICKET_REF}${TICKET}${NC}"
         echo "  Post a review checklist comment on the ticket and wait for the owner's approval."
         echo "  The Notion page URL should already be in the ticket (posted by the AI draft phase)."
         echo "  No automated action — this phase is driven by the human reviewer."
         print_status_banner "drafting:human-review"
         ;;
       spawning)
-        echo -e "${BLUE}→ Spawning phase for #${TICKET}${NC}"
+        echo -e "${BLUE}→ Spawning phase for ${TICKET_REF}${TICKET}${NC}"
         require_srs_cli
         SPAWN_ARGS=()
         SPAWN_EPIC_SEEN=0
@@ -5051,19 +5147,19 @@ case "$COMMAND" in
                 exit 2
               fi
               if [[ "$SPAWN_ARG" == "--fr" && "$SPAWN_AMENDMENT" -ne 1 ]]; then
-                echo -e "${ERR_RED}✗ --fr names the FRs an srs:update ticket amended: #${TICKET} carries ${SRS_LABEL}, and a version spawn covers every FR of the version.${ERR_NC}" >&2
+                echo -e "${ERR_RED}✗ --fr names the FRs an srs:update ticket amended: ${TICKET_REF}${TICKET} carries ${SRS_LABEL}, and a version spawn covers every FR of the version.${ERR_NC}" >&2
                 exit 2
               fi
               if [[ "$SPAWN_ARG" == "--reconciliation-plan" && "$SPAWN_AMENDMENT" -eq 1 ]]; then
-                echo -e "${ERR_RED}✗ #${TICKET} is an srs:update ticket: its amendment Story follows what the FR pages record, so spawning takes no --reconciliation-plan.${ERR_NC}" >&2
+                echo -e "${ERR_RED}✗ ${TICKET_REF}${TICKET} is an srs:update ticket: its amendment Story follows what the FR pages record, so spawning takes no --reconciliation-plan.${ERR_NC}" >&2
                 exit 2
               fi
               if [[ "$SPAWN_ARG" == "--bypass-reason" && "$SPAWN_AMENDMENT" -eq 1 ]]; then
-                echo -e "${ERR_RED}✗ #${TICKET} is an srs:update ticket: its amendment Story is always created as spawned-from-srs, so spawning takes no --bypass-reason.${ERR_NC}" >&2
+                echo -e "${ERR_RED}✗ ${TICKET_REF}${TICKET} is an srs:update ticket: its amendment Story is always created as spawned-from-srs, so spawning takes no --bypass-reason.${ERR_NC}" >&2
                 exit 2
               fi
               if [[ "$SPAWN_ARG" == "--ticket" && "$SPAWN_VALUE" == "$TICKET" ]]; then
-                echo -e "${ERR_RED}✗ #${TICKET} is the drafting ticket, not a delivery parent: --ticket names an existing version Epic.${ERR_NC}" >&2
+                echo -e "${ERR_RED}✗ ${TICKET_REF}${TICKET} is the drafting ticket, not a delivery parent: --ticket names an existing version Epic.${ERR_NC}" >&2
                 exit 2
               fi
               if [[ "$SPAWN_ARG" == "--epic" ]]; then
@@ -5095,7 +5191,7 @@ case "$COMMAND" in
         done
         if [[ "$SPAWN_AMENDMENT" -eq 1 ]]; then
           if [[ "$SPAWN_EPIC_SEEN" -ne 1 ]]; then
-            echo -e "${ERR_RED}✗ Spawning requires --epic: the feature whose FRs #${TICKET} amended.${ERR_NC}" >&2
+            echo -e "${ERR_RED}✗ Spawning requires --epic: the feature whose FRs ${TICKET_REF}${TICKET} amended.${ERR_NC}" >&2
             echo "  Usage: workflow-cli.sh transition-drafting ${TICKET} spawning --epic <feature-url-or-id> [--version <title-url-or-id>] [--fr <FR-A,FR-B>] [--milestone <name>] [--ticket <open-epic>] [--dry-run]" >&2
             exit 2
           fi
@@ -5111,7 +5207,7 @@ case "$COMMAND" in
         print_status_banner "drafting:spawning"
         ;;
       done)
-        echo -e "${BLUE}→ Closing drafting ticket #${TICKET}${NC}"
+        echo -e "${BLUE}→ Closing drafting ticket ${TICKET_REF}${TICKET}${NC}"
         SF_WORKFLOW_BYPASS_SRS_GUARD=1 route_to_tool "$WORKFLOW_TOOL" update-status "$TICKET" "Done" || exit $?
         print_status_banner "Done"
         ;;
