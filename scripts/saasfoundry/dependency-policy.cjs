@@ -576,13 +576,14 @@ function classifyFinding(finding, policy) {
 /** The packages a review accepts although they can be fixed: at a version the scanner names, or through a fix npm says it has. */
 function fixablePackages(evaluated, advisory) {
   const covered = evaluated.filter((finding) => finding.disposition === 'reviewed' && (finding.fixed || finding.fixAvailable) && [finding.id, ...(finding.aliases ?? [])].includes(advisory))
-  return [...new Set(covered.map((finding) => `${finding.package} (${finding.fixed ? `fixed in ${finding.fixed}` : 'npm has a fix'})`))]
+  return [...new Set(covered.map((finding) => `${finding.package}${finding.location === '.' ? '' : ` in ${finding.location}`} (${finding.fixed ? `fixed in ${finding.fixed}` : 'npm has a fix'})`))]
 }
 
 /** A few of them by name and the rest by count: a note of the report stays under its length, whatever an advisory reaches. */
-function listed(items, limit = 3) {
-  const shown = items.slice(0, limit).join(', ')
-  return items.length > limit ? `${shown} and ${items.length - limit} more` : shown
+function listed(items, limit = 3, room = 700) {
+  let shown = items.slice(0, limit)
+  while (shown.length > 1 && shown.join(', ').length > room) shown = shown.slice(0, -1)
+  return items.length > shown.length ? `${shown.join(', ')} and ${items.length - shown.length} more` : shown.join(', ')
 }
 
 /**

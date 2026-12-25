@@ -176,7 +176,7 @@
     ".agents/skills/sf-workflow/statuses/2b-human-review.md": "dcb341b746383d403a7fee81a2a412c7ec3a4c8458f2b1c6fc176a6ad9a786ee",
     ".agents/skills/sf-workflow/statuses/2c-spawning.md": "6879b92b167bfe7c6b9e2ad696cede27258e24eeea6e7ae5b0cb568a587c1db3",
     ".agents/skills/sf-workflow/statuses/3-ai-testing.md": "08c91e7dcf2f910b408db32a30825fadeff1c5296723bce102ea70253fa79f43",
-    ".agents/skills/sf-workflow/statuses/4-in-review.md": "605c97444d4dec60b02f6ac2bc9252737c603bc32bcc900ee8dfc2b5f8a3802d",
+    ".agents/skills/sf-workflow/statuses/4-in-review.md": "4511741a311f27ddb341516705b69ace33d05197648a4dc9f7a19be1b233a071",
     ".agents/skills/sf-workflow/statuses/5-done.md": "f2a9cbb1026dcd40c4b0dcfaa00adb6f3772135c4f3152a84b5603c946ebba72",
     ".kimi-code/agents/sf-light.md": "515d89028aad616c39942c7f1366eb5dd89c2183bf56038a363086f0c3db4d79",
     ".kimi-code/agents/sf-edit.md": "a84baab4f3476fcca566eb84df00de48833416ca5af3e441b07582fdc2ab0490",
@@ -194,12 +194,12 @@
     ".agents/skills/sf-workflow/reference/pull-requests.md": "e919ee0f21f912dbd3cad446ce4ad5e7ea0e290001ec0db9f386cf4269747ae7",
     ".agents/skills/sf-workflow/reference/ui-gate.md": "168e8bda9d280b905d8aed365f68945acdf36bbfa1a64dbfdef0432b68eca4ea",
     "scripts/saasfoundry/dependency-scan.cjs": "84c21f4bf02e2f57ed3dfa5a53766f84ecaf32a5e6e6930dbfc0a95e6d9b0b6a",
-    "scripts/saasfoundry/dependency-policy.cjs": "e55307db316dc5ae805a800da6553ec6da33ec48ea05b5d51d1938b0b75ae8e3",
+    "scripts/saasfoundry/dependency-policy.cjs": "9ce344aaec270a7ff2944a3b40af8dfe51402977330379c0f020136c4ab61ab0",
     "scripts/saasfoundry/dependency-report.schema.json": "288f06108c35b19624a2b502187677f44ca0bb9fe7bf4db1454941264f46c73b",
     ".github/workflows/dependency-security.yml": "d898163cdbe1d045fef53d69f8f92558f7340e889502cee03f750a3f22add207",
     ".agents/skills/sf-workflow/github-pr-cli.sh": "c1be6bdb65ed8c1092a629dceae7d5fdb23ce63e2dc643531a3321ad9ef30e11",
     ".agents/skills/sf-workflow/ticket-rules.sh": "82c59cdd4368befe3f4e7f847b9a4b220ca94f30ec3f3265cb244cfe97fe03ba",
-    ".agents/skills/sf-workflow/reference/shared-blocker.md": "32488f40b8dd1639a3d81415a1a5c42def2ebbedc26764331eed8c5343f10374"
+    ".agents/skills/sf-workflow/reference/shared-blocker.md": "64588c095a31a418f5823c389b9ec31a785224951ed7a9b23a7aaeb5b546a266"
   },
   "manifestVersion": 5,
   "security": {
