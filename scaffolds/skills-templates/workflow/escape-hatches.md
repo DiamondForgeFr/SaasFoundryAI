@@ -159,7 +159,7 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 ### Complexity guard: `SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD`
 
 - **Protects:** every ticket carries a `complexity: bug | low | medium | complex` label before it leaves Backlog, because the adaptive workflow (analysis depth, plan approval, review) keys off it.
-  Epics and `srs:*` tickets are exempt without any hatch.
+  Epics, spikes and `srs:*` tickets are exempt without any hatch.
 - **Applies to:** `update-status` to any status except Backlog. Fails open when the labels cannot be read.
 - **Legitimate:** the label genuinely cannot be written (for example the repository label is missing and you lack permission to create it) and the ticket must move today. Add the label afterwards.
 - **Illegitimate:** avoiding the complexity decision. `detect-complexity <ticket>` suggests a level and `retag <ticket> <level>` persists it in seconds.
@@ -200,7 +200,7 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 
 ### Bundled-PR parent guard: `SF_WORKFLOW_BYPASS_BUNDLED_PARENT_GUARD`
 
-- **Protects:** a `nature:bundled-pr` child skips its own PR only if GitHub verifies a native sub-issue link to a delivery parent that is not an aggregate Epic. The PR lives on the parent.
+- **Protects:** a `nature:bundled-pr` child skips its own PR only if GitHub verifies a native sub-issue link to a delivery parent that is no Epic or spike. The PR lives on the parent.
 - **Applies to:** `update-status <child> Done` for `nature:bundled-pr` tickets. Fails closed; each refusal names the hatch.
 - **Legitimate:** the parent relation exists but cannot be verified through the API (outage), and you checked it by hand. A missing link is not a case for the hatch: add it with `link-subtask`.
 - **Illegitimate:** declaring a child bundled to avoid opening a PR; pointing a bundled child at an Epic.

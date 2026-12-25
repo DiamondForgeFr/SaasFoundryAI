@@ -237,6 +237,7 @@ create_through_rules() {
   shift
   load_ticket_rules "$command"
   apply_ticket_rules "$command" "$@"
+  [[ "$command" != create-subtask ]] || refuse_spike_parent "$TICKET_PARENT" "$command"
   SF_WORKFLOW_ROUTED="$command" SF_TICKET_SRS_EXEMPT="$TICKET_SRS_EXEMPT_KIND" SF_TICKET_MILESTONE="$TICKET_INHERITED_MILESTONE" route_to_tool "$WORKFLOW_TOOL" "$command" "$@"
 }
 
@@ -807,7 +808,11 @@ check_complexity_guard() {
     # An Epic is an aggregate with a derived status: the workflow never asks for
     # its complexity, so the guard does not either (#839). Nor for a spike's: it delivers no code (#1528).
     local issue_type
-    if issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null) && [[ "$issue_type" == "sf-epic" || "$issue_type" == "sf-spike" ]]; then return 0; fi
+    if issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null); then
+      [[ "$issue_type" != "sf-epic" ]] || return 0
+      # Only where the project declares spikes: elsewhere no spike lifecycle stands in for the label
+      if [[ "$issue_type" == "sf-spike" ]] && project_declares_spikes; then return 0; fi
+    fi
 
     echo -e "${ERR_RED}✗ Ticket #${ticket} has no complexity label — cannot transition to '${target}'.${ERR_NC}" >&2
     echo "" >&2
@@ -1051,7 +1056,8 @@ get_native_parent_number() {
 get_ticket_issue_type() {
   local ticket=$1 issue_type
   issue_type=$(route_to_tool "$WORKFLOW_TOOL" get-issue-type "$ticket" 2>/dev/null) || return 1
-  printf '%s' "$issue_type" | jq -er 'if type == "object" and (.name | type == "string") then .name else error("Expected issue type") end'
+  # Lower case, as the manifest's type names are compared everywhere else
+  printf '%s' "$issue_type" | jq -er 'if type == "object" and (.name | type == "string") then .name | ascii_downcase else error("Expected issue type") end'
 }
 
 # The moves an aggregate Epic is kept out of; `update-status` asks the adapter for the type of the ticket before these moves (#1503)
@@ -1085,8 +1091,8 @@ check_epic_derived_status_guard() {
 #
 # A spike has no branch and no pull request. It never enters testing or review, and reaches Done only through its decision; once
 # In progress it leaves that column only through it too. A project that does not declare sf-spike in workflow.issueTypes creates
-# no spike, so nothing more is asked of its moves. As for an Epic, a type that cannot be read is no spike; a ticket that is one,
-# and whose status cannot be read, does not move.
+# no spike: only testing and review, where the type is read anyway, are refused there. As for an Epic, a type that cannot be read
+# is no spike; a ticket that is one, and whose status cannot be read, does not move.
 
 # The one place that names the decision command
 SPIKE_DECISION_COMMAND=".claude/skills/sf-workflow/workflow-cli.sh decide"
@@ -1099,7 +1105,7 @@ check_spike_guard() {
   local ticket=$1 target=$2 normalized issue_type status
   normalized=$(echo "$target" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
   [[ "$normalized" != "in progress" ]] || return 0
-  project_declares_spikes || return 0
+  is_epic_barred_target "$target" || project_declares_spikes || return 0
   issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null || true)
   [[ "$issue_type" == "sf-spike" ]] || return 0
 
@@ -1112,10 +1118,32 @@ check_spike_guard() {
 
   echo "Error: spike #${ticket} cannot enter '${target}'." >&2
   echo "  A spike has no branch and no pull request: it ends on a decision (go, park or drop), and leaves In progress only through it:" >&2
-  echo "    ${SPIKE_DECISION_COMMAND} ${ticket} <go|park|drop>" >&2
-  echo "  Only the developer's answer in the conversation is that decision." >&2
-  echo "  A CLI that answers 'Unknown command' to it does not ship the decision yet: update it, then run sf update. Until then the spike stays where it is." >&2
+  explain_spike_decision "$ticket" >&2
   return 1
+}
+
+# The decision of a spike, and what a CLI that lacks its command says: told by the refusal of a move and by `next`
+explain_spike_decision() {
+  echo "    ${SPIKE_DECISION_COMMAND} $1 <go|park|drop>"
+  echo "  Only the developer's answer in the conversation is that decision."
+  echo "  A CLI that answers 'Unknown command' to it does not ship the decision yet: update it, then run sf update. Until then the spike stays where it is."
+}
+
+# The one message of everything that would deliver a spike: the pull request commands and bootstrap
+refuse_spike_delivery() {
+  echo "Error: spike #$1 owns no branch or pull request: it ends on a decision, and what it leads to is delivered by another ticket." >&2
+  exit 2
+}
+
+# create-subtask and link-subtask: nothing is delivered below a spike. Read only where the project declares spikes.
+refuse_spike_parent() {
+  local parent=$1 command=$2 issue_type
+  project_declares_spikes || return 0
+  require_adapter_commands "$command" get-issue-type
+  issue_type=$(get_ticket_issue_type "$parent" 2>/dev/null || true)
+  [[ "$issue_type" == "sf-spike" ]] || return 0
+  echo "Error: spike #${parent} takes no child ticket: it delivers nothing, so what it leads to is a ticket of its own." >&2
+  exit 2
 }
 
 check_bundled_pr_parent_guard() {
@@ -3246,6 +3274,12 @@ show_next_status() {
 
   local next="${names[$((idx + 1))]}"
 
+  if [[ "$current_slug" == "in-progress" && -n "$ticket" ]] && project_declares_spikes && [[ "$(get_ticket_issue_type "$ticket" 2>/dev/null || true)" == "sf-spike" ]]; then
+    echo "Next: the developer's decision on this spike (go, park or drop):"
+    explain_spike_decision "$ticket"
+    return
+  fi
+
   # Nature-aware branching from AI Testing: bundled-pr subs skip straight to
   # Done; internal tickets skip Human Testing when the sequence contains it.
   if [[ "$current_slug" == "ai-testing" && -n "$ticket" ]]; then
@@ -3999,6 +4033,9 @@ case "$COMMAND" in
       fi
       # Before anything is pushed: the first start (below) is guarded by `update-status`, which asks for the contract itself
       require_adapter_contract
+      require_adapter_commands "bootstrap" get-issue-type
+      # A spike owns no branch: refused before anything is pushed, or it would be left short of Done (#1528)
+      [[ "$(get_ticket_issue_type "$TICKET" 2>/dev/null || true)" != "sf-spike" ]] || refuse_spike_delivery "$TICKET"
       echo -e "${BLUE}Resuming the bootstrap of #${TICKET} (root commit $(git rev-parse --short "$ROOT")).${NC}"
     else
       CURRENT=$(git symbolic-ref --short -q HEAD)
@@ -4007,6 +4044,9 @@ case "$COMMAND" in
         echo "  Switch the empty repository to it, then re-run: git symbolic-ref HEAD refs/heads/${MAIN_BRANCH}" >&2
         exit 2
       fi
+      require_adapter_contract
+      require_adapter_commands "bootstrap" get-issue-type
+      [[ "$(get_ticket_issue_type "$TICKET" 2>/dev/null || true)" != "sf-spike" ]] || refuse_spike_delivery "$TICKET"
       # Guarded like any start of work: the ticket needs its complexity label
       "$0" update-status "$TICKET" "In progress" || exit $?
       git add -A
@@ -4316,10 +4356,7 @@ case "$COMMAND" in
       echo "Error: aggregate Epic #${TICKET} owns no branch or pull request; deliver work through its child tickets." >&2
       exit 2
     fi
-    if [[ "$ISSUE_TYPE" == "sf-spike" ]]; then
-      echo "Error: spike #${TICKET} owns no branch or pull request: it ends on a decision, and what it leads to is delivered by another ticket." >&2
-      exit 2
-    fi
+    [[ "$ISSUE_TYPE" != "sf-spike" ]] || refuse_spike_delivery "$TICKET"
     # The pull request of a ticket of a line goes to that line (#1434): the script is told its base
     if [[ "$COMMAND" == create-pr && "$BOARD_ASKED" -eq 1 ]]; then
       line_base_args "$@" || exit $?
@@ -4352,6 +4389,7 @@ case "$COMMAND" in
       refuse_undeclared "$WORKFLOW_TOOL" "$COMMAND" "$COMMAND"
       exit 2
     fi
+    [[ "$COMMAND" != link-subtask || -z "${1:-}" ]] || refuse_spike_parent "$1" "$COMMAND"
     route_to_tool "$WORKFLOW_TOOL" "$COMMAND" "$@"
     ;;
 

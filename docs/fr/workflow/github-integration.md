@@ -605,10 +605,13 @@ Un spike est une idée à explorer. Il se termine par la décision du développe
   projet ne déclare pas `sf-spike` ou que l'organisation n'a pas le type.
 - `update-status` ne passe jamais un spike en AI testing, Human testing, In review ou Done, et ne le sort pas d'`In progress`. Le refus nomme la commande de décision,
   `workflow-cli.sh decide <ticket> <go|park|drop>`. **La CLI ne livre pas encore cette commande** : d'ici là, un spike `In progress` y reste.
-- `create-pr`, `ready-pr`, `draft-pr` et `local-ci-gate` refusent un spike, et un spike n'est pas le parent de livraison d'un enfant `nature:bundled-pr`.
+- `create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate` et `bootstrap` refusent un spike. Un spike ne prend pas d'enfant (`create-subtask`, `link-subtask`) et n'est pas le parent de livraison d'un
+  enfant `nature:bundled-pr`.
+- `next` sur un spike `In progress` nomme la décision au lieu d'un statut.
+- Sur un projet avec SRS, le ticket est commenté `srs-exempt: spike` : un spike retypé plus tard dit encore pourquoi il n'a pas de page SRS.
 
-Un projet généré avant `sf-spike` continue de fonctionner sans changement. Pour y ouvrir des spikes, ajoutez `{ "name": "sf-spike", "color": "YELLOW" }` à `workflow.issueTypes` dans
-`.saasfoundry.json`, puis lancez `github-projects-cli.sh ensure-issue-types`.
+Un projet généré avant `sf-spike` continue de fonctionner sans changement : un ticket typé `sf-spike` y demande un label de complexité comme les autres, et reste exclu du test et de la revue. Pour y
+ouvrir des spikes, ajoutez `{ "name": "sf-spike", "color": "YELLOW" }` à `workflow.issueTypes` dans `.saasfoundry.json`, puis lancez `github-projects-cli.sh ensure-issue-types`.
 
 **Ce que tout adaptateur de board doit à un spike**, comme pour les quatre autres types :
 

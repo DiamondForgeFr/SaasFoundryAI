@@ -51,7 +51,9 @@ case "$1 $2" in
     echo "https://github.com/FakeOrg/FakeRepo/issues/12" ;;
   "api graphql")
     case "$*" in
-      *"issueTypes(first"*) printf '{"data":{"organization":{"issueTypes":{"nodes":%s}}}}' "\${FAKE_ORG_TYPES:-[]}" ;;
+      *"issueTypes(first"*)
+        [ -n "$FAKE_TYPES_FAIL" ] && exit 1
+        printf '{"data":{"organization":{"issueTypes":{"nodes":%s}}}}' "\${FAKE_ORG_TYPES:-[]}" ;;
       *updateIssueIssueType*)
         [ -n "$FAKE_ASSIGN_FAILS" ] && exit 1
         echo '{"data":{"updateIssueIssueType":{"issue":{"number":12,"issueType":{"name":"sf-spike"}}}}}' ;;
@@ -279,6 +281,18 @@ describe('workflow-cli.sh create-ticket spike', () => {
     expect(created()).toBe(false)
   })
 
+  // An organisation that cannot be asked is not one that lacks the type: nobody is told to create it organisation-wide
+  it('tells a failed read of the issue types apart from a missing type', async () => {
+    sandbox = await buildSandbox(manifest(DECLARED))
+
+    const result = await run(['spike', 'Offline mode'], { FAKE_TYPES_FAIL: '1' })
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('could not be read')
+    expect(result.stderr).not.toContain('ensure-issue-types')
+    expect(created()).toBe(false)
+  })
+
   // Without its type the ticket is no spike: unlike the other types, a failed assignment is a failed step
   it('reports a spike whose type could not be assigned', async () => {
     sandbox = await buildSandbox(manifest(DECLARED))
@@ -287,6 +301,15 @@ describe('workflow-cli.sh create-ticket spike', () => {
 
     expect(result.code).toBe(1)
     expect(result.stderr).toContain('assign-type 12 sf-spike')
+  })
+
+  // A spike retyped later has no SRS page: the ticket keeps the trace of why, as an exempt bug does
+  it.each([{}, { FAKE_ASSIGN_FAILS: '1' }])('records srs-exempt: spike on the ticket of an SRS project (%j)', async (env) => {
+    sandbox = await buildSandbox(manifest(DECLARED, { tools: { srs: { enabled: true, backend: 'notion' } } }))
+
+    await run(['spike', 'Offline mode'], env)
+
+    expect(calls(sandbox.logPath).filter((call) => call.startsWith('issue comment 12') && call.includes('`srs-exempt: spike`'))).toHaveLength(1)
   })
 
   it('refuses a nature on a spike: it delivers nothing', async () => {

@@ -591,10 +591,13 @@ A spike is an idea to explore. It ends on the developer's decision (go, park or 
   not declare `sf-spike` or the organisation does not have the type.
 - `update-status` never moves a spike to AI testing, Human testing, In review or Done, and does not move it out of In progress. The refusal names the decision command,
   `workflow-cli.sh decide <ticket> <go|park|drop>`. **The CLI does not ship that command yet**: until it does, a spike that is In progress stays there.
-- `create-pr`, `ready-pr`, `draft-pr` and `local-ci-gate` refuse a spike, and a spike is no delivery parent of a `nature:bundled-pr` child.
+- `create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate` and `bootstrap` refuse a spike. A spike takes no child (`create-subtask`, `link-subtask`) and is no delivery parent of a `nature:bundled-pr`
+  child.
+- `next` on a spike that is In progress names the decision instead of a status.
+- On an SRS project the ticket is commented `srs-exempt: spike`, so that a spike retyped later still says why it has no SRS page.
 
-A project generated before `sf-spike` keeps working unchanged. To open spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issueTypes` in `.saasfoundry.json`, then run
-`github-projects-cli.sh ensure-issue-types`.
+A project generated before `sf-spike` keeps working unchanged: a ticket typed `sf-spike` there is asked for a complexity label like any other, and is still kept out of testing and review. To open
+spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issueTypes` in `.saasfoundry.json`, then run `github-projects-cli.sh ensure-issue-types`.
 
 **What every board adapter owes a spike**, as for the four other types:
 

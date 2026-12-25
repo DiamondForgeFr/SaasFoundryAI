@@ -40,14 +40,15 @@ interface Sandbox {
 }
 
 /** `origin`: where the code is. `github` (the default) gives the project an origin on github.com; `none`, a repository with no origin. */
-async function buildSandbox(options: { tool?: string; capabilities: Capabilities; origin?: 'github' | 'none' }): Promise<Sandbox> {
+async function buildSandbox(options: { tool?: string; capabilities: Capabilities; origin?: 'github' | 'none'; issueTypes?: string[] }): Promise<Sandbox> {
   const tool = options.tool ?? 'jira'
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-contract-'))
   const toolDir = path.join(dir, `.claude/skills/sf-tool-${tool}`)
   const toolLogPath = path.join(dir, 'tool-calls.log')
   const prLogPath = path.join(dir, 'pr-calls.log')
   await mkdir(toolDir, { recursive: true })
-  await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool, projectUrl: 'https://example.test/board/42', workingBranch: 'develop' } }))
+  const issueTypes = options.issueTypes?.map((name) => ({ name }))
+  await writeFile(path.join(dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool, projectUrl: 'https://example.test/board/42', workingBranch: 'develop', issueTypes } }))
 
   let capabilitiesCase = ''
   if (options.capabilities === 'silent') capabilitiesCase = `capabilities) exit 0 ;;`
@@ -276,6 +277,17 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       expect(res.code).toBe(2)
       expect(res.stderr).toContain(`The 'jira' adapter does not declare '${missing}'`)
       expect(res.stderr).toContain('update-status')
+      expect(adapterCalls(sandbox)).toEqual([])
+    })
+
+    // On a project with spikes, the spike guard reads the type for every move but the one to In progress (#1528)
+    it.each(['Backlog', 'Ready', 'Done'])('refuses the move to %s on a project with spikes when get-issue-type is missing', async (target) => {
+      sandbox = await buildSandbox({ capabilities: coreContract({ without: ['get-issue-type'] }), issueTypes: ['sf-task', 'sf-spike'] })
+
+      const res = await runCli(['update-status', '42', target], sandbox, { FAKE_LABELS: 'complexity: low' })
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain("The 'jira' adapter does not declare 'get-issue-type'")
       expect(adapterCalls(sandbox)).toEqual([])
     })
 

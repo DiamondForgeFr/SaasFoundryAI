@@ -41,9 +41,9 @@ async function buildSandbox({ issueTypes = ['sf-epic', 'sf-spike'] }: { issueTyp
     `#!/bin/bash
 printf '%s\\n' "$*" >> '${toolLogPath}'
 case "$1" in
-  capabilities) echo '{"contract":1,"commands":["status","update-status","get-labels","get-issue-type","get-parent","list-incomplete-children"],"optional":{"pull-request":["create-pr","ready-pr","draft-pr","local-ci-gate"]}}' ;;
+  capabilities) echo '{"contract":1,"commands":["status","update-status","get-labels","get-issue-type","get-parent","list-incomplete-children"],"optional":{"ticket":["create-subtask"],"hierarchy":["link-subtask"],"pull-request":["create-pr","ready-pr","draft-pr","local-ci-gate"]}}' ;;
   get-labels) [ -n "\${FAKE_LABELS:-}" ] && printf '%s\\n' "\${FAKE_LABELS}"; exit 0 ;;
-  get-issue-type) [ -n "\${FAKE_ISSUE_TYPE:-}" ] || exit 1; printf '{"name":"%s"}\\n' "\${FAKE_ISSUE_TYPE}" ;;
+  get-issue-type) type="\${FAKE_ISSUE_TYPE:-}"; [ "$2" = 7 ] && type="\${FAKE_PARENT_TYPE:-$type}"; [ -n "$type" ] || exit 1; printf '{"name":"%s"}\\n' "$type" ;;
   get-parent) echo '{"number":7}' ;;
   status) [ -n "\${FAKE_STATUS_ERROR:-}" ] && exit 1; printf '{"status":"%s"}\\n' "\${FAKE_STATUS:-Backlog}" ;;
   list-incomplete-children) echo '[]' ;;
@@ -157,10 +157,72 @@ describe('sf-workflow CLI: a spike ends on a decision', () => {
   it('refuses a spike as the delivery parent of a bundled ticket', async () => {
     sandbox = await buildSandbox()
 
-    const res = await runCli(['update-status', '42', 'Done'], sandbox, { FAKE_ISSUE_TYPE: 'sf-spike', FAKE_LABELS: 'complexity: low\nnature:bundled-pr', SF_WORKFLOW_BYPASS_PR_MERGED_GUARD: '1' })
+    const res = await runCli(['update-status', '42', 'Done'], sandbox, {
+      FAKE_ISSUE_TYPE: 'sf-task',
+      FAKE_PARENT_TYPE: 'sf-spike',
+      FAKE_STATUS: 'AI testing',
+      FAKE_LABELS: 'complexity: low\nnature:bundled-pr'
+    })
 
     expect(res.code).toBe(2)
+    expect(res.stderr).toContain('cannot use an aggregate sf-epic or an sf-spike as its delivery parent')
     expect(moves(sandbox)).toEqual([])
+  })
+
+  const WITHOUT_SPIKES = ['sf-epic', 'sf-story', 'sf-task', 'sf-issue']
+
+  // A project that does not declare the type has no spike lifecycle to exempt such a ticket for
+  it('asks a complexity label of a sf-spike on a project that does not declare the type', async () => {
+    sandbox = await buildSandbox({ issueTypes: WITHOUT_SPIKES })
+
+    const res = await runCli(['update-status', '42', 'In progress'], sandbox, SPIKE)
+
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain('has no complexity label')
+    expect(moves(sandbox)).toEqual([])
+  })
+
+  it.each(['AI testing', 'Human testing', 'In review'])('keeps a sf-spike out of "%s" on a project that does not declare the type', async (target) => {
+    sandbox = await buildSandbox({ issueTypes: WITHOUT_SPIKES })
+
+    const res = await runCli(['update-status', '42', target], sandbox, { ...SPIKE, FAKE_LABELS: 'complexity: low' })
+
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain(`spike #42 cannot enter '${target}'`)
+    expect(moves(sandbox)).toEqual([])
+  })
+
+  it('knows a spike whatever the case of its type name, as the manifest is read', async () => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(['update-status', '42', 'AI testing'], sandbox, { FAKE_ISSUE_TYPE: 'SF-Spike', FAKE_LABELS: 'complexity: low' })
+
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain('spike #42 cannot enter')
+  })
+
+  it.each([
+    ['create-subtask', ['create-subtask', '7', 'A child']],
+    ['link-subtask', ['link-subtask', '7', '42']]
+  ])('refuses %s under a spike: nothing is delivered below it', async (command, args) => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(args, sandbox, { FAKE_ISSUE_TYPE: 'sf-task', FAKE_PARENT_TYPE: 'sf-spike' })
+
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain('spike #7 takes no child ticket')
+    expect(calls(sandbox.toolLogPath).filter((call) => call.startsWith(command))).toEqual([])
+  })
+
+  it('names the decision as what follows a spike In progress', async () => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(['next', '42'], sandbox, { ...SPIKE, FAKE_STATUS: 'In progress' })
+
+    expect(res.code).toBe(0)
+    expect(res.stdout).toContain('decide 42 <go|park|drop>')
+    expect(res.stdout).toContain('update it, then run sf update')
+    expect(res.stdout).not.toMatch(/Next: AI testing/i)
   })
 
   it.each(['create-pr', 'ready-pr', 'draft-pr', 'local-ci-gate'])('refuses %s for a spike: it owns no branch and no pull request', async (command) => {
