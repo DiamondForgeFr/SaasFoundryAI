@@ -238,6 +238,21 @@ describe('sf srs spawn, creating through the workflow CLI', () => {
       expect(calls()).toEqual([])
     })
 
+    it('recovers no ticket of another project after a creation that said nothing', async () => {
+      manifest(KEYED)
+      answer('create-epic', 'PROJ-41')
+      put('create-subtask.code', '1')
+      const io = `${WORKFLOW_DOUBLE}`.replace("echo '[]'", `{ [ "$2" = PROJ-41 ] && cat after.out || echo '[]'; }`)
+      put('.claude/skills/sf-workflow/workflow-cli.sh', io)
+      const stranger = { number: 'OTHER-9', title: 'x', state: 'OPEN', boardStatus: null, parentNumber: null, issueType: 'sf-story', url: '', srsLinks: [FR_URL], frIds: [] }
+      put('after.out', JSON.stringify([stranger]))
+
+      await expect(spawn()).resolves.toBe(8)
+
+      expect(calls('link-subtask')).toEqual([])
+      expect(calls('create-subtask')).toHaveLength(1)
+    })
+
     it('creates nothing when the board answers with a ticket of another project', async () => {
       manifest(KEYED)
       const stranger = { number: 'OTHER-9', title: 'FR-PROJ-001: x', state: 'OPEN', boardStatus: null, parentNumber: null, issueType: 'sf-story', url: '', srsLinks: [FR_URL], frIds: [] }

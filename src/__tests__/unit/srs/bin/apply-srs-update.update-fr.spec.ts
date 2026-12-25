@@ -134,11 +134,13 @@ describe('sf srs apply-update — update-fr', () => {
     const first = await run(keyed, { inspectTickets })
     expect(first.code).toBe(0)
     expect(`${first.stdout}${first.stderr}`).toContain('Story PROJ-7 (open) was spawned from FR-AEX-014')
-    expect((await run(keyed, { inspectTickets })).code).toBe(0)
+    expect((await run(keyed, { inspectTickets })).json.frChangeLine).toMatchObject({ status: 'present' })
+    // a later patch of the same ticket completes the line it finds
+    expect((await run({ ...keyed, changes: { acceptanceCriteria: { add: ['Keeps the ceiling'] } } })).code).toBe(0)
 
     const recorded = srs.fake.linesOf(srs.fr14).filter((line) => line.startsWith('Changed for '))
     expect(recorded).toHaveLength(1)
-    expect(recorded[0]).toMatch(/^Changed for PROJ-12 — Amends FR-AEX-014 — priority/)
+    expect(recorded[0]).toBe('Changed for PROJ-12 — Amends FR-AEX-014 — priority [acceptance criteria: AC-3 added]')
   })
 
   // FR-AEX-014 is the first FR this is meant for: its criteria gain one, its description is reworded

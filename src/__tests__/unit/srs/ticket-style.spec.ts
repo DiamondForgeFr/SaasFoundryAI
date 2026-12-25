@@ -46,6 +46,7 @@ describe('what a page is read for', () => {
     'Changed for proj-14 — nor another case',
     'Changed for PROJ-015 — nor a leading zero',
     'Changed for PROJ-16x — nor anything glued to it',
+    'Changed for 18 — a number takes its #',
     'As said: Changed for PROJ-17 — in the middle'
   ]
   const ticketsIn = (key?: TicketKeyStyle): string[] => parseFrChangeLines(LINES, key).map((record) => record.ticket)
@@ -68,6 +69,8 @@ describe('what a page is read for', () => {
   it('reads the references a version line ends with', () => {
     expect(ticketRefsOf('Routes (#1) by cost (#12) (#13)')).toEqual(['12', '13'])
     expect(ticketRefsOf('Routes by cost (PROJ-12)')).toEqual([])
+    expect(ticketRefsOf('Routes by cost (2026)')).toEqual([])
+    expect(ticketRefsOf('Routes by cost (2026)', KEY)).toEqual([])
     expect(ticketRefsOf('Routes (PROJ-1) by cost (#12) (PROJ-12)', KEY)).toEqual(['12', 'PROJ-12'])
     expect(ticketRefsOf('Routes by cost (OTHER-12)', KEY)).toEqual([])
   })
