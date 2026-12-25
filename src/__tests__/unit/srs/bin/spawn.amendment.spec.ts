@@ -977,6 +977,43 @@ describe('sf srs spawn --amendment (#1445)', () => {
       expect(board.amendmentStories(KEY_TICKET)).toEqual([])
     })
 
+    it('hangs the Story under the version whose line ends with the key, not the one the FR belongs to', async () => {
+      useKeys()
+      const { epic } = await spawnedV1()
+      await amend('FR-AEX-020', { priority: 'P2' }, { ticket: KEY_TICKET, versionPageId: srs.v1 })
+
+      await expect(spawnAmendment({ draftingTicket: KEY_TICKET, ticket: epic })).resolves.toBe(0)
+
+      expect(board.drain()).toContain(`spawn: amendment for ${KEY_TICKET} — « ${FEATURE_TITLE} - ${V1} » — `)
+      expect(board.amendmentStories(KEY_TICKET)[0].parentNumber).toBe(epic)
+    })
+
+    it('creates nothing when the board answers with a ticket of another project', async () => {
+      useKeys()
+      await spawnedV1()
+      await amend('FR-AEX-014', { priority: 'P2' }, { ticket: KEY_TICKET })
+      board.prefix = 'OTHER-'
+      board.add({ title: 'FR-AEX-014: a stranger', issueType: 'sf-story' })
+      const count = board.issues.length
+
+      await expect(spawnAmendment({ draftingTicket: KEY_TICKET })).resolves.toBe(10)
+
+      expect(board.stderr()).toContain('which is no ticket of this project')
+      expect(board.issues).toHaveLength(count)
+    })
+
+    it('does not take a ticket of another project for the Story whose create response was lost', async () => {
+      useKeys()
+      await spawnedV1()
+      await amend('FR-AEX-014', { priority: 'P2' }, { ticket: KEY_TICKET })
+      board.prefix = 'OTHER-'
+      board.loseNextCreateResponse = true
+
+      await expect(spawnAmendment({ draftingTicket: KEY_TICKET })).resolves.toBe(8)
+
+      expect(board.stderr()).toContain('A ticket may exist all the same.')
+    })
+
     it('refuses a patch whose ticket is no key of the project, before a page is written', async () => {
       useKeys()
       for (const ticket of ['2964', '#PROJ-2964', 'OTHER-2964']) {
