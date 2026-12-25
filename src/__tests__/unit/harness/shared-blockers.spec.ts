@@ -108,6 +108,7 @@ describe('the claim of a delegate', () => {
 
   it.each([
     ['the delegation has no ticket', [record()], { ...claim, ticket: null }, 'no-delegation-ticket'],
+    ['the ticket of the delegation is named by a key, which no blocker is filed for', [record()], { ...claim, ticket: 'PROJ-1035' }, 'ticket-key-unsupported'],
     ['the ticket named is the delegation itself: a fix cannot excuse its own failure', [record({ ticket: 1035 })], { ...claim, blocker: 1035 }, 'own-blocker'],
     ['no run filed that ticket', [record()], { ...claim, blocker: 42 }, 'not-filed'],
     ['nothing was filed', [], claim, 'not-filed'],

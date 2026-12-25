@@ -46,6 +46,13 @@ const DEFAULT_TICKET_BRANCH_PATTERNS: readonly string[] = ['feature/{N}-{descrip
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
+ * What stands before a key when a pattern puts another placeholder right against `{N}`: nothing a project key is made of, so that `A_PROJ-1` or `XPROJ-1` is not
+ * read as PROJ-1. The limit is a pattern that writes a `_` of its own there (`{description}_{N}`): `x_PROJ-1` can then be either, and the name does not say which,
+ * so it is read as PROJ-1. `parts` is the pattern split on its placeholders, the odd ones being the placeholders.
+ */
+export const keyLeftGuard = (parts: readonly string[], index: number): string => (index > 1 && parts[index - 1] === '' ? '(?<![A-Z0-9_])' : '')
+
+/**
  * Whether a branch is named like the branch of a ticket (`workflow.branchNaming`, the patterns that carry a ticket number `{N}`:
  * `feature/{N}-{description}`, `fix/{N}-{description}`). A pull request from any other branch (a bot's, a person's own) is not a ticket
  * of the line: the sync lists it and does not rewrite what it was not told is a ticket branch. The patterns of the manifest replace the
@@ -57,6 +64,7 @@ export function ticketBranchMatcher(manifest: unknown): (branch: string) => bool
   const style = readTicketKey({ workflow })
   if (!style.ok) return () => false
   const ticket = ticketSource(style.key, '\\d+')
+  const guarded = style.key.style === 'key'
   const naming = isRecord(workflow.branchNaming) ? workflow.branchNaming : {}
   const own = Object.values(naming).filter((value): value is string => typeof value === 'string' && value.includes('{N}'))
   const patterns = own.length > 0 ? own : DEFAULT_TICKET_BRANCH_PATTERNS
@@ -65,7 +73,7 @@ export function ticketBranchMatcher(manifest: unknown): (branch: string) => bool
       new RegExp(
         `^${pattern
           .split(/(\{[A-Za-z]+\})/)
-          .map((part) => (part === '{N}' ? ticket : /^\{[A-Za-z]+\}$/.test(part) ? '.+' : escapeRegExp(part)))
+          .map((part, index, parts) => (part === '{N}' ? `${guarded ? keyLeftGuard(parts, index) : ''}${ticket}` : /^\{[A-Za-z]+\}$/.test(part) ? '.+' : escapeRegExp(part)))
           .join('')}$`
       )
   )

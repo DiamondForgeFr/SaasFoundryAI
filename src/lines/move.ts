@@ -2,7 +2,7 @@ import { captureFromBranch, type BranchRef } from './branches'
 import { milestonesOfVersion } from './gate'
 import type { MilestoneRead } from './milestones'
 import type { Line, LinesReport } from './resolve'
-import { isPlainBranchName } from './rewrite'
+import { isPlainBranchName, keyLeftGuard } from './rewrite'
 import type { LineSettings } from './settings'
 import { parseVersionTitle } from './version'
 import { showTicket, ticketSource, type TicketKeyStyle } from '../workflow/ticket-key'
@@ -284,13 +284,14 @@ export const lineTicketPattern = (key: TicketKeyStyle): RegExp => new RegExp(`^(
 /** Whether a branch follows the delivery naming of `ticket`: its number, or its key, where `{N}` stands, anything where another placeholder does. */
 export function ticketBranchMatcherOf(patterns: readonly string[], ticket: string): (branch: string) => boolean {
   // A key ends where its digits end, whatever the pattern puts after it: the branch of PROJ-12 is not the one of PROJ-1
-  const own = /^[0-9]+$/.test(ticket) ? ticket : `${escapeRegExp(ticket)}(?![0-9])`
+  const numbered = /^[0-9]+$/.test(ticket)
+  const own = numbered ? ticket : `${escapeRegExp(ticket)}(?![0-9])`
   const expressions = patterns.map(
     (pattern) =>
       new RegExp(
         `^${pattern
           .split(/(\{[A-Za-z-]+\})/)
-          .map((part) => (part === '{N}' ? own : /^\{[A-Za-z-]+\}$/.test(part) ? '.+' : escapeRegExp(part)))
+          .map((part, index, parts) => (part === '{N}' ? `${numbered ? '' : keyLeftGuard(parts, index)}${own}` : /^\{[A-Za-z-]+\}$/.test(part) ? '.+' : escapeRegExp(part)))
           .join('')}$`
       )
   )

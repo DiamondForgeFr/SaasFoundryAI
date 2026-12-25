@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from '../helpers/bounded-child'
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'fs/promises'
+import { mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 
@@ -210,6 +210,28 @@ describe('compiled sf agents outcome record | mark (#1035)', () => {
       const unknown = run('mark', 'PROJ-9', 'rework')
       expect(unknown.status).toBe(1)
       expect(unknown.stderr).toContain('is recorded for ticket PROJ-9.')
+    })
+
+    // A run of a kind that delivers more surely is there for the same digits under another project, and as a number: neither is this ticket
+    it('marks the kind that delivered this very ticket, not one with the same digits', async () => {
+      const recordKind = (ticket: string, kind: string) => run('record', '--provider', 'claude-code', '--tier', 'build', '--kind', kind, '--ticket', ticket, '--outcome', 'pass').status
+      await style({ style: 'number' })
+      expect(recordKind('7', 'multi-file-feature')).toBe(0)
+      await style({ style: 'key', projectKey: 'OTHER' })
+      expect(recordKind('OTHER-7', 'scoped-edit')).toBe(0)
+      await style({ style: 'key', projectKey: 'PROJ' })
+      expect(run('mark', 'PROJ-7', 'rework').stderr).toContain('is recorded for ticket PROJ-7.')
+      expect(recordKind('PROJ-7', 'tests')).toBe(0)
+      expect(JSON.parse(run('mark', 'PROJ-7', 'rework', '--json').stdout)).toMatchObject({ matched: 1, kind: 'tests' })
+    })
+
+    it('refuses a manifest that is a link to nothing with exit 2, and writes nothing', async () => {
+      await rm(join(project, '.saasfoundry.json'))
+      await symlink(join(project, 'gone.json'), join(project, '.saasfoundry.json'))
+      const result = run('status-event', '12', 'Done', '--json')
+      expect(result.status).toBe(2)
+      expect(JSON.parse(result.stdout).error).toContain('.saasfoundry.json could not be read as a manifest')
+      await expect(stat(ledger())).rejects.toThrow()
     })
 
     it.each(['7', 'OTHER-7', 'proj-7', 'PROJ-07'])('refuses %s with exit 1 on every command, and writes nothing', async (ticket) => {

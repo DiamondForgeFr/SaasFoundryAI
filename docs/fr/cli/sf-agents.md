@@ -821,8 +821,9 @@ lue selon son dernier mot, une seule qui porte ses propres avis ou qui change ce
 L'exécution est alors enregistrée sans résultat, **censurée** : ni un succès ni un échec, avec la référence de preuve `shared-blocker:<ticket>`. Un `sf agents outcome mark <ticket> rework` ou
 `human-defect` ultérieur, ou une nouvelle tentative avec `--retry-of`, la compte tout de même comme un échec. Une affirmation qui ne tient pas reste un échec et dit pourquoi dans
 `shared-blocker-unverified:<ticket>:<raison>` : `not-filed`, `other-delivery`, `before-route`, `own-advisories`, `no-longer-blocked` (un lancement ultérieur n'a plus trouvé d'avis bloquant la
-vérification), `no-longer-verifiable` (un lancement ultérieur a vu que la demande de fusion change le scan ou sa déclaration), `own-blocker`, ou `no-delegation-ticket` quand aucune route ne nomme le
-ticket que la délégation sert. Sur un `pass`, la clé ne change rien.
+vérification), `no-longer-verifiable` (un lancement ultérieur a vu que la demande de fusion change le scan ou sa déclaration), `own-blocker`, `no-delegation-ticket` quand aucune route ne nomme le
+ticket que la délégation sert, ou `ticket-key-unsupported` quand ce ticket est nommé par une clé comme `PROJ-12` : les blocages ne sont enregistrés que sous des numéros d'issue. Sur un `pass`, la clé
+ne change rien.
 
 Un agent repris est jugé sur son dernier verdict. Un échec dont l'affirmation n'a pas tenu est laissé de côté quand un arrêt ultérieur du même agent est excusé sur le même blocage : l'affirmation
 était trop tôt, pas fausse. Un succès et tout autre échec restent. Le rapport de routage compte chaque délégation une fois, sur ce résultat, et pas du tout une fois le blocage dépassé.

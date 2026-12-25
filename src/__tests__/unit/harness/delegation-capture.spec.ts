@@ -578,7 +578,7 @@ describe('capturing a host event (#1035)', () => {
         await filed()
         const run = await stop('fail', 'blocker=1541', { ticket: 'PROJ-1035' })
         expect(run).toMatchObject({ ticket: 'PROJ-1035', outcome: 'validation-failed', censored: false })
-        expect(run.evidenceRefs).toContain('shared-blocker-unverified:1541:no-delegation-ticket')
+        expect(run.evidenceRefs).toContain('shared-blocker-unverified:1541:ticket-key-unsupported')
       })
 
       it('leaves a pass as it is, claim or not', async () => {

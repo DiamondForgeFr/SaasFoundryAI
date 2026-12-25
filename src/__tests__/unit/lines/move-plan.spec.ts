@@ -574,6 +574,15 @@ describe('planLineMove (#1439)', () => {
       const tight = ticketBranchMatcherOf(['feature/{N}{description}'], 'PROJ-4')
       expect(tight('feature/PROJ-4x')).toBe(true)
       expect(tight('feature/PROJ-42-x')).toBe(false)
+      // nor is A_PROJ-4 or XPROJ-4, where nothing but a placeholder comes before the key
+      const open = ticketBranchMatcherOf(['{description}{N}'], 'PROJ-4')
+      expect(open('fix-PROJ-4')).toBe(true)
+      for (const branch of ['fix-A_PROJ-4', 'fix-XPROJ-4', 'fix-9PROJ-4']) expect(open(branch)).toBe(false)
+      // text of the pattern itself before the key is what the pattern says it is, and a `_` there is the documented limit
+      expect(ticketBranchMatcherOf(['T{N}-{description}'], 'PROJ-4')('TPROJ-4-x')).toBe(true)
+      expect(ticketBranchMatcherOf(['{description}_{N}'], 'PROJ-4')('fix-A_PROJ-4')).toBe(true)
+      // a number has no such end to protect: it matches as it always did
+      expect(ticketBranchMatcherOf(['{description}{N}'], '4')('fix-A4')).toBe(true)
       expect(ticketBranchName('feature/{N}-{description}', 'PROJ-42', 'move-1.7.0')).toBe('feature/PROJ-42-move-1.7.0')
     })
 

@@ -15,6 +15,7 @@ import { appendFile, lstat, mkdir, open } from 'fs/promises'
 import { join } from 'path'
 
 import type { NotClassifiedReason, NotScanReason, Verdict } from '../security/blocker/contract'
+import type { TicketRef } from '../workflow/ticket-key'
 
 export const SHARED_BLOCKERS_FILE = 'shared-blockers.jsonl'
 /** Only the end of a long file is read: a claim is about a filing of the last days. */
@@ -62,7 +63,16 @@ export function settledVerdict(verdict: Verdict, reason: NotClassifiedReason | N
 }
 
 /** Why a claim is not believed. It is kept as a fact of the run, so that a person can see what was claimed and why it did not hold. */
-export type ClaimFault = 'no-delegation-ticket' | 'own-blocker' | 'not-filed' | 'other-delivery' | 'before-route' | 'own-advisories' | 'no-longer-blocked' | 'no-longer-verifiable'
+export type ClaimFault =
+  | 'no-delegation-ticket'
+  | 'ticket-key-unsupported'
+  | 'own-blocker'
+  | 'not-filed'
+  | 'other-delivery'
+  | 'before-route'
+  | 'own-advisories'
+  | 'no-longer-blocked'
+  | 'no-longer-verifiable'
 
 /**
  * GitHub's closing keywords in a pull request body, with an issue of the same repository. `Part of` is none of them: it closes nothing, and the ticket a partial
@@ -156,9 +166,11 @@ const latestOf = (lines: readonly SharedBlockerRecord[]): SharedBlockerRecord =>
  * The claim names no pull request, so when the ticket has several, one that has advisories of its own or changes what is checked refuses it: the failure could
  * be that one's. One whose check passed leaves the others as they are.
  */
-export function blockerClaimFault(records: readonly SharedBlockerRecord[], claim: { blocker: number; ticket: number | null; since: string | null }): ClaimFault | undefined {
+export function blockerClaimFault(records: readonly SharedBlockerRecord[], claim: { blocker: number; ticket: TicketRef | null; since: string | null }): ClaimFault | undefined {
   const { blocker, ticket, since } = claim
   if (ticket === null) return 'no-delegation-ticket'
+  // Blockers are filed under issue numbers only, so nothing here can say whether one holds for a ticket named by a key (#1575, FR-BRD-005)
+  if (typeof ticket !== 'number') return 'ticket-key-unsupported'
   if (blocker === ticket) return 'own-blocker'
   const filed = records.filter((record) => record.ticket === blocker)
   if (filed.length === 0) return 'not-filed'

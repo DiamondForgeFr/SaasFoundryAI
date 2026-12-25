@@ -47,7 +47,7 @@ describe('sf workflow line move through the compiled CLI', () => {
       `#!/usr/bin/env bash
 here="$(cd "$(dirname "$0")" && pwd)"
 # the one call a spec wants to fail, by how it starts
-[ -f "$here/fail.txt" ] && case "$*" in "$(cat "$here/fail.txt")"*) echo "the tool refused" >&2; exit 1 ;; esac
+[ -f "$here/fail.txt" ] && case "$*" in "$(cat "$here/fail.txt")"*) echo "the tool refused" >&2; exit "$(cat "$here/fail-code.txt" 2>/dev/null || echo 1)" ;; esac
 case "$*" in
   "milestone list --state open --json") cat "$here/open.json"; exit 0 ;;
   "milestone list --state closed --json") cat "$here/closed.json"; exit 0 ;;
@@ -672,6 +672,33 @@ esac
       expect(run.status).toBe(1)
       expect(run.stderr).toContain('The facts of PROJ-42 could not be read: the facts are about ticket "42", not PROJ-42')
       expect(calls()).toEqual([])
+    })
+
+    it('names the ticket by its key when the tool of the project cannot give its facts at all', async () => {
+      await writeProjectManifest(KEY)
+      lines()
+      writeFileSync(join(toolDir, 'fail.txt'), 'ticket-facts')
+      writeFileSync(join(toolDir, 'fail-code.txt'), '2')
+      const run = sf('PROJ-42', '1.8.0')
+      expect(run.status).toBe(2)
+      expect(run.stderr).toContain('The ticket tool of this project cannot give the facts of PROJ-42 (')
+      expect(calls()).toEqual([])
+    })
+
+    it('names the ticket by its key when its work could not be applied', async () => {
+      await writeProjectManifest(KEY)
+      squashedOnEight()
+      // the line has the same change already, which the tool did not see: the cherry-pick is empty, and git stops without a conflict
+      git(['checkout', '-q', 'milestone/1.7.0'])
+      git(['checkout', '-q', 'milestone/1.8.0', '--', 'ticket.txt'])
+      git(['commit', '-q', '-m', 'the same change'])
+      git(['push', '-q', 'origin', 'milestone/1.7.0'])
+      git(['checkout', '-q', 'develop'])
+      git(['fetch', '-q', 'origin'])
+      const run = sf('PROJ-42', '1.7.0')
+      expect(run.status).toBe(1)
+      expect(run.stderr).toContain('The work of PROJ-42 could not be applied on milestone/1.7.0: ')
+      expect([...calls(), ...pushed()]).toEqual([])
     })
 
     it.each(['42', 'OTHER-42', 'proj-42'])('refuses %s with exit 1, and asks nothing', async (ticket) => {
