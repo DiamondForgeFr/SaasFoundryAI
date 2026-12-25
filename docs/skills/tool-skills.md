@@ -251,7 +251,8 @@ have been applied.
 ### Coming from the first Jira script
 
 The earlier `jira-cli.sh` read its secrets from `~/.claude/credentials/jira/` and from `.claude/skills/sf-tool-jira/.env`. Neither is read any more: once `whoami` answers with the new source, delete
-both. Its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`) never worked and are removed; each one now says what replaces it.
+both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`), and `workflow-cli.sh` refuses the Jira adapter since #1503. They are removed;
+each one now says what replaces it.
 
 ## Upgrading tool skills
 

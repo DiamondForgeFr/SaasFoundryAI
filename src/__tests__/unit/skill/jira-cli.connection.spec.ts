@@ -627,6 +627,17 @@ describe('what the adapter starts', () => {
     expect(requests(s)).toEqual([])
   })
 
+  it('sends nothing when a value cannot be escaped', async () => {
+    const s = await build()
+    stub(path.join(s.bin, 'sed'), ['exit 1'])
+
+    const result = await run(s, ['whoami'], CLASSIC)
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('cannot prepare the request (sed failed)')
+    expect(requests(s)).toEqual([])
+  })
+
   it('does not tell a folder outside Git to edit .gitignore', async () => {
     const s = await build()
     await rm(path.join(s.project, '.git'), { recursive: true })

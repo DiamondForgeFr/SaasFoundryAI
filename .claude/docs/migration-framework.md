@@ -169,10 +169,10 @@ keeps its copy beside a `.saasfoundry.new` sidecar and `workflow-cli.sh` applies
 saying which command to run and where the sidecar is. `update.harness-refresh.spec.ts` ("a refresh behind (#1543)") holds the three cases.
 
 #1576 replaced the sketch `tools/jira/jira-cli.sh` with a router, `lib/http.sh` and `lib/credentials.sh`, and removed its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`).
-It ships **no migration**. The refresh deposits the new files and three-way merges the script, and no manifest field changes. The removed commands never worked (they read secrets `sf tools add` did
-not write) and no skill or script of the harness calls them; each one now exits `1` and names what replaces it, rather than "unknown command". The secrets the sketch read
-(`~/.claude/credentials/jira/`, `.claude/skills/sf-tool-jira/.env`) are the user's own files, which a migration does not delete: the documentation says to delete them. A project's edited `jira-cli.sh`
-keeps its copy beside a `.saasfoundry.new` sidecar. `jira-cli.connection.spec.ts` holds the removed commands.
+It ships **no migration**. The refresh deposits the new files and three-way merges the script, and no manifest field changes. `sf tools add` could not set the removed commands up (they read secrets it
+did not write), `workflow-cli.sh` refuses the Jira adapter since #1503 and no skill or script of the harness calls them; each one now exits `1` and names what replaces it, rather than "unknown
+command". The secrets the sketch read (`~/.claude/credentials/jira/`, `.claude/skills/sf-tool-jira/.env`) are the user's own files, which a migration does not delete: the documentation says to delete
+them. A project's edited `jira-cli.sh` keeps its copy beside a `.saasfoundry.new` sidecar. `jira-cli.connection.spec.ts` holds the removed commands.
 
 Boundaries to respect:
 

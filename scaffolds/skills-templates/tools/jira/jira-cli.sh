@@ -105,7 +105,8 @@ case "$COMMAND" in
     exit 1
     ;;
   create-subtask | update-status | transition | status | list)
-    # The commands of the first sketch. It did not work: a removed command says so instead of "unknown".
+    # The commands of the first sketch. `sf tools add` could not set them up, and workflow-cli.sh refuses the Jira
+    # adapter since #1503: a removed command says so instead of "unknown".
     case "$COMMAND" in
       create-subtask) replacement='`workflow-cli.sh create-subtask`, once Jira has its board commands' ;;
       update-status | transition) replacement='`workflow-cli.sh update-status`, once Jira has its board commands' ;;
