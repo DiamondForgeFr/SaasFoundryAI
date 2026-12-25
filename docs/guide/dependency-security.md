@@ -106,7 +106,8 @@ A tool that reads your project's CI should not have to guess which check is the 
 }
 ```
 
-- `checks` names the check the installed workflow produces, `<workflow name> / <job name>`, as a pull request lists it.
+- `checks` names the check the installed workflow produces, `<workflow name> / <job name>`, as a pull request lists it. A check named here must run on every pull request: `sf security unblock` waits
+  for a verdict of each one.
 - `report` says where a failed run leaves its report: the artifact (a glob, because its name carries the run number), the file inside it and its format.
 - `dependencyfiles` are the files, beside the usual manifests and lockfiles, whose change counts as a dependency change: the policy, and the script and policy module that read it.
 

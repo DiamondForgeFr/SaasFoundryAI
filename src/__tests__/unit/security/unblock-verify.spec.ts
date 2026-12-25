@@ -18,7 +18,8 @@ const state = (extra: Partial<World> & { pulls?: FakePull[]; runs?: FakeRun[] } 
   pulls: [merged, ...(extra.pulls ?? [blockedPull(12)])],
   runs: extra.runs ?? [redRun(12)],
   history: extra.history ?? after(),
-  branches: { develop: FIX_COMMIT, ...extra.branches }
+  // the tip of `develop` after the merge: the base the runs that hold the fix were built on
+  branches: { develop: sha('b'), ...extra.branches }
 })
 
 /** A pull_request run of #12 whose checkout fetched a test merge commit built on `base`. */
@@ -111,6 +112,27 @@ describe('sf security unblock verify: a run that holds the fix (AC-3)', () => {
     expect(answer.pullRequests[0]).toMatchObject({ state: 'other-base' })
   })
 
+  it('does not take a run for a pull request retargeted since to another base that holds the fix: nothing scanned it on that one', async () => {
+    const { deps } = fixture(
+      state({
+        pulls: [blockedPull(12, { base: 'stream/y' })],
+        branches: { 'stream/y': sha('a') },
+        history: after(sha('a')),
+        runs: [redRun(12), redRun(12, { id: 1201, conclusion: 'success', checkout: checkout(sha('b')) })]
+      })
+    )
+    const answer = await verifyUnblock(verify, deps)
+    expect(answer.unblocks).toEqual([])
+    expect(answer.pullRequests[0]).toMatchObject({ state: 'needs-new-run' })
+  })
+
+  it('takes a run built on an earlier commit of the base, which moved on since', async () => {
+    const { deps } = fixture(
+      state({ branches: { develop: sha('c') }, history: { ...after(), [sha('c')]: [sha('b'), FIX_COMMIT] }, runs: [redRun(12, { id: 1201, conclusion: 'success', checkout: checkout(sha('b')) })] })
+    )
+    expect((await verifyUnblock(verify, deps)).unblocks).toEqual([12])
+  })
+
   it.each([
     ['whose head holds the fix', { history: after(headOf(12)) }, { conclusion: 'success' }],
     ['whose run checked out a merge that holds the fix', {}, { conclusion: 'success', checkout: checkout(sha('b')) }]
@@ -121,6 +143,20 @@ describe('sf security unblock verify: a run that holds the fix (AC-3)', () => {
     expect(answer.unblocks).toEqual([])
     expect(answer.pullRequests[0]).toMatchObject({ state: 'needs-new-run' })
     expect(answer.pullRequests[0].needs).toContain('no run of `Audit / audit`')
+    expect(answer.pullRequests[0].needs).toContain('If `Audit / audit` does not run on every pull request, correct `security.scan.checks`.')
+  })
+
+  it.each([
+    ['a passing run', { conclusion: 'success' }, 'unknown'],
+    ['a failing run', { conclusion: 'failure' }, 'red']
+  ])('does not advise updating a branch that conflicts with its base when the log of %s is gone', async (_label, run, expected) => {
+    const { deps } = fixture(
+      state({ pulls: [blockedPull(12, { mergeable: [null, false] })], fail: { 'actions/jobs/12010/logs': 'gone' }, runs: [redRun(12, { id: 1201, checkout: checkout(sha('b')), ...run })] })
+    )
+    const [entry] = (await verifyUnblock(verify, deps)).pullRequests
+    expect(entry).toMatchObject({ state: expected, reason: 'log-unreadable' })
+    expect(entry.needs).toContain('conflicts with develop')
+    expect(entry.needs).not.toContain('update-branch')
   })
 
   describe('the runs of one check, newest first', () => {
@@ -156,6 +192,14 @@ describe('sf security unblock verify: a run that holds the fix (AC-3)', () => {
       expect(entry.needs).toContain('gh pr update-branch 12')
     })
 
+    it.each([
+      ['whose log is gone too', proven(1202, sha('8')), { ...gone(1201), ...gone(1202) }, 'unknown'],
+      ['that scanned the head alone', redRun(12, { id: 1202, conclusion: 'success', event: 'workflow_dispatch' }), gone(1201), 'needs-new-run']
+    ])('does not say red for an older failing run whose log is gone, behind a newer passing one %s', async (_label, newer, fail, expected) => {
+      const red = redRun(12, { id: 1201, checkout: checkout(sha('b')) })
+      expect(await oneRead([red, newer], fail)).toMatchObject({ state: expected })
+    })
+
     it('says it cannot tell when the only thing older than an unreadable green run is a proven red one', async () => {
       const red = redRun(12, { id: 1201, checkout: checkout(sha('b')) })
       expect(await oneRead([red, proven(1202, sha('8'))], gone(1202))).toMatchObject({ state: 'unknown', reason: 'log-unreadable', run: 1202 })
@@ -172,6 +216,7 @@ describe('sf security unblock verify: a run that holds the fix (AC-3)', () => {
     const [entry] = (await verifyUnblock(verify, deps)).pullRequests
     expect(entry).toMatchObject({ state: 'needs-new-run' })
     expect(entry.needs).toContain('Its head holds the fix')
+    expect(entry.needs).toContain('If `Dependency security / Dependency security` does not run on every pull request, correct `security.scan.checks`.')
     expect(entry.needs).not.toContain('update-branch')
   })
 
