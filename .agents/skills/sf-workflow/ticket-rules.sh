@@ -13,7 +13,7 @@
 #
 # What it holds:
 #   - rule 8, the SRS ticket gate: on a project with tools.srs.backend set, a ticket that carries a product requirement (a story, an
-#     epic) comes from a drafted SRS page through the spawner. A ticket that maps to no SRS page passes when the project exempts its
+#     epic) comes from a drafted SRS page through the spawner. A spike carries none: it is the idea an SRS comes from, and passes. A ticket that maps to no SRS page passes when the project exempts its
 #     kind (tools.srs.ticketGate.exempt, written only by `sf srs ticket-gate`, absent means bug and internal-task, #1380); the kind is
 #     recorded on the ticket by the adapter. A ticket that drafts the SRS (--drafting, #1455) passes as a case of its own. Neither is a
 #     hatch. Anything else needs the developer's --bypass-srs <reason>;
@@ -322,7 +322,7 @@ rules_create_epic() {
 # ───────────────────────────────────────────────────────────────────────────
 
 rules_create_ticket() {
-  local usage="Usage: $0 create-ticket <story|task|issue> <title> [--body-file <file>] [--complexity <bug|low|medium|complex>] [--nature <user-facing|internal>] [--milestone <name>] [--ui] [--internal] [--drafting <new|update>] [--bypass-srs <reason>]"
+  local usage="Usage: $0 create-ticket <story|task|issue|spike> <title> [--body-file <file>] [--complexity <bug|low|medium|complex>] [--nature <user-facing|internal>] [--milestone <name>] [--ui] [--internal] [--drafting <new|update>] [--bypass-srs <reason>]"
   local -a POSITIONAL=()
   local BODY_FILE="" COMPLEXITY="" NATURE="" BYPASS_SRS_REASON="" INTERNAL=0 DRAFTING="" DRAFTING_LABEL=""
   while [ $# -gt 0 ]; do
@@ -376,13 +376,13 @@ rules_create_ticket() {
   local TICKET_TYPE=${POSITIONAL[0]}
   # Everything is checked before the issue exists: a refused option must not leave a ticket behind
   case "$TICKET_TYPE" in
-    story | task | issue) ;;
+    story | task | issue | spike) ;;
     epic)
       echo -e "${ERR_RED}Error: an Epic owns no PR and groups other tickets: use create-epic${ERR_NC}" >&2
       exit 1
       ;;
     *)
-      echo -e "${ERR_RED}Error: the ticket type must be story, task or issue (got '${TICKET_TYPE}')${ERR_NC}" >&2
+      echo -e "${ERR_RED}Error: the ticket type must be story, task, issue or spike (got '${TICKET_TYPE}')${ERR_NC}" >&2
       exit 1
       ;;
   esac
@@ -408,6 +408,10 @@ rules_create_ticket() {
     echo -e "${ERR_RED}Error: --body-file '${BODY_FILE}' does not exist${ERR_NC}" >&2
     exit 1
   fi
+  if [ "$TICKET_TYPE" = spike ] && [ -n "$NATURE" ]; then
+    echo -e "${ERR_RED}Error: a spike delivers nothing: it takes no --nature${ERR_NC}" >&2
+    exit 1
+  fi
   if [ -n "$DRAFTING" ]; then
     DRAFTING_LABEL=$(parse_drafting "$DRAFTING") || exit 1
   fi
@@ -418,10 +422,10 @@ rules_create_ticket() {
   fi
 
   # Rule 8 — same contract as create-subtask and create-epic; a bug and an internal task pass when the project exempts their
-  # kind, a drafting ticket on its own case (it writes the SRS)
+  # kind, a drafting ticket on its own case (it writes the SRS), and so does a spike: it is where an SRS comes from
   local SRS_KIND
   SRS_KIND=$(srs_ticket_kind "$TICKET_TYPE" "$COMPLEXITY" "$([ "$INTERNAL" = 1 ] && echo internal || echo "$NATURE")")
-  if [ -z "$DRAFTING_LABEL" ] && srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
+  if [ "$TICKET_TYPE" != spike ] && [ -z "$DRAFTING_LABEL" ] && srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
     echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${TICKET_SRS_BACKEND}).${ERR_NC}" >&2
     echo "  Feature tickets are spawned from a drafted SRS version page via:" >&2
     echo "    sf srs spawn --epic <feature-url> --version <version>" >&2

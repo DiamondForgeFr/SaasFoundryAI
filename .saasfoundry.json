@@ -72,6 +72,11 @@
         "name": "sf-issue",
         "description": "Defect or unexpected behavior to investigate and fix",
         "color": "RED"
+      },
+      {
+        "name": "sf-spike",
+        "description": "An idea to explore, which ends on a decision (no PR, no branch)",
+        "color": "YELLOW"
       }
     ],
     "localCi": {
@@ -143,8 +148,8 @@
     ".agents/skills/sf-srs/templates/tickets/examples/story.md": "b061472b1540b1342f3424b777a0ddb5849ce1e62d2544627645a07e2f7a301f",
     ".agents/skills/sf-srs/templates/tickets/examples/task.md": "d3e00d8872d580137055917cce2729d1100a36e5cc9e655b0612333ea84c6364",
     ".agents/skills/sf-srs/templates/tickets/README.md": "49adfba81d3b02d322b2c95ce038d33254c99364c6c210154a93766acc5e7b03",
-    ".agents/skills/sf-tool-github-projects/github-projects-cli.sh": "b3baf64a7b183d61c2ca28257b5e415f17982e6c480ad954629d0fe912f6ffaa",
-    ".agents/skills/sf-tool-github-projects/SKILL.md": "3246c1d2ac61a2333bf1e3849bf329d3b42767accdd2b059d6df1654f8b76b33",
+    ".agents/skills/sf-tool-github-projects/github-projects-cli.sh": "000458fbcf43e0354534f4f3a96207beeec078e10296ed3688d66068f0f7198d",
+    ".agents/skills/sf-tool-github-projects/SKILL.md": "01973efdc81bc12f413ee4e457220db7c9aeb8fdc7b2851c69911ecf785417d5",
     ".agents/skills/sf-workflow/complexity/bug.yml": "696346684f60c1875b9181c6f4d720256eee2a7da3d3662c87d688a2bfab1319",
     ".agents/skills/sf-workflow/complexity/complex.yml": "0c0dda16d92bdbb1af37dbef23d05c53d01ad650cca83e77471aec31b00819d3",
     ".agents/skills/sf-workflow/complexity/low.yml": "f82fe36165ffe628f1c4167b91498abbab0e24e7450ad7dce193f008182a78e9",
@@ -155,9 +160,9 @@
     ".agents/skills/sf-workflow/scripts/detect-complexity.sh": "f19b29f385c84cbb127a6282067cbf0a8469ac8396c996b41fb4b7c940d0cbd3",
     ".agents/skills/sf-workflow/scripts/examine.sh": "fa7b4758fb7b973c476998a14b7c34cd25f220e11bc7f468e0251638acf2ffea",
     ".agents/skills/sf-workflow/scripts/plan.sh": "cec9907f9800b41a22251352ef8cc2d589a6e55212f75ce743dcbc1f7a9cbac6",
-    ".agents/skills/sf-workflow/SKILL.md": "09abce098d82bb8f274fdcc88865734c59f1d31e65694daf4335808febc4bbdb",
+    ".agents/skills/sf-workflow/SKILL.md": "b462f6f4a38ff5d3f1c0b10f74fc87b14d8f843053abe6c5d20d31421e4be14f",
     ".agents/skills/sf-workflow/statuses/1-backlog.md": "8f85751b2dc1371f416d06518c5316fc213485bf6049015b7890f0c4acb1d213",
-    ".agents/skills/sf-workflow/workflow-cli.sh": "e50127c5b6f094fa44f064e0467b1d49e1a7abe08f909cfabfdf777f70c72821",
+    ".agents/skills/sf-workflow/workflow-cli.sh": "3cf5df2ea9e925c3dc09ea59cd4b83c02b53d89b4836aac9d40bb833ba843aa2",
     ".claude/rules/claude-code.md": "b9a7b837945734b7caae39675a88b03b3b301e0f7d212b4bb0bd85b7a82c0a62",
     ".claude/agents/sf-light.md": "4bcd954071f58a841ee1247b81334790865ba0c0eb5d1de51578e37c4157c944",
     ".claude/agents/sf-edit.md": "829382c428dd34d33aac97e72bf2c0b39d0f3b1c54b6689efbb42b311747366a",
@@ -171,7 +176,7 @@
     ".codex/agents/sf-fix.toml": "23a6f8bd42e199d7984306a13c6acde0dd06294786ea8371c6ee172cc331c477",
     ".codex/agents/sf-plan.toml": "7467ab201da3e0b83d47490fff41bf8323c8bb5438889fca50b599d2cfed6d56",
     ".codex/agents/sf-terminal.toml": "ee8d903cff94246140bbbe4020e59217657da0fadbfa7eabb014879086d82b40",
-    ".agents/skills/sf-workflow/statuses/2-in-progress.md": "a25efc0ca100a54bb7b9e2b61c784e5f79209a0dcbcfe24d156c1ddc8246192c",
+    ".agents/skills/sf-workflow/statuses/2-in-progress.md": "944c061dd1c91a7d79f20a991c9406f05f1107e3d01a9d8a056c2bd05841ed1e",
     ".agents/skills/sf-workflow/statuses/2a-ai-drafting.md": "634fe6d728c9c264a64e935b14842231483dd87ac2bbbefcee5705d94785b1ea",
     ".agents/skills/sf-workflow/statuses/2b-human-review.md": "dcb341b746383d403a7fee81a2a412c7ec3a4c8458f2b1c6fc176a6ad9a786ee",
     ".agents/skills/sf-workflow/statuses/2c-spawning.md": "6879b92b167bfe7c6b9e2ad696cede27258e24eeea6e7ae5b0cb568a587c1db3",
@@ -198,7 +203,7 @@
     "scripts/saasfoundry/dependency-report.schema.json": "288f06108c35b19624a2b502187677f44ca0bb9fe7bf4db1454941264f46c73b",
     ".github/workflows/dependency-security.yml": "d898163cdbe1d045fef53d69f8f92558f7340e889502cee03f750a3f22add207",
     ".agents/skills/sf-workflow/github-pr-cli.sh": "c1be6bdb65ed8c1092a629dceae7d5fdb23ce63e2dc643531a3321ad9ef30e11",
-    ".agents/skills/sf-workflow/ticket-rules.sh": "82c59cdd4368befe3f4e7f847b9a4b220ca94f30ec3f3265cb244cfe97fe03ba",
+    ".agents/skills/sf-workflow/ticket-rules.sh": "0de1d8b3ba86f312732ed7974cd73d58f9042fd2dda6fbe2b46cb2bd8cc8036d",
     ".agents/skills/sf-workflow/reference/shared-blocker.md": "64588c095a31a418f5823c389b9ec31a785224951ed7a9b23a7aaeb5b546a266"
   },
   "manifestVersion": 5,

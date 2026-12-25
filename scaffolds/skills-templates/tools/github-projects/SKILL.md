@@ -18,14 +18,14 @@ Three axes on every ticket, each in one place:
 
 - **Status**: the Projects V2 `Status` field, the workflow phase. Never encode status in a label.
 - **Complexity**: the label `complexity: bug|low|medium|complex`, the rigor of each phase. Never on the board.
-- **Type**: the organisation-level issue type `sf-epic`/`sf-story`/`sf-task`/`sf-issue`, apart from the organisation's own types.
+- **Type**: the organisation-level issue type `sf-epic`/`sf-story`/`sf-task`/`sf-issue`/`sf-spike`, apart from the organisation's own types.
 
 Ticket titles, bodies and comments follow `language.tickets` in `.saasfoundry.json` (English by default), never the conversation's language.
 
 ## Commands
 
-- `create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui] [--internal | --drafting <new|update>]`: a top-level ticket on the board in
-  Backlog.
+- `create-ticket <story|task|issue|spike> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui] [--internal | --drafting <new|update>]`: a top-level ticket on the board
+  in Backlog.
 - `create-epic <title> [body]`: a top-level Epic.
 - `create-subtask <parent> <title> [body] [--milestone <m>] [--ui]`: a native sub-issue of `<parent>`, typed, in the parent's milestone unless `--milestone` names another. A checkbox, a title prefix
   or a `gh issue create` makes no child: the Done guard reads native links only.
@@ -41,7 +41,7 @@ Ticket titles, bodies and comments follow `language.tickets` in `.saasfoundry.js
 ## Tickets on an SRS project
 
 With `tools.srs.backend` set in `.saasfoundry.json`, rule 8 (`ticket-rules.sh`, run by `workflow-cli.sh`) makes `create-ticket`, `create-subtask` and `create-epic` exit with code `2` unless the ticket
-comes from the SRS spawner (`sf-srs`), drafts the SRS (`task --drafting <new|update>`, label `srs:*`), is of an exempt kind or carries `--bypass-srs <reason>`. Exempt by default
+comes from the SRS spawner (`sf-srs`), drafts the SRS (`task --drafting <new|update>`, label `srs:*`), is a spike, is of an exempt kind or carries `--bypass-srs <reason>`. Exempt by default
 (`sf srs ticket-gate`): a bug and a `task --internal`; this CLI posts `srs-exempt: <kind>`, and they need no hatch. `--bypass-srs` is the developer's
 ([escape-hatches.md](../sf-workflow/escape-hatches.md)), with a grep-able reason (`meta-srs-tooling`, `bootstrap-epic-<N>`).
 
@@ -58,8 +58,8 @@ The four commands are the code host's, not the board's: `sf-workflow/github-pr-c
 - **The primary checkout**, with the ticket branch in an agent's worktree: `ready-pr` and `draft-pr` find the ticket's one open PR there; `--pr <number>` picks one of several.
 - **`Resolves #<ticket>`** is the body line `create-pr` writes: keep it as written. Before the first `ready-pr`, read "Draft PR lifecycle" in [the workflow skill](../sf-workflow/SKILL.md): who takes a
   PR out of draft, and how a PR for several tickets, a stacked, a `Part of #<ticket>` and a release one are linked.
-- **The local CI gate**: `create-pr` without `--draft`, `ready-pr` and `local-ci-gate` refuse a head without every required local CI status green, naming the status and the command that publishes it
-  ("Local CI guard" in the workflow skill). `--skip-local-ci "<reason>"` is the developer's, never an agent's.
+- **The local CI gate**: `create-pr` without `--draft`, `ready-pr` and `local-ci-gate` refuse a head without every required local CI status green ("Local CI guard" in the workflow skill).
+  `--skip-local-ci "<reason>"` is the developer's, never an agent's.
 
 ## The `ui` marker
 

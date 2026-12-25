@@ -31,15 +31,15 @@ The statuses, each with its document to read before acting:
 
 ## Guards
 
-`update-status` enforces these. A refusal names its cause and the command to run.
+`update-status` enforces these.
 
-- **Complexity guard**: refuses any target but Backlog on a ticket with no `complexity: *` label. Epics (type `sf-epic`) and `srs:*` tickets are exempt, and it fails open when labels cannot be read.
+- **Complexity guard**: refuses any target but Backlog on a ticket with no `complexity: *` label. `sf-epic`, `sf-spike` and `srs:*` tickets are exempt, and it fails open when labels cannot be read.
   `retag` satisfies it (step 2); `detect-complexity` only suggests.
 - **Pushed-commits guard**: refuses `→ AI Testing` while tracked changes, or commits `origin` lacks, remain in the checkout that holds the ticket's work (untracked files only warn). Commit, then
   `git push`.
 - **Nature guard**: refuses `→ In Review` from AI Testing when the workflow declares a Human Testing status and the ticket is not `nature:internal` (the default goes through Human Testing); a workflow
   without that status (Solo) asks for no label. It refuses `nature:bundled-pr` there, and `→ Done` from AI Testing is for `nature:bundled-pr` only ("Nature axis").
-- **PR-state guard**: refuses `→ Human Testing` without an open draft PR and `→ In Review` without an open non-draft PR; an unknown PR state blocks both, and Epics have no PR ("Draft PR lifecycle").
+- **PR-state guard**: refuses `→ Human Testing` without an open draft PR and `→ In Review` without an open non-draft PR; an unknown PR state blocks both ("Draft PR lifecycle").
 - **Local CI guard**: refuses `create-pr` without `--draft`, `ready-pr` and `→ Human Testing` while the required local CI statuses are not green on the exact head of the PR. The AI Testing document
   says how to make them green; `workflow-cli.sh local-ci-gate <ticket>` runs the same check on its own.
 - **UI mockup guard**: refuses a `ui` ticket without a complete validation record on its way to the developer's review: `record-ui-validation` ("UI mockup gate").
@@ -75,6 +75,7 @@ ticket", which is how the agent that holds the ticket works.
 
 - **Epic** (issue type `sf-epic`): groups delivery parents and owns no branch, commit or PR. Its status is derived: the first native child entering `In progress` brings it there (through `Ready` on a
   board that declares it), the last child reaching `Done` brings it to `Done`. It never enters testing or review and may span several milestones.
+- **Spike** (`sf-spike`): an idea to explore, no branch or PR, never tested or reviewed. Only the developer's decision (go, park, drop) moves it out of `In progress`.
 - **Delivery parent** (Story, Task or Issue): owns a branch and a PR. When several deliverables must ship in one PR, make their immediate parent a delivery parent; the Epic only groups it.
 - **Child ticket**: a native sub-issue made with `workflow-cli.sh create-subtask <parent> "<title>"`. A normal child owns its branch and PR; a `nature:bundled-pr` child lands one atomic commit on the
   parent's branch.
@@ -127,13 +128,11 @@ Who takes it out of draft depends on whether the ticket's route has a Human Test
   `workflow-cli.sh ready-pr <ticket>`, then `update-status <ticket> "In review"`.
 
 Without the review listener (another tool, or no `SF_PROJECTS_TOKEN`), move the ticket to In Review only once the developer has taken the PR out of draft. `draft-pr <ticket>` returns a ready PR to
-human retesting. A delegated agent stops at the green report with the PR still a draft: the session makes the transition for the route. A `nature:bundled-pr` child has no PR; its delivery parent's PR
-follows the parent's route.
-
-`create-pr` writes a body line that reads exactly `Resolves #<ticket>`: keep it as it is when you edit the description. A pull request to a branch other than the default one links its ticket only
-through that line, and `sync-pr-review` refuses the event, naming the reason, when the line is missing, repeated for the same ticket or extended (`Resolves #7 — summary`). A pull request that delivers
-only part of a ticket that must stay open replaces it with a line that reads exactly `Part of #<ticket>`, naming the branch ticket: the listener then moves nothing and leaves a notice. The pull
-request that completes the ticket carries the `Resolves` line.
+human retesting. A delegated agent stops at the green report with the PR still a draft: the session makes the transition for the route. `create-pr` writes a body line that reads exactly
+`Resolves #<ticket>`: keep it as it is when you edit the description. A pull request to a branch other than the default one links its ticket only through that line, and `sync-pr-review` refuses the
+event, naming the reason, when the line is missing, repeated for the same ticket or extended (`Resolves #7 — summary`). A pull request that delivers only part of a ticket that must stay open replaces
+it with a line that reads exactly `Part of #<ticket>`, naming the branch ticket: the listener then moves nothing and leaves a notice. The pull request that completes the ticket carries the `Resolves`
+line.
 
 Several tickets in one PR, a stacked PR, a release ticket or the review listener: read [reference/pull-requests.md](reference/pull-requests.md).
 

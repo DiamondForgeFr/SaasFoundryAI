@@ -215,6 +215,17 @@ describe('sf-tool-github-projects — ensure-issue-types', () => {
     expect(res.stdout).toMatch(/ensure-issue-types complete/)
   })
 
+  // FR-SPIKE-001 (#1528): sf-spike is one more declared type, created like the four others
+  it('creates sf-spike as the four others, when the manifest declares it', async () => {
+    sandbox = await buildSandbox({
+      manifestIssueTypes: [...DEFAULT_MANIFEST_TYPES, { name: 'sf-spike', color: 'YELLOW' }],
+      existingTypes: ['sf-epic', 'sf-story', 'sf-task', 'sf-issue'].map((name) => ({ id: `IT_${name}`, name }))
+    })
+    const res = await runCli(['ensure-issue-types'], sandbox)
+    expect(res.code).toBe(0)
+    expect(readTrace(sandbox.tracePath)).toEqual(['create:sf-spike:YELLOW'])
+  })
+
   it('matches existing names case-insensitively (no duplicate creation)', async () => {
     sandbox = await buildSandbox({
       existingTypes: [

@@ -248,7 +248,7 @@ describe('workflowStep', () => {
 
     expect(result?.workflow).toMatchObject({ tool: 'github-projects', template: 'SaaSFoundry AI Workflow' })
     expect(result?.workflow?.statuses).toHaveLength(7)
-    expect(result?.workflow?.issueTypes).toHaveLength(4)
+    expect(result?.workflow?.issueTypes).toHaveLength(5)
   })
 
   it('interactive: delegates to promptWorkflowConfiguration with the repo URL from state', async () => {

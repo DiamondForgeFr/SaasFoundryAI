@@ -805,9 +805,9 @@ check_complexity_guard() {
     # the profile that lifecycle declares; a code-path level would be arbitrary (#851).
     if echo "$raw" | grep -qE '^srs:(drafting|update|new)$'; then return 0; fi
     # An Epic is an aggregate with a derived status: the workflow never asks for
-    # its complexity, so the guard does not either (#839).
+    # its complexity, so the guard does not either (#839). Nor for a spike's: it delivers no code (#1528).
     local issue_type
-    if issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null) && [[ "$issue_type" == "sf-epic" ]]; then return 0; fi
+    if issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null) && [[ "$issue_type" == "sf-epic" || "$issue_type" == "sf-spike" ]]; then return 0; fi
 
     echo -e "${ERR_RED}✗ Ticket #${ticket} has no complexity label — cannot transition to '${target}'.${ERR_NC}" >&2
     echo "" >&2
@@ -1079,6 +1079,45 @@ check_epic_derived_status_guard() {
   return 1
 }
 
+# ───────────────────────────────────────────────────────────────────────────
+# Spikes (#1528): an idea to explore, which ends on a decision
+# ───────────────────────────────────────────────────────────────────────────
+#
+# A spike has no branch and no pull request. It never enters testing or review, and reaches Done only through its decision; once
+# In progress it leaves that column only through it too. A project that does not declare sf-spike in workflow.issueTypes creates
+# no spike, so nothing more is asked of its moves. As for an Epic, a type that cannot be read is no spike; a ticket that is one,
+# and whose status cannot be read, does not move.
+
+# The one place that names the decision command
+SPIKE_DECISION_COMMAND=".claude/skills/sf-workflow/workflow-cli.sh decide"
+
+project_declares_spikes() {
+  jq -e 'any(.workflow.issueTypes[]?; (.name | ascii_downcase) == "sf-spike")' .saasfoundry.json >/dev/null 2>&1
+}
+
+check_spike_guard() {
+  local ticket=$1 target=$2 normalized issue_type status
+  normalized=$(echo "$target" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
+  [[ "$normalized" != "in progress" ]] || return 0
+  project_declares_spikes || return 0
+  issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null || true)
+  [[ "$issue_type" == "sf-spike" ]] || return 0
+
+  if ! is_epic_barred_target "$target" && ! is_done_target "$target"; then
+    # A status that cannot be read, or an empty one, is not "somewhere else than In progress"
+    status=$(get_current_status "$ticket" 2>/dev/null) || status=""
+    status=$(echo "$status" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
+    [[ -z "$status" || "$status" == "in progress" ]] || return 0
+  fi
+
+  echo "Error: spike #${ticket} cannot enter '${target}'." >&2
+  echo "  A spike has no branch and no pull request: it ends on a decision (go, park or drop), and leaves In progress only through it:" >&2
+  echo "    ${SPIKE_DECISION_COMMAND} ${ticket} <go|park|drop>" >&2
+  echo "  Only the developer's answer in the conversation is that decision." >&2
+  echo "  A CLI that answers 'Unknown command' to it does not ship the decision yet: update it, then run sf update. Until then the spike stays where it is." >&2
+  return 1
+}
+
 check_bundled_pr_parent_guard() {
   local ticket=$1 target=$2 nature parent_number parent_type
   [[ "${SF_WORKFLOW_BYPASS_BUNDLED_PARENT_GUARD:-}" == "1" ]] && return 0
@@ -1107,8 +1146,8 @@ check_bundled_pr_parent_guard() {
     developer_hatch_line "Bundled-PR parent guard"
     return 1
   }
-  if [[ "$parent_type" == "sf-epic" ]]; then
-    echo "Error: bundled-PR ticket #${ticket} cannot use an aggregate sf-epic as its delivery parent." >&2
+  if [[ "$parent_type" == "sf-epic" || "$parent_type" == "sf-spike" ]]; then
+    echo "Error: bundled-PR ticket #${ticket} cannot use an aggregate sf-epic or an sf-spike as its delivery parent: neither owns a branch." >&2
     echo "  Link it to a Story, Task or Issue that owns the branch and PR instead." >&2
     developer_hatch_line "Bundled-PR parent guard"
     return 1
@@ -4037,14 +4076,19 @@ case "$COMMAND" in
     # Before any guard (#1503): an adapter that declares no usable contract cannot be read through, and one that lacks a command a
     # guard reads would let that guard pass, since a failed read does. Each is refused here, naming the command, for the moves whose
     # guards read it: the labels (SRS, complexity, nature and UI guards) and the status (nature guard) for every move, the type of
-    # the ticket for the moves the Epic guard watches, the children for Done. The reads that fail closed (the parent of a bundled
+    # the ticket for the moves the Epic guard watches (on a project with spikes, every move but the one to In progress), the children for Done. The reads that fail closed (the parent of a bundled
     # ticket, its type) refuse by themselves, saying why.
     UPDATE_STATUS_READS=("${WF_EVERY_MOVE_COMMANDS[@]}")
-    is_epic_barred_target "$TARGET" && UPDATE_STATUS_READS+=(get-issue-type)
+    if is_epic_barred_target "$TARGET" || { project_declares_spikes && [[ "$(echo "$TARGET" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')" != "in progress" ]]; }; then
+      UPDATE_STATUS_READS+=(get-issue-type)
+    fi
     is_done_target "$TARGET" && UPDATE_STATUS_READS+=(list-incomplete-children)
     require_adapter_commands "update-status" "${UPDATE_STATUS_READS[@]}"
     announce_bypasses "$TICKET" "$TARGET"
     if ! check_srs_guard "$TICKET" "$TARGET"; then
+      exit 2
+    fi
+    if ! check_spike_guard "$TICKET" "$TARGET"; then
       exit 2
     fi
     if ! check_complexity_guard "$TICKET" "$TARGET"; then
@@ -4270,6 +4314,10 @@ case "$COMMAND" in
     fi
     if [[ "$ISSUE_TYPE" == "sf-epic" ]]; then
       echo "Error: aggregate Epic #${TICKET} owns no branch or pull request; deliver work through its child tickets." >&2
+      exit 2
+    fi
+    if [[ "$ISSUE_TYPE" == "sf-spike" ]]; then
+      echo "Error: spike #${TICKET} owns no branch or pull request: it ends on a decision, and what it leads to is delivered by another ticket." >&2
       exit 2
     fi
     # The pull request of a ticket of a line goes to that line (#1434): the script is told its base
@@ -4604,7 +4652,7 @@ case "$COMMAND" in
     echo "Tool commands (delegated to tool-specific CLI):"
     echo "  bootstrap <ticket>           Empty repository only: commit the setup on the main branch, create the"
     echo "                               working branch, and close the ticket on that root commit"
-    echo "  create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
+    echo "  create-ticket <story|task|issue|spike> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
     echo "                [--internal | --drafting <new|update>] [--bypass-srs <reason>]"
     echo "                               Create a top-level ticket on the board in Backlog, typed and labelled"
     echo "  create-subtask <parent> <title> [body] [--type <t>] [--milestone <m>] [--ui] [--internal | --drafting <new|update>] [--bypass-srs <reason>]"

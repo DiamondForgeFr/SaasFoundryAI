@@ -17,6 +17,11 @@ The developer accepted the recommended option of every decision (section 4):
 - **D3** In a project SaaSFoundry creates (team-managed, Kanban): the five statuses and an open workflow, Jira's own Epic, Story, Task, Bug and Subtask mapped to the `sf-*` types. One Jira project is
   one SaaSFoundry board.
 - **D4** `sf-epic` is a logical type mapped to whatever type sits at Jira's Epic level.
+
+`sf-spike` was added after these decisions (#1528), and the adapter owes it what it owes the four other types. It is a logical type at level 0: map it to the project's native Spike type when its issue
+type scheme has one, else to a type the adapter creates or the manifest declares (D2: nothing is created in a team's Jira). `get-issue-type` returns `sf-spike` for such an issue, since the status
+guards of `workflow-cli.sh` read the type through it, and `create-ticket spike` creates nothing when the type cannot be given.
+
 - **D5** `jira-cli.sh` in bash, curl and jq, with the commands and output of `github-projects-cli.sh`; the token comes from the OS keychain or a parsed credentials file, never the manifest or the
   command line.
 - **D6** The full key everywhere (`feature/PROJ-123-…`, `feat(PROJ-123): …`, `Resolves PROJ-123`), driven by one ticket-key setting.
