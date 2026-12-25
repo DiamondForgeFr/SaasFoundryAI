@@ -405,6 +405,11 @@ export interface WorkflowConfig {
   prTargetBranch?: string
   releaseBranch?: string
   /**
+   * How a ticket is written (#1575): an issue number (`#12`, the default) or a key with one project key per repository (`PROJ-12`). Read with
+   * `readTicketKey` (`src/workflow/ticket-key.ts`), which refuses a field that does not hold rather than reading it as number style.
+   */
+  ticketKey?: { style: 'number' | 'key'; projectKey?: string }
+  /**
    * The project's lines (#1432): how a line is kept current and how a milestone lands. Read with
    * `readLineSettings` (`src/lines/settings.ts`), which applies the defaults and reports a hand-edited value it
    * cannot use.

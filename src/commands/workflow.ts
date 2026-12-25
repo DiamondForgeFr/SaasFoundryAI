@@ -26,6 +26,7 @@ import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, moltenPublishesToGithub, moltenStatusContexts } from '../local-ci-gate'
 import { readLineSettings } from '../lines/settings'
+import { readTicketKey } from '../workflow/ticket-key'
 import { definitionsStatus } from '../ci/generate'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
@@ -758,6 +759,15 @@ export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowCon
   if (!workflow.prTargetBranch) issues.push({ issue: 'PR target branch not specified', remediation: 'Run `sf workflow set-pr-target-branch <branch>`.' })
   // A line setting that does not hold is read as its default (#1432): the CLI does not run the schema, so say so here.
   for (const { issue, remediation } of readLineSettings(manifest).issues) issues.push({ issue, remediation })
+  // A ticket key that does not hold stops the workflow scripts (#1575): no default applies, so the remediation is the field's.
+  const ticketKey = readTicketKey(manifest)
+  if (!ticketKey.ok) issues.push({ issue: ticketKey.issue, remediation: ticketKey.remediation })
+  else if (ticketKey.key.style === 'number' && workflow.ticketKey?.projectKey !== undefined) {
+    issues.push({
+      issue: 'workflow.ticketKey.projectKey is set and workflow.ticketKey.style is "number", so it is not used',
+      remediation: 'Remove workflow.ticketKey.projectKey, or set the style to "key".'
+    })
+  }
   issues.push(...overflowIssues)
   return issues
 }

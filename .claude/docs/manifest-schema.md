@@ -14,6 +14,7 @@ jq -r '.workflow.releaseBranch'       .saasfoundry.json   # target of release PR
 jq -r '.workflow.projectUrl'          .saasfoundry.json   # GitHub Projects URL (github-projects only)
 jq -r '.workflow.branchNaming.feature' .saasfoundry.json  # e.g. "feature/{N}-{description}"
 jq -r '.workflow.commitFormat.pattern' .saasfoundry.json  # e.g. "<type>(#<ticket>): <description>"
+jq -c '.workflow.ticketKey // null'     .saasfoundry.json  # { "style": "key", "projectKey": "PROJ" }: absent means number style (see "Ticket key" below)
 
 # Line settings — absent means the default shown (see "Line settings" below)
 jq -r '.workflow.lines.sync // "rebase"'                      .saasfoundry.json  # rebase | merge: how a line is updated on the line before it
@@ -188,6 +189,21 @@ unusable value as the default and reports it.
 >
 > `security.choice` is written only by `sf security scan keep|replace` (or the question `sf update` and `sf new` ask once, which calls the same code), never by hand, and `sf security scan clear` takes
 > it back. While it is absent and the project already runs a dependency scan, the harness installs no second one. Additive and optional, so it ships without a migration.
+
+## Ticket key
+
+`workflow.ticketKey` says how a ticket is written. In **number style** it is a GitHub issue (`#12`); in **key style** it carries one project key per repository (`PROJ-12`), as Jira numbers its issues.
+This release reads and checks the field only: the workflow scripts still work on issue numbers, and no command writes it.
+
+| Manifest                                   | Read as                                                                                 |
+| ------------------------------------------ | --------------------------------------------------------------------------------------- |
+| no `workflow.ticketKey`, or `null`         | number style                                                                            |
+| `{ "style": "number" }`                    | number style (`sf workflow validate` reports a `projectKey` beside it, which is unused) |
+| `{ "style": "key", "projectKey": "PROJ" }` | key style                                                                               |
+| anything else                              | refused, never read as number style                                                     |
+
+`projectKey` matches `^[A-Z][A-Z0-9_]+$`. Key style is refused with `workflow.tool: github-projects`, whose tickets are GitHub issues. Absent means the behaviour a project has today, so the field
+needs no migration.
 
 ## Line settings
 

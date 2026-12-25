@@ -5203,7 +5203,7 @@ exit 1
 [stderr]
 jq: invalid JSON text passed to --argjson
 Use jq --help for help with command-line options,
-or see the jq manpage, or online docs  at https://jqlang.github.io/jq
+or see the jq manpage
 Error: the facts of #42 could not be put together.
 [calls]
 tool get-ticket 42 --json

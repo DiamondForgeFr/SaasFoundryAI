@@ -534,6 +534,25 @@ describe('workflowConfigIssues: the line settings (#1432)', () => {
   })
 })
 
+// #1575 — a ticket key field that does not hold stops every workflow script, so `sf workflow validate` names it.
+describe('workflowConfigIssues: the ticket key (#1575)', () => {
+  const BASE = { tool: 'jira', projectUrl: 'https://example.atlassian.net/browse/PROJ', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const issuesFor = (workflow: Record<string, unknown>) => workflowConfigIssues({ ...SOLO_MANIFEST, workflow: { ...BASE, ...workflow } } as unknown as Parameters<typeof workflowConfigIssues>[0])
+
+  it.each([[{}], [{ ticketKey: { style: 'number' } }], [{ ticketKey: { style: 'key', projectKey: 'PROJ' } }]])('finds nothing to say about %j', (workflow) => {
+    expect(issuesFor(workflow)).toEqual([])
+  })
+
+  it.each([
+    [{ ticketKey: { style: 'key' } }, 'workflow.ticketKey.projectKey is not a project key'],
+    [{ ticketKey: { style: 'keys', projectKey: 'PROJ' } }, 'workflow.ticketKey.style is neither "number" nor "key"'],
+    [{ tool: 'github-projects', ticketKey: { style: 'key', projectKey: 'PROJ' } }, 'whose tickets are GitHub issue numbers'],
+    [{ ticketKey: { style: 'number', projectKey: 'PROJ' } }, 'workflow.ticketKey.projectKey is set and workflow.ticketKey.style is "number"']
+  ])('names what %j gets wrong, with a remediation', (workflow, issue) => {
+    expect(issuesFor(workflow)).toEqual([{ issue: expect.stringContaining(issue), remediation: expect.any(String) }])
+  })
+})
+
 // #1456 — the same for `ci.overflow`: an unusable value reads as "nothing overflows", and `sf workflow validate` says so.
 describe('workflowConfigIssues: where the CI jobs may overflow (#1456)', () => {
   const BASE = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/9', workingBranch: 'develop', prTargetBranch: 'develop' }
