@@ -230,6 +230,15 @@ describe('sf-tool-github-projects — ensure-issue-types', () => {
     expect(readTrace(sandbox.tracePath)).toEqual(['create:sf-spike:YELLOW'])
   })
 
+  // #1528: an empty list is a successful read, unlike a failed one
+  it('creates every declared type on an organisation that has none yet', async () => {
+    sandbox = await buildSandbox({ existingTypes: [] })
+    const res = await runCli(['ensure-issue-types'], sandbox)
+    expect(res.code).toBe(0)
+    expect(readTrace(sandbox.tracePath)).toEqual(['create:sf-epic:PURPLE', 'create:sf-story:BLUE', 'create:sf-task:GRAY', 'create:sf-issue:RED'])
+    expect(res.stdout).toMatch(/ensure-issue-types complete/)
+  })
+
   it('matches existing names case-insensitively (no duplicate creation)', async () => {
     sandbox = await buildSandbox({
       existingTypes: [
