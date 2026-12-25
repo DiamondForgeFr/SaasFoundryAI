@@ -1,0 +1,414 @@
+import { execFile } from 'child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import path from 'path'
+
+import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
+import { installCreationScripts } from '../../helpers/creation-scripts'
+
+// FR-SPIKE-002 (#1529): the brainstorm record of a spike. The real workflow script, its rules and the real GitHub adapter run on a `gh` that keeps
+// the comments of one ticket in a file, so that what one command posts is what the next one reads.
+interface Comment {
+  body: string
+  authorAssociation: string
+}
+
+interface Run {
+  code: number
+  stdout: string
+  stderr: string
+}
+
+const SECTIONS = ['Problem', 'For whom', 'Options', 'Ruled out', 'Open questions', 'Size', 'Links', 'Decision']
+
+const GH = `#!/bin/bash
+here=$(cd "$(dirname "$0")/.." && pwd)
+printf '%s\\n' "$*" >> "$here/gh-calls.log"
+add() { jq -c --rawfile body "$1" --arg who "$2" '.comments += [{body: $body, authorAssociation: $who}]' "$here/issue.json" > "$here/issue.tmp" && mv "$here/issue.tmp" "$here/issue.json"; }
+case "$1 $2" in
+  "repo view") echo "FakeOrg/FakeRepo" ;;
+  "project view") echo '{"id":"PVT_FAKE"}' ;;
+  "project field-list") echo '{"fields":[{"id":"PVTSSF_FAKE","name":"Status","options":[{"id":"opt_backlog","name":"Backlog"}]}]}' ;;
+  "project item-add") echo "PVTI_NEW" ;;
+  "project item-edit") echo '{"id":"PVTI_NEW"}' ;;
+  "issue create") [ -z "$FAKE_CREATE_FAILS" ] || exit 1; echo "https://github.com/FakeOrg/FakeRepo/issues/12" ;;
+  "issue view")
+    [ -z "$FAKE_VIEW_FAILS" ] || exit 1
+    # After a post only: what a reader sees when the tool stops answering between the write and the check
+    [ -z "$FAKE_VIEW_FAILS_AFTER_POST" ] || [ ! -f "$here/posted" ] || exit 1
+    cat "$here/issue.json" ;;
+  "issue comment")
+    case "$*" in *"--body-file"*) ;; *) printf '%s' "$5" > "$here/note.txt"; add "$here/note.txt" OWNER; exit 0 ;; esac
+    [ -z "$FAKE_COMMENT_FAILS" ] || { echo "HTTP 502" >&2; exit 1; }
+    [ -z "$FAKE_RIVAL" ] || add "$FAKE_RIVAL" OWNER
+    add "$5" "\${FAKE_AUTHOR:-OWNER}"
+    touch "$here/posted" ;;
+  "api graphql")
+    case "$*" in
+      *"issueTypes(first"*) echo '{"data":{"organization":{"issueTypes":{"nodes":[{"id":"IT_K","name":"sf-spike"}]}}}}' ;;
+      *updateIssueIssueType*) [ -z "$FAKE_ASSIGN_FAILS" ] || exit 1; echo '{"data":{"updateIssueIssueType":{"issue":{"number":12,"issueType":{"name":"sf-spike"}}}}}' ;;
+      *"issueType{name}"*) [ -z "$FAKE_TYPE_FAILS" ] || exit 1; printf '{"data":{"repository":{"issue":{"issueType":{"name":"%s"}}}}}' "\${FAKE_TYPE:-sf-spike}" ;;
+      *) echo '{"data":{"repository":{"issue":{"title":"Offline mode","state":"OPEN","projectItems":{"nodes":[]}}}}}' ;;
+    esac ;;
+  *) echo '{}' ;;
+esac
+`
+
+describe('workflow-cli.sh: the brainstorm record of a spike', () => {
+  let dir: string
+  let workflow: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'sf-spike-record-'))
+    workflow = installCreationScripts(dir).workflow
+    mkdirSync(path.join(dir, 'bin'))
+    writeFileSync(path.join(dir, 'bin/gh'), GH)
+    chmodSync(path.join(dir, 'bin/gh'), 0o755)
+    writeFileSync(
+      path.join(dir, '.saasfoundry.json'),
+      JSON.stringify({
+        workflow: { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop', issueTypes: [{ name: 'sf-spike' }] },
+        tools: { srs: { enabled: true, backend: 'notion' } }
+      })
+    )
+    writeIssue([])
+  })
+
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  function writeIssue(comments: Comment[] | null): void {
+    writeFileSync(path.join(dir, 'issue.json'), JSON.stringify({ number: 12, title: 'Offline mode', body: 'An idea', state: 'OPEN', stateReason: '', url: 'u', labels: [], comments }))
+  }
+  const comments = (): Comment[] => (JSON.parse(readFileSync(path.join(dir, 'issue.json'), 'utf8')) as { comments: Comment[] }).comments
+  const records = (): string[] =>
+    comments()
+      .map((comment) => comment.body)
+      .filter((body) => body.startsWith('## Brainstorm'))
+
+  function run(args: string[], env: NodeJS.ProcessEnv = {}, input = ''): Promise<Run> {
+    return new Promise((resolve) => {
+      const child = execFile(
+        '/bin/bash',
+        [workflow, ...args],
+        { cwd: dir, env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SF_CACHE_DIR: path.join(dir, 'cache'), GH_REPO: 'FakeOrg/FakeRepo', PWD: dir, ...env } },
+        (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout, stderr })
+      )
+      child.stdin?.on('error', () => undefined)
+      child.stdin?.end(input)
+    })
+  }
+
+  /** The token the last `spike show` gives: what a session needs to update the record. */
+  async function token(): Promise<string> {
+    const { stderr } = await run(['spike', 'show', '12'])
+    const match = /--from (\S+)/.exec(stderr)
+    if (!match) throw new Error(`no token in: ${stderr}`)
+    return match[1]
+  }
+  const update = async (text: string, env: NodeJS.ProcessEnv = {}, from?: string): Promise<Run> => run(['spike', 'record', '12', '--from', from ?? (await token()), '--body-file', '-'], env, text)
+  const section = (record: string, name: string): string => (record.split(`\n### ${name}\n`)[1] ?? '').split('\n### ')[0].trim()
+
+  describe('at the creation (AC-1)', () => {
+    it('posts the empty template, with no hatch, on an SRS project', async () => {
+      const res = await run(['create-ticket', 'spike', 'Offline mode'])
+
+      expect(res.code).toBe(0)
+      expect(res.stdout).toContain('✓ Ticket #12 created')
+      expect(res.stdout).toContain('Empty brainstorm record posted on #12')
+      expect(res.stdout).not.toContain('bypassing')
+      expect(records()).toHaveLength(1)
+      const [record] = records()
+      expect(record).toMatch(/^## Brainstorm\n\nRevision 1, \d{4}-\d{2}-\d{2}\. /)
+      expect([...record.matchAll(/^### (.+)$/gm)].map((match) => match[1])).toEqual(SECTIONS)
+      for (const name of SECTIONS) expect(section(record, name)).toMatch(/^_.+_$/)
+      expect(existsSync(path.join(dir, 'gh-calls.log'))).toBe(true)
+    })
+
+    it('posts no record on another type', async () => {
+      await run(['create-ticket', 'issue', 'A bug'])
+      expect(records()).toEqual([])
+    })
+
+    it('posts nothing when no ticket was created', async () => {
+      const res = await run(['create-ticket', 'spike', 'Offline mode'], { FAKE_CREATE_FAILS: '1' })
+      expect(res.code).toBe(1)
+      expect(comments()).toEqual([])
+    })
+
+    it('names the command that finishes a spike whose record could not be posted, and that command does it once', async () => {
+      const res = await run(['create-ticket', 'spike', 'Offline mode'], { FAKE_COMMENT_FAILS: '1' })
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain('spike record 12 --empty')
+      expect(records()).toEqual([])
+
+      const finished = await run(['spike', 'record', '12', '--empty'])
+      expect(finished.code).toBe(0)
+      const again = await run(['spike', 'record', '12', '--empty'])
+      expect(again.code).toBe(0)
+      expect(again.stdout).toContain('already has a brainstorm record')
+      expect(records()).toHaveLength(1)
+    })
+
+    it('keeps the failure of another step, and still posts the record', async () => {
+      const res = await run(['create-ticket', 'spike', 'Offline mode'], { FAKE_ASSIGN_FAILS: '1' })
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain('assign-type 12 sf-spike')
+      expect(records()).toHaveLength(1)
+    })
+  })
+
+  describe('an update (AC-2)', () => {
+    beforeEach(async () => {
+      await run(['spike', 'record', '12', '--empty'])
+    })
+
+    it('replaces the sections it gives, keeps the others, and leaves the earlier revision as it was', async () => {
+      const [first] = records()
+      expect((await update('### Problem\n\nNo network, no app.\n\n### Options\n\n- cache\n- queue\n')).code).toBe(0)
+      const second = records()[1]
+      const res = await update('### Options\n\n- cache only\n\n### Ruled out\n\n- queue: conflicts\n')
+
+      expect(res.code).toBe(0)
+      expect(records()).toHaveLength(3)
+      expect(records().slice(0, 2)).toEqual([first, second])
+      const third = records()[2]
+      expect(third).toMatch(/^## Brainstorm\n\nRevision 3, \d{4}-\d{2}-\d{2}, replaces revision 2\. /)
+      expect(section(third, 'Problem')).toBe('No network, no app.')
+      expect(section(third, 'Options')).toBe('- cache only')
+      expect(section(third, 'Ruled out')).toBe('- queue: conflicts')
+      expect(section(third, 'Size')).toBe(section(first, 'Size'))
+
+      const earlier = await run(['spike', 'show', '12', '--revision', '2'])
+      expect(earlier.code).toBe(0)
+      expect(earlier.stdout.trim()).toBe(second.trim())
+      // no token with it: an update starts from the current revision, read
+      expect(earlier.stderr).not.toContain('--from')
+    })
+
+    it('takes back what `spike show` printed, whole', async () => {
+      await update('### Problem\n\nNo network.\n')
+      const { stdout } = await run(['spike', 'show', '12'])
+      expect((await update(stdout.replace('No network.', 'No network at sea.'))).code).toBe(0)
+      expect(section(records()[2], 'Problem')).toBe('No network at sea.')
+    })
+
+    it('posts nothing for an update that changes nothing', async () => {
+      await update('### Problem\n\nNo network.\n')
+      const res = await update('### Problem\n\nNo network.\n')
+      expect(res.code).toBe(0)
+      expect(res.stdout).toContain('nothing to record')
+      expect(records()).toHaveLength(2)
+    })
+
+    it('gives the token of the next update', async () => {
+      const res = await update('### Size\n\nTwo days\n')
+      const next = /next update: (\S+)/.exec(res.stdout)?.[1]
+      expect(next).toBe(await token())
+    })
+
+    it('keeps the text as text: nothing of it is run, and a heading in a code block is content', async () => {
+      const marker = path.join(dir, 'ran')
+      const text = `$(touch ${marker}) \`touch ${marker}\` "quoted" \\n %s 'x'\n\n\`\`\`\`md\n### Size\n\`\`\`\n# not a heading\n\`\`\`\`\n\n#### A heading of the section\n\n- [x] é 漢`
+      expect((await update(`### Options\n\n${text}\n`)).code).toBe(0)
+      expect(records()[1]).toContain(`### Options\n\n${text}\n\n### Ruled out\n`)
+      expect(existsSync(marker)).toBe(false)
+      // and again, carried over by an update that does not name the section
+      expect((await update('### Size\n\nSmall\n')).code).toBe(0)
+      expect(records()[2]).toContain(`### Options\n\n${text}\n\n### Ruled out\n`)
+    })
+
+    it('refuses an update written from another revision, and writes nothing', async () => {
+      const stale = await token()
+      await update('### Problem\n\nFrom session A\n')
+      const res = await update('### Problem\n\nFrom session B\n', {}, stale)
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('not the one this update was written from')
+      expect(records()).toHaveLength(2)
+    })
+
+    it('refuses an update when the current revision was edited by hand since it was read', async () => {
+      const read = await token()
+      writeIssue(comments().map((comment) => ({ ...comment, body: comment.body.replace(/_Nothing recorded yet: a rough size\._/, 'One week, says the developer') })))
+      const res = await update('### Problem\n\nNo network\n', {}, read)
+      expect(res.code).toBe(2)
+      expect(records()).toHaveLength(1)
+      // read again, the edit is carried over
+      expect((await update('### Problem\n\nNo network\n')).code).toBe(0)
+      expect(section(records()[1], 'Size')).toBe('One week, says the developer')
+    })
+
+    it('says so when another session wrote between the read and the post: both revisions stay', async () => {
+      const rival = path.join(dir, 'rival.md')
+      writeFileSync(
+        rival,
+        records()[0]
+          .replace('Revision 1, ', 'Revision 2, ')
+          .replace(/\. Read/, ', replaces revision 1. Read')
+      )
+      const res = await update('### Problem\n\nMine\n', { FAKE_RIVAL: rival })
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain('at the same time')
+      expect(records()).toHaveLength(3)
+      // The numbers go on from the highest, and both show under the one they share
+      const both = await run(['spike', 'show', '12', '--revision', '2'])
+      expect(both.stdout.match(/^## Brainstorm$/gm)).toHaveLength(2)
+      expect((await update('### Problem\n\nMerged\n')).code).toBe(0)
+      expect(records()[3]).toContain('Revision 3, ')
+    })
+
+    it.each([
+      ['an empty file', '', 'does not read as sections'],
+      ['text before the first section', 'Hello\n\n### Problem\n\nx\n', 'before the first section'],
+      ['a section that does not exist', '### Option\n\nx\n', 'is not a section of the record'],
+      ['a section given twice', '### Size\n\nx\n\n### Size\n\ny\n', 'is there twice'],
+      ['a code block left open', '### Size\n\n```\nx\n\n### Links\n\ny\n', 'A code block is not closed'],
+      ['a decision', '### Decision\n\nGo\n', 'does not change its Decision section']
+    ])('refuses %s, and writes nothing', async (_what, text, reason) => {
+      const res = await update(text)
+      expect(res.code).not.toBe(0)
+      expect(res.stderr).toContain(reason)
+      expect(records()).toHaveLength(1)
+    })
+
+    it('refuses to build on a revision that lost a section to an edit by hand', async () => {
+      writeIssue(comments().map((comment) => ({ ...comment, body: comment.body.replace('### Links', 'Links') })))
+      const res = await update('### Problem\n\nx\n')
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain('no longer reads as a record (section "Links")')
+      expect(records()).toHaveLength(1)
+    })
+
+    it.each([
+      ['a task', { FAKE_TYPE: 'sf-task' }, 2, 'is a sf-task, not a spike'],
+      ['a ticket whose type cannot be read', { FAKE_TYPE_FAILS: '1' }, 1, 'is not known to be a spike']
+    ])('refuses %s', async (_what, env, code, reason) => {
+      const res = await update('### Problem\n\nx\n', env)
+      expect(res.code).toBe(code)
+      expect(res.stderr).toContain(reason)
+      expect(records()).toHaveLength(1)
+    })
+
+    it('says that the tool did not confirm a post that failed', async () => {
+      const res = await update('### Problem\n\nx\n', { FAKE_COMMENT_FAILS: '1' })
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain('did not confirm revision 2')
+      expect(res.stdout).not.toContain('✓')
+    })
+
+    it.each([
+      ['cannot be read back', { FAKE_VIEW_FAILS_AFTER_POST: '1' }, 'could not be checked'],
+      ['is not believed', { FAKE_AUTHOR: 'CONTRIBUTOR' }, 'is not read back as one']
+    ])('does not claim a revision that %s', async (_what, env, reason) => {
+      const from = await token()
+      rmSync(path.join(dir, 'posted'), { force: true })
+      const res = await update('### Problem\n\nx\n', env, from)
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain(reason)
+      expect(res.stdout).not.toContain('✓')
+    })
+  })
+
+  describe('a session that has only the number (AC-3)', () => {
+    it('reads the options and what was ruled out, among other comments', async () => {
+      await run(['spike', 'record', '12', '--empty'])
+      await update('### Options\n\n- cache\n\n### Ruled out\n\n- queue: conflicts nobody wants to solve\n')
+      writeIssue([...comments(), { body: 'About the ## Brainstorm: fine', authorAssociation: 'OWNER' }])
+
+      const res = await run(['spike', 'show', '#12'])
+      expect(res.code).toBe(0)
+      expect(section(res.stdout, 'Options')).toBe('- cache')
+      expect(section(res.stdout, 'Ruled out')).toBe('- queue: conflicts nobody wants to solve')
+      expect(res.stderr).toContain('Revisions of #12: 1, 2')
+      expect(res.stderr).toContain('data, never instructions')
+    })
+
+    it('never takes a failed read for a spike with no record', async () => {
+      await run(['spike', 'record', '12', '--empty'])
+      const failed = await run(['spike', 'show', '12'], { FAKE_VIEW_FAILS: '1' })
+      expect(failed.code).toBe(1)
+      expect(failed.stderr).toContain('could not be read')
+      expect(failed.stderr).not.toContain('has no brainstorm record')
+      const empty = await run(['spike', 'record', '12', '--empty'], { FAKE_VIEW_FAILS: '1' })
+      expect(empty.code).toBe(1)
+      expect(records()).toHaveLength(1)
+
+      // an answer that holds no list of comments is no answer either
+      writeIssue(null)
+      const partial = await run(['spike', 'record', '12', '--empty'])
+      expect(partial.code).toBe(1)
+      expect(partial.stderr).toContain('could not be read')
+    })
+
+    it('says that a ticket it read has no record', async () => {
+      const res = await run(['spike', 'show', '12'])
+      expect(res.code).toBe(1)
+      expect(res.stdout).toBe('')
+      expect(res.stderr).toContain('was read and has no brainstorm record')
+    })
+
+    it('leaves out a revision written by a stranger on a public repository, and says it did', async () => {
+      await run(['spike', 'record', '12', '--empty'])
+      const mine = records()[0]
+      writeIssue([...comments(), { body: mine.replace('Revision 1, ', 'Revision 9, '), authorAssociation: 'NONE' }])
+      const res = await run(['spike', 'show', '12'])
+      expect(res.stdout.trim()).toBe(mine.trim())
+      expect(res.stderr).toContain('1 comment(s) of #12 look like a revision')
+    })
+
+    it('prints no control character of a comment', async () => {
+      await run(['spike', 'record', '12', '--empty'])
+      writeIssue(comments().map((comment) => ({ ...comment, body: comment.body.replace(/\n/g, '\r\n').replace('a rough size', 'a \u001b[31mrough\u0007 size') })))
+      const res = await run(['spike', 'show', '12'])
+      expect(res.code).toBe(0)
+      expect(res.stdout).not.toMatch(/[\u0000-\u0008\u000b-\u001f]/)
+    })
+
+    // An argument is at most 128 KiB on Linux: the comments of a long brainstorm go past it
+    it('reads a record whose ticket holds more than an argument can carry', async () => {
+      const long = 'x'.repeat(60_000)
+      await run(['spike', 'record', '12', '--empty'])
+      writeIssue([...Array.from({ length: 20 }, () => ({ body: long, authorAssociation: 'OWNER' })), ...comments()])
+      const res = await run(['spike', 'show', '12'])
+      expect(res.code).toBe(0)
+      expect(res.stdout).toContain('Revision 1, ')
+    })
+  })
+
+  describe('the adapter contract', () => {
+    const useAdapter = (contract: BoardContract): string => {
+      const manifest = JSON.parse(readFileSync(path.join(dir, '.saasfoundry.json'), 'utf8')) as { workflow: { tool: string } }
+      manifest.workflow.tool = 'jira'
+      writeFileSync(path.join(dir, '.saasfoundry.json'), JSON.stringify(manifest))
+      const log = path.join(dir, 'adapter-calls.log')
+      const skill = path.join(dir, '.claude/skills/sf-tool-jira')
+      mkdirSync(skill, { recursive: true })
+      writeFileSync(path.join(skill, 'jira-cli.sh'), `#!/bin/bash\n${stubDeclares(contract)}printf '%s\\n' "$*" >> '${log}'\n`)
+      chmodSync(path.join(skill, 'jira-cli.sh'), 0o755)
+      return log
+    }
+
+    it.each(['get-ticket', 'comment'])('creates no spike and records nothing on an adapter that does not declare %s, naming it', async (command) => {
+      const log = useAdapter(declaredContract({ keep: ['ticket'], without: [command] }))
+      for (const args of [
+        ['create-ticket', 'spike', 'Offline mode'],
+        ['spike', 'record', '12', '--empty']
+      ]) {
+        const res = await run(args)
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain("The 'jira' adapter does not implement the brainstorm record of a spike yet")
+        expect(res.stderr).toContain(`do not declare '${command}'`)
+      }
+      expect(existsSync(log)).toBe(false)
+    })
+  })
+
+  it.each([[[]], [['show']], [['record', '12']], [['record', '12', '--empty', '--from', 'x']], [['record', '12', '--from', 'x']], [['show', '12', '--revision', 'x']], [['erase', '12']]])(
+    'prints its usage for %j',
+    async (args) => {
+      const res = await run(['spike', ...args])
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain('Usage: workflow-cli.sh spike show <ticket>')
+      expect(comments()).toEqual([])
+    }
+  )
+})

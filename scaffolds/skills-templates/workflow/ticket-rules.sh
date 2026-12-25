@@ -36,7 +36,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   exit 1
 fi
 
-TICKET_SRS_BACKEND="" TICKET_SRS_EXEMPT_KIND="" TICKET_INHERITED_MILESTONE="" TICKET_PARENT=""
+TICKET_SRS_BACKEND="" TICKET_SRS_EXEMPT_KIND="" TICKET_INHERITED_MILESTONE="" TICKET_PARENT="" TICKET_CREATED_TYPE=""
 
 # The skills folder this copy sits in, from the project root: .claude/skills for Claude Code, .agents/skills for Codex and Kimi. The
 # refusals name the files of the workflow skill and of the SRS skill, which are next to this one wherever the copy is.
@@ -444,6 +444,8 @@ rules_create_ticket() {
     TICKET_SRS_BACKEND=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json 2>/dev/null) || refuse_unreadable_manifest "tools.srs.backend is not readable"
     # With the developer's hatch, the hatch alone is recorded, as for the other kinds
     [ -z "$TICKET_SRS_BACKEND" ] || [ -n "$BYPASS_SRS_REASON" ] || TICKET_SRS_EXEMPT_KIND=spike
+    # workflow-cli.sh posts the brainstorm record on it once it exists
+    TICKET_CREATED_TYPE=spike
   elif [ -z "$DRAFTING_LABEL" ] && srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
     echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${TICKET_SRS_BACKEND}).${ERR_NC}" >&2
     echo "  Feature tickets are spawned from a drafted SRS version page via:" >&2
@@ -459,7 +461,7 @@ rules_create_ticket() {
 apply_ticket_rules() {
   local command=$1
   shift
-  TICKET_SRS_BACKEND="" TICKET_SRS_EXEMPT_KIND="" TICKET_INHERITED_MILESTONE=""
+  TICKET_SRS_BACKEND="" TICKET_SRS_EXEMPT_KIND="" TICKET_INHERITED_MILESTONE="" TICKET_CREATED_TYPE=""
   case "$command" in
     create-ticket) rules_create_ticket "$@" ;;
     create-subtask) rules_create_subtask "$@" ;;

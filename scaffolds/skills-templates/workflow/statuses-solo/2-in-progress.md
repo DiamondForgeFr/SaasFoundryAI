@@ -12,7 +12,7 @@ Active development: branch, child tickets, iterative commits, validation, push.
 ## Ticket type
 
 - **Epic** (`sf-epic`): no branch, commit or PR. Create and coordinate delivery-parent children only; its status is derived from them.
-- **Spike** (`sf-spike`): no branch, commit or PR. It waits here for the developer's decision.
+- **Spike** (`sf-spike`): no branch, commit or PR: keep its brainstorm record ([spikes.md](../reference/spikes.md)) until the developer decides.
 - **Story / Task / Issue**: the steps below.
 - **Child ticket**: a native sub-issue made with `create-subtask` (step 8).
 - **Release ticket**: enters here when its RC branch is cut and goes to AI testing once that branch is pushed, before it is merged and deleted ([pull-requests.md](../reference/pull-requests.md), "A

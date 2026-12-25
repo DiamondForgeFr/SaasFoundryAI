@@ -1,7 +1,5 @@
 # Complexity-Based Adaptive Workflow
 
-This directory contains complexity configurations that adapt the workflow process based on ticket complexity.
-
 ## Complexity Levels
 
 | Level       | Label      | Style              | Use Case                               |
@@ -15,14 +13,12 @@ This directory contains complexity configurations that adapt the workflow proces
 
 ### 1. Complexity Detection
 
-When a ticket enters Backlog, the AI suggests a complexity level based on:
+When a ticket enters Backlog, the AI suggests a level, and the developer decides, based on:
 
 - Number of files potentially impacted
 - Keywords in description (auth, payment, security → complex)
 - Risk assessment
 - Historical similar tickets
-
-**Developer always has final say on complexity tag.**
 
 ### 2. Adaptive Steps
 
@@ -64,51 +60,9 @@ Each complexity level enables/disables workflow steps:
 - **Examine: Adversarial review (security, logic, performance)**
 - Tests: Unit + E2E + regression mandatory (80% coverage)
 
-### 3. Configuration Format
-
-Each `.yml` file contains:
-
-```yaml
-name: complexity-level
-label: "Display label"
-description: "Description"
-
-skipStatuses: []  # Which statuses can be skipped
-
-steps:
-  analyze:
-    enabled: boolean
-    depth: "minimal" | "standard" | "deep"
-    agents: number  # 0-10
-  plan:
-    enabled: boolean
-    depth: "minimal" | "detailed" | "comprehensive"
-    approval: boolean
-  subtasks:
-    enabled: boolean
-    mandatory: boolean
-  execute:
-    taskKind: task-kind  # delivery by a delegated agent, sized to the work
-  examine:
-    enabled: boolean
-  tests:
-    type: "optional" | "recommended" | "mandatory"
-    mandatory: boolean
-
-testing:
-  unit: boolean
-  e2e: boolean
-  regression: boolean
-  coverage: number | null
-
-aiInstructions: |
-  Guidance for AI on how to approach this complexity level
-```
-
 ## Schema
 
-The format above is the summary; this section is the reference. A profile is one file, `complexity/<name>.yml`, where `<name>` is the value of the ticket label `complexity: <name>` and equals the
-`name` key.
+A profile is one file, `complexity/<name>.yml`, where `<name>` is the value of the ticket label `complexity: <name>` and equals the `name` key.
 
 Two kinds of keys exist, and the difference matters when you edit one:
 
@@ -179,10 +133,6 @@ The four level names are not discovered from the directory. They are repeated in
 | `scripts/detect-complexity.sh`                                             | The keyword scoring and the score thresholds that choose `bug`, `low`, `medium` or `complex`.        |
 | `workflow-cli.sh test`                                                     | Adversarial review is tied to the literal level `complex`.                                           |
 
-## Example
-
-`medium.yml` is the profile to read or copy: the table above says who reads each of its keys. The other three follow the same shape; "Adaptive Steps" above says what sets each apart.
-
 ## Adding or changing a profile
 
 **Changing the behaviour of an existing level** (the common case): edit its `.yml`.
@@ -194,14 +144,10 @@ The four level names are not discovered from the directory. They are repeated in
 
 **Adding a new level** needs more than a new file, because the names are fixed in code (see the table above):
 
-1. Create `complexity/<name>.yml` from the closest existing profile.
+1. Create `complexity/<name>.yml` from the closest existing profile (`medium.yml` is the one to copy by default).
 2. Add the name to `set-complexity` (`github-projects-cli.sh`) and `create-ticket --complexity` (`ticket-rules.sh`), and to the label checks in `workflow-cli.sh`.
 3. Add a `case` branch to `scripts/analyze.sh` and `scripts/plan.sh`, and a score range to `scripts/detect-complexity.sh` if it should be suggested automatically.
 4. Create the `complexity: <name>` label on the board repository, document the level in the tables of this file and of `SKILL.md`.
 5. Add a test for the new accepted value; a level that exists only as a file is rejected by `retag` and by the guard.
 
-Changing a level's rigor is a workflow change: ticket by ticket, `retag` is the supported way to move a ticket to another level, not editing the profile.
-
-## Changing Complexity
-
-A ticket whose complexity changes during development takes it with `workflow-cli.sh retag <ticket> <level>`: the remaining steps follow the new level.
+Changing a level's rigor is a workflow change. To change the level of one ticket, even during development, run `workflow-cli.sh retag <ticket> <level>`: the remaining steps follow the new level.

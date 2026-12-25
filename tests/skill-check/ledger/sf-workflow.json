@@ -82,6 +82,21 @@
       "source": "workflow-cli.parent-child-guards.spec.ts"
     },
     {
+      "id": "spike-record",
+      "summary": "A spike is resumed from its brainstorm record, which the agent updates at each exchange from the revision it read; the decision is the developer's",
+      "owner": "reference/spikes.md",
+      "tier": "disclosed",
+      "tokens": [
+        "spike show <ticket>",
+        "spike record <ticket> --from <token> --body-file <file>",
+        "Update it at each exchange",
+        "Never record over a revision you have not read",
+        "`Decision` is the developer's"
+      ],
+      "pointer": { "from": "SKILL.md", "match": "reference/spikes.md", "lead": "You open, resume or discuss a spike" },
+      "source": "workflow-cli.spike-record.spec.ts"
+    },
+    {
       "id": "delegation-routing",
       "summary": "Delegate by task kind through the route; a subtask states file set, expected result and check",
       "owner": "reference/delegation.md",

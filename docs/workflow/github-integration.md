@@ -603,7 +603,28 @@ spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issue
 
 - map the logical `sf-spike` to a type of the tool, using an existing Spike type when the tool or the project has one, else one it creates or one the manifest declares;
 - return `sf-spike` from `get-issue-type` for such a ticket: the guards read the type through it;
-- have `create-ticket spike` give the ticket that type, and create nothing when it cannot.
+- have `create-ticket spike` give the ticket that type, and create nothing when it cannot;
+- hold its brainstorm record: `comment` posts a comment, and `get-ticket --json` returns every comment of the ticket, oldest first, with its text as it was posted (the line breaks and the `##` and
+  `###` headings included), and fails rather than leave some out. An adapter that does not declare both is refused by name before a spike is created.
+
+### The brainstorm record
+
+A spike is worth what is left of its discussion. Each one carries a record with eight sections: Problem, For whom, Options, Ruled out (with why), Open questions, Size, Links, Decision.
+`create-ticket spike` posts it empty, and the agent updates it at each exchange, so that a later session, on another machine or with another agent, resumes from the ticket number alone.
+
+| Command                                                                      | What it does                                                                                        |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `workflow-cli.sh spike show <ticket>`                                        | Prints the current revision, then the list of revisions and the token the next update needs         |
+| `workflow-cli.sh spike show <ticket> --revision <n>`                         | Prints an earlier revision                                                                          |
+| `workflow-cli.sh spike record <ticket> --from <token> --body-file <file\|->` | Posts the next revision: the sections of the file replace those of the current one, the others stay |
+| `workflow-cli.sh spike record <ticket> --empty`                              | Posts the empty record on a spike that has none, for example after a creation that failed half-way  |
+
+- **A revision is a comment** on the ticket, headed `## Brainstorm`. An update posts a new one and edits nothing, so the earlier ones stay readable on the ticket.
+- **An update names the revision it was written from** (`--from`). When another session has recorded since, or someone edited the comment by hand, it is refused and nothing is posted. When two
+  sessions post at the same instant, both revisions stay on the ticket and the command says so.
+- **An update cannot change the Decision section**: the decision is the developer's.
+- **Not every comment counts.** On a public repository anyone can comment, so a revision written by someone who is not an owner, a member or a collaborator is left out, and `spike show` says it was.
+- **A failed read is never an empty record.** `spike show` says either that the comments could not be read, or that it read them and there is no record.
 
 ## Other board tools
 
