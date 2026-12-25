@@ -33,4 +33,4 @@ change warrants it. Make that review effortless: a clear PR description, a compl
 ## Branch convention
 
 The `→ In Review` guard and the `→ Done` PR-merged guard match branches by the ticket number, as `.saasfoundry.json` → `workflow.branchNaming` declares it (`feature/{N}-{description}`,
-`fix/{N}-{description}`). A branch without the `{N}` prefix (such as `fix/some-name`) silently fails both and forces an escape hatch on every ticket: realign `branchNaming`, never "fix" the regex.
+`fix/{N}-{description}`). A branch without the `{N}` prefix silently fails both and forces an escape hatch on every ticket: realign `branchNaming`, never "fix" the regex.

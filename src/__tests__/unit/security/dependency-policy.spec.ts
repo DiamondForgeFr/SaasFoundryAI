@@ -600,11 +600,24 @@ describe('evaluatePolicy', () => {
       ])
     })
 
+    it('names the location of a package that can be fixed outside the root, so a partial bump says which lockfile (#1526)', () => {
+      const findings = [finding({ fixed: '1.1.0' }), finding({ fixed: '1.1.0', location: 'web' })]
+      expect(evaluate(findings, review('2026-12-31')).notes).toEqual([
+        'the review of GHSA-aaaa-bbbb-cccc covers left-pad (fixed in 1.1.0), left-pad in web (fixed in 1.1.0): bump, unless the bump breaks the build and the reason says so'
+      ])
+    })
+
     it('keeps that note within the length the report accepts, however many packages (#1526)', () => {
       const findings = Array.from({ length: 12 }, (_value, index) => finding({ package: `${'p'.repeat(200)}-${index}`, fixAvailable: true }))
       const [note] = evaluate(findings, review('2026-12-31')).notes
       expect(note).toContain('and 9 more')
       expect(note.length).toBeLessThanOrEqual(1000)
+      const [deep] = evaluate(
+        findings.map((entry) => ({ ...entry, location: 'd'.repeat(300) })),
+        review('2026-12-31')
+      ).notes
+      expect(deep).toContain('and 11 more')
+      expect(deep.length).toBeLessThanOrEqual(1000)
     })
 
     it('says nothing of a fixed version where no review accepts anything (#1526)', () => {

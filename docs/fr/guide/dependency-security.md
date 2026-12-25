@@ -274,19 +274,20 @@ les deux semaines. Revoyez le constat, ne le faites pas taire : la raison est ce
 
 Un constat bloquant se corrige en montant la dépendance à sa version corrigée ou au-delà. Pour une dépendance transitive, mettez à jour le parent qui la demande ou régénérez le lockfile, et n'utilisez
 une entrée `overrides` qu'en dernier recours. Pour la bibliothèque standard de Go, changez la ligne `go` ou `toolchain` du `go.mod` racine ; un projet sans `go.mod` racine est contrôlé avec le dernier
-Go stable (voir les limites connues), de sorte qu'aucune de ces lignes ne change le résultat. Quand une montée fonctionne à certains endroits et pas à d'autres, montez partout où c'est possible et
-nommez dans la revue l'emplacement qui ne peut pas l'être.
+Go stable (voir les limites connues), de sorte qu'aucune de ces lignes ne change le résultat : relancez le contrôle quand un Go stable contient le correctif, ou revoyez d'ici là. Quand une montée
+fonctionne à certains endroits et pas à d'autres, montez partout où c'est possible et nommez dans la revue l'emplacement qui ne peut pas l'être.
 
 Une revue sert à ce qui ne peut pas être monté : il n'existe pas de correctif, ou la montée casse le build. **Un rapport sans version corrigée ne prouve pas qu'il n'existe pas de correctif** : npm
-peut en avoir un pour une plage qui ne nomme aucune version, typiquement pour un paquet transitif. Lisez l'avis, ou demandez à npm s'il a un correctif, avant de revoir. La `reason` d'une revue dit
-pourquoi le constat ne s'applique pas ou ce qui casse, et son `expires` est au plus à **90 jours**. Dans la correction d'un blocage partagé, l'agent suit la même règle et indique pour chaque avis
+peut en avoir un pour une plage qui ne nomme aucune version, typiquement pour un paquet transitif. Avant de revoir, lisez l'avis et le champ `fixAvailable` de `npm audit --json`. Un `false` n'y prouve
+rien non plus, npm donnant une seule valeur par paquet et non par chemin, et le correctif qu'il propose peut être un changement majeur ou une version plus ancienne du parent. La `reason` d'une revue
+dit pourquoi le constat ne s'applique pas ou ce qui casse, et son `expires` est au plus à **90 jours**. Dans la correction d'un blocage partagé, l'agent suit la même règle et indique pour chaque avis
 laquelle des deux actions il a faite, en commentaire du ticket et dans la description de la pull request de correction.
 
 Le contrôle ne refuse pas une revue qui enfreint cette règle : une politique qu'un projet a déjà continue donc de fonctionner. Il ajoute une note au rapport pour :
 
 - une revue qui court à plus de 90 jours ;
-- une revue qui accepte un constat bloquant ayant une version corrigée, ou pour lequel npm dit avoir un correctif. La note nomme les paquets. Aucun contrôle ne peut dire si cette montée casse le build
-  : lisez la raison.
+- une revue qui accepte un constat bloquant ayant une version corrigée, ou pour lequel npm dit avoir un correctif. La note nomme les paquets, avec leur emplacement hors de la racine. Aucun contrôle ne
+  peut dire si cette montée casse le build : lisez la raison.
 
 Une revue sans `reason` ou sans date `expires` rend la politique invalide (code 2).
 

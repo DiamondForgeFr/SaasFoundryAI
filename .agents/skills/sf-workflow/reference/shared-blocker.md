@@ -15,22 +15,18 @@ A check red for advisories a pull request did not bring blocks everybody. What a
 
 ## Bump first, else review
 
-Per advisory:
-
-- **Bump** to the fixed version or later: the dependency, or for the standard library the `go` or `toolchain` line of the root `go.mod`. A transitive one: update its parent or refresh the lockfile, an
-  override as a last resort. Bump wherever it can be: the review names the location that cannot. With no root `go.mod` the scan uses the latest stable Go, which no line changes. Build and test; the
-  scan of the fix goes green.
+- **Bump** to the fixed version or later: the dependency, or for the standard library the `go` or `toolchain` line of the root `go.mod`. Transitive: update its parent or the lockfile, an override
+  last. Bump wherever it can be: the review names the location that cannot. Without a root `go.mod` the scan uses the latest stable Go: rescan once it has the fix, or review until then. Build, test;
+  the scan of the fix goes green.
 - **Review** only with no fix, or a bump that breaks the build: a `reviewed` entry of `security/dependencies.json` (`advisory`; `reason`: why it does not apply, or what breaks; `expires`, at most 90
   days ahead).
 
-No fixed version in the report is no proof: read the advisory, or ask whether npm has a fix. Never review an advisory whose fixed version the project can take. One line per advisory, in a ticket
-comment and in the description of the fix's pull request: the version bumped to, or the review, its expiry and why no bump.
+No fixed version in the report is no proof: read the advisory, and `fixAvailable` of `npm audit --json`. Nor is its `false` (one value per package, not per path), and it may propose a major change or
+an older parent. Never review an advisory whose fixed version the project can take. One line per advisory, on the ticket and the fix's pull request: the version bumped to, or the review, its expiry
+and why no bump.
 
 ## The base of the fix
 
-The blocked pull request's `head.base` (`classify --json`); of a release pull request (into the release branch), its head branch (`gh pr view <n> --json headRefName`).
-
-Off the working branch, `workflow-cli.sh base-branch <ticket>` must print it. If not, `workflow-cli.sh milestone assign <ticket> <milestone>` (the branch's, in `sf workflow line list`; a stream:
-`gh issue edit <ticket> --add-label <label>`), and check again. Still another branch: stop and tell the developer.
-
-Open it with `workflow-cli.sh create-pr <ticket> --draft --base <base>`.
+The blocked pull request's `head.base` (`classify --json`); of a release pull request (into the release branch), its head branch (`gh pr view <n> --json headRefName`). Off the working branch,
+`workflow-cli.sh base-branch <ticket>` must print it. If not, `workflow-cli.sh milestone assign <ticket> <milestone>` (the branch's, in `sf workflow line list`; a stream:
+`gh issue edit <ticket> --add-label <label>`), and check again. Still another branch: stop and tell the developer. Open it: `workflow-cli.sh create-pr <ticket> --draft --base <base>`.

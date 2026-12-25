@@ -87,13 +87,15 @@ describe.each(RED_CHECK_DOCUMENTS)('the shared-blocker guidance — %s', (_label
   })
 
   it('covers a transitive dependency, a partial bump and a Go module the line does not reach (#1526)', () => {
-    expect(reference).toContain('A transitive one: update its parent or refresh the lockfile, an override as a last resort.')
+    expect(reference).toContain('Transitive: update its parent or the lockfile, an override last.')
     expect(reference).toContain('Bump wherever it can be: the review names the location that cannot.')
-    expect(reference).toContain('With no root `go.mod` the scan uses the latest stable Go, which no line changes.')
+    expect(reference).toContain('Without a root `go.mod` the scan uses the latest stable Go: rescan once it has the fix, or review until then.')
   })
 
   it('takes a missing fixed version for no proof that there is no fix (#1526, AC-4)', () => {
-    expect(reference).toContain('No fixed version in the report is no proof: read the advisory, or ask whether npm has a fix.')
+    expect(reference).toContain(
+      'No fixed version in the report is no proof: read the advisory, and `fixAvailable` of `npm audit --json`. Nor is its `false` (one value per package, not per path), and it may propose a major change or an older parent.'
+    )
   })
 
   it('has a review only where no bump is possible, with an id, a reason and an expiry within the limit of the scan (#1526, AC-2 and AC-4)', () => {
@@ -105,7 +107,7 @@ describe.each(RED_CHECK_DOCUMENTS)('the shared-blocker guidance — %s', (_label
   })
 
   it('has the ticket and the pull request of the fix say which of the two was done, per advisory (#1526, AC-3)', () => {
-    expect(reference).toContain("One line per advisory, in a ticket comment and in the description of the fix's pull request: the version bumped to, or the review, its expiry and why no bump.")
+    expect(reference).toContain("One line per advisory, on the ticket and the fix's pull request: the version bumped to, or the review, its expiry and why no bump.")
   })
 
   it('sends the session from the hand-backs of the delegation reference to it', () => {
