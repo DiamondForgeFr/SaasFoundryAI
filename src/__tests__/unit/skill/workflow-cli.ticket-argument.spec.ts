@@ -64,7 +64,9 @@ const COMMANDS: Array<[string, (ticket: string) => string[]]> = [
   ['transition-drafting, --ticket', (t) => ['transition-drafting', 'PROJ-42', 'spawning', '--ticket', t]],
   ['milestone assign', (t) => ['milestone', 'assign', t, 'v1.0.0']],
   ['milestone of', (t) => ['milestone', 'of', t]],
-  ['milestone progress', (t) => ['milestone', 'progress', t]]
+  ['milestone progress', (t) => ['milestone', 'progress', t]],
+  ['spike show', (t) => ['spike', 'show', t]],
+  ['spike record', (t) => ['spike', 'record', t, '--empty']]
 ]
 
 describe('a value that is not a ticket of the project', () => {
