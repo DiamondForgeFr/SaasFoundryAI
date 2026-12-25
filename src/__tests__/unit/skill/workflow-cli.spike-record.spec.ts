@@ -699,6 +699,123 @@ exit "\${FAKE_LATE_EXIT:-0}"
     })
   })
 
+  // #1575: the same record in a project that names its tickets by a number, and in one that names them by a key
+  describe.each([
+    { style: 'number', id: '12', name: '#12' },
+    { style: 'key', id: 'PROJ-12', name: 'PROJ-12' }
+  ])('where a ticket is written $name', ({ style, id, name }) => {
+    const CREATE = ['create-ticket', 'spike', 'Idea']
+    const log = (): string => (existsSync(path.join(dir, 'board.log')) ? readFileSync(path.join(dir, 'board.log'), 'utf8') : '')
+
+    beforeEach(() => {
+      const manifest = JSON.parse(readFileSync(path.join(dir, '.saasfoundry.json'), 'utf8')) as { workflow: Record<string, unknown> }
+      manifest.workflow.tool = 'jira'
+      if (style === 'key') manifest.workflow.ticketKey = { style: 'key', projectKey: 'PROJ' }
+      writeFileSync(path.join(dir, '.saasfoundry.json'), JSON.stringify(manifest))
+      // A board that knows one ticket, keeps its comments, and says what it created the way FAKE_CREATED tells it to
+      const skill = path.join(dir, '.claude/skills/sf-tool-jira')
+      mkdirSync(skill, { recursive: true })
+      writeFileSync(
+        path.join(skill, 'jira-cli.sh'),
+        `#!/bin/bash
+${stubDeclares(declaredContract({ keep: ['ticket'] }))}here=${dir}
+printf '%s\\n' "$*" >> "$here/board.log"
+[ "$1" = create-ticket ] || [ "$2" = '${id}' ] || exit 1
+case "$1" in
+  create-ticket) printf '%s\\n' "$FAKE_CREATED"; exit "\${FAKE_EXIT:-0}" ;;
+  get-ticket) cat "$here/issue.json" ;;
+  get-issue-type) printf '{"name":"%s"}' "\${FAKE_TYPE:-sf-spike}" ;;
+  comment) [ -z "$FAKE_COMMENT_FAILS" ] || exit 1
+    jq -c --rawfile body "$3" '.comments += [{body: $body, authorAssociation: "OWNER"}]' "$here/issue.json" > "$here/issue.tmp" && mv "$here/issue.tmp" "$here/issue.json" ;;
+esac
+`
+      )
+      chmodSync(path.join(skill, 'jira-cli.sh'), 0o755)
+    })
+
+    it('posts the record on the ticket the board says it created', async () => {
+      const res = await run(CREATE, { FAKE_CREATED: `✓ Ticket ${name} created` })
+      expect(res).toMatchObject({ code: 0, stderr: '' })
+      expect(res.stdout).toContain(`Empty brainstorm record posted on ${name}\n`)
+      expect(log()).toMatch(new RegExp(`^comment ${id} `, 'm'))
+      expect(records()).toHaveLength(1)
+    })
+
+    it('reads that ticket from the object of --json, and keeps stdout to it', async () => {
+      const object = JSON.stringify({ ticket: id, url: `https://board.example/${id}` })
+      const res = await run([...CREATE, '--json'], { FAKE_CREATED: object })
+      expect(res).toMatchObject({ code: 0, stdout: `${object}\n` })
+      expect(res.stderr).toContain(`Empty brainstorm record posted on ${name}\n`)
+      expect(records()).toHaveLength(1)
+    })
+
+    it('names the ticket, and the command that finishes it, when the record could not be posted', async () => {
+      const res = await run(CREATE, { FAKE_CREATED: `✓ Ticket ${name} created`, FAKE_COMMENT_FAILS: '1' })
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain(`✗ Spike ${name} exists`)
+      expect(res.stderr).toContain(`    workflow-cli.sh spike record ${id} --empty\n`)
+    })
+
+    it('names it the same way when the record is read, updated or refused', async () => {
+      const said: string[] = []
+      const say = async (args: string[], env: NodeJS.ProcessEnv = {}, input = ''): Promise<string> => {
+        const { stdout, stderr } = await run(['spike', ...args], env, input)
+        said.push(stdout + stderr)
+        return stdout + stderr
+      }
+      expect(await say(['show', id])).toContain(`${name} was read and has no brainstorm record`)
+      expect(await say(['record', id, '--from', '1-abc', '--body-file', '-'], {}, '### Size\n\nsmall\n')).toContain(`✗ ${name} has no brainstorm record to update`)
+      expect(await say(['record', id, '--empty'], { FAKE_TYPE: 'sf-task' })).toContain(`✗ ${name} is a `)
+      expect(await say(['record', id, '--empty'])).toContain(`posted on ${name}\n`)
+      expect(await say(['record', id, '--empty'])).toContain(`${name} already has a brainstorm record`)
+      const shown = await say(['show', id])
+      expect(shown).toContain(`Revisions of ${name}: 1`)
+      const from = /--from (\S+)/.exec(shown)?.[1] ?? ''
+      expect(await say(['show', id, '--revision', '7'])).toContain(`${name} has no revision 7.`)
+      expect(await say(['record', id, '--from', '1-abc', '--body-file', '-'], {}, '### Size\n\nsmall\n')).toContain(`The record of ${name} is not the one`)
+      expect(await say(['record', id, '--from', from, '--body-file', '-'], {}, '### Size\n\nsmall\n')).toContain(`recorded on ${name}\n`)
+      expect(records()).toHaveLength(2)
+
+      const [first, second] = comments()
+      writeIssue([{ ...first, authorAssociation: 'NONE' }, second])
+      expect(await say(['show', id])).toContain(`comment(s) of ${name} look like`)
+      expect(said[said.length - 1]).toContain(`Not on ${name}: revision 1`)
+      writeIssue([{ ...first, body: first.body.replace('## Brainstorm', '## Brainstorm notes') }, second])
+      expect(await say(['show', id])).toContain(`record of ${name} has a comment that looks like`)
+      writeIssue([{ body: second.body } as Comment])
+      expect(await say(['show', id])).toContain(`the brainstorm record of ${name}, so it cannot`)
+      writeIssue(null)
+      expect(await say(['show', id])).toContain(`The comments of ${name} could not be read`)
+      if (style === 'key') expect(said.join('\n')).not.toMatch(/#(?:PROJ|\d)/)
+    })
+  })
+
+  // #1575: only a key of the project is the ticket that was created, and a key has no `#`
+  it.each([
+    ['another project', '✓ Ticket OTHER-12 created', '{"ticket":"OTHER-12"}'],
+    ['a number', '✓ Ticket #12 created', '{"ticket":"12"}'],
+    ['a key after a #', '✓ Ticket #PROJ-12 created', '{"ticket":"#PROJ-12"}'],
+    ['two keys', '✓ Ticket PROJ-12 created\n✓ Ticket PROJ-13 created', '{"ticket":"PROJ-12"}{"ticket":"PROJ-13"}']
+  ])('posts nowhere, where tickets are keys, when the board names %s', async (_what, line, object) => {
+    const manifest = JSON.parse(readFileSync(path.join(dir, '.saasfoundry.json'), 'utf8')) as { workflow: Record<string, unknown> }
+    manifest.workflow.tool = 'jira'
+    manifest.workflow.ticketKey = { style: 'key', projectKey: 'PROJ' }
+    writeFileSync(path.join(dir, '.saasfoundry.json'), JSON.stringify(manifest))
+    const skill = path.join(dir, '.claude/skills/sf-tool-jira')
+    mkdirSync(skill, { recursive: true })
+    writeFileSync(path.join(skill, 'jira-cli.sh'), `#!/bin/bash\n${stubDeclares(declaredContract({ keep: ['ticket'] }))}printf '%s\\n' "$1" >> '${dir}/board.log'\nprintf '%s\\n' "$FAKE_CREATED"\n`)
+    chmodSync(path.join(skill, 'jira-cli.sh'), 0o755)
+    for (const [args, created] of [
+      [['create-ticket', 'spike', 'Idea'], line],
+      [['create-ticket', 'spike', 'Idea', '--json'], object]
+    ] as const) {
+      const res = await run([...args], { FAKE_CREATED: created })
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain('The number of the new spike could not be read')
+    }
+    expect(readFileSync(path.join(dir, 'board.log'), 'utf8')).toBe('create-ticket\ncreate-ticket\n')
+  })
+
   it.each([[[]], [['show']], [['record', '12']], [['record', '12', '--empty', '--from', 'x']], [['record', '12', '--from', 'x']], [['show', '12', '--revision', 'x']], [['erase', '12']]])(
     'prints its usage for %j',
     async (args) => {

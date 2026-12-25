@@ -1386,11 +1386,11 @@ read_spike_records() {
     SPIKE_RECORDS=$(jq -cs --arg sections "$(IFS='|'; echo "${SPIKE_SECTIONS[*]}")" "$SPIKE_RECORDS_JQ" <<<"$payload" 2>/dev/null) || SPIKE_RECORDS=""
   fi
   if [[ -z "$SPIKE_RECORDS" ]]; then
-    echo -e "${ERR_RED}✗ The comments of #${ticket} could not be read, so nothing is known of its brainstorm record.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ The comments of ${TICKET_REF}${ticket} could not be read, so nothing is known of its brainstorm record.${ERR_NC}" >&2
     return 1
   fi
   if [[ "$(jq '.unattributed' <<<"$SPIKE_RECORDS")" != 0 ]]; then
-    echo -e "${ERR_RED}✗ The '${WORKFLOW_TOOL}' adapter does not say who wrote a revision of the brainstorm record of #${ticket}, so it cannot be told from a stranger's.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ The '${WORKFLOW_TOOL}' adapter does not say who wrote a revision of the brainstorm record of ${TICKET_REF}${ticket}, so it cannot be told from a stranger's.${ERR_NC}" >&2
     echo "  Its \`get-ticket --json\` must give \`authorAssociation\` for each comment: OWNER, MEMBER or COLLABORATOR for an author to trust, NONE for another." >&2
     return 2
   fi
@@ -1410,7 +1410,7 @@ check_spike_damage() {
   local ticket=$1
   [[ "$(jq '.damaged | length' <<<"$SPIKE_RECORDS")" != 0 ]] || return 0
   {
-    echo -e "${ERR_RED}✗ The brainstorm record of #${ticket} has a comment that looks like a revision and does not open as one. Until that is settled, which revision is the current one is not known.${ERR_NC}"
+    echo -e "${ERR_RED}✗ The brainstorm record of ${TICKET_REF}${ticket} has a comment that looks like a revision and does not open as one. Until that is settled, which revision is the current one is not known.${ERR_NC}"
     jq -r '.damaged[] | "    comment \(.at) of \(.of), which starts with: \(.first)"' <<<"$SPIKE_RECORDS" | spike_clean
     echo "  Read that comment first. If it is not a revision, reword its headings; if it quotes a record, start each quoted line with \"> \"."
     echo "  Never give it the lines below: it would become the current revision."
@@ -1433,11 +1433,11 @@ confirm_spike_post() {
     return 1
   fi
   if ! jq -e --rawfile posted "$SPIKE_TMP/next.md" 'def text: until((endswith("\n") or endswith(" ")) | not; .[:-1]); ($posted | text) as $posted | any(.revisions[]; (.body | text) == $posted)' <<<"$SPIKE_RECORDS" >/dev/null; then
-    echo -e "${ERR_RED}✗ Revision ${revision} was posted on #${ticket}, but is not read back as one: the post was lost or changed by the tool, or its account is not an owner, a member or a collaborator of the repository. Read the ticket before you try again.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Revision ${revision} was posted on ${TICKET_REF}${ticket}, but is not read back as one: the post was lost or changed by the tool, or its account is not an owner, a member or a collaborator of the repository. Read the ticket before you try again.${ERR_NC}" >&2
     return 1
   fi
   if [[ "$(count_spike_revisions)" -ne $((before + 1)) || "$(cat "$SPIKE_TMP/next.md")" != "$(cat "$SPIKE_TMP/current.md")" ]]; then
-    echo -e "${ERR_RED}✗ Another revision of #${ticket} was written at the same time as this one. Both are on the ticket: read them and record one that holds both: workflow-cli.sh spike show ${ticket}${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Another revision of ${TICKET_REF}${ticket} was written at the same time as this one. Both are on the ticket: read them and record one that holds both: workflow-cli.sh spike show ${ticket}${ERR_NC}" >&2
     return 1
   fi
 }
@@ -1449,14 +1449,14 @@ post_empty_spike_record() {
   render_spike_record 1 "" "" "" "" >"$SPIKE_TMP/next.md"
   route_to_tool "$WORKFLOW_TOOL" comment "$ticket" "$SPIKE_TMP/next.md" </dev/null >/dev/null || return 1
   confirm_spike_post "$ticket" 1 0 || return 1
-  echo -e "${GREEN}✓ Empty brainstorm record posted on #${ticket}${NC}"
+  echo -e "${GREEN}✓ Empty brainstorm record posted on ${TICKET_REF}${ticket}${NC}"
 }
 
 # create-ticket spike: the adapter creates the ticket, then its record is posted. The ticket exists whatever happens next, so a
 # record that could not be posted is a failed step, with the command that finishes it. The output of the adapter is shown as it comes, so
 # that an interruption does not hide the number. Only its own line, whole, gives that number: a title or a reason may hold the same words.
 create_spike() {
-  local status ticket="" said=1
+  local status ticket="" said=1 mark='#?'
   require_spike_record_commands get-ticket comment get-issue-type
   make_spike_tmp
   if SF_WORKFLOW_ROUTED=create-ticket SF_TICKET_SRS_EXEMPT="$TICKET_SRS_EXEMPT_KIND" SF_TICKET_MILESTONE="" route_to_tool "$WORKFLOW_TOOL" create-ticket "$@" | tee "$SPIKE_TMP/created.txt"; then
@@ -1470,8 +1470,10 @@ create_spike() {
     ticket=$(jq -rs 'if length == 1 then .[0].ticket | strings | select(test("\\A[A-Za-z0-9_-]+\\z")) else empty end' "$SPIKE_TMP/created.txt" 2>/dev/null) || ticket=""
     [[ -z "$ticket" ]] || said=2
   fi
-  [[ -n "$ticket" ]] || ticket=$(sed -E $'s/\033\\[[0-9;]*m//g' "$SPIKE_TMP/created.txt" | sed -nE 's/^✓ Ticket #?([A-Za-z0-9_-]+) created$/\1/p' | sort -u)
-  if [[ -z "$ticket" || "$ticket" == *$'\n'* ]]; then
+  # A key is written with no `#`, and what is no key of this project is not the ticket the board created: nothing is posted on it (#1575)
+  [[ "$TICKET_KEY_STYLE" != key ]] || mark=""
+  [[ -n "$ticket" ]] || ticket=$(sed -E $'s/\033\\[[0-9;]*m//g' "$SPIKE_TMP/created.txt" | sed -nE "s/^✓ Ticket ${mark}([A-Za-z0-9_-]+) created\$/\\1/p" | sort -u)
+  if [[ -z "$ticket" || "$ticket" == *$'\n'* ]] || { [[ "$TICKET_KEY_STYLE" == key ]] && ! ticket_is_valid "$ticket"; }; then
     [[ -n "$ticket" || "$status" -eq 0 ]] || return "$status"
     echo -e "${ERR_RED}✗ The number of the new spike could not be read, so it has no brainstorm record. Post it with:${ERR_NC}" >&2
     echo "    workflow-cli.sh spike record <ticket> --empty" >&2
@@ -1479,7 +1481,7 @@ create_spike() {
   fi
   [[ "$said" -eq 1 ]] || GREEN=$ERR_GREEN NC=$ERR_NC
   if ! post_empty_spike_record "$ticket" >&"$said"; then
-    echo -e "${ERR_RED}✗ Spike #${ticket} exists, but its brainstorm record could not be posted, or not checked. Finish it with:${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Spike ${TICKET_REF}${ticket} exists, but its brainstorm record could not be posted, or not checked. Finish it with:${ERR_NC}" >&2
     echo "    workflow-cli.sh spike record ${ticket} --empty" >&2
     return 1
   fi
@@ -1507,9 +1509,9 @@ spike_show() {
   # An intact revision asked for by its number is shown; which one is current cannot be said
   check_spike_damage "$ticket" || [[ -n "$revision" ]] || return 2
   ignored=$(jq '.ignored' <<<"$SPIKE_RECORDS")
-  [[ "$ignored" == 0 ]] || echo "⚠ ${ignored} comment(s) of #${ticket} look like a revision, but their author is not an owner, a member or a collaborator of the repository: left out." >&2
+  [[ "$ignored" == 0 ]] || echo "⚠ ${ignored} comment(s) of ${TICKET_REF}${ticket} look like a revision, but their author is not an owner, a member or a collaborator of the repository: left out." >&2
   if [[ -z "$SPIKE_TOKEN" && "$(jq '.damaged | length' <<<"$SPIKE_RECORDS")" == 0 ]]; then
-    echo "#${ticket} was read and has no brainstorm record. On a spike, post the empty one with: workflow-cli.sh spike record ${ticket} --empty" >&2
+    echo "${TICKET_REF}${ticket} was read and has no brainstorm record. On a spike, post the empty one with: workflow-cli.sh spike record ${ticket} --empty" >&2
     return 1
   fi
   if [[ -z "$revision" ]]; then
@@ -1517,7 +1519,7 @@ spike_show() {
   else
     shown=$(jq -r --argjson n "$revision" '[.revisions[] | select(.revision == $n) | .body] | join("\n\n")' <<<"$SPIKE_RECORDS")
     if [[ -z "$shown" ]]; then
-      echo "#${ticket} has no revision ${revision}." >&2
+      echo "${TICKET_REF}${ticket} has no revision ${revision}." >&2
       return 1
     fi
     spike_clean <<<"$shown"
@@ -1527,8 +1529,8 @@ spike_show() {
   missing=$(jq -r 'select(.damaged == []) | [.revisions[].revision] | [range(1; max)] - . | if length > 5 then .[:5] + ["and others"] else . end | map(tostring) | join(", ")' <<<"$SPIKE_RECORDS")
   {
     echo ""
-    [[ -z "$missing" ]] || echo "⚠ Not on #${ticket}: revision ${missing}. A comment was deleted, or a number was changed by hand."
-    echo "Revisions of #${ticket}: ${count}. Read one with --revision <n>."
+    [[ -z "$missing" ]] || echo "⚠ Not on ${TICKET_REF}${ticket}: revision ${missing}. A comment was deleted, or a number was changed by hand."
+    echo "Revisions of ${TICKET_REF}${ticket}: ${count}. Read one with --revision <n>."
     # The token goes only with the text it stands for: an update must not start from a revision nobody read
     if [[ -z "$revision" ]]; then
       echo "The current one is ${SPIKE_TOKEN%%-*}, printed above."
@@ -1574,10 +1576,10 @@ spike_record() {
 
   type=$(get_ticket_issue_type "$ticket" 2>/dev/null) || type=""
   if [[ -z "$type" ]]; then
-    echo -e "${ERR_RED}✗ #${ticket} has no type, or it could not be read, so it is not known to be a spike. Nothing was recorded.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ ${TICKET_REF}${ticket} has no type, or it could not be read, so it is not known to be a spike. Nothing was recorded.${ERR_NC}" >&2
     return 1
   elif [[ "$type" != sf-spike ]]; then
-    echo -e "${ERR_RED}✗ #${ticket} is a ${type}, not a spike: only a spike has a brainstorm record. Nothing was recorded.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ ${TICKET_REF}${ticket} is a ${type}, not a spike: only a spike has a brainstorm record. Nothing was recorded.${ERR_NC}" >&2
     return 2
   fi
 
@@ -1588,18 +1590,18 @@ spike_record() {
   }
   if [[ "$empty" -eq 1 ]]; then
     if [[ -n "$SPIKE_TOKEN" ]]; then
-      echo "#${ticket} already has a brainstorm record (revision ${SPIKE_TOKEN%%-*}): nothing to do."
+      echo "${TICKET_REF}${ticket} already has a brainstorm record (revision ${SPIKE_TOKEN%%-*}): nothing to do."
       return 0
     fi
     post_empty_spike_record "$ticket" || return 1
     return 0
   fi
   if [[ -z "$SPIKE_TOKEN" ]]; then
-    echo -e "${ERR_RED}✗ #${ticket} has no brainstorm record to update. Post the empty one first: workflow-cli.sh spike record ${ticket} --empty${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ ${TICKET_REF}${ticket} has no brainstorm record to update. Post the empty one first: workflow-cli.sh spike record ${ticket} --empty${ERR_NC}" >&2
     return 1
   fi
   if [[ "$from" != "$SPIKE_TOKEN" ]]; then
-    echo -e "${ERR_RED}✗ The record of #${ticket} is not the one this update was written from (--from does not name the current revision, ${SPIKE_TOKEN%%-*}). Nothing was recorded.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ The record of ${TICKET_REF}${ticket} is not the one this update was written from (--from does not name the current revision, ${SPIKE_TOKEN%%-*}). Nothing was recorded.${ERR_NC}" >&2
     echo "  Read it, carry your changes over to it, then record them with the token it gives: workflow-cli.sh spike show ${ticket}" >&2
     return 2
   fi
@@ -1617,7 +1619,7 @@ spike_record() {
   found=$(spike_sections check "$SPIKE_TMP/current.md") || found=""
   for name in "${SPIKE_SECTIONS[@]}"; do
     [[ $'\n'"$found"$'\n' != *$'\n'"$name"$'\n'* ]] || continue
-    echo -e "${ERR_RED}✗ The current revision of #${ticket} no longer reads as a record (section \"${name}\"): it was edited by hand. Nothing was recorded.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ The current revision of ${TICKET_REF}${ticket} no longer reads as a record (section \"${name}\"): it was edited by hand. Nothing was recorded.${ERR_NC}" >&2
     echo "  Put its sections back in that comment on the ticket, then read it again: workflow-cli.sh spike show ${ticket}" >&2
     return 1
   done
@@ -1633,27 +1635,28 @@ spike_record() {
   render_spike_record "$revision" "${SPIKE_TOKEN%%-*}" "$SPIKE_TMP/update.md" "$updated" "$SPIKE_TMP/current.md" >"$SPIKE_TMP/next.md"
   # The third line is the only one that names the revision
   if [[ "$(sed 3d "$SPIKE_TMP/next.md")" == "$(sed 3d "$SPIKE_TMP/current.md")" ]]; then
-    echo "The update says what revision ${SPIKE_TOKEN%%-*} of #${ticket} already says: nothing to record."
+    echo "The update says what revision ${SPIKE_TOKEN%%-*} of ${TICKET_REF}${ticket} already says: nothing to record."
     return 0
   fi
   route_to_tool "$WORKFLOW_TOOL" comment "$ticket" "$SPIKE_TMP/next.md" </dev/null >/dev/null || posted=$?
   if [[ "$posted" -eq 2 ]]; then
     # Exit 2 is the adapter saying no before it sent anything: a text longer than a comment may be
-    echo "  Revision ${revision} was not recorded, and #${ticket} is unchanged. Shorten a section, or link to a page that holds the detail, then record again with the same token." >&2
+    echo "  Revision ${revision} was not recorded, and ${TICKET_REF}${ticket} is unchanged. Shorten a section, or link to a page that holds the detail, then record again with the same token." >&2
     return 2
   elif [[ "$posted" -ne 0 ]]; then
-    echo -e "${ERR_RED}✗ The tool did not confirm revision ${revision} of #${ticket}. Read the record before you try again: workflow-cli.sh spike show ${ticket}${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ The tool did not confirm revision ${revision} of ${TICKET_REF}${ticket}. Read the record before you try again: workflow-cli.sh spike show ${ticket}${ERR_NC}" >&2
     return 1
   fi
 
   confirm_spike_post "$ticket" "$revision" "$before" || return 1
-  echo -e "${GREEN}✓ Revision ${revision} of the brainstorm recorded on #${ticket}${NC}"
+  echo -e "${GREEN}✓ Revision ${revision} of the brainstorm recorded on ${TICKET_REF}${ticket}${NC}"
   echo "  Its token, for the next update: ${SPIKE_TOKEN}"
 }
 
 spike_command() {
   local action=${1:-} ticket=${2:-}
-  ticket=${ticket#\#}
+  # `#12` is a number as a message writes it; a key has no such form (#1575)
+  [[ "$TICKET_KEY_STYLE" == key ]] || ticket=${ticket#\#}
   [[ -n "$ticket" && "$ticket" != -* ]] || spike_usage
   shift 2
   load_config
@@ -4360,6 +4363,8 @@ ticket_args() {
     add-to-project | get-labels | get-ticket | edit-ticket | comment) TICKET_ARGS=("${1:-}") ;;
     set-ui | clear-ui | record-ui-validation | get-ui-validation) TICKET_ARGS=("${1:-}") ;;
     link-subtask | unlink-subtask) TICKET_ARGS=("${1:-}" "${2:-}") ;;
+    # spike show|record <ticket>
+    spike) TICKET_ARGS=("${2:-}") ;;
     inspect-srs-tickets) if [[ "${1:-}" == --no-parent ]]; then TICKET_ARGS_USE=read; else TICKET_ARGS=("${1:-}"); fi ;;
     # The ticket is the first argument that is no option: `--skip-local-ci "<reason>"` may stand before it
     update-status)
