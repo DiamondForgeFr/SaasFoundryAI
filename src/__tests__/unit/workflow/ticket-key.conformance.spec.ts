@@ -12,7 +12,7 @@ import table from '../../fixtures/ticket-key/cases.json'
  * One ticket key grammar (#1575): the table of cases of fixtures/ticket-key runs through `lib/ticket-key.sh` of the workflow skill (bash `[[ =~ ]]`,
  * `sed -E` and its jq definitions) and, for what `src/workflow/ticket-key.ts` reads, through it too: a ticket argument, the identifier in a branch, the
  * manifest field. TypeScript reads no commit header, title or body, so those cases are the shell's alone. The manifest schema takes what both readers
- * take. The bash is /bin/bash, 3.2 on macOS and 5 on Linux; `npm run test:jq-compat` runs this file again under the jq of the GitHub runner.
+ * take, but for the differences a test names. The bash is /bin/bash, 3.2 on macOS and 5 on Linux; `npm run test:jq-compat` runs this file again under the jq of the GitHub runner.
  */
 const ROOT = path.resolve(__dirname, '../../../..')
 const HELPER = path.join(ROOT, 'scaffolds/skills-templates/workflow/lib/ticket-key.sh')
@@ -291,13 +291,21 @@ describe('the manifest field', () => {
     }
   })
 
-  it.each(fields.filter((row) => row.refused !== 'unreadable').map((row) => [row.name, row] as const))('the schema takes the field as the readers do: %s', (_name, row) => {
-    const workflow = row.manifest.workflow as { ticketKey?: unknown } | undefined | null
-    if (workflow?.ticketKey === undefined) return
+  /** The rows whose manifest holds the field: what the schema of the field can be asked about. */
+  const held = fields.filter((row) => (row.manifest.workflow as { ticketKey?: unknown } | undefined)?.ticketKey !== undefined)
+
+  it.each(held.map((row) => [row.name, row] as const))('the schema takes the field as the readers do: %s', (_name, row) => {
     const validate = new Ajv({ strict: false }).compile(field)
     // The tool is another field, and the number style ignores a project key the schema still reads: the readers' own refusals
     const readersOnly = row.refused === 'tool' || row.name === 'number style with a stray key'
-    expect(validate(workflow.ticketKey)).toBe(readersOnly ? row.refused === 'tool' : row.refused === undefined)
+    expect(validate((row.manifest.workflow as { ticketKey: unknown }).ticketKey)).toBe(readersOnly ? row.refused === 'tool' : row.refused === undefined)
+  })
+
+  // A declared difference: the readers take a null block as absent, as they do the field, and the schema of a manifest asks for an object
+  it('reads a null workflow block as number style, which the schema of the manifest refuses', () => {
+    const validate = new Ajv({ strict: false, validateFormats: false }).compile({ definitions: schema.definitions, ...schema.properties.workflow })
+    expect(readTicketKey({ workflow: null })).toEqual({ ok: true, key: { style: 'number' } })
+    expect([validate({ tool: 'jira' }), validate(null)]).toEqual([true, false])
   })
 
   it('has the same project key pattern in the schema as in the code', () => {

@@ -589,6 +589,7 @@ function edgeScenarios(world: NumberStyleWorld): Scenario[] {
     mergeSync('part of another ticket', { body: 'Part of #43' }),
     resolvesElsewhere('resolves line with a summary', { body: 'Resolves #43 — summary' }),
     resolvesElsewhere('resolved by closing reference', { body: '', closes: [43] }),
+    // Accepted today, and #1591 (v1.7.0) changes it
     resolvesElsewhere('closing reference of another repository', { body: '', closesElsewhere: [43] }),
 
     // Two closing lines on a release
@@ -609,6 +610,7 @@ function edgeScenarios(world: NumberStyleWorld): Scenario[] {
 
     // Closing references of another repository
     mergeSync('closing reference of elsewhere on the default branch', { closes: [42], closesElsewhere: [43] }, {}, 'develop'),
+    // Accepted today, and #1591 (v1.7.0) changes it
     mergeSync('only closing reference of elsewhere', { body: '', closesElsewhere: [42] }, {}, 'develop'),
     review('closing reference of elsewhere beside its own', { closes: [42], closesElsewhere: [43] }),
     review('only closing reference of elsewhere', { closes: [], closesElsewhere: [42], body: '' }),
@@ -642,7 +644,184 @@ function edgeScenarios(world: NumberStyleWorld): Scenario[] {
     run('edge, local-ci-gate, --pr with a leading zero', ['local-ci-gate', '42', '--pr', '042'], { prs: [pr()], rules: [statuses('success')], git: primary }),
 
     // The status event of the ledger
-    ...['42', '042', '#42'].map((ticket) => move(`edge, status event of ${ticket}`, 'In progress', { cli: 'exit 0' }, ticket))
+    ...['42', '042', '#42'].map((ticket) => move(`edge, status event of ${ticket}`, 'In progress', { cli: 'exit 0' }, ticket)),
+
+    ...tieScenarios(world)
+  ]
+}
+
+/**
+ * Every place that ties a pull request, a body line, a title or a commit to a ticket has a case it takes and a case it refuses, here or in a group
+ * above: a line with a summary after the number, another ticket, another repository or base, a branch that only ends like the ticket's.
+ */
+function tieScenarios(world: NumberStyleWorld): Scenario[] {
+  const { review, mergeSync } = syncBuilders(world)
+  const primary = [['checkout', '-q', 'develop']]
+  const green = { rules: [statuses('success'), ISSUE], files: local() }
+  const ai = (name: string, rest: Partial<Scenario> = {}, ticket = '42'): Scenario => move(`tie, pushed guard, ${name}`, 'AI testing', rest, ticket)
+  const inReview = (name: string, prs: FakePr[]): Scenario => move(`tie, PR guard, ${name}`, 'In review', { prs })
+  const done = (name: string, prs: FakePr[], rest: Partial<Scenario> = {}): Scenario => move(`tie, merged guard, ${name}`, 'Done', { prs, ...rest })
+  const releaseDone = (name: string, message: string, prs: FakePr[] = [shippedRelease, syncPr()], syncMessage?: string): Scenario =>
+    done(`release, ${name}`, prs, { rules: releaseRules(message, [OID], syncMessage) })
+  const titled = (title: string): Scenario =>
+    releaseDone(`GitHub merge message of the title ${title}`, `Merge pull request #200 from FakeOrg/rc-1.0.0\n\n${title}`, [rcPr({ ...shippedRelease, title }), syncPr()])
+  const summaryClose = 'Release\n\nCloses #42 — summary'
+  const rcBy = (rest: Partial<FakePr>): Partial<Scenario> => ({ git: [noOwnBranch, ...rcBranch('chore: bump')], prs: [rcPr(rest)] })
+  const rcCommit = (subject: string, fix?: Partial<FakePr>, other?: string): Partial<Scenario> => ({
+    git: [
+      noOwnBranch,
+      ...rcBranch(subject),
+      ...(other === undefined
+        ? []
+        : [
+            ['commit', '--allow-empty', '-m', other],
+            ['push', '-q', 'origin', 'rc-1.0.0']
+          ])
+    ],
+    prs: fix === undefined ? [] : [merged({ number: 90, baseRefName: 'rc-1.0.0', ...fix })]
+  })
+  const releaseGate = (name: string, body: string): Scenario =>
+    run(`tie, release gate, ${name}`, ['ready-pr', '42', '--head', 'rc-1.0.0'], {
+      git: [...rcBranch('chore(#42): bump'), ...primary],
+      prs: [rcPr({ isDraft: true, body })],
+      cli: 'exit 2',
+      files: local()
+    })
+  const ready = (name: string, argv: string[], rest: Partial<FakePr>, scenario: Partial<Scenario> = {}): Scenario =>
+    run(`tie, ready-pr, ${name}`, ['ready-pr', ...argv], { prs: [pr({ isDraft: true, ...rest })], git: primary, ...green, ...scenario })
+  const delivered = (name: string, rest: Partial<FakePr>): Scenario =>
+    run(`tie, work-present, ${name}`, ['work-present', '42'], { prs: [merged({ mergeCommit: { oid: world.sha('develop') }, ...rest })] })
+  const elsewhere = { headRefName: 'feature/7-base' }
+  const factsOf = (name: string, prs: FakePr[]): Scenario => run(`tie, ticket-facts, ${name}`, ['ticket-facts', '42'], { prs, rules: [{ on: '^pr diff', out: '' }] })
+  const others: Array<Partial<FakePr>> = [
+    { number: 101, ...elsewhere, body: 'Resolves #42' },
+    { number: 102, ...elsewhere, body: 'Resolves #42 — summary' },
+    { number: 103, ...elsewhere, body: 'Resolves #42', isCrossRepository: true },
+    { number: 104, ...elsewhere, body: 'Resolves #42', baseRefName: 'master' },
+    { number: 105, ...elsewhere, body: '', closes: [43] },
+    { number: 106, headRefName: 'old/feature/42-x', body: '' }
+  ]
+  const commitOfOrphan = (ticket: number): string[][] => [
+    ['checkout', '-q', '--orphan', 'main'],
+    ['commit', '--allow-empty', '-qm', `chore(#${ticket}): bootstrap the repository`],
+    ['checkout', '-qf', OWN]
+  ]
+  const amendment = (name: string, body: string): Scenario =>
+    run(`tie, inspect-srs-tickets, ${name}`, ['inspect-srs-tickets', '7', '--fr', 'FR-A-001=https://example.test/fr'], {
+      script: 'board',
+      board: 'real',
+      rules: [
+        { on: 'sub_issues\\?', out: [[{ number: 43, title: 'Child', body, state: 'open', html_url: `${ISSUES_URL}43`, labels: [] }]] },
+        { on: 'search/issues', out: [{ items: [] }] },
+        ...BOARD_RULES
+      ]
+    })
+
+  return [
+    // A line with a summary after the number is no closing line
+    mergeSync('tie, only a closing reference of another ticket', { body: '', closes: [43] }),
+    mergeSync('tie, resolves line with a summary', { body: 'Resolves #42 — summary' }),
+    review('tie, resolves line with a summary on the default branch', { closes: [], body: 'Resolves #42 — summary' }),
+    releaseDone('closes line with a summary', canonical, [rcPr({ ...shippedRelease, body: summaryClose }), syncPr()]),
+    inReview('release closes line with a summary', [rcPr({ body: summaryClose })]),
+    ai('tie by a closes line with a summary', rcBy({ title: 'chore: release', body: summaryClose })),
+    mergeSync('tie, another resolves line with a summary', { body: 'Resolves #42\nResolves #43 — summary' }),
+    review('tie, another resolves line with a summary', { closes: [], body: 'Resolves #42\nResolves #43 — summary' }, {}, nonDefault),
+    review('tie, part of with a summary', { closes: [], body: 'Part of #42 — summary' }, {}, nonDefault),
+    mergeSync('tie, part of with a summary', { body: 'Part of #42 — summary' }),
+    review('tie, part of beside a resolves line with a summary', { closes: [], body: 'Part of #42\nResolves #43 — summary' }, {}, nonDefault),
+    review('tie, release event, only a closes line with a summary', { ...releaseSync, body: 'Closes #42 — summary' }),
+    review('tie, release event, a second closes line with a summary', { ...releaseSync, body: 'Closes #42\nCloses #43 — summary' }),
+    releaseGate('closes line', 'Closes #42'),
+    releaseGate('closes line with a summary', summaryClose),
+    releaseGate('closes another ticket', 'Closes #43'),
+    ready(
+      'release closes line with a summary',
+      ['42', '--pr', '200'],
+      { number: 200, headRefName: 'rc-1.0.0', baseRefName: 'master', title: rcTitle, body: summaryClose },
+      { git: rcBranch('chore(#42): bump') }
+    ),
+
+    // A synchronization and a landing: a line that only mentions a number closes nothing
+    review('tie, synchronization with a closing word and a note', { headRefName: 'master', baseRefName: 'develop', body: 'Closes #3 — note', closes: [] }),
+    review('tie, landing with a closing word and a note', { headRefName: 'stream/ui', baseRefName: 'develop', body: 'Fixes #3 — note', closes: [] }, lines),
+    review('tie, landing that closes beside a note', { headRefName: 'stream/ui', baseRefName: 'develop', body: 'Fixes #3\nFixes #4 — note', closes: [] }, lines),
+    review('tie, same ticket twice beside a summary', { closes: [], body: 'Resolves #42\nResolves #42\nResolves #43 — summary' }, {}, nonDefault),
+    review('tie, only a closing reference of another ticket', { closes: [43], body: '' }),
+
+    // A branch that only ends like the ticket's is not its branch
+    review('tie, branch with a prefix', { headRefName: 'old/feature/42-x' }),
+    mergeSync('tie, branch with a prefix', { headRefName: 'old/feature/42-x' }),
+    inReview('branch with a prefix', [pr({ headRefName: 'old/feature/42-x', body: '' })]),
+    inReview('stacked from another repository', [pr({ baseRefName: 'feature/7-base', isCrossRepository: true })]),
+    ready('branch with a prefix', ['42'], { headRefName: 'old/feature/42-x', body: '' }),
+    run('tie, create-pr, head with a prefix', ['create-pr', '42', '--draft', '--head', 'old/feature/42-x'], { rules: [ISSUE], git: primary }),
+    ready('resolving into another base', ['43'], { baseRefName: 'feature/7-base', body: 'Resolves #43' }),
+    ready('resolving from another repository', ['43'], { isCrossRepository: true, body: 'Resolves #43' }),
+
+    // The work of a ticket: its own merged pull requests, else the ones that resolve it
+    delivered('resolved from another branch', { ...elsewhere, body: 'Resolves #42' }),
+    delivered('resolves line with a summary', { ...elsewhere, body: 'Resolves #42 — summary' }),
+    delivered('resolved by closing reference', { ...elsewhere, body: '', closes: [42] }),
+    delivered('closing reference of another ticket', { ...elsewhere, body: '', closes: [43] }),
+    // Accepted today, and #1591 (v1.7.0) changes it
+    delivered('closing reference of another repository', { ...elsewhere, body: '', closesElsewhere: [42] }),
+    delivered('into the release branch', { ...elsewhere, baseRefName: 'master' }),
+    delivered('from another repository', { ...elsewhere, isCrossRepository: true }),
+    delivered('own branch into the release branch', { baseRefName: 'master', body: '' }),
+    delivered('branch with a prefix', { headRefName: 'old/feature/42-x', body: '' }),
+    factsOf(
+      'resolved by others',
+      others.map((rest) => pr(rest))
+    ),
+    factsOf('own beside one that resolves it', [pr(), pr(others[0])]),
+
+    // An RC branch: what is its own, another's, or delivered by a pull request into it
+    ai('tie of a longer number', rcCommit('chore(#420): bump')),
+    ai('tie beside a delivered ticket whose number is part of it', rcCommit('chore(#42): bump', { headRefName: 'fix/4-other', body: 'Resolves #4' })),
+    ai('tie less a resolves line with a summary', rcCommit('chore(#42): bump', { headRefName: 'docs/x', body: 'Resolves #5 — summary' }, 'fix(#5): other')),
+
+    // The pull request that resolves a ticket from another branch
+    ai('resolved with a summary', { prs: [pr({ body: 'Resolves #42\nResolves #43 — summary' })] }, '43'),
+    ai('resolved across repositories', { prs: [pr({ body: 'Resolves #42\nResolves #43', isCrossRepository: true })] }, '43'),
+    ai('resolved into the release branch', { prs: [pr({ body: 'Resolves #42\nResolves #43', baseRefName: 'master' })] }, '43'),
+
+    // The merge commit of a release, its synchronization
+    titled('[#42]x'),
+    titled('chore(#42)!: release'),
+    titled('release'),
+    releaseDone('merge title bracket without space', '[#42]x'),
+    releaseDone('merge title with a bang', 'chore(#42)!: release'),
+    releaseDone('merge title of a longer number', 'chore(#420): release'),
+    releaseDone('merge message with a word that ends like a directive', `${rcTitle}\n\nprefixes #3`),
+    releaseDone('synchronization commit with a word that ends like a directive', canonical, undefined, 'sync\n\nprefixes #3'),
+    releaseDone('synchronization body with a word that ends like a directive', canonical, [shippedRelease, syncPr({ body: 'prefixes #3' })]),
+    releaseDone('synchronization with a closing reference', canonical, [shippedRelease, syncPr({ closes: [3] })]),
+
+    // The bootstrap commit
+    move('tie, bootstrap commit of the ticket', 'Done', { git: commitOfOrphan(1) }, '1'),
+    move('tie, bootstrap commit of another ticket', 'Done', { git: commitOfOrphan(1) }, '2'),
+
+    // A pull request of another repository, or into another base, ties nothing
+    review('tie, part of gained a summary since the event', { closes: [], body: 'Part of #42 — summary' }, {}, { ...nonDefault, body: 'Part of #42' }),
+    run('tie, release gate, a release from another repository', ['ready-pr', '42', '--head', 'rc-1.0.0'], {
+      git: [...rcBranch('chore(#42): bump'), ...primary],
+      prs: [rcPr({ isDraft: true, isCrossRepository: true })],
+      cli: 'exit 2',
+      files: local()
+    }),
+    ai('tie by a release from another repository', rcBy({ isCrossRepository: true })),
+    ai('tie by a release into another base', rcBy({ baseRefName: 'develop' })),
+    ai('tie less a delivery from another repository', rcCommit('chore(#42): bump', { headRefName: 'fix/42-other', body: '', isCrossRepository: true })),
+    run('tie, ready-pr, its own branch from another repository', ['ready-pr', '42'], { prs: [pr({ isDraft: true, isCrossRepository: true })], ...green }),
+
+    releaseDone('release merged into another base', canonical, [rcPr({ ...shippedRelease, baseRefName: 'develop' }), syncPr()]),
+    inReview('release into another base', [rcPr({ baseRefName: 'develop' })]),
+    ai('from a branch with a prefix before another ticket', { git: [['checkout', '-q', '-b', 'old/feature/7-x']] }),
+
+    // The amendment marker of an SRS ticket
+    amendment('body that opens with the marker', '<!-- sf-srs-amendment: #42 -->\nBody'),
+    amendment('marker quoted further down', 'Body\n<!-- sf-srs-amendment: #42 -->')
   ]
 }
 
