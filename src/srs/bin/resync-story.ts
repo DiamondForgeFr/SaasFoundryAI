@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 
 import { isOwnTicket, ownTickets } from '../../builders/srs/ticket-refs'
 import { SrsAdapter } from '../../builders/srs/types'
-import { expectedForm, isTicketRef, readTicketKey, showTicket } from '../../workflow/ticket-key'
+import { expectedForm, readTicketKey, showTicket, TicketKeyStyle } from '../../workflow/ticket-key'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { parseEpicPage, parseFrPage } from '../spawn/page-content'
 import { ExistingSrsTicket, findTicketsForFr, ReconciliationRequirement } from '../spawn/reconciliation'
@@ -48,8 +48,13 @@ function takeValue(argv: string[], i: number, flag: string): string {
   return next
 }
 
-function notATicketNumber(ticket: string): SrsUsageError {
-  return new SrsUsageError(`resync-story: --ticket must be a ticket number (got "${ticket}")`)
+/** Refuses a `--ticket` that is not written as the project writes its tickets. Number style keeps the words it always had. */
+function assertTicketForm(ticket: string, key: TicketKeyStyle): void {
+  if (key.style === 'key') {
+    if (!isOwnTicket(ticket, key)) throw new SrsUsageError(`resync-story: --ticket must be ${expectedForm(key)} (got "${ticket}")`)
+  } else if (!/^[1-9][0-9]*$/.test(ticket)) {
+    throw new SrsUsageError(`resync-story: --ticket must be a ticket number (got "${ticket.replace(/^#/, '')}")`)
+  }
 }
 
 export function parseArgs(argv: string[]): ResyncOptions {
@@ -70,11 +75,10 @@ export function parseArgs(argv: string[]): ResyncOptions {
     else if (flag === '--page') opts.pageId = value()
     else if (flag === '--manifest') opts.manifestPath = value()
     else if (flag === '--ticket') {
-      const written = value().trim()
-      const ticket = written.replace(/^#/, '')
-      // Whether the project writes its tickets as keys is in the manifest, read later: a well-formed key is checked there
-      if (!/^[1-9][0-9]*$/.test(ticket) && !isTicketRef(written)) throw notATicketNumber(ticket)
-      opts.ticket = ticket
+      // Whether the project writes its tickets as numbers or as keys is in the manifest, read later: the ticket is checked there
+      opts.ticket = value()
+        .trim()
+        .replace(/^#(?=[0-9]+$)/, '')
     } else rejectUnknownOption('resync-story', arg)
   }
   if (!opts.frId) throw new SrsUsageError('resync-story: missing --fr <FR-ID>')
@@ -183,11 +187,7 @@ export async function runResyncStory(options: ResyncOptions, io: ResyncIO = defa
     return 2
   }
   const ticketKey = style.key
-  if (options.ticket !== undefined) {
-    // A number was checked with the arguments: what is left to refuse here is a key
-    if (ticketKey.style === 'number' && isTicketRef(options.ticket)) throw notATicketNumber(options.ticket)
-    if (!isOwnTicket(options.ticket, ticketKey)) throw new SrsUsageError(`resync-story: --ticket must be ${expectedForm(ticketKey)} (got "${options.ticket}")`)
-  }
+  if (options.ticket !== undefined) assertTicketForm(options.ticket, ticketKey)
 
   let adapter
   try {

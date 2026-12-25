@@ -143,6 +143,21 @@ describe('sf srs apply-update — update-fr', () => {
     expect(recorded[0]).toBe('Changed for PROJ-12 — Amends FR-AEX-014 — priority [acceptance criteria: AC-3 added]')
   })
 
+  // An invalid field is never read as number style, whatever the patch, one that names no ticket included
+  it.each([
+    ['an update-fr patch that names a number', { kind: 'update-fr', frId: 'FR-AEX-014', changes: { priority: 'P2' }, ticket: '12' }],
+    ['an update-fr patch that names no ticket', { kind: 'update-fr', frId: 'FR-AEX-014', changes: { priority: 'P2' } }],
+    ['a patch that adds a requirement', { kind: 'add-ur', pageId: 'epic', item: { id: 'UR-AEX-4', narrative: 'More' } }]
+  ])('refuses %s when the ticket key of the manifest does not hold', async (_what, refused) => {
+    writeFileSync(manifestPath, JSON.stringify({ tools: { srs: { backend: BACKEND, rootPage: { id: srs.root } } }, workflow: { tool: 'jira', ticketKey: { style: 'key', projectKey: 'proj' } } }))
+
+    const { code, stdout, stderr } = await run(refused)
+
+    expect({ code, stdout }).toEqual({ code: 2, stdout: '' })
+    expect(stderr).toContain('✗ apply-srs-update: workflow.ticketKey.projectKey is not a project key')
+    expect(srs.fake.mutations).toEqual([])
+  })
+
   // FR-AEX-014 is the first FR this is meant for: its criteria gain one, its description is reworded
   it('changes the description and gains a criterion in the detail table only, and records one line', async () => {
     const { code, json } = await run(

@@ -9,7 +9,7 @@ import { COMPLEXITIES, Complexity, isComplexity, PageRef } from '../../builders/
 import { expectedForm, readTicketKey, showTicket, TicketKeyStyle } from '../../workflow/ticket-key'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { runAmendmentSpawn } from '../spawn/amendment'
-import { createThroughWorkflow, finishStory, mayExistHint } from '../spawn/creation'
+import { createThroughWorkflow, finishStory, mayExistHint, OLDER_EPIC_LINE, OLDER_SUBTASK_LINE } from '../spawn/creation'
 import { EpicPageContent, FrPageContent, parseEpicPage, parseFrPage } from '../spawn/page-content'
 import {
   canonicalSrsIdentity,
@@ -239,11 +239,11 @@ function defaultIO(ticketKey: () => TicketKeyStyle): SpawnIO {
     stdout: (chunk) => process.stdout.write(chunk),
     stderr: (chunk) => process.stderr.write(chunk),
     createSubtask: (parent, title, body, bypassReason) => {
-      const { ticket, incomplete } = createThroughWorkflow(['create-subtask', parent, title, body, '--bypass-srs', bypassReason], ticketKey(), /#(\d+)\s+linked/)
+      const { ticket, incomplete } = createThroughWorkflow(['create-subtask', parent, title, body, '--bypass-srs', bypassReason], ticketKey(), OLDER_SUBTASK_LINE)
       return { childNumber: ticket, incomplete }
     },
     createEpic: (title, body, bypassReason) => {
-      const { ticket, incomplete } = createThroughWorkflow(['create-epic', title, body, '--bypass-srs', bypassReason], ticketKey(), /Epic #(\d+) created/)
+      const { ticket, incomplete } = createThroughWorkflow(['create-epic', title, body, '--bypass-srs', bypassReason], ticketKey(), OLDER_EPIC_LINE)
       return { epicNumber: ticket, incomplete }
     },
     inspectTickets: (parent, requirements, options) => {
