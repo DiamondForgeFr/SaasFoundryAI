@@ -82,20 +82,30 @@ describe.each(RED_CHECK_DOCUMENTS)('the shared-blocker guidance — %s', (_label
 
   // FR-WORKFLOW-13 (#1526): bump first, review otherwise, within the limit the scan reads, and the ticket says which
   it('has the fix bump each dependency, or the Go toolchain, to its fixed version (#1526, AC-1)', () => {
-    expect(reference).toContain('**Bump** to the fixed version or later: the dependency, or for the standard library the `go` or `toolchain` line of `go.mod`.')
+    expect(reference).toContain('**Bump** to the fixed version or later: the dependency, or for the standard library the `go` or `toolchain` line of the root `go.mod`')
     expect(reference).toContain('the scan of the fix goes green')
+  })
+
+  it('covers a transitive dependency, a partial bump and a Go module the line does not reach (#1526)', () => {
+    expect(reference).toContain('A transitive one: update its parent or refresh the lockfile, an override as a last resort.')
+    expect(reference).toContain('Bump wherever it can be: the review names the location that cannot.')
+    expect(reference).toContain('With no root `go.mod` the scan uses the latest stable Go, which no line changes.')
+  })
+
+  it('takes a missing fixed version for no proof that there is no fix (#1526, AC-4)', () => {
+    expect(reference).toContain('No fixed version in the report is no proof: read the advisory, or ask whether npm has a fix.')
   })
 
   it('has a review only where no bump is possible, with an id, a reason and an expiry within the limit of the scan (#1526, AC-2 and AC-4)', () => {
     const { REVIEW_LIMIT_DAYS } = jest.requireActual(path.join(REPO_ROOT, 'scaffolds/shared/security/dependency-policy.cjs'))
-    expect(reference).toContain('**Review** only with no fixed version, or a bump that breaks the build')
+    expect(reference).toContain('**Review** only with no fix, or a bump that breaks the build')
     expect(reference).toContain('`security/dependencies.json`')
     expect(reference).toContain(`\`expires\`, at most ${REVIEW_LIMIT_DAYS} days ahead`)
     expect(reference).toContain('Never review an advisory whose fixed version the project can take.')
   })
 
-  it('has the ticket say which of the two was done, per advisory (#1526, AC-3)', () => {
-    expect(reference).toContain('Comment on the ticket, one line per advisory: the version bumped to, or the review, its expiry and why no bump.')
+  it('has the ticket and the pull request of the fix say which of the two was done, per advisory (#1526, AC-3)', () => {
+    expect(reference).toContain("One line per advisory, in a ticket comment and in the description of the fix's pull request: the version bumped to, or the review, its expiry and why no bump.")
   })
 
   it('sends the session from the hand-backs of the delegation reference to it', () => {

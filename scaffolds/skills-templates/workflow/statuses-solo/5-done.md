@@ -14,8 +14,7 @@ Finalization and cleanup after the merge.
 - **Epic**: `Done` is derived. Close the Epic issue once the last delivery-parent child is `Done`.
 - **Story / Task / Issue with its own PR**: the steps below; the merge happens at the ticket level.
 - **`nature:bundled-pr` child**: no PR of its own; it moves to `Done` straight after AI Testing. Branch cleanup is the delivery parent's: the shared branch is deleted when its PR merges.
-- **Release ticket**: needs two merge commits, its RC pull request into the release branch, then one release → working branch synchronization pull request that closes no ticket
-  ([pull-requests.md](../reference/pull-requests.md), "A release ticket").
+- **Release ticket**: [pull-requests.md](../reference/pull-requests.md), "A release ticket".
 
 ## Steps
 

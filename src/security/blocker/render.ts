@@ -15,7 +15,7 @@ const HEADLINES: Readonly<Record<ClassifyAnswer['verdict'], string>> = {
 
 function advisoryLine(advisory: ClassifiedAdvisory): string {
   const installed = advisory.version === null ? advisory.package : `${advisory.package}@${advisory.version}`
-  const fix = advisory.fixedVersion === null ? 'no fixed version known' : `fixed in ${advisory.fixedVersion}`
+  const fix = advisory.fixedVersion === null ? 'no fixed version in the report' : `fixed in ${advisory.fixedVersion}`
   const via = advisory.files.length > 0 ? `; changed: ${advisory.files.join(', ')}` : ''
   return `${advisory.id}  ${advisory.severity}  ${installed} (${advisory.ecosystem}, ${advisory.location}; ${fix}; ${advisory.surface}${via})`
 }

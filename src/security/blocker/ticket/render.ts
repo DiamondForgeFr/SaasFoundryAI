@@ -18,7 +18,7 @@ const HEADLINES: Readonly<Record<TicketOutcome, string>> = {
 
 function advisoryLine(advisory: TicketAdvisory): string {
   const installed = advisory.version === null ? advisory.package : `${advisory.package}@${advisory.version}`
-  const fix = advisory.fixedVersion === null ? 'no fixed version known' : `fixed in ${advisory.fixedVersion}`
+  const fix = advisory.fixedVersion === null ? 'no fixed version in the report' : `fixed in ${advisory.fixedVersion}`
   return `${advisory.id}  ${installed} (${advisory.location}; ${fix}; ${advisory.surface})`
 }
 
