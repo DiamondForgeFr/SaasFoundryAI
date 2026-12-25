@@ -35,6 +35,13 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/http.sh" || jira_die "lib/http.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/mapping.sh
 . "$JIRA_LIB_DIR/mapping.sh" || jira_die "lib/mapping.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/project.sh
+. "$JIRA_LIB_DIR/project.sh" || jira_die "lib/project.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/verify.sh
+. "$JIRA_LIB_DIR/verify.sh" || jira_die "lib/verify.sh is missing next to jira-cli.sh: run sf update"
+
+# The manifest every command reads. Set here, so nothing in the environment can point it elsewhere; only --manifest does.
+JIRA_MANIFEST=.saasfoundry.json
 
 show_help() {
   cat <<'HELP'
@@ -42,6 +49,11 @@ Usage: jira-cli.sh <command>
 
 Commands:
   whoami   Token kind, and whether the Jira project can be read
+  verify   Whether the Jira project can carry the workflow of .saasfoundry.json. Writes nothing in Jira
+             --json              the report as JSON
+             --manifest <file>   read this manifest instead of .saasfoundry.json
+             exits 0 when no check fails (a warning is not a failure), 2 when one does, 1 when it could not run
+  describe The issue types and workflows of the project, as JSON (--json is accepted; --manifest <file> as above)
   help     This text
 
 Credentials, first source that holds a token (never a mix of two):
@@ -91,6 +103,23 @@ cmd_whoami() {
   esac
 }
 
+# --json and --manifest <file>, for the commands that read the project. Sets _json.
+jira_read_options() {
+  _json=''
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) _json=yes ;;
+      --manifest)
+        [[ -n "${2:-}" ]] || jira_die "--manifest takes a file"
+        jira_use_manifest "$2"
+        shift
+        ;;
+      *) jira_die "$COMMAND takes --json and --manifest <file> only" ;;
+    esac
+    shift
+  done
+}
+
 COMMAND=${1:-}
 [[ $# -gt 0 ]] && shift
 
@@ -98,6 +127,14 @@ case "$COMMAND" in
   whoami)
     [[ $# -eq 0 ]] || jira_die "whoami takes no argument"
     cmd_whoami
+    ;;
+  verify)
+    jira_read_options "$@"
+    jira_verify "$_json"
+    ;;
+  describe)
+    jira_read_options "$@"
+    jira_describe
     ;;
   help | --help | -h)
     show_help
@@ -119,7 +156,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: whoami, help"
+    echo "Available commands: whoami, verify, describe, help"
     exit 1
     ;;
 esac

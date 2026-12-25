@@ -255,6 +255,26 @@ Un jeton avec portées passe par la passerelle Atlassian (`api.atlassian.com`) a
 Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s au total. Un 503 est réessayé de la même façon pour une lecture ; une écriture n'est renvoyée que si Jira le demande avec
 `Retry-After`, car elle a pu être appliquée.
 
+### Vérifier le projet
+
+`workflow.jira` de `.saasfoundry.json` dit quel statut et quel type de ticket Jira, par identifiant, correspondent à chacun de ceux du workflow. Aucune commande ne l'écrit encore ;
+`sf workflow validate` en contrôle la forme. `jira-cli.sh verify` lit ensuite le projet Jira et dit s'il peut porter le workflow. Elle n'écrit rien dans Jira.
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh describe   # les identifiants des types de tickets et des statuts, en JSON
+.claude/skills/sf-tool-jira/jira-cli.sh verify     # ajoutez --json pour un rapport lisible par un programme
+```
+
+`verify` contrôle les permissions du compte, les types de tickets et leur niveau, la présence de chaque statut associé dans le workflow de chaque type associé, l'existence d'une transition pour chaque
+passage du workflow, le statut de départ, la catégorie Terminé, les champs obligatoires, les versions de correction et les colonnes du tableau. Chaque contrôle réussit, avertit ou échoue, et dit quoi
+changer dans Jira. Une information que Jira refuse de donner est un échec. La commande sort avec `0` si aucun contrôle n'échoue, `2` si l'un d'eux échoue et `1` si elle n'a pas pu s'exécuter.
+
+Elle demande plus d'accès que `whoami` :
+
+- un compte qui n'administre pas le projet a besoin de la permission de projet **View (read-only) workflow** ;
+- un jeton avec portées a aussi besoin de `read:workflow:jira` (en bêta chez Atlassian), et de `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` et `read:project:jira` pour les
+  colonnes du tableau. Sa portée d'écriture ne peut pas être lue sans écrire : `verify` avertit donc toujours à ce sujet.
+
 ### Venir du premier script Jira
 
 L'ancien `jira-cli.sh` lisait ses secrets dans `~/.claude/credentials/jira/` et dans `.claude/skills/sf-tool-jira/.env`. Ni l'un ni l'autre n'est plus lu : une fois que `whoami` répond depuis la
