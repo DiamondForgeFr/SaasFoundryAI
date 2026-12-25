@@ -43,9 +43,12 @@ case "$1 $2" in
     echo "https://github.com/FakeOrg/FakeRepo/issues/12" ;;
   "issue view")
     case "$*" in
+      # What the workflow reads back after it posted the brainstorm record of a spike (#1529)
+      *comments*) jq -n --rawfile body '${dir}/comment.md' '{number: 12, title: "T", body: "", state: "OPEN", url: "u", labels: [], comments: [{body: $body, authorAssociation: "OWNER"}]}' ;;
       *labels*) echo "" ;;
       *) echo "https://github.com/FakeOrg/FakeRepo/issues/12" ;;
     esac ;;
+  "issue comment") [ "$4" != --body-file ] || cp "$5" '${dir}/comment.md' ;;
   "issue edit")
     [ -n "$FAKE_NATURE_FAILS" ] && case "$*" in *nature:*) exit 1 ;; esac
     echo "https://github.com/FakeOrg/FakeRepo/issues/12" ;;

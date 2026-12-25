@@ -605,7 +605,10 @@ spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issue
 - return `sf-spike` from `get-issue-type` for such a ticket: the guards read the type through it;
 - have `create-ticket spike` give the ticket that type, and create nothing when it cannot;
 - hold its brainstorm record: `comment` posts a comment, and `get-ticket --json` returns every comment of the ticket, oldest first, with its text as it was posted (the line breaks and the `##` and
-  `###` headings included), and fails rather than leave some out. An adapter that does not declare both is refused by name before a spike is created.
+  `###` headings included), and fails rather than leave some out. An adapter that does not declare `comment`, `get-ticket` and `get-issue-type` is refused by name before a spike is created;
+- say who wrote each comment, in the `authorAssociation` field of `get-ticket --json`: `OWNER`, `MEMBER` or `COLLABORATOR` for an author whose revisions count, `NONE` for any other. When everybody who
+  can comment is trusted, the adapter says `MEMBER`. A revision whose author is missing is neither trusted nor left out: the command stops with exit 2 and names the adapter;
+- exit 2 from `comment` when it refuses a text before sending anything, for example one longer than the tool takes (65,536 characters on GitHub).
 
 ### The brainstorm record
 
@@ -624,6 +627,10 @@ A spike is worth what is left of its discussion. Each one carries a record with 
   sessions post at the same instant, both revisions stay on the ticket and the command says so.
 - **An update cannot change the Decision section**: the decision is the developer's.
 - **Not every comment counts.** On a public repository anyone can comment, so a revision written by someone who is not an owner, a member or a collaborator is left out, and `spike show` says it was.
+- **A damaged revision stops everything.** When someone edits the first lines of a revision by hand, `spike show` and `spike record` stop with exit 2, name the comment and say which lines to put back.
+  `--revision <n>` still prints the intact ones. To quote a record in a comment, start each line with `> `.
+- **A revision is announced only once its text is read back** on the ticket.
+- **An empty section holds one line**, `_Nothing recorded yet: …_`, which a search can leave out.
 - **A failed read is never an empty record.** `spike show` says either that the comments could not be read, or that it read them and there is no record.
 
 ## Other board tools

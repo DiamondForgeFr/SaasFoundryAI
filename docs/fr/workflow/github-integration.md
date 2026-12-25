@@ -619,7 +619,12 @@ ouvrir des spikes, ajoutez `{ "name": "sf-spike", "color": "YELLOW" }` à `workf
 - répondre `sf-spike` à `get-issue-type` pour un tel ticket : les gardes lisent le type par cette commande ;
 - faire en sorte que `create-ticket spike` donne ce type au ticket, et ne créer rien quand il ne le peut pas ;
 - porter sa fiche de brainstorm : `comment` poste un commentaire, et `get-ticket --json` renvoie tous les commentaires du ticket, du plus ancien au plus récent, avec leur texte tel qu'il a été posté
-  (retours à la ligne et titres `##` et `###` compris), et échoue plutôt que d'en omettre. Un adaptateur qui ne déclare pas les deux est refusé nommément avant qu'un spike soit créé.
+  (retours à la ligne et titres `##` et `###` compris), et échoue plutôt que d'en omettre. Un adaptateur qui ne déclare pas `comment`, `get-ticket` et `get-issue-type` est refusé nommément avant qu'un
+  spike soit créé ;
+- dire qui a écrit chaque commentaire, dans le champ `authorAssociation` de `get-ticket --json` : `OWNER`, `MEMBER` ou `COLLABORATOR` pour un auteur dont les révisions comptent, `NONE` pour tout
+  autre. Quand tous ceux qui peuvent commenter sont de confiance, l'adaptateur répond `MEMBER`. Une révision dont l'auteur manque n'est ni acceptée ni écartée : la commande s'arrête avec le code 2 et
+  nomme l'adaptateur ;
+- sortir de `comment` avec le code 2 quand il refuse un texte avant tout envoi, par exemple un texte plus long que ce que l'outil accepte (65 536 caractères sur GitHub).
 
 ### La fiche de brainstorm
 
@@ -640,6 +645,10 @@ autre machine ou avec un autre agent, reprend à partir du seul numéro de ticke
 - **Une mise à jour ne change pas la section Decision** : la décision appartient au développeur.
 - **Tous les commentaires ne comptent pas.** Sur un dépôt public, n'importe qui peut commenter : une révision écrite par quelqu'un qui n'est ni propriétaire, ni membre, ni collaborateur est écartée,
   et `spike show` le signale.
+- **Une révision abîmée arrête tout.** Si quelqu'un modifie à la main les premières lignes d'une révision, `spike show` et `spike record` s'arrêtent avec le code 2, nomment le commentaire et disent
+  quelles lignes remettre. `--revision <n>` imprime toujours celles qui sont intactes. Pour citer une fiche dans un commentaire, commencez chaque ligne par `> `.
+- **Une révision n'est annoncée qu'une fois son texte relu** sur le ticket.
+- **Une section vide tient en une ligne**, `_Nothing recorded yet: …_`, qu'une recherche peut écarter.
 - **Une lecture en échec n'est jamais une fiche vide.** `spike show` dit soit que les commentaires n'ont pas pu être lus, soit qu'il les a lus et qu'il n'y a pas de fiche.
 
 ## Autres outils

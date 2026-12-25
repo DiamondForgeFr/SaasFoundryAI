@@ -1107,6 +1107,13 @@ cmd_comment() {
     echo "Usage: $0 comment <ticket-number> <body-file|->" >&2
     exit 1
   fi
+  # GitHub refuses a longer comment: said here with exit 2, "nothing was sent", which a caller tells from a post that may have landed
+  local length=0
+  [ ! -f "$2" ] || length=$(jq -n --rawfile text "$2" '$text | length') || length=0
+  if [ "$length" -gt 65536 ]; then
+    echo -e "${ERR_RED}Error: the comment for #$1 is ${length} characters long, and GitHub takes 65536 at most. Nothing was sent.${ERR_NC}" >&2
+    exit 2
+  fi
   gh issue comment "$1" --body-file "$2" >/dev/null || {
     echo -e "${ERR_RED}Error: could not comment on #$1${ERR_NC}" >&2
     exit 1
