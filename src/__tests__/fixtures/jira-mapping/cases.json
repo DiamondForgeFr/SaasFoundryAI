@@ -19,6 +19,18 @@
     { "name": "no issueTypes", "set": { "issueTypes": "$absent" } },
     { "name": "a status in another case", "set": { "statuses": ["BACKLOG", "In Progress", "done"] } },
     { "name": "a name in another script", "set": { "jira.statuses.Backlog.name": "完成 – à faire 🚧" } },
+    { "name": "a name with a version", "set": { "jira.statuses.Backlog.name": "v1.2 ready" } },
+    { "name": "a name with initials", "set": { "jira.statuses.Backlog.name": "Q.A." } },
+    { "name": "a name with a full stop", "set": { "jira.statuses.Backlog.name": "To do. (e.g. a draft...)" } },
+    {
+      "name": "a status with a version and initials as its key",
+      "set": { "statuses": ["Backlog", "v1.2 Q.A.", "Done"], "jira.statuses.In progress": "$absent", "jira.statuses.v1%2 Q%A%": { "id": "10002" } }
+    },
+    {
+      "name": "names made of digits, and out of order",
+      "set": { "jira.types.sf-zeta": { "id": "1" }, "jira.types.7": { "id": "2" }, "jira.types.10": { "id": "3" }, "jira.types.\uffee": { "id": "4" }, "jira.types.🚧": { "id": "5" } }
+    },
+    { "name": "two declared statuses that differ by case", "set": { "statuses": ["Backlog", "In progress", "IN PROGRESS", "Done"] } },
 
     { "name": "the block null", "set": { "jira": null }, "refused": ["shape"], "schema": "refuses" },
     { "name": "the block an array", "set": { "jira": [] }, "refused": ["shape"], "schema": "refuses" },
@@ -56,10 +68,65 @@
     { "name": "a name that is a URL", "set": { "jira.statuses.Done.name": "https://private-canary" }, "refused": ["name"], "schema": "refuses" },
     { "name": "a name that is a site", "set": { "jira.statuses.Done.name": "canary.atlassian.net" }, "refused": ["name"], "schema": "refuses" },
     { "name": "a name that is an email", "set": { "jira.statuses.Done.name": "canary@example.com" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name that is a site in capitals", "set": { "jira.statuses.Done.name": "Canary.ATLASSIAN.NET" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name that holds another host", "set": { "jira.statuses.Done.name": "Done (jira.canary.com/x)" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name that is a host and a port", "set": { "jira.statuses.Done.name": "canary.io:8080" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name with a dotted word, which reads like a host", "set": { "jira.statuses.Done.name": "Node.js canary" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name that is a token", "set": { "jira.statuses.Done.name": "ATATT3xFf-canary" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name that is a token in lower case", "set": { "jira.statuses.Done.name": "x atatt3xff-canary" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a type named after a host", "set": { "jira.types.jira%canary%com": { "id": "1" } }, "refused": ["unknown-key"], "schema": "refuses" },
+    { "name": "a type named after a token", "set": { "jira.types.AtAtT3xFf-canary": { "id": "1" } }, "refused": ["unknown-key"], "schema": "refuses" },
+    { "name": "a status named after a host", "set": { "jira.statuses.jira%canary%com": { "id": "1" } }, "refused": ["unknown-key"], "schema": "refuses" },
+    { "name": "a URL after a line separator", "set": { "jira.statuses.Done.name": "\u2028https://canary" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "an email after a paragraph separator, as a type", "set": { "jira.types.\u2029canary@example%com": { "id": "1" } }, "refused": ["unknown-key"], "schema": "refuses" },
+    { "name": "a key that is a token", "set": { "jira.ATATT3xFf-canary": "x" }, "refused": ["unknown-key"], "schema": "refuses", "says": ["(a name that is not shown)"] },
+    { "name": "a key that is a host", "set": { "jira.canary%jira%com": "x" }, "refused": ["unknown-key"], "schema": "refuses", "says": ["(a name that is not shown)"] },
+    { "name": "a key that is no plain word", "set": { "jira.my canary": "x" }, "refused": ["unknown-key"], "schema": "refuses", "says": ["(a name that is not shown)"] },
+    {
+      "name": "a key of a status that is a token",
+      "set": { "jira.statuses.Done.ATATT3xFf-canary": "x" },
+      "refused": ["unknown-key"],
+      "schema": "refuses",
+      "says": ["[\"Done\"] holds (a name that is not shown)"]
+    },
+    {
+      "name": "a key of a status with an escape",
+      "set": { "jira.statuses.Done.\u001b[31mcanary": "x" },
+      "refused": ["unknown-key"],
+      "schema": "refuses",
+      "says": ["[\"Done\"] holds (a name that is not shown)"]
+    },
+    {
+      "name": "unknown keys out of order",
+      "set": { "jira.zeta": 1, "jira.alpha": 1, "jira.subtaskType.zeta": 1, "jira.subtaskType.alpha": 1 },
+      "refused": ["unknown-key", "unknown-key", "unknown-key", "unknown-key"],
+      "schema": "refuses"
+    },
+    {
+      "name": "a long run of characters as the key of a status",
+      "set": { "jira.statuses.canary-0123456789-0123456789-0123456789": { "id": "x" } },
+      "refused": ["id"],
+      "schema": "refuses",
+      "says": ["statuses[(a name that is not shown)].id"]
+    },
     { "name": "an empty name", "set": { "jira.statuses.Done.name": "" }, "refused": ["name"], "schema": "refuses" },
     { "name": "a null name", "set": { "jira.statuses.Done.name": null }, "refused": ["name"], "schema": "refuses" },
 
     { "name": "two statuses with no entry", "set": { "jira.statuses.Done": "$absent", "jira.statuses.In progress": "$absent" }, "refused": ["status-unmapped"], "says": ["\"In progress\", \"Done\""] },
+    {
+      "name": "a declared status with an escape",
+      "set": { "statuses": ["Backlog", "In progress", "Done", "\u001b[31mcanary"] },
+      "refused": ["status-unmapped"],
+      "says": ["no entry for (a name that is not shown)", "Rename in workflow.statuses"]
+    },
+    {
+      "name": "a declared status that is a host",
+      "set": { "statuses": ["Backlog", "In progress", "Done", "jira.canary.com"] },
+      "refused": ["status-unmapped"],
+      "says": ["no entry for (a name that is not shown)", "Rename in workflow.statuses"]
+    },
+    { "name": "a type that is not required on the Epic type", "set": { "jira.types.sf-spike": { "id": "10010" } }, "refused": ["epic-shared"], "says": ["\"sf-spike\""] },
+    { "name": "a type that is not required on subtaskType", "set": { "jira.types.sf-spike": { "id": "10014" } }, "refused": ["subtask-shared"], "says": ["\"sf-spike\""] },
     { "name": "a workflow with no statuses", "set": { "statuses": "$absent", "jira.statuses": {} }, "refused": ["status-unmapped"], "says": ["declares no status"] },
     { "name": "a status the workflow does not declare", "set": { "jira.statuses.Ready": { "id": "10009" } }, "refused": ["status-unknown"], "says": ["\"Ready\""] },
     { "name": "two keys for one status", "set": { "jira.statuses.done": { "id": "10009" } }, "refused": ["status-unknown"], "says": ["holds \"done\","] },

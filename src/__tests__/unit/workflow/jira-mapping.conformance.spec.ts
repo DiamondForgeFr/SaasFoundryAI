@@ -5,6 +5,7 @@ import path from 'node:path'
 import Ajv from 'ajv'
 
 import { workflowConfigIssues } from '../../../commands/workflow'
+import { WORKFLOW_PRESETS } from '../../../prompts/workflow.prompts'
 import type { SaaSFoundryManifest } from '../../../types'
 import { readJiraMapping, type JiraMappingFault } from '../../../workflow/jira-mapping'
 import { spawnSync } from '../../helpers/bounded-child'
@@ -109,6 +110,16 @@ describe('the two readers', () => {
   })
 })
 
+describe('a workflow the CLI can write', () => {
+  it.each(Object.entries(WORKFLOW_PRESETS))('can be mapped whole: %s', (_name, { statuses, issueTypes }) => {
+    const entries = (names: { name: string }[], first: number) => Object.fromEntries(names.map(({ name }, index) => [name, { id: String(first + index) }]))
+    const manifest = manifestOf({ set: { statuses, issueTypes, 'jira.statuses': entries(statuses, 20001), 'jira.types': entries(issueTypes, 30001) } })
+    expect(readJiraMapping(manifest)).toMatchObject({ ok: true, mapping: { unmappedTypes: [] } })
+    expect(shell(write(manifest), '')).toMatchObject({ status: 0, stderr: '' })
+    expect(schemaTakes(manifest.workflow.jira)).toBe(true)
+  })
+})
+
 const schema = JSON.parse(readFileSync(path.join(ROOT, 'schemas/saasfoundry-manifest.schema.json'), 'utf8')) as { definitions: Record<string, object> }
 const validateBlock = new Ajv({ strict: false }).compile({ definitions: schema.definitions, $ref: '#/definitions/jiraMapping' })
 const schemaTakes = (block: unknown): boolean => validateBlock(block) as boolean
@@ -176,8 +187,8 @@ describe('the shell helpers', () => {
     })
   })
 
-  it('does not repeat a type that is no name', () => {
-    const result = shell(good(), 'jira_type_id "$1"', ['\u001b[31mcanary'])
+  it.each(['\u001b[31mcanary', 'ATATT3xFf-canary', 'canary.example.com', 'canary-0123456789-0123456789-0123456789'])('does not repeat a type that is no name: %j', (name) => {
+    const result = shell(good(), 'jira_type_id "$1"', [name])
     expect(result).toMatchObject({ status: 2, stdout: '' })
     expect(result.stderr).not.toContain('canary')
   })

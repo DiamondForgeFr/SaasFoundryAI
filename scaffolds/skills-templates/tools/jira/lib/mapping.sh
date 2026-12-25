@@ -8,7 +8,8 @@
 #
 # Ids decide. A `name` is there for the reader of the manifest: it is checked, and never compared.
 # The same reader in TypeScript is src/workflow/jira-mapping.ts of the CLI. One table of cases runs through both, and both use the same words.
-# A value of the block is never part of a message. Works with bash 3.2 and jq 1.7.
+# A value of the block is never part of a message, and a name is only when it looks like one (`shown`). A lone surrogate (`"\ud800"`) in the manifest is
+# refused here, where jq cannot read the file, and taken by TypeScript. Works with bash 3.2 and jq 1.7.
 { set +x +v; } 2>/dev/null
 
 JIRA_MAPPING_STATE='' JIRA_MAPPING='' JIRA_MAPPING_FAULTS='[]'
@@ -20,8 +21,12 @@ JIRA_ALWAYS_SENT='{"all":["project","issuetype","summary","description"],"subtas
 JIRA_NAME_JQ='
   def is_label: type == "string" and length >= 1 and length <= 255
     and (explode | all(.[]; . >= 32 and (. < 127 or . > 159)))
-    and ((contains("://") or contains("@") or contains(".atlassian.net")) | not);
-  def shown: if is_label then "\"" + . + "\"" else "(a name that is not shown)" end;
+    and (test("://|@|[^ .]\\.[A-Za-z]{2,}(?![A-Za-z0-9])|[Aa][Tt][Aa][Tt][Tt]") | not);
+  # A text of the manifest in a message. A run of more than 32 characters with no space reads like a secret, whoever issued it.
+  def is_shown: is_label and (test("[^ ]{33}") | not);
+  def shown: if is_shown then "\"" + . + "\"" else "(a name that is not shown)" end;
+  # A key the manifest does not know may be anything, so only a plain word is repeated
+  def shown_key: if test("\\A[A-Za-z][A-Za-z0-9_-]{0,31}\\z") then shown else "(a name that is not shown)" end;
   def is_id: type == "string" and test("\\A[1-9][0-9]*\\z");'
 
 JIRA_MAPPING_JQ="$JIRA_NAME_JQ"'
@@ -35,38 +40,40 @@ JIRA_MAPPING_JQ="$JIRA_NAME_JQ"'
     (if $keys | index("name") then "Write {\"id\":\"10001\"}, with an optional \"name\"." else "Write {\"id\":\"10001\"}." end) as $expected
     | if type != "object" then fault("shape"; $path + " is missing or is not an object"; $expected)
       else . as $entry
-        | (keys_unsorted[] | select(. as $key | $keys | index($key) | not)
-            | fault("unknown-key"; $path + " holds " + shown + ", which is not part of the mapping"; "Remove it. " + $expected)),
+        | (keys_unsorted | sort[] | select(. as $key | $keys | index($key) | not)
+            | fault("unknown-key"; $path + " holds " + shown_key + ", which is not part of the mapping"; "Remove it. " + $expected)),
           (select(.id | is_id | not)
             | fault("id"; $path + ".id is not a Jira id"; "Write the numeric id as a string, for example \"10001\", and never a name.")),
           (select(($keys | index("name")) and ($entry | has("name")) and ($entry.name | is_label | not))
             | fault("name"; $path + ".name is not a name the manifest may hold";
-                "Remove it: it is optional. It takes 1 to 255 characters, with no control character, URL, site or @."))
+                "Remove it: it is optional. It takes 1 to 255 characters, with no control character, and nothing like a URL, a site, an email or an Atlassian token."))
       end;
 
   def structure_faults:
     if type != "object" then fault("shape"; "workflow.jira is not an object"; "Write the statuses, types and subtaskType of the mapping, or remove the block.")
     else . as $jira
-      | (keys_unsorted[] | select(. as $key | ["statuses", "types", "subtaskType"] | index($key) | not)
-          | fault("unknown-key"; "workflow.jira holds " + shown + ", which is not part of the mapping";
+      | (keys[] | select(. as $key | ["statuses", "types", "subtaskType"] | index($key) | not)
+          | fault("unknown-key"; "workflow.jira holds " + shown_key + ", which is not part of the mapping";
               "Remove it: the block holds statuses, types and subtaskType, and no site, account or token.")),
         (("statuses", "types") as $part | $jira[$part]
           | if type != "object" then fault("shape"; "workflow.jira." + $part + " is missing or is not an object"; "Write one {\"id\":\"10001\"} for each name.")
-            else to_entries[] | . as $entry
+            else to_entries | sort_by(.key)[] | . as $entry
               | if $entry.key | is_label | not then fault("unknown-key"; "workflow.jira." + $part + " holds a key that is not a name";
-                    "Remove it. A name takes 1 to 255 characters, with no control character, URL, site or @.")
-                else $entry.value | entry_faults("workflow.jira." + $part + "[\"" + $entry.key + "\"]"; if $part == "statuses" then ["id", "name"] else ["id"] end)
+                    "Remove it. A name takes 1 to 255 characters, with no control character, and nothing like a URL, a site, an email or an Atlassian token.")
+                else $entry.value | entry_faults("workflow.jira." + $part + "[" + ($entry.key | shown) + "]"; if $part == "statuses" then ["id", "name"] else ["id"] end)
                 end
             end),
         ($jira.subtaskType | entry_faults("workflow.jira.subtaskType"; ["id"]))
     end;
 
   def status_faults($declared):
-    . as $statuses | keys_unsorted as $keys
+    . as $statuses | keys as $keys
     | (select($declared | length == 0)
         | fault("status-unmapped"; "workflow.statuses declares no status, so none can be mapped"; "Apply a workflow template with `sf workflow use <template>`.")),
       ([$declared[] | select(ascii_downcase as $name | any($keys[]; ascii_downcase == $name) | not)] | select(length > 0)
-        | fault("status-unmapped"; "workflow.jira.statuses has no entry for " + listed; "Add one {\"id\":\"10001\"} for each of them, with the id of its Jira status.")),
+        | fault("status-unmapped"; "workflow.jira.statuses has no entry for " + listed;
+            if all(.[]; is_label) then "Add one {\"id\":\"10001\"} for each of them, with the id of its Jira status."
+            else "Rename in workflow.statuses each status whose name looks like a URL, a site, an email or an Atlassian token, then add one {\"id\":\"10001\"} for each of them." end)),
       (($keys | unique_names) as $first
         | [$keys[] | select((ascii_downcase as $name | any($declared[]; ascii_downcase == $name) | not) or (. as $key | $first | index($key) | not))]
         | select(length > 0)
@@ -78,7 +85,7 @@ JIRA_MAPPING_JQ="$JIRA_NAME_JQ"'
             "Give each status its own Jira status: a move between two of them would change nothing."));
 
   def type_faults($subtask):
-    . as $types | [keys_unsorted[] | select(. != "sf-epic")] as $others | $types["sf-epic"].id as $epic
+    . as $types | [keys[] | select(. != "sf-epic")] as $others | $types["sf-epic"].id as $epic
     | ([("sf-epic", "sf-story", "sf-task", "sf-issue") | select(. as $name | $types | has($name) | not)] | select(length > 0)
         | fault("type-required"; "workflow.jira.types has no entry for " + listed; "Add one {\"id\":\"10001\"} for each of them, with the id of its Jira issue type.")),
       ([($others[] | select($types[.].id == $epic) | shown), (if $subtask == $epic then "subtaskType" else empty end)] | select(length > 0)
@@ -106,7 +113,7 @@ JIRA_MAPPING_JQ="$JIRA_NAME_JQ"'
                 state: "ok",
                 mapping: {
                   statuses: [$declared[] as $name | {logical: $name, id: ($jira.statuses | to_entries | map(select((.key | ascii_downcase) == ($name | ascii_downcase)))[0].value.id)}],
-                  types: [$jira.types | to_entries[] | {logical: .key, id: .value.id}],
+                  types: [$jira.types | to_entries | sort_by(.key)[] | {logical: .key, id: .value.id}],
                   subtaskType: $jira.subtaskType.id,
                   unmappedTypes: (reduce ($workflow.issueTypes | names | .[]) as $name ([]; if index($name) then . else . + [$name] end)
                     | map(select(. as $name | $jira.types | has($name) | not)))
@@ -172,8 +179,8 @@ jira_type_id() {
   jira_mapping_needed || return 2
   id="$(printf '%s' "$JIRA_MAPPING" | jq -r --arg name "$1" '.types[] | select(.logical == $name) | .id')"
   if [[ -z "$id" ]]; then
-    jq -nr --arg name "$1" '
-      if $name | test("\\A[A-Za-z0-9][A-Za-z0-9 _-]*\\z")
+    jq -nr --arg name "$1" "$JIRA_NAME_JQ"'
+      if $name | is_shown and test("\\A[A-Za-z0-9][A-Za-z0-9 _-]*\\z")
       then "\($name) is not mapped. Add \"\($name)\": { \"id\": \"<Jira type id>\" } to workflow.jira.types of .saasfoundry.json, then run jira-cli.sh verify."
       else "That type is not mapped: see workflow.jira.types of .saasfoundry.json." end' >&2
     return 2
