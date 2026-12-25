@@ -37,7 +37,8 @@ const {
   normalizeNpmAudit,
   parseJsonStream,
   pinMatches,
-  validatePolicy
+  validatePolicy,
+  REVIEW_LIMIT_DAYS
 } = policyModule
 
 const NOW = new Date('2026-12-04T10:00:00Z')
@@ -556,6 +557,26 @@ describe('evaluatePolicy', () => {
         'the review of GHSA-aaaa-bbbb-cccc expires on 2026-12-10'
       ])
       expect(evaluatePolicy([finding()], policy, NOW, { complete: false }).notes).toEqual(['the review of GHSA-aaaa-bbbb-cccc expires on 2026-12-10'])
+    })
+
+    // FR-WORKFLOW-13 (#1526): the limit is stated to the fix, and a longer review is named without turning a project's scan red
+    it('notes a review that runs past the stated limit, and still accepts the finding (#1526)', () => {
+      expect(REVIEW_LIMIT_DAYS).toBe(90)
+      expect(evaluate([finding()], review('2027-03-04')).notes).toEqual([])
+      const result = evaluate([finding()], review('2027-03-05'))
+      expect(result.counts).toMatchObject({ blocking: 0, reviewed: 1 })
+      expect(result.notes).toEqual(['the review of GHSA-aaaa-bbbb-cccc runs until 2027-03-05, more than 90 days ahead: shorten it'])
+    })
+
+    it('notes a review that accepts an advisory with a fixed version, once per review (#1526)', () => {
+      const result = evaluate([finding({ fixed: '1.1.0' }), finding({ fixed: '1.1.0', version: '0.9.0' })], review('2026-12-31'))
+      expect(result.counts).toMatchObject({ blocking: 0, reviewed: 2 })
+      expect(result.notes).toEqual(['the review of GHSA-aaaa-bbbb-cccc covers left-pad, fixed in 1.1.0: bump it, unless the bump breaks the build and the reason says so'])
+    })
+
+    it('says nothing of a fixed version where no review accepts anything (#1526)', () => {
+      expect(evaluate([finding({ fixed: '1.1.0', scope: 'development' })], review('2026-12-31')).notes).toEqual([])
+      expect(evaluate([finding({ fixed: '1.1.0' })], review('2026-12-03')).notes).toEqual(['the review of GHSA-aaaa-bbbb-cccc expired on 2026-12-03'])
     })
   })
 

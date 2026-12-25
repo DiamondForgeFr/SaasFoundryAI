@@ -175,8 +175,8 @@
     ".agents/skills/sf-workflow/statuses/2a-ai-drafting.md": "634fe6d728c9c264a64e935b14842231483dd87ac2bbbefcee5705d94785b1ea",
     ".agents/skills/sf-workflow/statuses/2b-human-review.md": "dcb341b746383d403a7fee81a2a412c7ec3a4c8458f2b1c6fc176a6ad9a786ee",
     ".agents/skills/sf-workflow/statuses/2c-spawning.md": "6879b92b167bfe7c6b9e2ad696cede27258e24eeea6e7ae5b0cb568a587c1db3",
-    ".agents/skills/sf-workflow/statuses/3-ai-testing.md": "e0146e47d739dc5f138d44126c31f05b05e2532ac08c1284ba225020b52d62c7",
-    ".agents/skills/sf-workflow/statuses/4-in-review.md": "0de24976d36b7efb36bf5fca883c744ae8ba6a59828dd891f728a95a454dfb65",
+    ".agents/skills/sf-workflow/statuses/3-ai-testing.md": "08c91e7dcf2f910b408db32a30825fadeff1c5296723bce102ea70253fa79f43",
+    ".agents/skills/sf-workflow/statuses/4-in-review.md": "a77212734757a88e856d729eae5450bfaa1c486c72d4870ad3731b1fab61a8c0",
     ".agents/skills/sf-workflow/statuses/5-done.md": "0f874cbb5d0fc88709ee9a79a40bc2b144e4b0d7e564f82fcb1ef97dff7fd070",
     ".kimi-code/agents/sf-light.md": "515d89028aad616c39942c7f1366eb5dd89c2183bf56038a363086f0c3db4d79",
     ".kimi-code/agents/sf-edit.md": "a84baab4f3476fcca566eb84df00de48833416ca5af3e441b07582fdc2ab0490",
@@ -194,12 +194,12 @@
     ".agents/skills/sf-workflow/reference/pull-requests.md": "e919ee0f21f912dbd3cad446ce4ad5e7ea0e290001ec0db9f386cf4269747ae7",
     ".agents/skills/sf-workflow/reference/ui-gate.md": "168e8bda9d280b905d8aed365f68945acdf36bbfa1a64dbfdef0432b68eca4ea",
     "scripts/saasfoundry/dependency-scan.cjs": "84c21f4bf02e2f57ed3dfa5a53766f84ecaf32a5e6e6930dbfc0a95e6d9b0b6a",
-    "scripts/saasfoundry/dependency-policy.cjs": "c465e31489d531d98ddc1880f1560d46092b225131736744e91dd416d63de8b5",
+    "scripts/saasfoundry/dependency-policy.cjs": "4998d629507617d4542a6300be57b51b9fc27d2c09728c135e2f979742b18bbd",
     "scripts/saasfoundry/dependency-report.schema.json": "ba78fac82e65cf65ac0d8647271fca733b4d57c31853330fe159e6e7f2451fe7",
     ".github/workflows/dependency-security.yml": "d898163cdbe1d045fef53d69f8f92558f7340e889502cee03f750a3f22add207",
     ".agents/skills/sf-workflow/github-pr-cli.sh": "c1be6bdb65ed8c1092a629dceae7d5fdb23ce63e2dc643531a3321ad9ef30e11",
     ".agents/skills/sf-workflow/ticket-rules.sh": "82c59cdd4368befe3f4e7f847b9a4b220ca94f30ec3f3265cb244cfe97fe03ba",
-    ".agents/skills/sf-workflow/reference/shared-blocker.md": "fbc32269c1750ad8c701abfcf6c9712e21b944c8d6f515f62652b57068644b4c"
+    ".agents/skills/sf-workflow/reference/shared-blocker.md": "58783d71640e8d0f5093f6402d41dc1c5ed85cda74c2e340caddcc09a7ea09b3"
   },
   "manifestVersion": 5,
   "security": {

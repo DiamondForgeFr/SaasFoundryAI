@@ -11,8 +11,7 @@ Code review with a mandatory green CI.
 
 ## Ticket type
 
-- **Epic**: never enters In Review and never produces a PR. It stays `In progress` until every delivery-parent child is `Done`.
-- **`nature:bundled-pr` child**: never enters In Review; it goes AI Testing → Done, and the CLI rejects `update-status <ticket> "In review"` for it.
+- **`nature:bundled-pr` child**: never enters In Review; it goes AI Testing → Done.
 - **Release ticket**: enters when its RC pull request is ready. Late, once the RC is merged and its branch deleted, the guard accepts the verified merge in place of an open PR
   ([pull-requests.md](../reference/pull-requests.md), "A release ticket").
 - **Story / Task / Issue with its own PR**: the steps below, one PR per ticket. It arrives after Human Testing (the non-regression tests pushed), or after AI Testing when it is `nature:internal`

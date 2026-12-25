@@ -11,7 +11,7 @@ Manual validation in a draft PR, followed by non-regression tests. The developer
 tests passed.
 
 The status is mandatory for `nature:user-facing` tickets (or any ticket without a `nature:*` label) and skipped for `nature:internal` ones, which go AI Testing → In Review ("Nature axis" in
-`SKILL.md`). An Epic never enters it: it has no manual test or PR and stays `In progress` until every delivery-parent child is `Done`.
+`SKILL.md`).
 
 Start when an open draft PR holds the `## Test plan` and `## Test report` comments and the project's required local CI statuses are green on its head: the local CI guard of
 `update-status … "Human testing"` reads them, and a hatch for it is the developer's to apply (escape-hatches.md).
