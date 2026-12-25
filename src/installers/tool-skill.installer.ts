@@ -22,13 +22,13 @@ interface InstallToolSkillParams {
  *
  * This function:
  * 1. Copies tool skill template from scaffolds/skills-templates/tools/{tool}/
- * 2. Creates .env file with credentials (if provided)
+ * 2. Creates .env file with credentials (if provided, never for jira)
  * 3. Makes scripts executable
  *
  * Tool skills are OPTIONAL and installed based on user choice.
  * Supported tools:
  * - github-projects
- * - jira (requires credentials)
+ * - jira (reads its credentials outside the project)
  * - notion (requires credentials)
  * - linear (requires credentials)
  *
@@ -49,8 +49,8 @@ export async function installToolSkill({ targetPath, tool, credentials }: Instal
   // Copy tool skill template
   await copy(toolTemplatePath, targetToolPath)
 
-  // If credentials provided, create .env file
-  if (credentials && Object.keys(credentials).length > 0) {
+  // If credentials provided, create .env file. Never for Jira: jira-cli.sh reads them outside the project (FR-BRD-002).
+  if (tool !== 'jira' && credentials && Object.keys(credentials).length > 0) {
     const envContent = Object.entries(credentials)
       .map(([key, value]) => `${key}="${value}"`)
       .join('\n')

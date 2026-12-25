@@ -1,247 +1,49 @@
 ---
 name: sf-tool-jira
 description: >-
-  Jira adapter of the workflow: tickets, subtasks and status transitions on the configured Jira board. Triggers on "jira ticket", "create jira subtask", "update jira status", "jira issue", "jira
-  board".
+  Jira adapter of the workflow: connection to a Jira Cloud project (`jira-cli.sh whoami`). Triggers on "jira ticket", "create jira subtask", "update jira status", "jira issue", "jira board", "jira
+  credentials", "jira token".
 ---
 
 # Jira Tool
 
-Integration with Jira for ticket management, status updates, and workflow automation.
+Connection to Jira Cloud. **Board commands are not available yet**: Jira cannot be selected as the workflow tool, and `sf workflow use` refuses it. Never work around that with `curl` or another client;
+tell the developer.
 
-## Auto-trigger keywords
-jira ticket, create jira subtask, update jira status, jira issue, jira board
-
-## Configuration
-
-This skill reads configuration from:
-1. **Project config**: `.saasfoundry.json` at the project root
-2. **Credentials**: `~/.claude/credentials/jira/{account}.env`
-
-### Project Configuration
+## Commands
 
 ```bash
-# Project URL
-jq -r '.workflow.projectUrl' .saasfoundry.json
-
-# Working branch
-jq -r '.workflow.workingBranch' .saasfoundry.json
-
-# Workflow statuses
-jq -r '.workflow.statuses' .saasfoundry.json
-
-# Jira account to use
-jq -r '.skillsAccounts.jira' .saasfoundry.json
+.claude/skills/sf-tool-jira/jira-cli.sh whoami   # token kind, and whether the Jira project can be read
+.claude/skills/sf-tool-jira/jira-cli.sh help
 ```
 
-### Credentials Format
+`whoami` reads the project key from `workflow.ticketKey.projectKey` of `.saasfoundry.json`; without it, it only checks that the credentials sign in. Run it from the project root.
 
-Located at `~/.claude/credentials/jira/{account}.env`:
+## Credentials
+
+The developer sets them up. Never read, print or write a credentials file or a token yourself: run `whoami` and report what it says.
 
 ```bash
-JIRA_URL="https://your-domain.atlassian.net"
-JIRA_EMAIL="your-email@company.com"
-JIRA_API_TOKEN="your-api-token"
-JIRA_PROJECT_KEY="PROJ"
+sf tools add atlassian <account>   # writes ~/.claude/credentials/atlassian/<account>.env, mode 0600
+sf tools use jira <account>        # records skillsAccounts.jira
 ```
 
-**To add credentials:**
-```bash
-sf tools add jira <account-name>
-```
+`<account>` is a label of letters, digits, `-` and `_`, never an email. The first source that holds a token gives the whole set:
 
-## Available Commands
+1. Environment (CI): `ATLASSIAN_SITE`, `ATLASSIAN_EMAIL`, `ATLASSIAN_API_TOKEN`, and `ATLASSIAN_CLOUD_ID` for a scoped token.
+2. OS keychain: service `saasfoundry-jira`, account `<account>`. The secret is the same `KEY=VALUE` lines as an entry, or those names as one line of JSON.
+3. The entry of `sf tools add atlassian`, refused unless its mode is 0600.
+4. A `.env` at the project root, only when Git ignores it.
 
-### Create Subtask
+`ATLASSIAN_TOKEN_KIND` is `scoped` or `classic`; without it, a cloud id means scoped. A scoped token goes to `api.atlassian.com`, a classic one to `<name>.atlassian.net`, and nowhere else.
 
-Create a Jira sub-task linked to a parent issue.
+A scoped token needs the scopes `read:jira-user` and `read:jira-work`, plus `write:jira-work` for the board commands to come.
 
-**Usage:**
-```bash
-.claude/skills/sf-tool-jira/jira-cli.sh create-subtask <parent-key> <title> [description]
-```
+## When a command fails
 
-**Examples:**
-```bash
-# Simple subtask
-jira-cli.sh create-subtask PROJ-42 "Add validation logic"
+- **no Jira credentials found**: ask the developer to run the two commands above.
+- **token expired or lacks a scope** (401): stop and ask the developer for a new token. Do not retry.
+- **not mode 0600**: ask the developer to run the `chmod 600` the message names.
+- **rate limiting** (429, 503): the command already waited, up to 3 retries and 60 s. Try again later.
 
-# With description
-jira-cli.sh create-subtask PROJ-42 "Write unit tests" "Cover edge cases and error handling"
-```
-
-**What it does:**
-1. Creates a sub-task issue in Jira
-2. Links it to the parent issue
-3. Returns the subtask key (e.g., PROJ-43)
-
-### Update Status
-
-Update the status of a Jira ticket (perform a transition).
-
-**Usage:**
-```bash
-jira-cli.sh update-status <issue-key> <status-name>
-```
-
-**Examples:**
-```bash
-# Move to In Progress
-jira-cli.sh update-status PROJ-42 "In Progress"
-
-# Move to Done
-jira-cli.sh update-status PROJ-42 "Done"
-```
-
-**Note:** Status names must match exactly the workflow transitions in your Jira project.
-
-### Transition
-
-Perform a specific workflow transition.
-
-**Usage:**
-```bash
-jira-cli.sh transition <issue-key> <transition-id>
-```
-
-**Example:**
-```bash
-# Transition to status (using transition ID)
-jira-cli.sh transition PROJ-42 31
-```
-
-### Get Current Status
-
-Get the current status of a ticket.
-
-**Usage:**
-```bash
-jira-cli.sh status <issue-key>
-```
-
-**Returns:** The current status name and other issue details.
-
-### List Tickets
-
-List tickets in the project filtered by status or JQL.
-
-**Usage:**
-```bash
-# List all tickets in project
-jira-cli.sh list
-
-# List tickets in specific status
-jira-cli.sh list "In Progress"
-
-# List using JQL
-jira-cli.sh list "assignee = currentUser() AND status = 'In Progress'"
-```
-
-## Jira REST API
-
-This skill uses Jira's REST API v3.
-
-**Authentication:**
-- Basic Auth with email + API token
-- API token created at: https://id.atlassian.com/manage-profile/security/api-tokens
-
-**Key endpoints:**
-- `POST /rest/api/3/issue` - Create issue
-- `GET /rest/api/3/issue/{issueKey}` - Get issue details
-- `POST /rest/api/3/issue/{issueKey}/transitions` - Transition issue
-- `GET /rest/api/3/search` - Search issues with JQL
-
-## Integration with Workflow Skill
-
-The workflow skill (`sf-workflow`) delegates to this tool skill when the project uses Jira:
-
-`workflow-cli.sh` reads the tool from the manifest:
-
-```bash
-jq -r '.workflow.tool' .saasfoundry.json
-```
-
-When it prints `jira`, `workflow-cli.sh` delegates the call to this tool's CLI, `sf-tool-jira/jira-cli.sh`, with the same arguments.
-
-## Requirements
-
-- **jq** for JSON parsing
-- **curl** for API requests
-- **Jira credentials** configured via `sf tools add jira`
-
-## Multi-Account Support
-
-You can configure multiple Jira accounts:
-
-```bash
-# Add accounts
-sf tools add jira work
-sf tools add jira personal
-
-# Use specific account in project
-sf tools use jira work
-
-# Check current account
-sf tools current jira
-```
-
-The CLI automatically loads credentials from the account specified in `.saasfoundry.json`.
-
-## Error Handling
-
-The CLI validates:
-- ✅ Credentials are configured
-- ✅ Issue key is valid
-- ✅ Parent issue exists (for create-subtask)
-- ✅ Status/transition is valid
-- ✅ API responses are successful
-
-All errors are displayed with clear messages and exit codes.
-
-## Examples
-
-### Complete workflow for a ticket
-
-```bash
-# 1. Create main ticket (manually via Jira web UI or REST API)
-# Ticket PROJ-42 created
-
-# 2. Create subtasks
-jira-cli.sh create-subtask PROJ-42 "Backend API"
-jira-cli.sh create-subtask PROJ-42 "Frontend UI"
-jira-cli.sh create-subtask PROJ-42 "Documentation"
-
-# 3. Start work
-jira-cli.sh update-status PROJ-42 "In Progress"
-
-# 4. Work on subtasks
-jira-cli.sh update-status PROJ-43 "In Progress"
-# ... code ...
-jira-cli.sh update-status PROJ-43 "Done"
-
-# 5. When all subtasks done
-jira-cli.sh update-status PROJ-42 "Code Review"
-
-# 6. After review
-jira-cli.sh update-status PROJ-42 "Done"
-```
-
-## Troubleshooting
-
-**Issue: "Credentials not found"**
-- Run: `sf tools add jira <account-name>`
-- Or check: `~/.claude/credentials/jira/{account}.env` exists
-
-**Issue: "Could not find parent issue"**
-- Verify the issue key exists: check Jira web UI
-- Check the project key matches your configuration
-
-**Issue: "Transition not found"**
-- Status names must match exactly (case-sensitive)
-- Some transitions may require fields to be set
-- Check available transitions: `jira-cli.sh transitions PROJ-42`
-
-**Issue: "Authentication failed"**
-- Verify API token is valid: https://id.atlassian.com/manage-profile/security/api-tokens
-- Check email matches the Atlassian account
-- Ensure JIRA_URL doesn't have trailing slash
+Requirements: bash, curl and jq.

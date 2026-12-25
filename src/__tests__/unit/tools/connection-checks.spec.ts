@@ -132,5 +132,26 @@ describe('connection checks', () => {
       expect((await checkConnection(findTool('tracker', 'jira')!)).status).toBe('ok')
       expect(global.fetch).toHaveBeenCalledWith('https://acme.atlassian.net/rest/api/3/myself', expect.anything())
     })
+
+    // FR-BRD-002 — the credentials go to a Jira Cloud host or the Atlassian gateway, and no redirect is followed.
+    it.each([
+      ['a bare site name', 'ATLASSIAN_SITE=acme', 'https://acme.atlassian.net/rest/api/3/myself'],
+      [
+        'a scoped token',
+        'ATLASSIAN_SITE=acme\nATLASSIAN_TOKEN_KIND=scoped\nATLASSIAN_CLOUD_ID=00000000-0000-4000-8000-000000000000',
+        'https://api.atlassian.com/ex/jira/00000000-0000-4000-8000-000000000000/rest/api/3/myself'
+      ]
+    ])('pings Atlassian for %s', async (_case, lines, url) => {
+      await writeCreds('atlassian', 'default', `ATLASSIAN_EMAIL=a@b.c\nATLASSIAN_API_TOKEN=tok\n${lines}`)
+      mockFetchOnce(200)
+      await checkConnection(findTool('tracker', 'jira')!)
+      expect(global.fetch).toHaveBeenCalledWith(url, expect.objectContaining({ redirect: 'manual' }))
+    })
+
+    it.each(['elsewhere.example.com', 'https://acme.atlassian.net.example.com', 'http://acme.atlassian.net'])('sends nothing to %s', async (site) => {
+      await writeCreds('atlassian', 'default', `ATLASSIAN_EMAIL=a@b.c\nATLASSIAN_API_TOKEN=tok\nATLASSIAN_SITE=${site}`)
+      expect(await checkConnection(findTool('tracker', 'jira')!)).toEqual({ status: 'warn', detail: 'ATLASSIAN_SITE is not a Jira Cloud site' })
+      expect(global.fetch).not.toHaveBeenCalled()
+    })
   })
 })

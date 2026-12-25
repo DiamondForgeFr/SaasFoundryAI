@@ -1,0 +1,183 @@
+# Where the Jira site, email and token come from (FR-BRD-002, DS-BRD-004). Sourced by jira-cli.sh, which gives `jira_die`.
+#
+# One source gives the whole set, the first that holds a token: environment, OS keychain, the 0600 entry of
+# `sf tools add atlassian`, then a .env that Git ignores. A token is never sent with the site of another source.
+# Every value is data: it is read as `KEY=VALUE` text, never sourced, never expanded and never printed.
+{ set +x +v; } 2>/dev/null
+
+jira_reset_values() {
+  unset _jira_site _jira_email _jira_token _jira_cloud _jira_kind
+  _jira_site='' _jira_email='' _jira_token='' _jira_cloud='' _jira_kind=''
+}
+
+# jira_parse_pairs <text>: the ATLASSIAN_* lines of the text. Every other line is left alone.
+jira_parse_pairs() {
+  local line key value
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    line="${line#export }"
+    [[ "$line" == ATLASSIAN_*=* ]] || continue
+    key="${line%%=*}"
+    value="${line#*=}"
+    # One pair of surrounding quotes, as a .env is often written. The inside is taken as it is.
+    if [[ ${#value} -ge 2 ]] && { [[ "$value" == \"*\" ]] || [[ "$value" == \'*\' ]]; }; then
+      value="${value:1:${#value}-2}"
+    fi
+    case "$key" in
+      ATLASSIAN_SITE) _jira_site="$value" ;;
+      ATLASSIAN_EMAIL) _jira_email="$value" ;;
+      ATLASSIAN_API_TOKEN) _jira_token="$value" ;;
+      ATLASSIAN_CLOUD_ID) _jira_cloud="$value" ;;
+      ATLASSIAN_TOKEN_KIND) _jira_kind="$value" ;;
+    esac
+  done < <(printf '%s\n' "$1")
+}
+
+# skillsAccounts.jira: a label, never an email (it names a keychain item and a file).
+jira_account_label() {
+  _jira_account=''
+  [[ -f .saasfoundry.json ]] || return 0
+  _jira_account="$(jq -r '.skillsAccounts.jira? // empty | tostring' .saasfoundry.json 2>/dev/null)" || jira_die "cannot read .saasfoundry.json"
+  if [[ -n "$_jira_account" && ! "$_jira_account" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    jira_die "skillsAccounts.jira of .saasfoundry.json must be a label of letters, digits, - and _ (an email is refused)"
+  fi
+}
+
+jira_keychain_secret() {
+  if command -v security >/dev/null 2>&1; then
+    security find-generic-password -s saasfoundry-jira -a "$1" -w 2>/dev/null
+  elif command -v secret-tool >/dev/null 2>&1; then
+    secret-tool lookup service saasfoundry-jira account "$1" 2>/dev/null
+  fi
+}
+
+# The keychain item holds the KEY=VALUE lines of an entry, or the same names as one line of JSON.
+jira_parse_secret() {
+  local secret="$1" decoded='' i
+  # macOS prints a secret that holds new lines as hexadecimal.
+  if [[ "$secret" =~ ^([0-9a-fA-F][0-9a-fA-F])+$ ]]; then
+    for ((i = 0; i < ${#secret}; i += 2)); do decoded+="\\x${secret:i:2}"; done
+    printf -v secret '%b' "$decoded"
+  fi
+  if [[ "$secret" == "{"* ]]; then
+    secret="$(printf '%s' "$secret" | jq -r 'if type == "object" and all(.[]; type == "string" and (test("[[:cntrl:]]") | not)) then to_entries[] | "\(.key)=\(.value)" else error("shape") end' 2>/dev/null)" \
+      || jira_die "the keychain item saasfoundry-jira is not a JSON object of one-line strings"
+  fi
+  jira_parse_pairs "$secret"
+}
+
+jira_file_mode() {
+  stat -L -c %a "$1" 2>/dev/null || stat -L -f %Lp "$1" 2>/dev/null
+}
+
+jira_env_is_ignored() {
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    git check-ignore -q -- .env >/dev/null 2>&1
+  )
+}
+
+jira_no_credentials() {
+  local account="${_jira_account:-<account>}" message
+  message="no Jira credentials found. Run: sf tools add atlassian $account"
+  message+=", then: sf tools use jira $account"
+  message+=". In CI, set ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN (and ATLASSIAN_CLOUD_ID for a scoped token)."
+  if [[ -n "$1" ]]; then
+    message+=" The .env at the project root was not read: Git does not ignore it (add .env to .gitignore)."
+  fi
+  jira_die "$message"
+}
+
+jira_find_credentials() {
+  local secret entry content env_refused=''
+  jira_reset_values
+  _jira_source='' _jira_account=''
+
+  if [[ -n "${ATLASSIAN_API_TOKEN:-}" ]]; then
+    _jira_source='environment'
+    _jira_site="${ATLASSIAN_SITE:-}"
+    _jira_email="${ATLASSIAN_EMAIL:-}"
+    _jira_token="$ATLASSIAN_API_TOKEN"
+    _jira_cloud="${ATLASSIAN_CLOUD_ID:-}"
+    _jira_kind="${ATLASSIAN_TOKEN_KIND:-}"
+    return 0
+  fi
+
+  jira_account_label
+  if [[ -n "$_jira_account" ]]; then
+    secret="$(jira_keychain_secret "$_jira_account")" || secret=''
+    if [[ -n "$secret" ]]; then
+      _jira_source='keychain'
+      jira_parse_secret "$secret"
+      return 0
+    fi
+
+    entry="${HOME:-}/.claude/credentials/atlassian/$_jira_account.env"
+    if [[ -f "$entry" ]]; then
+      if [[ "$(jira_file_mode "$entry")" != 600 ]]; then
+        jira_die "the credentials entry of account '$_jira_account' is not mode 0600, so it was not used. Run: chmod 600 ~/.claude/credentials/atlassian/$_jira_account.env"
+      fi
+      content="$(<"$entry")" || jira_die "cannot read the credentials entry of account '$_jira_account'"
+      _jira_source='credentials entry'
+      jira_parse_pairs "$content"
+      return 0
+    fi
+  fi
+
+  if [[ -f .env ]]; then
+    if jira_env_is_ignored; then
+      content="$(<.env)" || jira_die "cannot read .env"
+      jira_parse_pairs "$content"
+      if [[ -n "$_jira_token" ]]; then
+        _jira_source='.env'
+        return 0
+      fi
+      jira_reset_values
+    else
+      env_refused=yes
+    fi
+  fi
+
+  jira_no_credentials "$env_refused"
+}
+
+# Refuses, by name and never by value, what cannot go into a request. Leaves the site as a bare host.
+jira_check_values() {
+  local name value from="from the $_jira_source"
+  for name in ATLASSIAN_SITE:"$_jira_site" ATLASSIAN_EMAIL:"$_jira_email" ATLASSIAN_API_TOKEN:"$_jira_token" ATLASSIAN_CLOUD_ID:"$_jira_cloud" ATLASSIAN_TOKEN_KIND:"$_jira_kind"; do
+    value="${name#*:}"
+    [[ "$value" != *[[:cntrl:]]* ]] || jira_die "${name%%:*} $from holds a control character"
+  done
+
+  case "$_jira_kind" in
+    scoped | classic) ;;
+    '') if [[ -n "$_jira_cloud" ]]; then _jira_kind=scoped; else _jira_kind=classic; fi ;;
+    *) jira_die "ATLASSIAN_TOKEN_KIND $from must be 'scoped' or 'classic'" ;;
+  esac
+
+  [[ -n "$_jira_token" ]] || jira_die "the $_jira_source holds no ATLASSIAN_API_TOKEN (an entry written by an older sf is removed and added again: sf tools add atlassian <account>)"
+  [[ -n "$_jira_email" ]] || jira_die "ATLASSIAN_EMAIL is missing $from"
+  [[ "$_jira_email" != *:* ]] || jira_die "ATLASSIAN_EMAIL $from is not an email"
+
+  if [[ "$_jira_kind" == scoped ]]; then
+    [[ -n "$_jira_cloud" ]] || jira_die "a scoped token needs ATLASSIAN_CLOUD_ID, missing $from"
+    [[ "$_jira_cloud" =~ ^[A-Za-z0-9-]+$ ]] || jira_die "ATLASSIAN_CLOUD_ID $from is not a cloud id"
+    return 0
+  fi
+
+  [[ -n "$_jira_site" ]] || jira_die "ATLASSIAN_SITE is missing $from"
+  _jira_site="${_jira_site#https://}"
+  _jira_site="${_jira_site%/}"
+  _jira_site="$(printf '%s' "$_jira_site" | tr '[:upper:]' '[:lower:]')"
+  [[ "$_jira_site" == *.* ]] || _jira_site="$_jira_site.atlassian.net"
+  # The token goes to a Jira Cloud host and nowhere else.
+  [[ "$_jira_site" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.atlassian\.net$ ]] || jira_die "ATLASSIAN_SITE $from is not a Jira Cloud site: give the site name, or <name>.atlassian.net"
+}
+
+jira_resolve_credentials() {
+  command -v jq >/dev/null 2>&1 || jira_die "jq is required"
+  command -v curl >/dev/null 2>&1 || jira_die "curl is required"
+  jira_find_credentials
+  jira_check_values
+}

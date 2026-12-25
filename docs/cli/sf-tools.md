@@ -40,6 +40,17 @@ sf tools use atlassian my-account
 sf tools current
 ```
 
+## What `add` writes
+
+The entry is `~/.claude/credentials/<tool>/<account>.env`, one `NAME=value` per line, readable by you only (mode 0600).
+
+For `atlassian`, the account name is a label of letters, digits, `-` and `_` (an email is refused). `add` asks for your email, the API token (masked), its kind and your site, then reads the cloud id
+from the site: `ATLASSIAN_EMAIL`, `ATLASSIAN_API_TOKEN`, `ATLASSIAN_TOKEN_KIND` (`scoped` or `classic`), `ATLASSIAN_SITE` and `ATLASSIAN_CLOUD_ID`.
+
+An Atlassian entry written by an earlier version has other names (`ATLASSIANAPITOKEN`) and a wider mode, and no reader understands it: delete the file and run `add` again.
+
+`sf tools use jira <account>` records an `atlassian` account as the one the Jira adapter reads ([Connecting to Jira](/skills/tool-skills#connecting-to-jira)).
+
 ## See Also
 
 - [CLI Commands](/cli/sf-new)

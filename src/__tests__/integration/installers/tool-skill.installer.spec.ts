@@ -68,19 +68,31 @@ describe('installToolSkill (integration)', () => {
   it('should create .env file with credentials when provided', async () => {
     await installToolSkill({
       targetPath: tempDir,
-      tool: 'jira',
+      tool: 'linear',
       credentials: {
-        JIRA_API_TOKEN: 'my-jira-token',
-        JIRA_BASE_URL: 'https://myteam.atlassian.net',
-        JIRA_EMAIL: 'user@example.com'
+        LINEAR_API_KEY: 'dummy-linear-key',
+        LINEAR_TEAM: 'demo'
       }
     })
 
-    const envPath = join(tempDir, '.claude/skills/sf-tool-jira/.env')
+    const envPath = join(tempDir, '.claude/skills/sf-tool-linear/.env')
     await expectFileExists(envPath)
-    await expectFileContains(envPath, 'JIRA_API_TOKEN="my-jira-token"')
-    await expectFileContains(envPath, 'JIRA_BASE_URL="https://myteam.atlassian.net"')
-    await expectFileContains(envPath, 'JIRA_EMAIL="user@example.com"')
+    await expectFileContains(envPath, 'LINEAR_API_KEY="dummy-linear-key"')
+    await expectFileContains(envPath, 'LINEAR_TEAM="demo"')
+  })
+
+  // FR-BRD-002 (AC-4) — the Jira adapter reads its credentials outside the project: none is written into it.
+  it('should write no credentials for jira, and copy the adapter with its libraries', async () => {
+    await installToolSkill({
+      targetPath: tempDir,
+      tool: 'jira',
+      credentials: { ATLASSIAN_API_TOKEN: 'dummy-token', ATLASSIAN_EMAIL: 'dev@example.com' }
+    })
+
+    const toolPath = join(tempDir, '.claude/skills/sf-tool-jira')
+    await expectFileNotExists(join(toolPath, '.env'))
+    await expectFileExists(join(toolPath, 'lib/credentials.sh'))
+    await expectFileExists(join(toolPath, 'lib/http.sh'))
   })
 
   // ── Does NOT Create .env Without Credentials ──────────────
@@ -149,7 +161,7 @@ describe('installToolSkill (integration)', () => {
 
     await expectFileExists(join(tempDir, '.claude/skills/sf-tool-github-projects/SKILL.md'))
     await expectFileExists(join(tempDir, '.claude/skills/sf-tool-jira/SKILL.md'))
-    await expectFileExists(join(tempDir, '.claude/skills/sf-tool-jira/.env'))
+    await expectFileNotExists(join(tempDir, '.claude/skills/sf-tool-jira/.env'))
     await expectFileNotExists(join(tempDir, '.claude/skills/sf-tool-github-projects/.env'))
   })
 })

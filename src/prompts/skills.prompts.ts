@@ -4,6 +4,7 @@ import { exec } from 'child_process'
 import { promisify } from 'util'
 
 import { PromptOptions, promptWithPrefill } from './helpers'
+import { atlassianSiteHost, fetchAtlassianCloudId } from '../tools/atlassian-site'
 
 const execAsync = promisify(exec)
 
@@ -114,6 +115,64 @@ export async function promptContext7Credentials(options: PromptOptions = {}): Pr
   return {}
 }
 
+/** Opens the token page and asks whether to go on. `false`: the developer configures it later. */
+async function openAtlassianTokenPage(): Promise<boolean> {
+  console.log(chalk.yellow('\n🔑 Atlassian Configuration'))
+  console.log(chalk.yellow('You need an Atlassian API token to integrate with Jira and Confluence.'))
+  console.log(chalk.yellow('Opening https://id.atlassian.com/manage-profile/security/api-tokens in your browser in few seconds...'))
+
+  await new Promise((resolve) => setTimeout(resolve, 3000))
+  await openBrowser('https://id.atlassian.com/manage-profile/security/api-tokens')
+
+  const { ready } = await inquirer.prompt<{ ready: boolean }>([
+    {
+      type: 'confirm',
+      name: 'ready',
+      message: 'Are you ready to configure your Atlassian credentials?',
+      default: true
+    }
+  ])
+
+  if (!ready) {
+    console.log(chalk.yellow('Atlassian skill will be set up but disabled until you configure it.'))
+    console.log(chalk.gray('Claude will prompt you to configure it when you try to use it.\n'))
+  }
+  return ready
+}
+
+const atlassianEmailQuestion = {
+  type: 'input' as const,
+  name: 'atlassianEmail',
+  message: 'Enter your Atlassian email',
+  validate: (input: string) => {
+    if (!input) return 'Email is required'
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input)) return 'Please enter a valid email address'
+    return true
+  }
+}
+
+// Masked: a token typed in clear stays on screen and in the terminal's scrollback.
+const atlassianTokenQuestion = {
+  type: 'password' as const,
+  mask: '*',
+  name: 'atlassianApiToken',
+  message: 'Enter your Atlassian API token',
+  validate: (input: string) => {
+    if (!input) return 'API token is required'
+    return true
+  }
+}
+
+const atlassianCloudIdQuestion = {
+  type: 'input' as const,
+  name: 'atlassianCloudId',
+  message: 'Enter your Atlassian Cloud ID (found in https://admin.atlassian.com)',
+  validate: (input: string) => {
+    if (!input) return 'Cloud ID is required'
+    return true
+  }
+}
+
 /**
  * Prompt for Atlassian credentials (Jira/Confluence)
  */
@@ -121,51 +180,12 @@ export async function promptAtlassianCredentials(options: PromptOptions = {}): P
   const { prefill = {}, nonInteractive = false } = options
   const allCredsProvided = prefill.atlassianEmail !== undefined && prefill.atlassianApiToken !== undefined && prefill.atlassianSite !== undefined && prefill.atlassianCloudId !== undefined
 
-  if (!allCredsProvided && !nonInteractive) {
-    console.log(chalk.yellow('\n🔑 Atlassian Configuration'))
-    console.log(chalk.yellow('You need an Atlassian API token to integrate with Jira and Confluence.'))
-    console.log(chalk.yellow('Opening https://id.atlassian.com/manage-profile/security/api-tokens in your browser in few seconds...'))
-
-    await new Promise((resolve) => setTimeout(resolve, 3000))
-    await openBrowser('https://id.atlassian.com/manage-profile/security/api-tokens')
-
-    const { ready } = await inquirer.prompt<{ ready: boolean }>([
-      {
-        type: 'confirm',
-        name: 'ready',
-        message: 'Are you ready to configure your Atlassian credentials?',
-        default: true
-      }
-    ])
-
-    if (!ready) {
-      console.log(chalk.yellow('Atlassian skill will be set up but disabled until you configure it.'))
-      console.log(chalk.gray('Claude will prompt you to configure it when you try to use it.\n'))
-      return {}
-    }
-  }
+  if (!allCredsProvided && !nonInteractive && !(await openAtlassianTokenPage())) return {}
 
   return await promptWithPrefill<Partial<AdvancedSkillCredentials>>(
     [
-      {
-        type: 'input',
-        name: 'atlassianEmail',
-        message: 'Enter your Atlassian email',
-        validate: (input: string) => {
-          if (!input) return 'Email is required'
-          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input)) return 'Please enter a valid email address'
-          return true
-        }
-      },
-      {
-        type: 'input',
-        name: 'atlassianApiToken',
-        message: 'Enter your Atlassian API token',
-        validate: (input: string) => {
-          if (!input) return 'API token is required'
-          return true
-        }
-      },
+      atlassianEmailQuestion,
+      atlassianTokenQuestion,
       {
         type: 'input',
         name: 'atlassianSite',
@@ -175,18 +195,60 @@ export async function promptAtlassianCredentials(options: PromptOptions = {}): P
           return true
         }
       },
-      {
-        type: 'input',
-        name: 'atlassianCloudId',
-        message: 'Enter your Atlassian Cloud ID (found in https://admin.atlassian.com)',
-        validate: (input: string) => {
-          if (!input) return 'Cloud ID is required'
-          return true
-        }
-      }
+      atlassianCloudIdQuestion
     ],
     { prefill, nonInteractive }
   )
+}
+
+/** What `sf tools add atlassian` stores, in this order. */
+export interface AtlassianAccountAnswers {
+  atlassianEmail: string
+  atlassianApiToken: string
+  atlassianTokenKind: 'scoped' | 'classic'
+  atlassianSite: string
+  atlassianCloudId: string
+}
+
+/**
+ * The entry of `sf tools add atlassian`: the token kind decides where the adapter sends the token, and the cloud id is
+ * read from the site, asked only when that fails.
+ */
+export async function promptAtlassianAccount(): Promise<Partial<AtlassianAccountAnswers>> {
+  if (!(await openAtlassianTokenPage())) return {}
+
+  const answers = await inquirer.prompt<Omit<AtlassianAccountAnswers, 'atlassianCloudId'>>([
+    atlassianEmailQuestion,
+    atlassianTokenQuestion,
+    {
+      type: 'list',
+      name: 'atlassianTokenKind',
+      message: 'What kind of API token is it?',
+      choices: [
+        { name: 'Scoped (created "with scopes", recommended)', value: 'scoped' },
+        { name: 'Classic (no scopes: every permission of your account)', value: 'classic' }
+      ],
+      default: 'scoped'
+    },
+    {
+      type: 'input',
+      name: 'atlassianSite',
+      message: 'Enter your Atlassian site name (e.g., "mycompany" from mycompany.atlassian.net)',
+      validate: (input: string) => (atlassianSiteHost(input) ? true : 'Give the site name, or <name>.atlassian.net')
+    }
+  ])
+
+  const host = atlassianSiteHost(answers.atlassianSite)
+  if (!host) throw new Error('The Atlassian site must be a name, or <name>.atlassian.net')
+
+  let cloudId = await fetchAtlassianCloudId(host)
+  if (!cloudId) {
+    console.log(chalk.yellow('The Cloud ID could not be read from the site.'))
+    cloudId = (await inquirer.prompt<{ atlassianCloudId: string }>([atlassianCloudIdQuestion])).atlassianCloudId
+  }
+
+  const { atlassianEmail, atlassianApiToken, atlassianTokenKind } = answers
+  return { atlassianEmail, atlassianApiToken, atlassianTokenKind, atlassianSite: host, atlassianCloudId: cloudId }
 }
 
 /**
