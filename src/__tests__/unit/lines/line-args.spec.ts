@@ -377,6 +377,27 @@ describe('parseMoveArgs', () => {
   })
 })
 
+// #1575 — the ticket of a project that names its tickets by a key.
+describe('a ticket in key style', () => {
+  const key = { style: 'key', projectKey: 'PROJ' } as const
+  const refused = ['12', '#12', '#PROJ-12', 'proj-12', 'PROJ-0', 'PROJ-012', 'OTHER-12', 'PROJ-12/../x', 'PROJ-12; rm']
+
+  it('is a key of the project for move and land', () => {
+    expect(parseMoveArgs(['PROJ-12', '1.8.0'], key)).toMatchObject({ ok: true, options: { ticket: 'PROJ-12', milestone: '1.8.0' } })
+    expect(parseLandArgs(['1.7.0', '--ticket', 'PROJ-12'], key)).toMatchObject({ ok: true, options: { ticket: 'PROJ-12' } })
+  })
+
+  it.each(refused)('is not %j, for move nor for land, and the error says the form it expects', (ticket) => {
+    expect(parseMoveArgs([ticket, '1.8.0'], key)).toEqual({ ok: false, error: `${JSON.stringify(ticket)} is not a ticket key such as PROJ-12.`, usage: false })
+    expect(parseLandArgs(['1.7.0', '--ticket', ticket], key)).toEqual({ ok: false, error: `--ticket takes a ticket key such as PROJ-12, got ${JSON.stringify(ticket)}.`, usage: false })
+  })
+
+  it('is refused in number style, with the messages of today', () => {
+    expect(parseMoveArgs(['PROJ-12', '1.8.0'])).toEqual({ ok: false, error: '"PROJ-12" is not the number of a ticket: name it by its number, such as 1439.', usage: false })
+    expect(parseLandArgs(['1.7.0', '--ticket', 'PROJ-12'])).toEqual({ ok: false, error: '--ticket takes the number of a ticket, such as 1440, got "PROJ-12".', usage: false })
+  })
+})
+
 describe('MOVE_USAGE', () => {
   it('names its operands and options, what --dry-run changes, the rule that it never rewrites a branch, and the three exit codes', () => {
     expect(MOVE_USAGE.split('\n')[0]).toBe('Usage: sf workflow line move <ticket> <milestone> [--dry-run] [--timeout <s>]')

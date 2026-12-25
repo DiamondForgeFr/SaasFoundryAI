@@ -580,7 +580,9 @@ export async function captureHostEvent(host: CaptureHost, payload: unknown, opti
 
   // A `fail` caused only by a shared blocker is not counted as one (#1524), when what this clone filed says so for the ticket of the route
   const claim = verdict?.verdict === 'fail' ? verdict.blocker : undefined
-  const fault = claim === undefined ? undefined : blockerClaimFault(await readSharedBlockers(dir), { blocker: claim, ticket: attributed ? route!.ticket : null, since: attributed ? route!.at : null })
+  // Shared blockers are filed under issue numbers only: a claim made for a ticket named by a key cannot be checked yet, so it does not hold (#1575, FR-BRD-005)
+  const claimant = attributed && typeof route!.ticket === 'number' ? route!.ticket : null
+  const fault = claim === undefined ? undefined : blockerClaimFault(await readSharedBlockers(dir), { blocker: claim, ticket: claimant, since: attributed ? route!.at : null })
   const excused = claim !== undefined && fault === undefined
 
   // The version that ran is the one the host reports, as the Anthropic id it names (#1517). When the host reports none, or one that cannot be

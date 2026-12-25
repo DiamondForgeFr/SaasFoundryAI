@@ -573,6 +573,14 @@ describe('capturing a host event (#1035)', () => {
         expect(run.evidenceRefs).toContain('shared-blocker-unverified:1541:no-delegation-ticket')
       })
 
+      // #1575: blockers are filed under issue numbers, so a claim made for a ticket named by a key cannot be checked, and one that cannot be checked does not hold
+      it('stays a failure for a ticket named by a key, which the run keeps', async () => {
+        await filed()
+        const run = await stop('fail', 'blocker=1541', { ticket: 'PROJ-1035' })
+        expect(run).toMatchObject({ ticket: 'PROJ-1035', outcome: 'validation-failed', censored: false })
+        expect(run.evidenceRefs).toContain('shared-blocker-unverified:1541:no-delegation-ticket')
+      })
+
       it('leaves a pass as it is, claim or not', async () => {
         await filed()
         const run = await stop('pass', 'blocker=1541')

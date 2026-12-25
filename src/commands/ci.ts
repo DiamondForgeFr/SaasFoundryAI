@@ -26,7 +26,7 @@ import { issueLines, placementJson, placementLines, resourcesJsonView, resources
 import { setCiPolicy, type PolicySetDeps, type PolicySetOptions } from '../ci/policy-set'
 import { contextOf, readPushRepository, readRepositoryFacts, readRequiredChecks, type RepositoryFacts } from '../ci/repo-context'
 import { QUEUE_LIMIT_DEFAULT, QUEUE_LIMIT_MAX, QUEUE_LIMIT_MIN, readQueueLimit, type QueueLimitReading } from '../ci/queue-limit'
-import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
+import { gitOutput, isQueueStage, QUEUE_STAGES, QueueError, queueDirFor, queueStatus, runName, runQueued, systemQueueHost, type QueueDeps, type QueueStage } from '../ci/queue'
 import { usageReportCommand, type UsageReportOptions } from '../ci/usage-run'
 
 /**
@@ -141,11 +141,9 @@ export async function queueStatusCommand(options: { json?: boolean } = {}): Prom
   const now = Date.now()
   console.log(view.holders.length === 0 ? 'Holders: none.' : 'Holders:')
   for (const holder of view.holders)
-    console.log(
-      `  ${holder.ticket ? `#${holder.ticket}` : holder.worktree} (${holder.stage}, since ${Math.max(0, Math.round((now - Date.parse(holder.startedAt)) / 60_000))} min): ${holder.command.join(' ')}`
-    )
+    console.log(`  ${runName(holder)} (${holder.stage}, since ${Math.max(0, Math.round((now - Date.parse(holder.startedAt)) / 60_000))} min): ${holder.command.join(' ')}`)
   if (view.waiters.length > 0) console.log('Line:')
-  for (const waiter of view.waiters) console.log(`  ${waiter.position}. ${waiter.ticket ? `#${waiter.ticket}` : waiter.worktree} (${waiter.stage})`)
+  for (const waiter of view.waiters) console.log(`  ${waiter.position}. ${runName(waiter)} (${waiter.stage})`)
   if (view.recentGreen.length > 0) console.log('Last green runs (reused on the same clean tree):')
   for (const run of view.recentGreen) console.log(`  ${run.head.slice(0, 12)} ${run.finishedAt}: ${run.command.join(' ')}`)
 }

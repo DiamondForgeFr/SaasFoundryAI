@@ -329,6 +329,17 @@ describe('the routing at work in a clone (#1035)', () => {
       ])
     })
 
+    // #1575: a ticket is recorded as it is named, and what is neither a number nor a key is not recorded
+    it('records the key of a ticket as it is, and refuses what is no ticket', async () => {
+      const state = await loadRoutingState(root)
+      await issueRoutes(state, 'tests', ['claude-code'], { record: true, trial: false, ticket: 'PROJ-1035' })
+      expect((await readLedger(ledger)).routes.map((route) => route.ticket)).toEqual(['PROJ-1035'])
+      for (const ticket of ['1035', 'proj-1', 'PROJ-01']) {
+        await expect(issueRoutes(state, 'tests', ['claude-code'], { record: true, trial: false, ticket })).rejects.toThrow('ticket must be null, a positive integer or a ticket key')
+      }
+      expect((await readLedger(ledger)).routes).toHaveLength(1)
+    })
+
     it('does not record anything when a route is only read', async () => {
       const state = await loadRoutingState(root)
       const [route] = await issueRoutes(state, 'tests', ['claude-code'], { record: false, trial: true })

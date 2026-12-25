@@ -184,6 +184,53 @@ describe('compiled sf agents outcome record | mark (#1035)', () => {
     await expect(stat(ledger())).rejects.toThrow()
   })
 
+  // #1575: a project whose tickets are named by a key
+  describe('in key style', () => {
+    const style = (ticketKey: unknown) =>
+      writeFile(
+        join(project, '.saasfoundry.json'),
+        JSON.stringify({ version: 'test', projectName: 'outcome-demo', structure: 'cli', workflow: { tool: 'jira', ticketKey }, modules: { harness: { version: 4, agents: ['claude-code'] } } })
+      )
+    const record = (ticket: string) => run('record', '--provider', 'claude-code', '--tier', 'build', '--kind', 'tests', '--ticket', ticket, '--outcome', 'pass', '--json')
+
+    it('records, marks and times a ticket by its key, and names it as it is', async () => {
+      await style({ style: 'key', projectKey: 'PROJ' })
+      expect(record('PROJ-7').status).toBe(0)
+      expect(record('PROJ-70').status).toBe(0)
+      const marked = run('mark', 'PROJ-7', 'rework')
+      expect(marked.status).toBe(0)
+      expect(marked.stdout).toContain('ticket PROJ-7 (tests)')
+      expect(run('status-event', 'PROJ-7', 'Done').status).toBe(0)
+      expect(await lines()).toEqual([
+        expect.objectContaining({ type: 'run', ticket: 'PROJ-7' }),
+        expect.objectContaining({ type: 'run', ticket: 'PROJ-70' }),
+        expect.objectContaining({ type: 'signal', target: { ticket: 'PROJ-7', taskKind: 'tests' } }),
+        expect.objectContaining({ type: 'status', ticket: 'PROJ-7' })
+      ])
+      const unknown = run('mark', 'PROJ-9', 'rework')
+      expect(unknown.status).toBe(1)
+      expect(unknown.stderr).toContain('is recorded for ticket PROJ-9.')
+    })
+
+    it.each(['7', 'OTHER-7', 'proj-7', 'PROJ-07'])('refuses %s with exit 1 on every command, and writes nothing', async (ticket) => {
+      await style({ style: 'key', projectKey: 'PROJ' })
+      for (const result of [record(ticket), run('mark', ticket, 'rework', '--kind', 'tests', '--json'), run('status-event', ticket, 'Done', '--json')]) {
+        expect(result.status).toBe(1)
+        expect(JSON.parse(result.stdout).error).toContain(`must be a ticket key such as PROJ-12, got "${ticket}"`)
+      }
+      await expect(stat(ledger())).rejects.toThrow()
+    })
+
+    it('refuses a style that does not hold with exit 2, and writes nothing', async () => {
+      await style({ style: 'key', projectKey: 'proj' })
+      for (const result of [record('7'), run('mark', 'PROJ-7', 'rework', '--json'), run('status-event', '7', 'Done', '--json')]) {
+        expect(result.status).toBe(2)
+        expect(JSON.parse(result.stdout).error).toContain('workflow.ticketKey.projectKey is not a project key')
+      }
+      await expect(stat(ledger())).rejects.toThrow()
+    })
+  })
+
   it('refuses outside a Git checkout: the ledger is kept in the Git directory of the clone', async () => {
     const elsewhere = await mkdtemp(join(tmpdir(), 'sf-agents-outcome-nogit-'))
     try {

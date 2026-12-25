@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { mkdir, open, readdir, readFile, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 
 import { resolveGitCommonDir } from '../harness/git-agent-scope'
+import { isTicketRef, showTicket } from '../workflow/ticket-key'
 import type { QueueLimitIssue } from './queue-limit'
 
 /**
@@ -404,11 +405,15 @@ function ordinal(n: number): string {
   return `${n}${suffix[(v - 20) % 10] ?? suffix[v] ?? suffix[0]}`
 }
 
+/** Who a run of the queue is: its ticket as messages write it, or its worktree. `--ticket` takes any text, so one that is no ticket is shown behind a `#`, as it always was. */
+export function runName(run: { ticket?: string; worktree: string }): string {
+  if (!run.ticket) return run.worktree
+  return isTicketRef(run.ticket) ? showTicket(run.ticket) : `#${run.ticket}`
+}
+
 /** The one line that says where a run stands: its place, and who holds the slots, with how long each has held them. */
 export function describeQueue(attempt: { position: number; queued: number; holders: SlotRecord[] }, now: number): string {
-  const holders = attempt.holders
-    .map((holder) => `${holder.ticket ? `#${holder.ticket}` : holder.worktree} (${holder.stage}, ${Math.max(0, Math.round((now - holder.startedAt) / 60_000))} min)`)
-    .join(', ')
+  const holders = attempt.holders.map((holder) => `${runName(holder)} (${holder.stage}, ${Math.max(0, Math.round((now - holder.startedAt) / 60_000))} min)`).join(', ')
   return `${ordinal(attempt.position)} of ${attempt.queued}; held by ${holders || 'no run, the line is ahead'}`
 }
 

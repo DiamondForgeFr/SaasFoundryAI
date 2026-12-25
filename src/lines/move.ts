@@ -5,6 +5,7 @@ import type { Line, LinesReport } from './resolve'
 import { isPlainBranchName } from './rewrite'
 import type { LineSettings } from './settings'
 import { parseVersionTitle } from './version'
+import { showTicket, ticketSource, type TicketKeyStyle } from '../workflow/ticket-key'
 
 /**
  * Moving a ticket to another milestone's line (#1439, FR-LINES-008): the decisions of `sf workflow line move`, taken from what was read and nothing else.
@@ -240,7 +241,7 @@ export function conflictRefusal(ticket: string, target: string, files: string[],
   return {
     code: 'conflict',
     exit: LINE_MOVE_REFUSALS.conflict,
-    message: `The work of #${ticket} does not apply on ${target}: ${where} conflict${files.length === 1 ? 's' : ''} when ${commits.length === 1 ? 'its commit is' : 'its commits are'} cherry-picked. Nothing was pushed or changed.`,
+    message: `The work of ${showTicket(ticket)} does not apply on ${target}: ${where} conflict${files.length === 1 ? 's' : ''} when ${commits.length === 1 ? 'its commit is' : 'its commits are'} cherry-picked. Nothing was pushed or changed.`,
     remediation: `Do it by hand on a branch of ${target}: git fetch origin, then git switch -c <branch> origin/${target}, then git cherry-pick -x ${commits.join(' ')}, resolve, and open the pull request.`
   }
 }
@@ -277,14 +278,19 @@ export function deliveryPatterns(manifest: unknown): string[] {
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** Whether a branch follows the delivery naming of `ticket`: its number where `{N}` stands, anything where another placeholder does. */
+/** What the line commands accept as a ticket, in the style of the project (#1575): the number of a GitHub issue, or a key of the project. */
+export const lineTicketPattern = (key: TicketKeyStyle): RegExp => new RegExp(`^(?:${ticketSource(key, '[1-9][0-9]{0,8}')})$`)
+
+/** Whether a branch follows the delivery naming of `ticket`: its number, or its key, where `{N}` stands, anything where another placeholder does. */
 export function ticketBranchMatcherOf(patterns: readonly string[], ticket: string): (branch: string) => boolean {
+  // A key ends where its digits end, whatever the pattern puts after it: the branch of PROJ-12 is not the one of PROJ-1
+  const own = /^[0-9]+$/.test(ticket) ? ticket : `${escapeRegExp(ticket)}(?![0-9])`
   const expressions = patterns.map(
     (pattern) =>
       new RegExp(
         `^${pattern
           .split(/(\{[A-Za-z-]+\})/)
-          .map((part) => (part === '{N}' ? escapeRegExp(ticket) : /^\{[A-Za-z-]+\}$/.test(part) ? '.+' : escapeRegExp(part)))
+          .map((part) => (part === '{N}' ? own : /^\{[A-Za-z-]+\}$/.test(part) ? '.+' : escapeRegExp(part)))
           .join('')}$`
       )
   )
@@ -330,8 +336,8 @@ export function planLineMove(input: LineMoveInput): LineMovePlanResult {
       id: 'children',
       text:
         late.length === 0
-          ? `the bundled ${late.length === 0 && moving.length === 1 ? 'child' : 'children'} ${moving.map((child) => `#${child.number}`).join(', ')} ${moving.length === 1 ? 'is' : 'are'} in ${plan.target.milestone} already`
-          : `set the milestone of the bundled ${late.length === 1 ? 'child' : 'children'} ${late.map((child) => `#${child.number}`).join(', ')} to ${plan.target.milestone}: ${late.length === 1 ? 'its' : 'their'} commit${late.length === 1 ? ' is' : 's are'} on the branch of #${plan.ticket.number}`,
+          ? `the bundled ${late.length === 0 && moving.length === 1 ? 'child' : 'children'} ${moving.map((child) => showTicket(child.number)).join(', ')} ${moving.length === 1 ? 'is' : 'are'} in ${plan.target.milestone} already`
+          : `set the milestone of the bundled ${late.length === 1 ? 'child' : 'children'} ${late.map((child) => showTicket(child.number)).join(', ')} to ${plan.target.milestone}: ${late.length === 1 ? 'its' : 'their'} commit${late.length === 1 ? ' is' : 's are'} on the branch of ${showTicket(plan.ticket.number)}`,
       already: late.length === 0
     }
     // before the reopening of the ticket, which comes last but for the comment
@@ -351,7 +357,7 @@ export function planLineMove(input: LineMoveInput): LineMovePlanResult {
 function planCore(input: LineMoveInput): CoreResult {
   const { facts, report, settings, git } = input
   const { ticket } = facts
-  const id = `#${ticket.number}`
+  const id = showTicket(ticket.number)
 
   if (ticket.issueType === 'sf-epic') {
     return refuse('epic', `${id} is an Epic: it owns no branch and no pull request, so there is no work to move.`, 'Move its child tickets one by one (sf workflow line move <child> <milestone>).')
@@ -681,7 +687,7 @@ function planCore(input: LineMoveInput): CoreResult {
       picks: [],
       branch: null,
       reopen: false,
-      checks: [`#${ticket.number} has no work on a line: only the milestone changes`],
+      checks: [`${id} has no work on a line: only the milestone changes`],
       steps: [milestoneStep(), commentStep(`comment on ${id}: moved from ${from} to ${milestone.title}`)],
       warnings
     }

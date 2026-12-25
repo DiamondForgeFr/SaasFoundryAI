@@ -85,6 +85,41 @@ describe('parseTicketFacts (#1439)', () => {
   })
 })
 
+// #1575 — the facts of a ticket named by a key, whose children are named by a key of the project too
+describe('parseTicketFacts in key style (#1575)', () => {
+  const key = { style: 'key', projectKey: 'PROJ' } as const
+  const child = { number: 'PROJ-43', title: 'Child', status: 'In progress', bundled: true, milestone: 'v1.7.0' }
+  const facts = (over: object = {}) => ({ ...FACTS, ticket: { ...FACTS.ticket, number: 'PROJ-42' }, children: [{ ...child, ...over }] })
+  const read = (value: unknown, ticket = 'PROJ-42') => parseTicketFacts(JSON.stringify(value), ticket, key)
+
+  it('reads the ticket and its children', () => {
+    const result = read(facts())
+    expect(result.ok && [result.facts.ticket.number, result.facts.children]).toEqual(['PROJ-42', [child]])
+  })
+
+  it('refuses an answer about another ticket', () => {
+    expect(detailOf(read(facts(), 'PROJ-4'))).toBe('the facts are about ticket "PROJ-42", not PROJ-4')
+  })
+
+  it.each(['43', '#43', 'OTHER-43', 'proj-43', 'PROJ-0', 'PROJ-43 x'])('refuses a child named %j', (number) => {
+    expect(detailOf(read(facts({ number })))).toBe('child 1 has no ticket number')
+  })
+
+  it('refuses a child named by a key in number style', () => {
+    expect(detailOf(parse({ ...FACTS, children: [child] }))).toBe('child 1 has no ticket number')
+  })
+
+  it.each([
+    [{ title: 1 }, 'has no title'],
+    [{ status: 1 }, 'has a status that is neither text nor null'],
+    [{ bundled: null }, "does not say whether it is bundled into its parent's pull request"],
+    [{ milestone: 1 }, 'has a milestone that is neither text nor null']
+  ])('names a child by its key, or by its number, when it refuses %j', (over, what) => {
+    expect(detailOf(read(facts(over)))).toBe(`child 1 (PROJ-43) ${what}`)
+    expect(detailOf(parse({ ...FACTS, children: [{ ...FACTS.children[0], ...over }] }))).toBe(`child 1 (#43) ${what}`)
+  })
+})
+
 describe('the facts and the presence of the work, through the workflow CLI of the project (#1439)', () => {
   let root: string
 

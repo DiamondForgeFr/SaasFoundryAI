@@ -18,6 +18,7 @@ import {
 } from './routing-local'
 import { resolveRoute, ROUTING_PROVIDERS, type ResolvedRoute, type RoutingProvider, type TaskKind } from './routing-grid'
 import { isFamilyAlias } from './model-versions'
+import type { TicketRef } from '../workflow/ticket-key'
 import { lastRunVersion, versionResolverOf } from './routing-versions'
 import { modelAlias } from './tier-agents'
 
@@ -185,7 +186,7 @@ export interface RouteRequest {
   /** Issue a route record (an id the delegate echoes, which also reserves a trial). Without it the route is only read. */
   record: boolean
   trial: boolean
-  ticket?: number | null
+  ticket?: TicketRef | null
   complexity?: Complexity | null
   nature?: Nature | null
   /** The earlier route or run this one retries on a stronger tier. */

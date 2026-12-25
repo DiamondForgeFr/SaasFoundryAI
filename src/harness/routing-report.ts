@@ -19,6 +19,7 @@ import {
 import type { RoutingState } from './routing-runtime'
 import { notBefore, runCandidateId, runVersion, versionResolverOf, type Takeover, type VersionResolver } from './routing-versions'
 import { ExactRational } from '../execution/exact-cost'
+import type { TicketRef } from '../workflow/ticket-key'
 
 /**
  * `sf agents routing report` (#1035, AC-3): what the routed delegations of this clone cost and whether they did
@@ -128,7 +129,7 @@ export interface TicketAggregate {
 }
 
 export interface TicketRow {
-  ticket: number
+  ticket: TicketRef
   complexity: Complexity | null
   nature: Nature | null
   runs: number
@@ -413,14 +414,14 @@ function ticketDuration(statuses: readonly TicketStatusRecord[]): number | null 
 }
 
 function ticketRows(runs: readonly LedgerRun[], statuses: readonly TicketStatusRecord[]): TicketRow[] {
-  const byTicket = new Map<number, LedgerRun[]>()
+  const byTicket = new Map<TicketRef, LedgerRun[]>()
   for (const run of runs) {
     if (run.ticket === null || run.superseded) continue
     const list = byTicket.get(run.ticket)
     if (list) list.push(run)
     else byTicket.set(run.ticket, [run])
   }
-  const statusesOf = new Map<number, TicketStatusRecord[]>()
+  const statusesOf = new Map<TicketRef, TicketStatusRecord[]>()
   for (const entry of statuses) {
     const list = statusesOf.get(entry.ticket)
     if (list) list.push(entry)

@@ -6,6 +6,7 @@ import { GATE_ACTIONS, GATE_TICKET_PATTERN, renderMilestoneGate, runMilestoneGat
 import { DEFAULT_MILESTONE_TIMEOUT_MS } from '../lines/milestones'
 import type { LineLandRequest } from '../lines/land'
 import { runLineLand } from '../lines/land-run'
+import { lineTicketPattern } from '../lines/move'
 import { runLineMove } from '../lines/move-run'
 import { plainText, renderLines } from '../lines/render'
 import { readLines } from '../lines/resolve'
@@ -14,6 +15,7 @@ import { STREAM_NAME_PATTERN } from '../lines/settings'
 import { runLineSync } from '../lines/sync-run'
 import { parseVersionTitle } from '../lines/version'
 import type { SaaSFoundryManifest } from '../types'
+import { expectedForm, readTicketKey, type TicketKeyStyle } from '../workflow/ticket-key'
 
 /**
  * `sf workflow line list` (#1433, FR-LINES-002): the lines of the project and the order they ship in, printed for a person or
@@ -377,14 +379,25 @@ export interface LineMoveOptions {
 
 export type ParsedMoveArgs = { ok: true; options: LineMoveOptions } | { ok: false; error: string; usage: boolean }
 
-/** A GitHub issue number: the pull requests of a ticket are found on GitHub from it. */
-const MOVE_TICKET_PATTERN = /^[1-9][0-9]{0,8}$/
+const NUMBER_STYLE: TicketKeyStyle = { style: 'number' }
+
+/**
+ * How the project names a ticket (#1575), for the actions that read one: an argument of `move` and `land`, the branches `sync` rewrites. A `workflow.ticketKey` that
+ * does not hold is refused with exit 2 before anything is read, never taken for numbers.
+ */
+function ticketKeyOf(manifest: SaaSFoundryManifest): TicketKeyStyle | null {
+  const read = readTicketKey(manifest)
+  if (read.ok) return read.key
+  console.error(chalk.red(`\n❌ ${read.issue}. ${read.remediation}\n`))
+  process.exitCode = 2
+  return null
+}
 
 /**
  * The arguments after `sf workflow line move`: the ticket, then the milestone, with `--dry-run` and `--timeout` in any order. The ticket and the
  * version are checked here, so that a misuse is known before git or the ticket tool is asked anything.
  */
-export function parseMoveArgs(args: string[]): ParsedMoveArgs {
+export function parseMoveArgs(args: string[], key: TicketKeyStyle = NUMBER_STYLE): ParsedMoveArgs {
   const fail = (error: string, usage = false): ParsedMoveArgs => ({ ok: false, error, usage })
   let dryRun = false
   let timeoutSeconds = DEFAULT_MILESTONE_TIMEOUT_MS / 1000
@@ -410,7 +423,8 @@ export function parseMoveArgs(args: string[]): ParsedMoveArgs {
   if (positional.length < 2) return fail('Name the ticket and the milestone it moves to: sf workflow line move <ticket> <milestone>.', true)
   if (positional.length > 2) return fail(`Unexpected argument for \`sf workflow line move\`: ${positional[2]}`, true)
   const [ticket, milestone] = positional
-  if (!MOVE_TICKET_PATTERN.test(ticket)) return fail(`${JSON.stringify(ticket)} is not the number of a ticket: name it by its number, such as 1439.`)
+  if (!lineTicketPattern(key).test(ticket))
+    return fail(`${JSON.stringify(ticket)} is not ${key.style === 'number' ? 'the number of a ticket: name it by its number, such as 1439' : expectedForm(key)}.`)
   if (parseVersionTitle(milestone) === null) return fail(`${JSON.stringify(milestone)} is not a version: name the version of the milestone, such as 1.8.0 or v1.8.0.`)
   return { ok: true, options: { ticket, milestone, dryRun, timeoutSeconds } }
 }
@@ -429,7 +443,7 @@ export type ParsedLandArgs = { ok: true; options: LineLandOptions } | { ok: fals
  * The arguments after `sf workflow line land`: a version or the name of a branch, or `--stream <name>`, with `--ticket`, `--dry-run` and `--timeout` in any
  * order. A version, a branch name and a stream name are checked here, so that a misuse is known before git or the ticket tool is asked anything.
  */
-export function parseLandArgs(args: string[]): ParsedLandArgs {
+export function parseLandArgs(args: string[], key: TicketKeyStyle = NUMBER_STYLE): ParsedLandArgs {
   const fail = (error: string, usage = false): ParsedLandArgs => ({ ok: false, error, usage })
   let dryRun = false
   let timeoutSeconds = DEFAULT_MILESTONE_TIMEOUT_MS / 1000
@@ -457,7 +471,7 @@ export function parseLandArgs(args: string[]): ParsedLandArgs {
         if (stream !== undefined) return fail('--stream was given twice: land one line at a time.', true)
         stream = value
       } else {
-        if (!MOVE_TICKET_PATTERN.test(value)) return fail(`--ticket takes the number of a ticket, such as 1440, got ${JSON.stringify(value)}.`)
+        if (!lineTicketPattern(key).test(value)) return fail(`--ticket takes ${key.style === 'number' ? 'the number of a ticket, such as 1440' : expectedForm(key)}, got ${JSON.stringify(value)}.`)
         ticket = value
       }
     } else if (arg.startsWith('-')) {
@@ -489,7 +503,9 @@ export function parseLandArgs(args: string[]): ParsedLandArgs {
  * 2 when a rule refused it and nothing was changed, 1 for a misuse, an unknown, a conflict of the final update, or a step that failed (a rerun finishes).
  */
 async function workflowLineLand(manifest: SaaSFoundryManifest, args: string[], projectRoot: string): Promise<void> {
-  const parsed = parseLandArgs(args)
+  const key = ticketKeyOf(manifest)
+  if (key === null) return
+  const parsed = parseLandArgs(args, key)
   if (!parsed.ok) {
     console.error(chalk.red(`\n❌ ${plainText(parsed.error)}\n`))
     if (parsed.usage) console.error(`${LAND_USAGE}\n`)
@@ -512,7 +528,9 @@ async function workflowLineLand(manifest: SaaSFoundryManifest, args: string[], p
  * 1 for a misuse, an unknown, or a step that failed (a rerun finishes the rest).
  */
 async function workflowLineMove(manifest: SaaSFoundryManifest, args: string[], projectRoot: string): Promise<void> {
-  const parsed = parseMoveArgs(args)
+  const key = ticketKeyOf(manifest)
+  if (key === null) return
+  const parsed = parseMoveArgs(args, key)
   if (!parsed.ok) {
     console.error(chalk.red(`\n❌ ${plainText(parsed.error)}\n`))
     if (parsed.usage) console.error(`${MOVE_USAGE}\n`)
@@ -526,6 +544,7 @@ async function workflowLineMove(manifest: SaaSFoundryManifest, args: string[], p
       projectRoot,
       manifest,
       ticket: options.ticket,
+      ticketKey: key,
       milestone: options.milestone,
       dryRun: options.dryRun,
       timeoutMs: options.timeoutSeconds * 1000
@@ -541,6 +560,7 @@ async function workflowLineMove(manifest: SaaSFoundryManifest, args: string[], p
  * Sets `process.exitCode`: 0 when every line is current, 2 when a rule refused it or a conflict stopped it, 1 for a misuse or a failed step.
  */
 async function workflowLineSync(manifest: SaaSFoundryManifest, args: string[], projectRoot: string): Promise<void> {
+  if (ticketKeyOf(manifest) === null) return
   const parsed = parseSyncArgs(args)
   if (!parsed.ok) {
     console.error(chalk.red(`\n❌ ${plainText(parsed.error)}\n`))
