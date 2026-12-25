@@ -1,0 +1,312 @@
+import { mkdir, readFile, rm, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
+
+import inquirer from 'inquirer'
+
+const HOME_DIR = join(tmpdir(), `sf-jira-site-home-${process.pid}`)
+
+jest.mock('inquirer')
+jest.mock('os', () => ({ ...jest.requireActual('os'), homedir: () => HOME_DIR }))
+// Jira cannot be selected before its adapter declares a contract: lifted here only, by the tests that apply a template to it
+jest.mock('../../../utils/board-adapter-contract', () => {
+  const actual = jest.requireActual('../../../utils/board-adapter-contract')
+  return { ...actual, boardToolRefusal: jest.fn(actual.boardToolRefusal) }
+})
+
+import { statusCommand } from '../../../commands/status'
+import { workflowAfterUse, workflowCommand } from '../../../commands/workflow'
+import { collectReproContext, formatBugBody } from '../../../feedback/bug'
+import { projectMultirepoChildManifest } from '../../../installers/agent-topology'
+import { mergeHarnessUserFiles } from '../../../installers/harness.installer'
+import { injectWorkflowSection } from '../../../installers/workflow-skill.installer'
+import type { SaaSFoundryManifest, WorkflowConfig } from '../../../types'
+import { boardToolRefusal } from '../../../utils/board-adapter-contract'
+
+const mockedPrompt = inquirer.prompt as unknown as jest.Mock
+const mockedRefusal = boardToolRefusal as jest.MockedFunction<typeof boardToolRefusal>
+
+const SITE = 'your-domain'
+const JIRA_URL = `https://${SITE}.atlassian.net/browse/PROJ`
+const GITHUB_URL = 'https://github.com/orgs/FakeOrg/projects/9'
+const STATUSES = ['Backlog', 'In progress', 'AI testing', 'In review', 'Done']
+const MAPPING = {
+  statuses: Object.fromEntries(STATUSES.map((name, index) => [name, { id: String(10001 + index) }])),
+  types: { 'sf-epic': { id: '10010' }, 'sf-story': { id: '10011' }, 'sf-task': { id: '10012' }, 'sf-issue': { id: '10013' } },
+  subtaskType: { id: '10014' }
+}
+const KEY = { style: 'key', projectKey: 'PROJ' }
+
+function manifestOf(workflow: Record<string, unknown>): SaaSFoundryManifest {
+  return {
+    version: '1.6.0',
+    generatedAt: '2026-12-26T00:00:00Z',
+    structure: 'multirepo',
+    projectName: 'acme',
+    mainBranch: 'main',
+    modules: { harness: { version: 1, managed: true }, advancedSkills: [] },
+    workflow: { template: 'SaaSFoundry Solo', workingBranch: 'develop', prTargetBranch: 'develop', statuses: STATUSES.map((name) => ({ name })), issueTypes: [{ name: 'sf-task' }], ...workflow }
+  } as unknown as SaaSFoundryManifest
+}
+
+const jiraManifest = (workflow: Record<string, unknown> = {}) => manifestOf({ tool: 'jira', projectUrl: JIRA_URL, jira: MAPPING, ticketKey: KEY, ...workflow })
+
+/** An adapter that declares the contract, so that `sf status` reads past the refusal of an unsupported tool. */
+async function installDeclaringAdapter(): Promise<void> {
+  const declaration = JSON.stringify({ contract: 1, commands: ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children'], optional: {} })
+  await mkdir('.claude/skills/sf-tool-jira', { recursive: true })
+  await writeFile('.claude/skills/sf-tool-jira/jira-cli.sh', `#!/bin/bash\ncmd_capabilities() {\n  cat <<'JSON'\n${declaration}\nJSON\n}\ncase "$1" in\n  capabilities) cmd_capabilities ;;\nesac\n`)
+}
+
+describe('the site of a Jira project (#1577)', () => {
+  let projectDir: string
+  let originalCwd: string
+  let originalExitCode: typeof process.exitCode
+  let written: string[]
+  let spies: jest.SpyInstance[]
+
+  const save = (manifest: SaaSFoundryManifest) => writeFile('.saasfoundry.json', JSON.stringify(manifest, null, 2))
+  const output = () => written.join('\n')
+  const noSite = (text: string) => {
+    expect(text).not.toBe('')
+    expect(text.toLowerCase()).not.toContain(SITE)
+    expect(text).not.toContain('atlassian.net')
+  }
+  /** What a command prints, on both outputs, and the code it exits with. */
+  async function run(command: () => Promise<void>): Promise<{ text: string; code: number }> {
+    written = []
+    process.exitCode = undefined
+    let code = 0
+    await command().catch((error: Error) => {
+      const exit = /^process\.exit\((\d+)\)$/.exec(error.message)
+      if (!exit) throw error
+      code = Number(exit[1])
+    })
+    return { text: output(), code: code || Number(process.exitCode ?? 0) }
+  }
+
+  beforeEach(async () => {
+    projectDir = join(tmpdir(), `sf-jira-site-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    originalCwd = process.cwd()
+    originalExitCode = process.exitCode
+    await mkdir(projectDir, { recursive: true })
+    await mkdir(HOME_DIR, { recursive: true })
+    process.chdir(projectDir)
+    mockedPrompt.mockReset()
+    mockedRefusal.mockImplementation(jest.requireActual('../../../utils/board-adapter-contract').boardToolRefusal)
+    written = []
+    const print = (...parts: unknown[]) => void written.push(parts.join(' '))
+    spies = [
+      ...(['log', 'error', 'warn'] as const).map((method) => jest.spyOn(console, method).mockImplementation(print)),
+      jest.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+        written.push(String(chunk))
+        return true
+      }) as never),
+      jest.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+        throw new Error(`process.exit(${code})`)
+      }) as never)
+    ]
+  })
+
+  afterEach(async () => {
+    for (const spy of spies) spy.mockRestore()
+    process.chdir(originalCwd)
+    process.exitCode = originalExitCode
+    await rm(projectDir, { recursive: true, force: true }).catch(() => {})
+    await rm(HOME_DIR, { recursive: true, force: true }).catch(() => {})
+  })
+
+  describe('a manifest that still holds the URL is read, and the site is in no output', () => {
+    it.each([
+      ['human', {}],
+      ['json', { json: true }],
+      ['agent-friendly', { agentFriendly: true }],
+      ['claude-friendly', { claudeFriendly: true }]
+    ])('sf status (%s)', async (_format, options) => {
+      await save(jiraManifest())
+      noSite((await run(() => statusCommand({ ...options, network: false }))).text)
+
+      // Past the adapter check too, with and without what the project lacks
+      await installDeclaringAdapter()
+      noSite((await run(() => statusCommand({ ...options, network: false }))).text)
+      await save(jiraManifest({ jira: undefined, ticketKey: undefined }))
+      const { text } = await run(() => statusCommand({ ...options, network: false }))
+      noSite(text)
+      expect(text).toContain('no Jira mapping (workflow.jira is missing) and no Jira project key (workflow.ticketKey holds none)')
+      expect(text).toContain('Run `sf workflow use solo`.')
+      expect(text).not.toContain('--project-url')
+    })
+
+    it('sf workflow show, which names the project by its key', async () => {
+      await save(jiraManifest())
+      const { text, code } = await run(() => workflowCommand('show'))
+      noSite(text)
+      expect(code).toBe(0)
+      expect(text).toContain('Project key: PROJ')
+      expect(text).not.toContain('Project URL')
+
+      await save(jiraManifest({ ticketKey: undefined }))
+      expect((await run(() => workflowCommand('show'))).text).toContain('Project key: not set')
+    })
+
+    it('sf workflow validate, which does not fail for the URL', async () => {
+      await save(jiraManifest())
+      const { text, code } = await run(() => workflowCommand('validate'))
+      noSite(text)
+      expect(code).toBe(0)
+      expect(text).toContain('Checks the tool, project key, Jira mapping and branches recorded locally')
+    })
+
+    it('the generated instructions, from every caller, and they replace a section that showed it', async () => {
+      const { workflow } = jiraManifest() as { workflow: WorkflowConfig }
+      await writeFile('AGENTS.md', `# acme\n\n## Workflow System\n\n- **Project URL**: ${JIRA_URL}\n\n## Next\n`)
+
+      await injectWorkflowSection({ targetPath: '.', workflow, projectUrl: workflow.projectUrl })
+      const injected = await readFile('AGENTS.md', 'utf8')
+      noSite(injected)
+      expect(injected).toContain('- **Tool**: jira\n- **Project Key**: PROJ\n- **Working Branch**')
+
+      await mergeHarnessUserFiles({ targetPath: '.', projectName: 'acme', version: '1.6.0', workflow })
+      noSite(await readFile('AGENTS.md', 'utf8'))
+
+      await injectWorkflowSection({ targetPath: '.', workflow: { ...workflow, ticketKey: undefined }, projectUrl: workflow.projectUrl })
+      expect(await readFile('AGENTS.md', 'utf8')).toContain('- **Tool**: jira\n- **Working Branch**')
+    })
+
+    it('a feedback report', async () => {
+      await save(jiraManifest())
+      const body = formatBugBody({ title: 't', description: 'd', source: 'cli', cliVersion: '1.6.0', includeRepro: true }, await collectReproContext('1.6.0', projectDir))
+      noSite(body)
+      expect(body).toContain('"tool": "jira"')
+    })
+
+    it('the manifest of an app of a multirepo project, and the one of the root is left as it is', () => {
+      const root = jiraManifest()
+      const child = projectMultirepoChildManifest(root, 'api')
+      noSite(JSON.stringify(child))
+      expect(child.workflow).not.toHaveProperty('projectUrl')
+      expect(child.workflow).toMatchObject({ tool: 'jira', jira: MAPPING, ticketKey: KEY })
+      expect(root.workflow?.projectUrl).toBe(JIRA_URL)
+    })
+  })
+
+  describe('what a Jira project lacks is its mapping or its key, never a URL', () => {
+    const NO_MAPPING = 'No Jira mapping (workflow.jira is missing)'
+    const NO_KEY = 'No Jira project key (workflow.ticketKey holds none)'
+    it.each([
+      ['nothing', {}, []],
+      ['the mapping', { jira: undefined }, [NO_MAPPING]],
+      ['the key', { ticketKey: undefined }, [NO_KEY]],
+      ['the key, with number style', { ticketKey: { style: 'number' } }, [NO_KEY]],
+      ['both', { jira: undefined, ticketKey: undefined }, [NO_MAPPING, NO_KEY]]
+    ])('sf workflow validate: %s', async (_name, workflow, expected) => {
+      await save(jiraManifest({ projectUrl: undefined, ...workflow }))
+      const { text, code } = await run(() => workflowCommand('validate'))
+      expect(code).toBe(expected.length > 0 ? 1 : 0)
+      expect([NO_MAPPING, NO_KEY].filter((issue) => text.includes(issue))).toEqual(expected)
+      expect(text.split('Run `sf workflow use solo`.').length - 1).toBe(expected.length)
+      expect(text).not.toMatch(/--project-url|board attached|projectUrl/)
+    })
+
+    it('a key that does not hold is reported once, with the remediation of the field', async () => {
+      await save(jiraManifest({ ticketKey: { style: 'key', projectKey: 'proj' } }))
+      const { text } = await run(() => workflowCommand('validate'))
+      expect(text).toContain('workflow.ticketKey.projectKey is not a project key')
+      expect(text).not.toContain(NO_KEY)
+    })
+  })
+
+  describe('sf workflow use on a Jira project, once its adapter can be selected', () => {
+    let isTTY: boolean
+    const onTerminal = (value: boolean) => Object.defineProperty(process.stdin, 'isTTY', { value, configurable: true })
+    const manifestWorkflow = async () => JSON.parse(await readFile('.saasfoundry.json', 'utf8')).workflow
+
+    beforeEach(() => {
+      isTTY = process.stdin.isTTY
+      onTerminal(true)
+      mockedRefusal.mockReturnValue(undefined)
+    })
+    afterEach(() => onTerminal(isTTY))
+
+    it('asks for no URL on a terminal, and does not keep the one of the manifest', async () => {
+      await save(jiraManifest())
+      await writeFile('AGENTS.md', '# acme\n')
+      const { text, code } = await run(() => workflowCommand('use', 'solo'))
+
+      expect(code).toBe(0)
+      expect(mockedPrompt).not.toHaveBeenCalled()
+      noSite(text)
+      expect(text).not.toContain('The Jira project is not set up')
+      noSite(await readFile('.saasfoundry.json', 'utf8'))
+      noSite(await readFile('AGENTS.md', 'utf8'))
+      expect(await manifestWorkflow()).toMatchObject({ tool: 'jira', jira: MAPPING, ticketKey: KEY })
+    })
+
+    it('writes no URL in the block, even one it is given', () => {
+      const { workflow } = jiraManifest()
+      const template = { name: 'SaaSFoundry Solo', workingBranch: 'develop', prTargetBranch: 'develop' }
+      expect(workflowAfterUse(workflow, { ...template, tool: 'jira' } as never, 'solo', JIRA_URL).projectUrl).toBeUndefined()
+      expect(workflowAfterUse(workflow, { ...template, tool: 'github-projects' } as never, 'solo', GITHUB_URL).projectUrl).toBe(GITHUB_URL)
+    })
+
+    it('says what is missing when the project has no mapping', async () => {
+      await save(jiraManifest({ projectUrl: undefined, jira: undefined }))
+      const { text } = await run(() => workflowCommand('use', 'solo'))
+      expect(text).toContain('⚠️  The Jira project is not set up: no Jira mapping (workflow.jira is missing).')
+      expect(text).toContain('Run `sf workflow use solo`.')
+    })
+
+    it.each([
+      [['--project-url', JIRA_URL], '--project-url: a Jira project is not attached by its URL'],
+      [['--create-board'], '--create-board creates a GitHub Projects board, not a jira one: run `sf workflow use <template>`']
+    ])('refuses %j, writes nothing and does not repeat the URL', async (flags, message) => {
+      await save(jiraManifest({ projectUrl: undefined }))
+      const before = await readFile('.saasfoundry.json', 'utf8')
+      const { text, code } = await run(() => workflowCommand('use', 'solo', ...flags))
+      expect(code).toBe(1)
+      expect(text).toContain(message)
+      noSite(text)
+      expect(await readFile('.saasfoundry.json', 'utf8')).toBe(before)
+    })
+  })
+
+  it('sf workflow use still refuses Jira while its adapter declares no contract, and shows no site', async () => {
+    await save(jiraManifest())
+    const before = await readFile('.saasfoundry.json', 'utf8')
+    const { text, code } = await run(() => workflowCommand('use', 'solo'))
+    expect(code).toBe(1)
+    expect(text).toContain('which cannot be used yet')
+    noSite(text)
+    expect(await readFile('.saasfoundry.json', 'utf8')).toBe(before)
+  })
+
+  describe('a GitHub Projects project is as before', () => {
+    const github = (workflow: Record<string, unknown> = {}) => manifestOf({ tool: 'github-projects', projectUrl: GITHUB_URL, ...workflow })
+
+    it('shows its board, in the command and in the instructions, and copies it to the apps', async () => {
+      await save(github())
+      const { text } = await run(() => workflowCommand('show'))
+      expect(text).toContain(`Project URL: ${GITHUB_URL}`)
+      expect(text).not.toContain('Project key')
+
+      const { workflow } = github() as { workflow: WorkflowConfig }
+      await writeFile('AGENTS.md', '# acme\n')
+      await injectWorkflowSection({ targetPath: '.', workflow, projectUrl: workflow.projectUrl })
+      expect(await readFile('AGENTS.md', 'utf8')).toContain(`- **Tool**: GitHub Projects\n- **Project URL**: ${GITHUB_URL}\n- **Working Branch**`)
+      expect(projectMultirepoChildManifest(github(), 'web').workflow).toEqual(github().workflow)
+    })
+
+    it('is told of a missing board in the same words, and gets no Jira check', async () => {
+      await save(github({ projectUrl: undefined }))
+      const validate = await run(() => workflowCommand('validate'))
+      expect(validate.code).toBe(1)
+      expect(validate.text).toContain('Checks the tool, board URL and branches recorded locally; the remote board is not queried.')
+      expect(validate.text).toContain('  - No github-projects board attached (workflow.projectUrl is empty)')
+      expect(validate.text).not.toContain('Jira')
+
+      const status = JSON.parse((await run(() => statusCommand({ json: true, network: false }))).text) as { preconditions: { name: string; details: string }[] }
+      expect(status.preconditions.map(({ name }) => name)).not.toContain('jira-site')
+      expect(status.preconditions.find(({ name }) => name === 'workflow')?.details).toBe('tool: github-projects, no board attached (workflow.projectUrl is empty)')
+    })
+  })
+})

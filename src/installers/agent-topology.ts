@@ -13,6 +13,7 @@ import {
 import { resolveHarnessAgents, type HarnessAgent } from '../harness/agent-registry'
 import { CODEX_HOOKS_PATH } from '../harness/delegation-hooks'
 import type { SaaSFoundryManifest } from '../types'
+import { withoutJiraSite } from '../workflow/jira-url'
 import { readManifestFileSafe, replaceManifestFileSafe } from '../manifest-file'
 
 export function projectMultirepoChildManifest(manifest: SaaSFoundryManifest, app: 'api' | 'web'): SaaSFoundryManifest {
@@ -30,7 +31,7 @@ export function projectMultirepoChildManifest(manifest: SaaSFoundryManifest, app
     mainBranch: manifest.mainBranch,
     modules: { harness: JSON.parse(JSON.stringify(harness)), advancedSkills: [...(manifest.modules?.advancedSkills ?? [])] },
     language: manifest.language ? JSON.parse(JSON.stringify(manifest.language)) : undefined,
-    workflow: manifest.workflow ? JSON.parse(JSON.stringify(manifest.workflow)) : undefined,
+    workflow: manifest.workflow ? JSON.parse(JSON.stringify(withoutJiraSite(manifest.workflow))) : undefined,
     aiRules: manifest.aiRules ? JSON.parse(JSON.stringify(manifest.aiRules)) : undefined,
     tools: manifest.tools ? JSON.parse(JSON.stringify(manifest.tools)) : undefined,
     // The scan each repository holds is declared in its own manifest (#1386)

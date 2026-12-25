@@ -6,6 +6,7 @@ import { resolveInstructionFile } from '../harness/agent-instructions'
 import type { ModuleInstaller } from '../migrations/module/types'
 import { WorkflowConfig, skillsTemplatesPath } from '../types'
 import { hashFileContent } from '../utils'
+import { readTicketKey } from '../workflow/ticket-key'
 
 export const workflowSkillInstallerMeta: ModuleInstaller = {
   name: 'workflow-skill',
@@ -264,7 +265,11 @@ function generateWorkflowSection(workflow: WorkflowConfig, projectUrl?: string):
   sections.push('### Quick Reference')
   sections.push('')
   sections.push('- **Tool**: ' + (workflow.tool === 'github-projects' ? 'GitHub Projects' : workflow.tool))
-  if (projectUrl) {
+  // A Jira project is named by its key (#1577): the site never reaches a file of the project, even from a manifest that still holds it
+  const ticketKey = workflow.tool === 'jira' ? readTicketKey({ workflow }) : undefined
+  if (ticketKey?.ok && ticketKey.key.style === 'key') {
+    sections.push('- **Project Key**: ' + ticketKey.key.projectKey)
+  } else if (projectUrl && workflow.tool !== 'jira') {
     sections.push('- **Project URL**: ' + projectUrl)
   }
   sections.push('- **Working Branch**: `' + workingBranch + '`')

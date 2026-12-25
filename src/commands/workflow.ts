@@ -20,13 +20,14 @@ import { hasWorkflowSection, installWorkflowSkill, RETIRED_STATUS_SUFFIX, WORKFL
 import { hashFileContent, readManifest } from '../utils'
 import { mutateProjectManifestSafe } from '../manifest-file'
 import { assertGitBranchName } from '../run'
-import { assertBoardUrl, boardRemediation, isMissingBoard, templateArgument } from '../utils/workflow-board'
+import { assertBoardUrl, boardRemediation, createBoardRefusal, isMissingBoard, missingBoardNotice, missingJiraSetup, NO_JIRA_MAPPING, NO_JIRA_PROJECT_KEY } from '../utils/workflow-board'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, moltenPublishesToGithub, moltenStatusContexts } from '../local-ci-gate'
 import { readLineSettings } from '../lines/settings'
 import { readJiraMapping } from '../workflow/jira-mapping'
+import { boardUrlOf } from '../workflow/jira-url'
 import { readTicketKey } from '../workflow/ticket-key'
 import { definitionsStatus } from '../ci/generate'
 import { readCiPlacement } from '../ci/placement'
@@ -174,8 +175,13 @@ function showWorkflowConfig(manifest: SaaSFoundryManifest) {
     console.log(chalk.bold('Template:'), chalk.cyan(workflow.template))
   }
   console.log(chalk.bold('Tool:'), workflow.tool)
-  if (workflow.projectUrl) {
-    console.log(chalk.bold('Project URL:'), workflow.projectUrl)
+  const boardUrl = boardUrlOf(workflow)
+  if (boardUrl) {
+    console.log(chalk.bold('Project URL:'), boardUrl)
+  }
+  if (workflow.tool === 'jira') {
+    const ticketKey = readTicketKey(manifest)
+    console.log(chalk.bold('Project key:'), ticketKey.ok && ticketKey.key.style === 'key' ? ticketKey.key.projectKey : chalk.yellow('not set'))
   }
   console.log(chalk.bold('Working branch:'), chalk.cyan(workflow.workingBranch))
   console.log(chalk.bold('PR target branch:'), workflow.prTargetBranch)
@@ -336,7 +342,7 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
 
   console.log(chalk.green(`\n✅ Workflow template "${templateName}" applied\n`))
   if (appliedManifest.workflow && isMissingBoard(appliedManifest.workflow)) {
-    console.log(chalk.yellow(`⚠️  No ${appliedManifest.workflow.tool} board attached: the workflow scripts refuse ticket commands until one is.`))
+    console.log(chalk.yellow(`⚠️  ${missingBoardNotice(appliedManifest.workflow)}`))
     console.log(chalk.gray(`   ${boardRemediation(appliedManifest.workflow)}\n`))
   }
 }
@@ -381,6 +387,7 @@ export async function switchWorkflowSkill(targetPath: string, previous: Manifest
  * other field the project declares (`releaseBranch`, `localCi`, `lines`, and any field added later) survives by
  * construction, which a list of copied fields could not promise. The branch patterns are merged key by key: a template
  * recorded before the milestone and stream patterns (#1432) carries no such key, and must not take the project's away.
+ * A Jira workflow keeps no URL (#1577).
  */
 export function workflowAfterUse(current: ManifestWorkflow | undefined, template: WorkflowTemplate, templateName: string, projectUrl: string | undefined): ManifestWorkflow {
   const conventions: Partial<ManifestWorkflow> = {}
@@ -395,7 +402,7 @@ export function workflowAfterUse(current: ManifestWorkflow | undefined, template
     ...current,
     ...conventions,
     tool: template.tool,
-    projectUrl,
+    projectUrl: boardUrlOf({ tool: template.tool, projectUrl }),
     template: template.name ?? templateName,
     statuses: template.statuses && keepStatusSpelling(template.statuses, current?.statuses),
     issueTypes: template.issueTypes,
@@ -436,10 +443,12 @@ async function resolveUseBoard(manifest: SaaSFoundryManifest, template: Workflow
     }
   }
   if (options.createBoard) {
-    if (template.tool !== 'github-projects') return fail(`--create-board creates a GitHub Projects board, not a ${template.tool} one: pass --project-url <url>.`)
+    if (template.tool !== 'github-projects') return fail(createBoardRefusal(template.tool))
     const created = await setupGitHubProjectWithAutoCreation(manifest.projectName, template.statuses ?? [], getRemoteUrl(), { interactive: false })
     return created ?? fail('--create-board: the GitHub Projects board was not created (see the reason above). Fix it and re-run, or attach an existing board with --project-url <url>.')
   }
+  // A Jira project is reached by its key and its mapping (#1577): no URL is kept, and none is asked for
+  if (template.tool === 'jira') return undefined
   if (manifest.workflow?.projectUrl && manifest.workflow.tool === template.tool) return manifest.workflow.projectUrl
   if (!process.stdin.isTTY) return undefined
 
@@ -733,6 +742,8 @@ export interface WorkflowConfigIssue {
   remediation: string
 }
 
+const capitalised = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
+
 /**
  * The checks behind `sf workflow validate`: the workflow block of the local
  * manifest only. The remote board is not queried — `github-projects-cli.sh`
@@ -753,7 +764,8 @@ export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowCon
 
   const issues: WorkflowConfigIssue[] = []
   if (!workflow.tool) issues.push({ issue: 'Tool not specified', remediation: 'Set `workflow.tool` with `sf workflow use <template>`.' })
-  if (workflow.tool && workflow.tool !== 'none' && !workflow.projectUrl) {
+  // What a Jira project lacks is named with its mapping, below
+  if (workflow.tool !== 'jira' && isMissingBoard(workflow)) {
     issues.push({ issue: `No ${workflow.tool} board attached (workflow.projectUrl is empty)`, remediation: boardRemediation(workflow) })
   }
   if (!workflow.workingBranch) issues.push({ issue: 'Working branch not specified', remediation: 'Run `sf workflow set-working-branch <branch>`.' })
@@ -774,8 +786,12 @@ export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowCon
   if (!jira.ok) {
     // A workflow block that is no object is reported by the ticket key above
     issues.push(...jira.faults.filter(({ code }) => code !== 'unreadable').map(({ issue, remediation }) => ({ issue, remediation })))
-  } else if (workflow.tool === 'jira' && !jira.mapping) {
-    issues.push({ issue: 'No Jira mapping (workflow.jira is missing)', remediation: `Run \`sf workflow use ${templateArgument(workflow)}\`.` })
+  }
+  if (workflow.tool === 'jira') {
+    const missing = missingJiraSetup(workflow)
+    if (missing.mapping) issues.push({ issue: capitalised(NO_JIRA_MAPPING), remediation: boardRemediation(workflow) })
+    // A ticket key that does not hold is reported above, with its own remediation
+    if (missing.projectKey && ticketKey.ok) issues.push({ issue: capitalised(NO_JIRA_PROJECT_KEY), remediation: boardRemediation(workflow) })
   }
   issues.push(...overflowIssues)
   return issues
@@ -783,7 +799,8 @@ export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowCon
 
 async function validateWorkflowConfig(manifest: SaaSFoundryManifest) {
   console.log(chalk.blue('\n🔍 Validating the workflow configuration in .saasfoundry.json'))
-  console.log(chalk.gray('Checks the tool, board URL and branches recorded locally; the remote board is not queried.\n'))
+  const board = manifest.workflow?.tool === 'jira' ? 'project key, Jira mapping' : 'board URL'
+  console.log(chalk.gray(`Checks the tool, ${board} and branches recorded locally; the remote board is not queried.\n`))
 
   const issues = workflowConfigIssues(manifest)
   if (issues.length === 0) {

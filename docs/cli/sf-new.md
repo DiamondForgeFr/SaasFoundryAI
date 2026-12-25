@@ -242,7 +242,7 @@ For local startup commands, follow the generated README because they depend on t
 | `--workflow <preset>` / `--no-workflow`          | `solo`, `saasfoundry` or `none`; any other value is refused. `none` and `--no-workflow` skip the workflow step.               | -                  |
 | `--working-branch <branch>`                      | Working branch: feature branches start from it and pull requests target it. Needs `--workflow` with `--non-interactive`.      | `develop`          |
 | `--pr-target-branch <branch>`                    | Branch pull requests target, when it differs from the working branch.                                                         | the working branch |
-| `--project-url <url>`                            | Attach an existing board (GitHub Projects, Jira, Notion or Linear). Needs `--workflow` with `--non-interactive`.              | -                  |
+| `--project-url <url>`                            | Attach an existing board (GitHub Projects, Notion or Linear). Needs `--workflow` with `--non-interactive`.                    | -                  |
 | `--create-board`                                 | Create the GitHub Projects board under the account of the `origin` remote, without prompting. Exclusive with `--project-url`. | -                  |
 | `--start-services` / `--no-start-services`       | Start or skip local database and storage services after setup.                                                                | -                  |
 | `--start-apps <mode>`                            | Start `all`, `backend`, `frontend`, or `none`.                                                                                | -                  |

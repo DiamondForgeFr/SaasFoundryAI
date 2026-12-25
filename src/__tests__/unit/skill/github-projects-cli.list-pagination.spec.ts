@@ -1,5 +1,5 @@
 import { execFile } from 'child_process'
-import { chmodSync, mkdtempSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from 'fs'
 import { mkdir, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
@@ -223,6 +223,25 @@ describe('sf-tool-saasfoundry — plan-milestone.sh counts every board item (#10
     expect(res.code).toBe(0)
     expect(res.report?.counts.tickets).toBe(250)
     expect(res.report?.notes.join('\n')).not.toMatch(/read up to/)
+  })
+
+  // #1577: the owner and the number are cut out of the URL, and a URL of another shape is left whole, so the site would be an argument of `gh`
+  it('refuses a Jira project before it calls gh, and does not show the site of an older manifest', async () => {
+    const sandbox = await buildSandbox({ total: 1 })
+    try {
+      await writeFile(path.join(sandbox.dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ' } }))
+      const calls = path.join(sandbox.dir, 'gh-calls')
+      writeFileSync(path.join(sandbox.dir, 'bin', 'gh'), `#!/bin/bash\necho "$@" >> '${calls}'\necho '{}'\n`)
+
+      const res = await runCli([], sandbox, PLAN_MILESTONE)
+
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain('workflow.tool is jira')
+      expect(res.stdout + res.stderr).not.toContain('your-domain')
+      expect(existsSync(calls)).toBe(false)
+    } finally {
+      await sandbox.cleanup()
+    }
   })
 
   it('reads the board again for its full total past 1000 items', async () => {

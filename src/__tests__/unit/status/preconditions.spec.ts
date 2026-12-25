@@ -154,6 +154,29 @@ describe('evaluatePreconditions', () => {
     })
   })
 
+  // #1577 — a check of its own: the `fail` of the unsupported adapter comes first in `workflow`, and would hide it
+  describe('the site in a Jira manifest', () => {
+    const checksOf = (workflow: Record<string, unknown>) =>
+      evaluatePreconditions(makeReport({ manifest: { version: '1.6.0', generatedAt: '2026-12-26T00:00:00Z', structure: 'cli', projectName: 'acme', workflow } as unknown as StatusReport['manifest'] }))
+    const siteOf = (workflow: Record<string, unknown>) => checksOf(workflow).find((p) => p.name === 'jira-site')
+
+    it('warns that there is one, with what to do, and never which one', () => {
+      const checks = checksOf({ tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ' })
+      const site = checks.find((p) => p.name === 'jira-site')
+
+      expect(checks.find((p) => p.name === 'workflow')?.status).toBe('fail')
+      expect(site?.status).toBe('warn')
+      expect(site?.remediation).toContain('Remove `workflow.projectUrl`')
+      expect(JSON.stringify(checks)).not.toContain('your-domain')
+    })
+
+    it('is ok without one, and is not listed for another tool or without a manifest', () => {
+      expect(siteOf({ tool: 'jira' })?.status).toBe('ok')
+      expect(siteOf({ tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/1' })).toBeUndefined()
+      expect(evaluatePreconditions(makeReport()).find((p) => p.name === 'jira-site')).toBeUndefined()
+    })
+  })
+
   // #1503 — a workflow tool whose adapter declares no contract (no `capabilities` command) is refused by every workflow script
   describe('the adapter contract of the workflow tool', () => {
     let dir: string
