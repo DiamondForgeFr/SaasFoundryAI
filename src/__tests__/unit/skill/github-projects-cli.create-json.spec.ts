@@ -21,12 +21,17 @@ const OBJECT = `{"ticket":"12","url":"${URL}"}\n`
 /**
  * Knows a board, parent 42 (on milestone v1.0.1) and creates issue 12. FAIL_ON is an expression of the calls that fail; CREATE_URL replaces the address
  * `issue create` prints; LINK_REFUSED answers the link with an error and exit 0, as GitHub does; ANSWER is the file stdout goes to: a call made once it
- * holds something is logged with `after:` in front.
+ * holds something is logged with `after:` in front. FD_LOG gets, for each call, whether descriptor 3 is open.
  */
 const GH = `#!/bin/bash
 prefix=""
 [ -z "$ANSWER" ] || [ ! -s "$ANSWER" ] || prefix="after:"
 printf '%s%s\\n' "$prefix" "$(printf '%s' "$*" | tr '\\n' ' ')" >> "$GH_LOG"
+if [ -n "$FD_LOG" ]; then
+  state=closed
+  if { true >&3; } 2>/dev/null; then state=open; fi
+  echo "$state $1 $2" >> "$FD_LOG"
+fi
 if [ -n "$FAIL_ON" ] && [[ "$*" =~ $FAIL_ON ]]; then echo "gh: refused" >&2; exit 1; fi
 case "$1 $2" in
   "repo view") echo "FakeOrg/FakeRepo" ;;
@@ -52,6 +57,13 @@ case "$1 $2" in
   "api repos/FakeOrg/FakeRepo/issues/12") echo "12 3" ;;
   *) echo '{}' ;;
 esac
+`
+
+/** The real jq, except for the object of the answer: the write fails, as on a closed pipe or a full disk. */
+const JQ_THAT_CANNOT_ANSWER = `#!/bin/bash
+case "$*" in *'{ticket: $ticket, url: $url}'*) echo "jq: write error" >&2; exit 2 ;; esac
+PATH=\${PATH#*:}
+exec jq "$@"
 `
 
 const dirs: string[] = []
@@ -150,6 +162,36 @@ describe('creation with --json (#1575)', () => {
       const at = calls.findIndex((call) => call.replace(/^after:/, '').startsWith('issue create'))
       expect(calls[at]).not.toMatch(/^after:/)
       expect(calls[at + 1]).toContain(`after:${firstStep}`)
+    })
+
+    // Descriptor 3 is the stdout of the caller: a later command that kept it open could write in the answer
+    it.each([
+      ['create-ticket', TICKET],
+      ['create-subtask', SUBTASK],
+      ['create-epic', EPIC]
+    ])('%s leaves the stdout of the caller to no later step', (_, args) => {
+      const dir = project()
+      const log = path.join(dir, 'fd.log')
+      run(dir, [...args, '--json'], { FD_LOG: log })
+      const lines = readFileSync(log, 'utf8').trim().split('\n')
+      const at = lines.indexOf('open issue create')
+      expect(at).not.toBe(-1)
+      expect(lines.length).toBeGreaterThan(at + 1)
+      expect(lines.slice(at + 1).filter((line) => line.startsWith('open'))).toEqual([])
+    })
+
+    it.each([
+      ['create-ticket', TICKET],
+      ['create-subtask', SUBTASK],
+      ['create-epic', EPIC]
+    ])('%s stops, says that the ticket exists and exits 1 when the object cannot be written', (_, args) => {
+      const dir = project()
+      writeFileSync(path.join(dir, 'bin/jq'), JQ_THAT_CANNOT_ANSWER)
+      chmodSync(path.join(dir, 'bin/jq'), 0o755)
+      const { stdout, stderr, code, calls } = run(dir, [...args, '--json'])
+      expect({ stdout, code }).toEqual({ stdout: '', code: 1 })
+      expect(stderr).toContain(`Ticket #12 exists (${URL}), but the answer of --json could not be written.`)
+      expect(calls[calls.length - 1]).toMatch(/^issue create/)
     })
 
     it.each<[string, string[], NodeJS.ProcessEnv, string]>([

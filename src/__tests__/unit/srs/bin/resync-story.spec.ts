@@ -808,7 +808,7 @@ describe('sf srs resync-story', () => {
       expect(json).toMatchObject({ applied: ['PROJ-17 comment'], pending: ['PROJ-17 title and body'] })
     })
 
-    it.each(['17', 'OTHER-17'])('refuses --ticket %s before anything is read', async (ticket) => {
+    it.each(['17', 'OTHER-17', 'proj-12', '#PROJ-12', 'abc'])('refuses --ticket %s before anything is read', async (ticket) => {
       writeManifest(KEYED)
       await expect(resync({ ticket })).rejects.toThrow(new SrsUsageError(`resync-story: --ticket must be a ticket key such as PROJ-12 (got "${ticket}")`))
       expect(board.reads).toEqual([])
@@ -827,8 +827,19 @@ describe('sf srs resync-story', () => {
       expect(board.writes).toEqual([])
     })
 
-    it('refuses a key in number style in the words it always had, and a field that does not hold', async () => {
-      await expect(resync({ ticket: 'PROJ-17' })).rejects.toThrow(new SrsUsageError('resync-story: --ticket must be a ticket number (got "PROJ-17")'))
+    it.each([
+      ['PROJ-17', 'PROJ-17'],
+      ['#PROJ-17', 'PROJ-17'],
+      ['proj-17', 'proj-17'],
+      ['abc', 'abc'],
+      ['#0', '0']
+    ])('refuses --ticket %s in number style in the words it always had', async (written, got) => {
+      const { ticket } = parseArgs(['--fr', 'FR-AEX-014', '--ticket', written])
+      await expect(resync({ ticket })).rejects.toThrow(new SrsUsageError(`resync-story: --ticket must be a ticket number (got "${got}")`))
+      expect(board.reads).toEqual([])
+    })
+
+    it('refuses a field that does not hold', async () => {
       writeManifest({ workflow: { ticketKey: 'PROJ' } })
       const { code, stderr } = await resync()
       expect(code).toBe(2)
@@ -992,8 +1003,9 @@ describe('sf srs resync-story', () => {
         manifestPath: 'm.json'
       })
       expect(parseArgs(['--fr=FR-A-1', '--ticket=7', '--manifest=x.json'])).toMatchObject({ frId: 'FR-A-1', ticket: '7', manifestPath: 'x.json', dryRun: false })
-      // a key is checked against the project once the manifest is read (#1575)
+      // the ticket is checked against the project once the manifest is read (#1575): what is no number is kept as it was written
       expect(parseArgs(['--fr', 'FR-A-1', '--ticket', 'PROJ-7'])).toMatchObject({ ticket: 'PROJ-7' })
+      expect(parseArgs(['--fr', 'FR-A-1', '--ticket', '#PROJ-7'])).toMatchObject({ ticket: '#PROJ-7' })
     })
 
     it.each([
@@ -1001,10 +1013,7 @@ describe('sf srs resync-story', () => {
       [['--fr'], '--fr requires a value'],
       [['--fr', '--dry-run'], '--fr requires a value'],
       [['--fr='], '--fr= requires a value'],
-      [['--fr', 'FR-A-1', '--ticket', 'abc'], '--ticket must be a ticket number'],
-      [['--fr', 'FR-A-1', '--ticket', '0'], '--ticket must be a ticket number'],
-      [['--fr', 'FR-A-1', '--ticket', '#PROJ-7'], '--ticket must be a ticket number (got "PROJ-7")'],
-      [['--fr', 'FR-A-1', '--ticket', 'proj-7'], '--ticket must be a ticket number (got "proj-7")'],
+      [['--fr', 'FR-A-1', '--ticket'], '--ticket requires a value'],
       [['--fr', 'FR-A-1', '--dry-run=true'], "unknown option '--dry-run=true'"],
       [['--fr', 'FR-A-1', '--force'], "unknown option '--force'"]
     ])('refuses %j as bad input', (argv, message) => {

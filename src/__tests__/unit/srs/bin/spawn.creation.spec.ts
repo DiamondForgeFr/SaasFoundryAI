@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { PageRef, RawContent, ResolvedParent, SrsAdapter } from '../../../../builders/srs/types'
 import { registerSrsBackend, unregisterSrsBackend } from '../../../../srs'
 import { runSpawn, SpawnIO, SpawnOptions } from '../../../../srs/bin/spawn'
-import { mayExistHint, readCreatedTicket } from '../../../../srs/spawn/creation'
+import { mayExistHint, OLDER_EPIC_LINE, OLDER_SUBTASK_LINE, readCreatedTicket } from '../../../../srs/spawn/creation'
 import { TicketKeyStyle } from '../../../../workflow/ticket-key'
 
 /**
@@ -19,7 +19,7 @@ const FEATURE: ResolvedParent = { id: 'feature', name: 'Projects', url: 'https:/
 const FR_URL = "https://srs.test/fr-1?a='b"
 const KEY: TicketKeyStyle = { style: 'key', projectKey: 'PROJ' }
 const NUMBER: TicketKeyStyle = { style: 'number' }
-const LINKED = /#(\d+)\s+linked/
+const LINE = '✓ Subtask #12 linked to parent #7'
 
 const adapter = {
   init: async () => undefined,
@@ -47,8 +47,14 @@ describe('readCreatedTicket', () => {
     ['the object', `${answer('12')}\n`, NUMBER, '12'],
     ['the object, over several lines', JSON.stringify({ ticket: '12' }, null, 2), NUMBER, '12'],
     ['a key', answer('PROJ-12'), KEY, 'PROJ-12'],
-    ['the line of an older skill', '✓ Sub-issue #12 linked to #7\n', NUMBER, '12'],
-    ['that line in key style, where no such skill exists', '✓ Sub-issue #12 linked to #7\n', KEY, ''],
+    ['the line of an older skill', `${LINE}\n`, NUMBER, '12'],
+    ['that line in its colours', `\u001b[0;32m${LINE}\u001b[0m\nIssue URL: https://x.test/12\n`, NUMBER, '12'],
+    ['that line in key style, where no such skill exists', `${LINE}\n`, KEY, ''],
+    ['that line after a reason that reads like it', `  Reason: follows #9 linked to it\n${LINE}\n`, NUMBER, '12'],
+    ['the last one, after a reason that holds a whole line', `✓ Subtask #9 linked to parent #7\n${LINE}\n`, NUMBER, '12'],
+    ['no line that only holds it', `Reason: ${LINE}\n${LINE} again\n`, NUMBER, ''],
+    ['no object that text came before', `warning: #9 linked elsewhere\n${answer('12')}\n`, NUMBER, ''],
+    ['no line next to an object', `${LINE.replace('12', '9')}\n${answer('12')}\n`, NUMBER, ''],
     ['a number where a key is due', answer('12'), KEY, ''],
     ['a key where a number is due', answer('PROJ-12'), NUMBER, ''],
     ['a key of another project', answer('OTHER-12'), KEY, ''],
@@ -61,7 +67,20 @@ describe('readCreatedTicket', () => {
     ['an array', '["12"]', NUMBER, ''],
     ['nothing', '', NUMBER, '']
   ])('reads %s', (_what, stdout, key, ticket) => {
-    expect(readCreatedTicket(stdout, key, LINKED)).toBe(ticket)
+    expect(readCreatedTicket(stdout, key, OLDER_SUBTASK_LINE)).toBe(ticket)
+  })
+
+  it('reads the line of an older skill for an Epic the same way', () => {
+    const read = (stdout: string): string => readCreatedTicket(stdout, NUMBER, OLDER_EPIC_LINE)
+    expect(read('Reason: Epic #9 created first\n\u001b[0;32m✓ Epic #41 created\u001b[0m\nIssue URL: https://x.test/41\n')).toBe('41')
+    expect(read('Reason: Epic #9 created first\n')).toBe('')
+  })
+
+  // An older skill printed these lines, and this one still does without --json: the double below must not drift from them
+  it('knows the lines the board script prints', () => {
+    const script = readFileSync(join(__dirname, '../../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh'), 'utf8')
+    expect(script).toContain('✓ Subtask #${CHILD_NUMBER} linked to parent #${PARENT_NUMBER}${NC}"')
+    expect(script).toContain('✓ Epic #${EPIC_NUMBER} created${NC}"')
   })
 })
 
@@ -70,6 +89,12 @@ describe('mayExistHint', () => {
     const requirement = { frId: 'FR-1', title: 'T', frPageUrl: FR_URL }
     expect(mayExistHint('PROJ-7', requirement)).toContain(`workflow-cli.sh inspect-srs-tickets PROJ-7 --fr 'FR-1=https://srs.test/fr-1?a='\\''b'\n`)
     expect(mayExistHint(null, requirement)).toContain('inspect-srs-tickets --no-parent --fr ')
+  })
+
+  it('says how to go on with an Epic that does exist, which a later run would not adopt', () => {
+    const requirement = { frId: 'FR-1', title: 'T', frPageUrl: FR_URL }
+    expect(mayExistHint(null, requirement)).toContain('If the Epic does exist, spawn again with --ticket <n>')
+    expect(mayExistHint('7', requirement)).not.toContain('--ticket')
   })
 })
 
@@ -204,7 +229,7 @@ describe('sf srs spawn, creating through the workflow CLI', () => {
 
   it('reads the lines of an older workflow skill, which ignores --json', async () => {
     put('create-epic.out', '✓ Epic #41 created\nIssue URL: https://x.test/41\n')
-    put('create-subtask.out', '✓ Sub-issue #42 linked to #41\n')
+    put('create-subtask.out', '  Reason: follows #9 linked to it\n✓ Subtask #42 linked to parent #41\nIssue URL: https://x.test/42\n')
 
     await expect(spawn()).resolves.toBe(0)
 
