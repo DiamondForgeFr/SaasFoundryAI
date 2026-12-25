@@ -258,8 +258,8 @@ Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s
 ### Venir du premier script Jira
 
 L'ancien `jira-cli.sh` lisait ses secrets dans `~/.claude/credentials/jira/` et dans `.claude/skills/sf-tool-jira/.env`. Ni l'un ni l'autre n'est plus lu : une fois que `whoami` répond depuis la
-nouvelle source, supprimez les deux. Ses commandes (`create-subtask`, `update-status`, `transition`, `status`, `list`) n'ont jamais fonctionné et sont retirées ; chacune indique maintenant ce qui la
-remplace.
+nouvelle source, supprimez les deux. `sf tools add` ne pouvait pas configurer ses commandes (`create-subtask`, `update-status`, `transition`, `status`, `list`), et `workflow-cli.sh` refuse
+l'adaptateur Jira depuis #1503. Elles sont retirées ; chacune indique maintenant ce qui la remplace.
 
 ## Mettre à niveau les skills d'outils
 

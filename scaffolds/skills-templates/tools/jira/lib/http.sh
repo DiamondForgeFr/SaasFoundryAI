@@ -11,29 +11,34 @@
 JIRA_MAX_RETRIES=3
 JIRA_MAX_WAIT=60
 
-# A value inside double quotes in a curl config file. No value holds a new line.
+# Sets _jira_value to the value inside double quotes, as a curl config file reads it. No value holds a new line.
 # Escaped by sed, on stdin (printf is a builtin, the value is in no argument): `${value//…}` leaves backslashes as
 # they are on bash 5.2, and takes cubic time on bash 3.2.
+# It sets a variable and is never called in `$(…)`: there, jira_die would only leave the subshell.
 jira_config_value() {
-  local value
-  value="$(printf '%s' "$1" | LC_ALL=C sed 's/[\\"]/\\&/g')" || jira_die "cannot prepare the request (sed failed)"
-  printf '"%s"' "$value"
+  _jira_value="$(printf '%s' "$1" | LC_ALL=C sed 's/[\\"]/\\&/g')" || jira_die "cannot prepare the request (sed failed)"
+  _jira_value="\"$_jira_value\""
 }
 
+# Sets _jira_config to the whole config, before anything is sent.
 jira_curl_config() {
-  local method="$1" url="$2" body="$3"
-  printf 'url = %s\n' "$(jira_config_value "$url")"
-  printf 'user = %s\n' "$(jira_config_value "$_jira_email:$_jira_token")"
-  printf 'request = %s\n' "$(jira_config_value "$method")"
-  printf 'header = "Accept: application/json"\n'
+  local method="$1" url="$2" body="$3" nl=$'\n'
+  jira_config_value "$url"
+  _jira_config="url = $_jira_value$nl"
+  jira_config_value "$_jira_email:$_jira_token"
+  _jira_config+="user = $_jira_value$nl"
+  jira_config_value "$method"
+  _jira_config+="request = $_jira_value$nl"
+  _jira_config+="header = \"Accept: application/json\"$nl"
   if [[ -n "$body" ]]; then
-    printf 'header = "Content-Type: application/json"\n'
-    printf 'data-raw = %s\n' "$(jira_config_value "$body")"
+    _jira_config+="header = \"Content-Type: application/json\"$nl"
+    jira_config_value "$body"
+    _jira_config+="data-raw = $_jira_value$nl"
   fi
   # No `location`: a redirect is answered, never followed.
-  printf 'proto = "=https"\n'
-  printf 'globoff\nsilent\ninclude\nsuppress-connect-headers\n'
-  printf 'connect-timeout = 10\nmax-time = 60\n'
+  _jira_config+="proto = \"=https\"$nl"
+  _jira_config+="globoff${nl}silent${nl}include${nl}suppress-connect-headers$nl"
+  _jira_config+="connect-timeout = 10${nl}max-time = 60$nl"
 }
 
 # jira_header <name>: the value of a response header, any case.
@@ -56,8 +61,9 @@ jira_header() {
 # One request, no retry. The sentinel keeps the trailing blank lines a command substitution would drop.
 jira_send() {
   local url="$1" method="$2" body="$3" response code line blank=$'\r\n\r\n'
+  jira_curl_config "$method" "$url" "$body"
   response="$(
-    jira_curl_config "$method" "$url" "$body" | curl -q -K - 2>/dev/null
+    printf '%s' "$_jira_config" | curl -q -K - 2>/dev/null
     code=$?
     printf x
     exit "$code"
