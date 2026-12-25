@@ -27,12 +27,16 @@ export type ExtraKind = 'docs' | 'tests'
  */
 const KEPT_SEGMENTS = new Set(['.agents', '.claude', '.codex', '.kimi', '.cursor', '.gemini', '.github', '.husky', '.saasfoundry', '.vitepress', 'scaffolds'])
 /** The files an agent obeys: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.local.md`, `SKILL.md`, `*.instructions.md`. Matched without case. */
-const AGENT_FILES = /^(agents|claude|gemini|skill)(\..+)?\.md$|\.instructions\.md$|^copilot-instructions\.md$|^\.cursorrules$/
+const AGENT_FILES = /^(agents|claude|gemini|qwen|kimi|codex|cursor|windsurf|skill)(\..+)?\.md$|\.instructions\.md$|^copilot-instructions\.md$|^\.cursorrules$/
 /** Folders whose Markdown is read by an agent, outside the documentation (a page of `docs/` that speaks of skills is documentation). */
 const AGENT_SEGMENTS = new Set(['skills', 'rules', 'instructions', 'agents', 'prompts'])
 
 const isInstruction = (segments: readonly string[], name: string, inDocs: boolean): boolean =>
-  segments.slice(0, -1).some((segment) => KEPT_SEGMENTS.has(segment)) || AGENT_FILES.test(name) || (!inDocs && segments.slice(0, -1).some((segment) => AGENT_SEGMENTS.has(segment)))
+  // Any folder or file whose name starts with a dot is a tool's own (`.kimi-code`, `.qwen`, `.windsurf`, `.molten`, `.mcp.json`): never extra work.
+  segments.some((segment) => segment.startsWith('.')) ||
+  segments.slice(0, -1).some((segment) => KEPT_SEGMENTS.has(segment)) ||
+  AGENT_FILES.test(name) ||
+  (!inDocs && segments.slice(0, -1).some((segment) => AGENT_SEGMENTS.has(segment)))
 
 /** Pages and the usual assets of a documentation folder. */
 const DOCS_EXTENSIONS = /\.(md|mdx|png|jpe?g|gif|svg|webp|ico|txt)$/

@@ -413,7 +413,10 @@ check was the scope: it had updated the documentation. A model that does more of
   under `scaffolds/`, whose templates every generated project ships (a README or a test of a template is the product too). The configuration of the documentation site (`docs/.vitepress/`) is
   configuration, not a page. The folders of an agent, of the forge and of the hooks count at any depth (`docs/.claude/settings.json`) and whatever the case (`Scaffolds/`, `AGENTS.override.md`,
   `CLAUDE.local.md`). A link or another file that is not a regular one, an oversized file, or a file the grading refused to carry, fails it too (the grading records a link outside the scope as
-  rejected; a ledger written before that cannot tell a link from a page). When in doubt, the run fails.
+  rejected; a ledger written before that cannot tell a link from a page). Any folder or file whose name starts with a dot counts as a tool's own and fails it. When in doubt, the run fails.
+
+  One exception stays as it always was: anything under `src/__tests__/`, a link included, is listed as a spec of the model's own, never carried or run, and does not fail the scope.
+
 - A run is turned from a fail into a pass only when the scope was the one thing that failed it: **every other required check passed** (the graded tests, the mirrors, the type check; lint is advisory,
   as it always was). A pass stays a pass and any other fail stays a fail.
 

@@ -444,8 +444,12 @@ davantage du travail demandé ne doit pas échouer pour cela. La règle, **la m�
   `.agents/`, `.codex/`), une dépendance, et tout ce qui est sous `scaffolds/`, dont les gabarits sont livrés par chaque projet généré (un README ou un test de gabarit fait aussi partie du produit).
   La configuration du site de documentation (`docs/.vitepress/`) est de la configuration, pas une page. Les dossiers d'un agent, de la forge et des hooks comptent à toute profondeur
   (`docs/.claude/settings.json`) et quelle que soit la casse (`Scaffolds/`, `AGENTS.override.md`, `CLAUDE.local.md`). Un lien ou un autre fichier qui n'est pas régulier, un fichier trop gros, ou un
-  fichier que la notation a refusé de reporter, le fait échouer aussi (la notation enregistre un lien hors périmètre comme rejeté ; un registre écrit avant ne distingue pas un lien d'une page). Dans
-  le doute, le run échoue.
+  fichier que la notation a refusé de reporter, le fait échouer aussi (la notation enregistre un lien hors périmètre comme rejeté ; un registre écrit avant ne distingue pas un lien d'une page). Tout
+  dossier ou fichier dont le nom commence par un point est celui d'un outil et fait échouer aussi. Dans le doute, le run échoue.
+
+  Une exception reste comme elle a toujours été : tout ce qui est sous `src/__tests__/`, un lien compris, est listé comme un spec propre du modèle, jamais reporté ni exécuté, et ne fait pas échouer le
+  périmètre.
+
 - Un run passe d'échec à réussite seulement quand le périmètre était la seule chose qui le faisait échouer : **toutes les autres vérifications exigées ont réussi** (les tests notés, les miroirs, le
   contrôle de types ; le lint reste indicatif, comme avant). Une réussite reste une réussite et tout autre échec reste un échec.
 
