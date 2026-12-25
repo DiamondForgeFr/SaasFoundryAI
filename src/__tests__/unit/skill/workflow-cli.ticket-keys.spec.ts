@@ -249,6 +249,20 @@ describe('the release branch of a ticket', () => {
     expect(await test(rc('chore(PROJ-42): bump', '[PROJ-42] notes'))).toContain(MOVED('PROJ-42', 'AI testing'))
   })
 
+  // Seen from another branch, with no branch of the ticket on origin: the refusal says how to name one, in the form of the project
+  it.each([
+    ['PROJ-', 'Closes <ticket>', 'chore(<ticket>): …'],
+    ['#', 'Closes #<ticket>', 'chore(#<ticket>): …']
+  ])('says how it is tied to one ticket, where tickets are written %s42', async (ref, closes, commit) => {
+    const own = ref === '#' ? 'feature/42-work' : OWN
+    const git = [...rc(`chore(${ref}42): bump`, `fix(${ref}5): other`).map((args) => args.map((arg) => (arg === OWN ? own : arg))), ['checkout', '-q', 'develop']]
+    const transcript = ref === '#' ? await world.run({ name: 'number', argv: ['update-status', '42', 'AI testing'], git }) : await test(git)
+    expect(transcript).toContain('cannot be told apart from')
+    expect(transcript).toContain(`on one line that reads \`${closes}\``)
+    expect(transcript).toContain(`its own commits name it (\`${commit}\`)`)
+    expect(transcript).not.toContain('tool update-status')
+  })
+
   it('keeps two keys apart, in the order of their numbers', async () => {
     const transcript = await test(rc('chore(PROJ-42): bump', 'fix(PROJ-5): other', 'fix(PROJ-10): another', 'fix(PROJ-5): again'))
     expect(transcript).toContain('\nexit 2\n')
@@ -330,6 +344,7 @@ describe('create-pr', () => {
     const adapter = `#!/bin/bash\n${stubDeclares(declaredContract({ keep: ['milestones'], without: ['status'] }))}printf 'tool %s\\n' "$*" >> "$SF_CALLS"\necho '{"title":"Undeclared"}'\n`
     const transcript = await create({ files: { [KEY_ADAPTER]: adapter } })
     expect(transcript).toContain('\nexit 2\n')
+    expect(transcript).toContain("does not declare 'status', which create-pr reads through")
     expect(transcript).not.toContain('tool status')
     expect(transcript).not.toContain('gh pr create')
   })
