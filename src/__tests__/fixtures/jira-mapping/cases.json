@@ -1,0 +1,92 @@
+{
+  "workflow": {
+    "tool": "jira",
+    "statuses": [{ "name": "Backlog" }, { "name": "In progress" }, { "name": "Done" }],
+    "issueTypes": [{ "name": "sf-epic" }, { "name": "sf-story" }, { "name": "sf-task" }, { "name": "sf-issue" }]
+  },
+  "jira": {
+    "statuses": { "Backlog": { "id": "10001", "name": "To Do" }, "In progress": { "id": "10002" }, "Done": { "id": "10003", "name": "Terminé" } },
+    "types": { "sf-epic": { "id": "10010" }, "sf-story": { "id": "10011" }, "sf-task": { "id": "10012" }, "sf-issue": { "id": "10013" } },
+    "subtaskType": { "id": "10014" }
+  },
+  "cases": [
+    { "name": "the block as documented" },
+    { "name": "no block", "set": { "jira": "$absent" }, "absent": true, "schema": "skip" },
+    { "name": "no block beside another tool", "set": { "jira": "$absent", "tool": "github-projects" }, "absent": true, "schema": "skip" },
+    { "name": "several non-Epic types on one id", "set": { "jira.types.sf-task": { "id": "10011" }, "jira.types.sf-issue": { "id": "10011" } } },
+    { "name": "a declared type with no entry", "set": { "issueTypes": [{ "name": "sf-epic" }, { "name": "sf-spike" }, { "name": "sf-spike" }, "sf-chore"] }, "unmapped": ["sf-spike", "sf-chore"] },
+    { "name": "a type the workflow does not list", "set": { "jira.types.sf-spike": { "id": "10015" } } },
+    { "name": "no issueTypes", "set": { "issueTypes": "$absent" } },
+    { "name": "a status in another case", "set": { "statuses": ["BACKLOG", "In Progress", "done"] } },
+    { "name": "a name in another script", "set": { "jira.statuses.Backlog.name": "完成 – à faire 🚧" } },
+
+    { "name": "the block null", "set": { "jira": null }, "refused": ["shape"], "schema": "refuses" },
+    { "name": "the block an array", "set": { "jira": [] }, "refused": ["shape"], "schema": "refuses" },
+    { "name": "the block a string", "set": { "jira": "https://your-domain.atlassian.net" }, "refused": ["shape"], "schema": "refuses" },
+    { "name": "an empty block", "set": { "jira": {} }, "refused": ["shape", "shape", "shape"], "schema": "refuses" },
+    { "name": "statuses missing", "set": { "jira.statuses": "$absent" }, "refused": ["shape"], "schema": "refuses" },
+    { "name": "types an array", "set": { "jira.types": [] }, "refused": ["shape"], "schema": "refuses" },
+    { "name": "subtaskType missing", "set": { "jira.subtaskType": "$absent" }, "refused": ["shape"], "schema": "refuses" },
+    { "name": "subtaskType a bare id", "set": { "jira.subtaskType": "10014" }, "refused": ["shape"], "schema": "refuses" },
+    { "name": "a status that is a bare id", "set": { "jira.statuses.Done": "10003" }, "refused": ["shape"], "schema": "refuses", "says": ["statuses[\"Done\"]"] },
+
+    { "name": "a site", "set": { "jira.site": "private-canary" }, "refused": ["unknown-key"], "schema": "refuses", "says": ["\"site\""] },
+    { "name": "a token and an email", "set": { "jira.token": "private-canary", "jira.email": "canary@example.com" }, "refused": ["unknown-key", "unknown-key"], "schema": "refuses" },
+    { "name": "a key that is an email", "set": { "jira.canary@example%com": "x" }, "refused": ["unknown-key"], "schema": "refuses", "says": ["(a name that is not shown)"] },
+    { "name": "an unknown key of a status", "set": { "jira.statuses.Done.url": "https://private-canary" }, "refused": ["unknown-key"], "schema": "refuses" },
+    { "name": "a name on a type", "set": { "jira.types.sf-epic.name": "private-canary" }, "refused": ["unknown-key"], "schema": "refuses" },
+    { "name": "a name on subtaskType", "set": { "jira.subtaskType.name": "private-canary" }, "refused": ["unknown-key"], "schema": "refuses" },
+    { "name": "a type named after a site", "set": { "jira.types.canary%atlassian%net": { "id": "1" } }, "refused": ["unknown-key"], "schema": "refuses" },
+    { "name": "a status with an empty name", "set": { "jira.statuses.": { "id": "1" } }, "refused": ["unknown-key"], "schema": "refuses" },
+
+    { "name": "an id that is a number", "set": { "jira.statuses.Done.id": 10003 }, "refused": ["id"], "schema": "refuses" },
+    { "name": "an id missing", "set": { "jira.statuses.Done": {} }, "refused": ["id"], "schema": "refuses" },
+    { "name": "an id that is a name", "set": { "jira.types.sf-epic.id": "private-canary" }, "refused": ["id"], "schema": "refuses" },
+    { "name": "an id of zero", "set": { "jira.types.sf-epic.id": "0" }, "refused": ["id"], "schema": "refuses" },
+    { "name": "an id with a leading zero", "set": { "jira.types.sf-epic.id": "010" }, "refused": ["id"], "schema": "refuses" },
+    { "name": "an id ending in a newline", "set": { "jira.types.sf-epic.id": "10010\n" }, "refused": ["id"], "schema": "refuses" },
+    { "name": "an id that is a path", "set": { "jira.subtaskType.id": "10014/../../myself" }, "refused": ["id"], "schema": "refuses" },
+    { "name": "an id in full-width digits", "set": { "jira.subtaskType.id": "１２" }, "refused": ["id"], "schema": "refuses" },
+    { "name": "two bad ids", "set": { "jira.statuses.Done.id": "", "jira.subtaskType.id": null }, "refused": ["id", "id"], "schema": "refuses" },
+
+    { "name": "a name with an escape", "set": { "jira.statuses.Done.name": "\u001b[31mcanary" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name with a NUL", "set": { "jira.statuses.Done.name": "canary\u0000" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name with a C1 control", "set": { "jira.statuses.Done.name": "canary\u009b" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name with a newline before a URL", "set": { "jira.statuses.Done.name": "canary\nhttps://x" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name that is a URL", "set": { "jira.statuses.Done.name": "https://private-canary" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name that is a site", "set": { "jira.statuses.Done.name": "canary.atlassian.net" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a name that is an email", "set": { "jira.statuses.Done.name": "canary@example.com" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "an empty name", "set": { "jira.statuses.Done.name": "" }, "refused": ["name"], "schema": "refuses" },
+    { "name": "a null name", "set": { "jira.statuses.Done.name": null }, "refused": ["name"], "schema": "refuses" },
+
+    { "name": "two statuses with no entry", "set": { "jira.statuses.Done": "$absent", "jira.statuses.In progress": "$absent" }, "refused": ["status-unmapped"], "says": ["\"In progress\", \"Done\""] },
+    { "name": "a workflow with no statuses", "set": { "statuses": "$absent", "jira.statuses": {} }, "refused": ["status-unmapped"], "says": ["declares no status"] },
+    { "name": "a status the workflow does not declare", "set": { "jira.statuses.Ready": { "id": "10009" } }, "refused": ["status-unknown"], "says": ["\"Ready\""] },
+    { "name": "two keys for one status", "set": { "jira.statuses.done": { "id": "10009" } }, "refused": ["status-unknown"], "says": ["holds \"done\","] },
+    {
+      "name": "a case only non-ASCII letters differ by",
+      "set": { "statuses": ["Backlog", "In progress", "Done", "É"], "jira.statuses.é": { "id": "10009" } },
+      "refused": ["status-unmapped", "status-unknown"]
+    },
+    { "name": "two statuses on one id", "set": { "jira.statuses.Done.id": "10001" }, "refused": ["status-shared"], "says": ["10001 to \"Backlog\", \"Done\""] },
+    {
+      "name": "a required type missing",
+      "set": { "jira.types.sf-issue": "$absent", "jira.types.sf-epic": "$absent" },
+      "refused": ["type-required"],
+      "schema": "refuses",
+      "says": ["\"sf-epic\", \"sf-issue\""]
+    },
+    { "name": "the Epic type on another type", "set": { "jira.types.sf-story.id": "10010" }, "refused": ["epic-shared"], "says": ["\"sf-story\""] },
+    { "name": "the Epic type on subtaskType", "set": { "jira.subtaskType.id": "10010" }, "refused": ["epic-shared"], "says": ["and to subtaskType"] },
+    { "name": "subtaskType on a mapped type", "set": { "jira.subtaskType.id": "10012" }, "refused": ["subtask-shared"], "says": ["\"sf-task\""] },
+    {
+      "name": "every fault of the content at once",
+      "set": { "jira.statuses.Done": "$absent", "jira.statuses.Ready": { "id": "10001" }, "jira.types.sf-issue": "$absent", "jira.types.sf-task.id": "10010", "jira.subtaskType.id": "10011" },
+      "refused": ["status-unmapped", "status-unknown", "status-shared", "type-required", "epic-shared", "subtask-shared"],
+      "schema": "refuses"
+    },
+
+    { "name": "beside github-projects", "set": { "tool": "github-projects" }, "refused": ["tool"] },
+    { "name": "beside no tool, whatever it holds", "set": { "tool": "$absent", "jira": "private-canary" }, "refused": ["tool"], "schema": "refuses" }
+  ]
+}

@@ -459,6 +459,9 @@
           "if": { "properties": { "style": { "const": "key" } } },
           "then": { "required": ["style", "projectKey"] }
         },
+        "jira": {
+          "$ref": "#/definitions/jiraMapping"
+        },
         "lines": {
           "type": "object",
           "description": "The stable settings of lines (#1432): how a line is kept current and how a milestone lands, never the lines themselves (each line branch carries its own copy of the manifest, so a transient line recorded here would make the copies diverge). Every key is optional and absence means the default, so a manifest written before them keeps validating and needs no migration.",
@@ -570,6 +573,55 @@
           "enum": ["GRAY", "YELLOW", "BLUE", "PURPLE", "ORANGE", "PINK", "GREEN", "RED"]
         }
       }
+    },
+    "jiraMapping": {
+      "type": "object",
+      "description": "Which Jira status and issue type stand for each logical one (#1577). Ids decide; a name is for the reader and no code compares it. Optional and additive, so it needs no migration. `sf workflow validate` reports what this schema cannot say: a status of workflow.statuses with no entry or an entry for none, two statuses on one id, sf-epic or subtaskType on the id of another type, and a block beside a tool other than jira.",
+      "required": ["statuses", "types", "subtaskType"],
+      "additionalProperties": false,
+      "properties": {
+        "statuses": {
+          "type": "object",
+          "description": "One entry for each status of workflow.statuses, under its name.",
+          "propertyNames": { "$ref": "#/definitions/jiraLabel" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["id"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "$ref": "#/definitions/jiraId" },
+              "name": { "$ref": "#/definitions/jiraLabel" }
+            }
+          }
+        },
+        "types": {
+          "type": "object",
+          "description": "One entry for each type of workflow.issueTypes. The four required ones aside, a type with no entry cannot be created in Jira.",
+          "required": ["sf-epic", "sf-story", "sf-task", "sf-issue"],
+          "propertyNames": { "$ref": "#/definitions/jiraLabel" },
+          "additionalProperties": { "$ref": "#/definitions/jiraTypeEntry" }
+        },
+        "subtaskType": { "$ref": "#/definitions/jiraTypeEntry" }
+      }
+    },
+    "jiraTypeEntry": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/definitions/jiraId" }
+      }
+    },
+    "jiraId": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$"
+    },
+    "jiraLabel": {
+      "type": "string",
+      "description": "A name with no control character, and nothing that looks like a URL, a Jira site or an email.",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^(?!.*(://|@|\\.atlassian\\.net))[^\\u0000-\\u001f\\u007f-\\u009f]+$"
     },
     "lineStream": {
       "type": "object",
