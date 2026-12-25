@@ -214,6 +214,41 @@ describe('sf-workflow CLI: a spike ends on a decision', () => {
     expect(calls(sandbox.toolLogPath).filter((call) => call.startsWith(command))).toEqual([])
   })
 
+  // `#7` names the same parent as `7`: the adapter links a child either way
+  it.each([
+    ['create-subtask', ['create-subtask', '#7', 'A child']],
+    ['link-subtask', ['link-subtask', '#7', '42']]
+  ])('refuses %s under a spike written with a #', async (command, args) => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(args, sandbox, { FAKE_ISSUE_TYPE: 'sf-task', FAKE_PARENT_TYPE: 'sf-spike' })
+
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain('spike #7 takes no child ticket')
+    expect(calls(sandbox.toolLogPath).filter((call) => call.startsWith(command))).toEqual([])
+  })
+
+  // On a project without spikes the type is more likely a mistake than a spike: each refusal says how to get out
+  it.each([
+    ['update-status', ['update-status', '42', 'AI testing']],
+    ['create-pr', ['create-pr', '42']]
+  ])('tells a project that does not declare sf-spike to correct a mistaken type (%s)', async (_command, args) => {
+    sandbox = await buildSandbox({ issueTypes: WITHOUT_SPIKES })
+
+    const res = await runCli(args, sandbox, { ...SPIKE, FAKE_LABELS: 'complexity: low' }, sandbox.cli)
+
+    expect(res.code).toBe(2)
+    expect(res.stderr).toContain('typed sf-spike by mistake')
+  })
+
+  it('says nothing of a mistake where the project declares spikes', async () => {
+    sandbox = await buildSandbox()
+
+    const res = await runCli(['update-status', '42', 'AI testing'], sandbox, { ...SPIKE, FAKE_LABELS: 'complexity: low' })
+
+    expect(res.stderr).not.toContain('by mistake')
+  })
+
   it('names the decision as what follows a spike In progress', async () => {
     sandbox = await buildSandbox()
 

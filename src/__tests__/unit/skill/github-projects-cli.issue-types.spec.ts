@@ -21,6 +21,8 @@ interface SandboxOpts {
   existingTypes?: Array<{ id: string; name: string; color?: string; description?: string }>
   projectUrl?: string
   failMode?: 'scopes' | 'permission' | 'unknown' | 'partial-create' | 'partial-assign'
+  /** The read of the organisation's types fails: gh exits non-zero, or answers without the list. */
+  readFails?: 'gh' | 'no-list'
   manifestIssueTypes?: Array<{ name: string; color?: string; description?: string }>
 }
 
@@ -105,6 +107,8 @@ if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
 
   # Read query for routing.
   if echo "$query" | grep -q 'issueTypes(first'; then
+    [ "${opts.readFails ?? ''}" = gh ] && exit 1
+    [ "${opts.readFails ?? ''}" = no-list ] && { echo '{"data":{"organization":null},"errors":[{"message":"rate limited"}]}'; exit 0; }
     cat "$TYPES_FIXTURE"
     exit 0
   fi
@@ -255,6 +259,30 @@ describe('sf-tool-github-projects — ensure-issue-types', () => {
     const res = await runCli(['ensure-issue-types'], sandbox)
     expect(res.code).toBe(0)
     expect(res.stdout).toMatch(/No workflow.issueTypes declared/)
+  })
+
+  // #1528: a failed read is not an organisation without types, so nothing is created from it, nor announced
+  it.each([
+    ['gh', ['ensure-issue-types']],
+    ['gh', ['ensure-issue-types', '--dry-run']],
+    ['no-list', ['ensure-issue-types']],
+    ['no-list', ['ensure-issue-types', '--dry-run']]
+  ] as const)('creates nothing when the types cannot be read (%s, %j)', async (readFails, args) => {
+    sandbox = await buildSandbox({ readFails })
+    const res = await runCli([...args], sandbox)
+    expect(res.code).toBe(1)
+    expect(res.stderr).toContain('could not be read')
+    expect(res.stdout).not.toMatch(/would create|complete/)
+    expect(readTrace(sandbox.tracePath)).toEqual([])
+  })
+
+  it.each(['assign-type', 'delete-issue-type'])('%s says the types could not be read, not that the type is missing', async (command) => {
+    sandbox = await buildSandbox({ readFails: 'gh' })
+    const res = await runCli(command === 'assign-type' ? [command, '42', 'sf-story'] : [command, 'sf-story'], sandbox)
+    expect(res.code).toBe(1)
+    expect(res.stderr).toContain('could not be read')
+    expect(res.stdout + res.stderr).not.toMatch(/not found|not present|ensure-issue-types/)
+    expect(readTrace(sandbox.tracePath)).toEqual([])
   })
 
   it('rejects user-projects URLs (issue types are org-only)', async () => {

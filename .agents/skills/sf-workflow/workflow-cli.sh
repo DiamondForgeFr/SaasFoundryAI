@@ -1119,6 +1119,7 @@ check_spike_guard() {
   echo "Error: spike #${ticket} cannot enter '${target}'." >&2
   echo "  A spike has no branch and no pull request: it ends on a decision (go, park or drop), and leaves In progress only through it:" >&2
   explain_spike_decision "$ticket" >&2
+  explain_spike_mistype "$ticket" >&2
   return 1
 }
 
@@ -1132,12 +1133,27 @@ explain_spike_decision() {
 # The one message of everything that would deliver a spike: the pull request commands and bootstrap
 refuse_spike_delivery() {
   echo "Error: spike #$1 owns no branch or pull request: it ends on a decision, and what it leads to is delivered by another ticket." >&2
+  explain_spike_mistype "$1" >&2
   exit 2
+}
+
+# Where no spike is declared, a ticket typed sf-spike is more likely a mistake: the refusal says how to get out of it
+explain_spike_mistype() {
+  project_declares_spikes || echo "  This project does not declare sf-spike in workflow.issueTypes: if #$1 is typed sf-spike by mistake, give it its real type."
+}
+
+# A spike owns no branch: bootstrap refuses it before anything is committed or pushed, or it would be left short of Done
+# (#1528). The adapter must be able to say a type only where the project declares spikes: elsewhere it bootstraps as before.
+refuse_spike_bootstrap() {
+  local ticket=$1
+  ! project_declares_spikes || require_adapter_commands "bootstrap" get-issue-type
+  [[ "$(get_ticket_issue_type "$ticket" 2>/dev/null || true)" != "sf-spike" ]] || refuse_spike_delivery "$ticket"
 }
 
 # create-subtask and link-subtask: nothing is delivered below a spike. Read only where the project declares spikes.
 refuse_spike_parent() {
-  local parent=$1 command=$2 issue_type
+  # `#7` names the same parent as `7`, as inherit_parent_milestone reads it
+  local parent=${1#\#} command=$2 issue_type
   project_declares_spikes || return 0
   require_adapter_commands "$command" get-issue-type
   issue_type=$(get_ticket_issue_type "$parent" 2>/dev/null || true)
@@ -4033,9 +4049,7 @@ case "$COMMAND" in
       fi
       # Before anything is pushed: the first start (below) is guarded by `update-status`, which asks for the contract itself
       require_adapter_contract
-      require_adapter_commands "bootstrap" get-issue-type
-      # A spike owns no branch: refused before anything is pushed, or it would be left short of Done (#1528)
-      [[ "$(get_ticket_issue_type "$TICKET" 2>/dev/null || true)" != "sf-spike" ]] || refuse_spike_delivery "$TICKET"
+      refuse_spike_bootstrap "$TICKET"
       echo -e "${BLUE}Resuming the bootstrap of #${TICKET} (root commit $(git rev-parse --short "$ROOT")).${NC}"
     else
       CURRENT=$(git symbolic-ref --short -q HEAD)
@@ -4045,8 +4059,7 @@ case "$COMMAND" in
         exit 2
       fi
       require_adapter_contract
-      require_adapter_commands "bootstrap" get-issue-type
-      [[ "$(get_ticket_issue_type "$TICKET" 2>/dev/null || true)" != "sf-spike" ]] || refuse_spike_delivery "$TICKET"
+      refuse_spike_bootstrap "$TICKET"
       # Guarded like any start of work: the ticket needs its complexity label
       "$0" update-status "$TICKET" "In progress" || exit $?
       git add -A

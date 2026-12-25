@@ -430,7 +430,8 @@ rules_create_ticket() {
     # It passes by its type, and keeps the trace of it as an exempt kind does: retyped, the ticket still says why it has no page
     [ -f ".saasfoundry.json" ] || refuse_unreadable_manifest "the file is not in the project root"
     TICKET_SRS_BACKEND=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json 2>/dev/null) || refuse_unreadable_manifest "tools.srs.backend is not readable"
-    [ -z "$TICKET_SRS_BACKEND" ] || TICKET_SRS_EXEMPT_KIND=spike
+    # With the developer's hatch, the hatch alone is recorded, as for the other kinds
+    [ -z "$TICKET_SRS_BACKEND" ] || [ -n "$BYPASS_SRS_REASON" ] || TICKET_SRS_EXEMPT_KIND=spike
   elif [ -z "$DRAFTING_LABEL" ] && srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
     echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${TICKET_SRS_BACKEND}).${ERR_NC}" >&2
     echo "  Feature tickets are spawned from a drafted SRS version page via:" >&2
