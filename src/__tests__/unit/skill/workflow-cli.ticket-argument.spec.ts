@@ -58,6 +58,7 @@ const COMMANDS: Array<[string, (ticket: string) => string[]]> = [
   ['create-subtask, after --drafting', (t) => ['create-subtask', '--drafting', 'PROJ-42', t, 'Child']],
   ['transition-drafting, the second --ticket', (t) => ['transition-drafting', 'PROJ-42', 'spawning', '--ticket', 'PROJ-43', '--ticket', t]],
   ['create-subtask', (t) => ['create-subtask', t, 'Child', '--bypass-srs', 'why']],
+  ['create-subtask, after --json', (t) => ['create-subtask', '--json', t, 'Child']],
   ['create-subtask, after options', (t) => ['create-subtask', '--ui', '--type', 'PROJ-42', '--milestone=v1', t, 'Child']],
   ['transition-drafting', (t) => ['transition-drafting', t, 'ai-draft']],
   ['transition-drafting, --ticket', (t) => ['transition-drafting', 'PROJ-42', 'spawning', '--ticket', t]],
