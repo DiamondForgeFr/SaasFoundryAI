@@ -38,7 +38,16 @@ if [[ -z "$WORKFLOW_TOOL" ]]; then
   exit 1
 fi
 
-echo -e "${BLUE}Analyzing ticket #${TICKET_NUMBER}...${NC}"
+# What a message puts before a ticket (`#` before a number, nothing before a key), from the ticket key grammar (#1575). The `.` tells an
+# empty answer from no answer: a grammar that cannot be read refuses, as it does in workflow-cli.sh
+TICKET_REF=$(source "$SKILL_DIR/lib/ticket-key.sh" 2>/dev/null && ticket_key_load && printf '%s.' "$TICKET_REF")
+if [[ "$TICKET_REF" != *. ]]; then
+  echo -e "${ERR_RED}Error: how this project writes a ticket cannot be read (${SKILL_DIR}/lib/ticket-key.sh). Nothing was analyzed. If the file is missing, run: sf update${ERR_NC}" >&2
+  exit 2
+fi
+TICKET_REF=${TICKET_REF%.}
+
+echo -e "${BLUE}Analyzing ticket ${TICKET_REF}${TICKET_NUMBER}...${NC}"
 echo ""
 
 # Get ticket details through workflow-cli.sh, which finds the tool CLI and asks it only for a command it declares (#1503): an adapter

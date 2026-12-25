@@ -495,6 +495,8 @@ read_branch_pr() {
             then .[0].baseRefName == $base
               and (.[0] | title_names_ticket($ticket))
               and (.[0].body | body_tickets("closes")) == [$ticket]
+              # Where #12 is no ticket, GitHub still closes its own issue on `Closes #12`: a second thing this release would close
+              and (ticket_ref == "#" or ((.[0].body // "") | test("(?im)^\\s*closes\\s+#[1-9][0-9]*\\s*$") | not))
             else .[0].baseRefName == $base
               or ((.[0].baseRefName | type) == "string" and (.[0].baseRefName | length) > 0 and .[0].baseRefName != $release)
             end))

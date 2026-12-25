@@ -95,8 +95,11 @@ TICKET_STYLE_JQ_DEFS='
   def ticket_id: if tickets_are_issues then type == "number"
     else type == "string" and test("\\A(?:" + ticket_re + ")\\z") end;
   def ticket_example: ticket_ref + (ticket_re | split("[")[0]) + "7";
-  # Whether the tickets of a pull request are read in its body lines: GitHub links the ones into the default branch, when they are issues
-  def body_holds_tickets($base; $default_branch): $base != $default_branch or (tickets_are_issues | not);
+  # The body lines `<verb> #12` when #12 is no ticket: GitHub still closes its own issue on them. They keep their `#`, so none passes for a key
+  def issue_lines($verb): if tickets_are_issues then []
+    else [(. // "") | scan("(?im)^\\s*" + $verb + "\\s+(#[1-9][0-9]*)\\s*$") | .[0]] end;
+  # What a release body closes: it has to be its ticket alone. Issues with no ticket beside them are no release at all
+  def closes_lines: body_tickets("closes") as $tickets | if $tickets == [] then [] else $tickets + issue_lines("closes") end;
 '
 
 # Every gh call targets the repository the project lives in: its `origin`
@@ -2135,7 +2138,7 @@ ticket_facts_command() {
       echo -e "${ERR_RED}Error: the milestone of child ${TICKET_REF}${number} could not be read.${ERR_NC}" >&2
       return 1
     }
-    children=$(printf '%s' "$children" | jq -c --argjson c "$(printf '%s' "$child_payload" | jq -c --arg n "$number" '.[] | select((.number | tostring) == $n)')" --arg nature "$nature" --arg milestone "$child_milestone" \
+    children=$(printf '%s' "$children" | jq -c --argjson c "$(printf '%s' "$child_payload" | jq -c --arg n "$number" "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'(if tickets_are_issues then $n | tonumber else $n end) as $t | .[] | select(.number == $t)')" --arg nature "$nature" --arg milestone "$child_milestone" \
       '. + [{number: ($c.number | tostring), title: ($c.title // ""), status: ($c.status // null), bundled: ($nature == "bundled-pr"), milestone: (if $milestone == "" then null else $milestone end)}]')
   done
   jq -cn --argjson issue "$issue" --arg milestone "$milestone" --arg type "$issue_type" --argjson open "$open_own" --argjson merged "$merged_own" --argjson patches "$patches" --argjson children "$children" '
@@ -2486,11 +2489,11 @@ release_milestone_gate() {
   [[ -n "$release_branch" ]] || release_branch=master
   # An empty answer is no list: jq would print nothing and succeed, and no pull request would be found
   if ! payload=$(gh pr list --state open --base "$release_branch" --limit 1000 --json number,headRefName,body,isCrossRepository 2>/dev/null) || [[ -z "$payload" ]] \
-    || ! listing=$(jq -r --arg t "$ticket" "${TICKET_JQ_DEFS}"'
+    || ! listing=$(jq -r --arg t "$ticket" "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'
       if type != "array" then error("not a list") else
         .[] | select(.isCrossRepository == false and (.number | type) == "number"
             and (.headRefName | type) == "string" and (.headRefName | test("[\\t\\r\\n]") | not)
-            and (.body | body_tickets("closes")) == [$t])
+            and (.body | closes_lines) == [$t])
           | "\(.number)\t\(.headRefName)"
       end' <<<"$payload" 2>/dev/null); then
     echo -e "${ERR_RED}✗ Cannot tell whether ${TICKET_REF}${ticket} has a release pull request: the open pull requests into ${release_branch} could not be read. Nothing was changed; run it again once GitHub answers.${ERR_NC}" >&2
@@ -2579,8 +2582,7 @@ PR_RESOLVES_JQ_DEFS="${TICKET_STYLE_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}"
 #   closing_directives  every directive, wherever it stands in the text (holds_closing_directive, for jq)
 CLOSING_LINES_JQ_DEFS='
   def closing_verb: "(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)";
-  def closing_lines: body_tickets(closing_verb)
-    + (if tickets_are_issues then [] else [(. // "") | scan("(?im)^\\s*" + closing_verb + "\\s+#([1-9][0-9]*)\\s*$") | .[0]] end);
+  def closing_lines: body_tickets(closing_verb) + issue_lines(closing_verb);
   def closing_directives: [(. // "") | scan("(?i)(?:^|[^[:alnum:]_])" + closing_verb + "[[:space:]]*:?[[:space:]]+(?:(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[1-9][0-9]*"
     + (if tickets_are_issues then "" else "|" + ticket_re end) + ")")];
 '
@@ -2656,12 +2658,12 @@ release_branch_tickets() {
     echo "?"
     return 0
   }
-  tickets=$(printf '%s' "$payload" | jq -r --arg b "$branch" --arg release "$release" "${TICKET_JQ_DEFS}"'
+  tickets=$(printf '%s' "$payload" | jq -r --arg b "$branch" --arg release "$release" "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'
     if type != "array" then error("Expected PR array") else . end
     | [.[] | select(.headRefName == $b and .baseRefName == $release and .isCrossRepository == false
         and (.state == "OPEN" or .state == "MERGED"))]
     | if length == 0 then "none"
-      else [.[] | ((.body | body_tickets("closes")) + [.title | title_ticket])[]]
+      else [.[] | ((.body | body_tickets("closes") + issue_lines("closes")) + [.title | title_ticket])[]]
         | unique | join(" ") end' 2>/dev/null) || {
     echo "?"
     return 0
@@ -3193,7 +3195,7 @@ get_pr_for_ticket() {
            | ((.headRefName | type) == "string"
                and (.headRefName | test($release_pattern))
                and .baseRefName == $release_branch
-               and (.body | body_tickets("closes")) == [$t]) as $is_release
+               and (.body | closes_lines) == [$t]) as $is_release
            | select(own_branch_pr($delivery_patterns; $delivery_branch; $release_branch; $state == "open") or $is_release)
            | {pr: ., is_release: $is_release}] as $own
           | (if ($own | length) > 0 then $own
@@ -3646,7 +3648,7 @@ check_pr_existence_guard() {
          + ([$payload[] | select((.headRefName | type) == "string"
               and (.headRefName | test($release_pattern))
               and .baseRefName == $release_branch
-              and (.body | body_tickets("closes")) == [$t])
+              and (.body | closes_lines) == [$t])
             | {pr: .}] | prefer_titled_release($t) | map(.pr + {sf_release: true}))) as $own
         | if ($own | length) > 0 then $own
           else [$payload[] | select(.baseRefName == $delivery_branch and .isCrossRepository == false
@@ -3846,11 +3848,8 @@ explain_pr_event_rejection() {
     | ($manifest[0] | [release_line_pattern, milestone_line_pattern, stream_pattern] | join(", ")) as $line_patterns
     | ($pr.body | body_tickets("resolves")) as $resolved
     | ($resolved | length) as $resolves
-    | ($pr.body | body_tickets("closes") | length) as $closes
+    | ($pr.body | closes_lines | length) as $closes
     | ($pr.body | body_tickets("part\\s+of") | length) as $parts
-    # In key style every delivery holds its tickets in its body, and the release branch brought back into the working branch is none
-    | (body_holds_tickets($pr.base.ref; .repository.default_branch)
-       and (tickets_are_issues or $pr.head.ref != $release or $pr.base.ref != $working)) as $holds
     | if ((.action // "") | IN("ready_for_review", "opened", "reopened") | not) then
         "event action \"\(.action)\" is not opened, reopened or ready_for_review"
       elif .number != $n or .repository.full_name != $repo then "the event belongs to another pull request or repository"
@@ -3865,9 +3864,9 @@ explain_pr_event_rejection() {
         "pull request #\($n) targets \"\($pr.base.ref)\", which is neither the PR target \"\($target)\" nor the release branch \"\($release)\" nor a line (\($line_patterns))"
       elif $pr.base.ref == $release and $closes != 1 then
         "a release pull request body must contain exactly one line that reads `Closes \(ticket_ref)<ticket>` (found \($closes))"
-      elif ($landing | not) and $holds and ($pr.base.ref == $target or $on_line) and $resolves == 0 and $parts == 0 then
-        "pull request #\($n) \(if tickets_are_issues then "targets \"\($pr.base.ref)\", not the default branch, so GitHub links no ticket" else "links no ticket, since GitHub knows none of this project" end): its body must contain one line per ticket that reads exactly `Resolves \(ticket_ref)<ticket>` and nothing else (found 0); a line such as `Resolves \(ticket_example) — summary` does not count. A pull request that delivers only part of the ticket, which stays open, has no `Resolves` line and a line that reads `Part of \(ticket_ref)<ticket>` instead"
-      elif ($landing | not) and $holds and ($pr.base.ref == $target or $on_line) and ($resolved | unique | length) != $resolves then
+      elif ($landing | not) and $pr.base.ref != .repository.default_branch and ($pr.base.ref == $target or $on_line) and $resolves == 0 and $parts == 0 then
+        "pull request #\($n) targets \"\($pr.base.ref)\", not the default branch, so GitHub links no ticket: its body must contain one line per ticket that reads exactly `Resolves \(ticket_ref)<ticket>` and nothing else (found 0); a line such as `Resolves \(ticket_example) — summary` does not count. A pull request that delivers only part of the ticket, which stays open, has no `Resolves` line and a line that reads `Part of \(ticket_ref)<ticket>` instead"
+      elif ($landing | not) and $pr.base.ref != .repository.default_branch and ($pr.base.ref == $target or $on_line) and ($resolved | unique | length) != $resolves then
         "pull request #\($n) names the same ticket on several `Resolves \(ticket_ref)<ticket>` lines (\([$resolved | group_by(.)[] | select(length > 1) | ticket_ref + .[0]] | join(", "))): keep one line per ticket"
       else "the event could not be validated (malformed or stale payload)" end
   ' "$event_path" 2>/dev/null || echo "the event payload could not be read"
@@ -4026,7 +4025,7 @@ sync_pr_merge() {
   local server=${GITHUB_SERVER_URL:-https://github.com} t
   local -a tickets=()
   while IFS= read -r t; do names_ticket "$t" && tickets+=("$t"); done < <(echo "$live" | jq -r --argjson event "$event" --arg t "$ticket" --arg prefix "${server%/}/${repo}/issues/" "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'
-    ([$t] + (if body_holds_tickets($event.base; $event.defaultBranch // $event.base)
+    ([$t] + (if (tickets_are_issues | not) or ($event.defaultBranch != null and $event.base != $event.defaultBranch)
         then (.body | body_tickets("resolves"))
         else [.closingIssuesReferences[] | select((.number | type) == "number" and .url == $prefix + (.number | tostring)) | .number | tostring] end))
     | reduce .[] as $x ([]; if index($x) then . else . + [$x] end) | .[]' 2>/dev/null)
@@ -4130,23 +4129,27 @@ sync_pr_review() {
        # A partial delivery (#1065) has no Resolves line and a `Part of #N` one instead.
        bodyVerb: (if $kind == "release" then "closes"
          elif $kind == "landing" then null
-         elif body_holds_tickets(.base.ref; $default_branch) then
+         elif .base.ref != $default_branch then
            (if (.body | body_tickets("resolves") | length) == 0 and (.body | body_tickets("part\\s+of") | length) > 0
             then "part-of" else "resolves" end)
          else null end),
        bodyTicket: (if $kind == "release" then
-         (.body | body_tickets("closes")
+         (.body | closes_lines
           | if length == 1 then .[0] else error("Invalid release ticket association") end)
        else null end),
        # One line per ticket the PR delivers (#1093); one ticket twice is refused, and none only
        # passes as a partial delivery (#1065), which names its ticket on a `Part of #N` line instead
-       bodyTickets: (if $kind == "delivery" and body_holds_tickets(.base.ref; $default_branch) then
+       bodyTickets: (if $kind == "delivery" and .base.ref != $default_branch then
          ((.body | body_tickets("resolves")) as $resolved
           | (.body | body_tickets("part\\s+of") | length) as $parts
           | if ($resolved | length) > 0 and ($resolved | unique | length) == ($resolved | length) then $resolved
             elif ($resolved | length) == 0 and $parts > 0 then null
             else error("Invalid non-default delivery ticket association") end)
-       else null end)}
+       else null end),
+       # Into the default branch GitHub links the tickets that are issues. The others are in the body, which must still say what the event
+       # said; none is no fault here, since the head may name no ticket (#1016)
+       linkedInBody: (if $kind == "delivery" and .base.ref == $default_branch and (tickets_are_issues | not)
+         then (.body | body_tickets("resolves")) else null end)}
   ' "$event_path" 2>/dev/null) || {
     echo "Error: $(explain_pr_event_rejection "$repo" "$pr_number" "$event_path"); no ticket changed." >&2
     return 2
@@ -4173,9 +4176,9 @@ sync_pr_review() {
         .body == $event.body
         and (.body | closing_lines | length) == 0
         and (.closingIssuesReferences | length) == 0
-      elif $event.bodyVerb == null then true
+      elif $event.bodyVerb == null then $event.linkedInBody == null or (.body | body_tickets("resolves")) == $event.linkedInBody
       elif $event.bodyVerb == "closes" then
-        (.body | body_tickets("closes")) == [$event.bodyTicket]
+        (.body | closes_lines) == [$event.bodyTicket]
       elif $event.bodyVerb == "resolves" then
         (.body | body_tickets("resolves")) == $event.bodyTickets
       elif $event.bodyVerb == "part-of" then
@@ -4197,7 +4200,7 @@ sync_pr_review() {
     return 0
   fi
   local ticket server=${GITHUB_SERVER_URL:-https://github.com}
-  ticket=$(echo "$live" | jq -er --slurpfile manifest .saasfoundry.json "${TICKET_JQ_DEFS}${STRICT_RELEASE_JQ_DEFS}"'
+  ticket=$(echo "$live" | jq -er --slurpfile manifest .saasfoundry.json "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}${STRICT_RELEASE_JQ_DEFS}"'
     . as $live
     | [$manifest[0].workflow.branchNaming.feature // "feature/{N}-{description}",
        $manifest[0].workflow.branchNaming.fix // "fix/{N}-{description}"]
@@ -4209,7 +4212,7 @@ sync_pr_review() {
     | if ($branch_tickets | length) == 1 then $branch_tickets[0]
       elif ($branch_tickets | length) > 1 then error("Ambiguous ticket branch")
       elif ($live.headRefName | test($release_pattern)) and $live.baseRefName == $release_branch then
-        ($live.body | body_tickets("closes"))
+        ($live.body | closes_lines)
         | if length == 1 then .[0] else error("Ambiguous release ticket") end
       # A head that names no ticket (chore/sync-back-*, docs/*) has nothing to sync (#1016).
       elif ($live.headRefName | test($release_pattern)) then error("Unrecognized ticket branch")
@@ -4225,7 +4228,7 @@ sync_pr_review() {
     ($manifest[0].workflow.branchNaming.release // "rc-{version}" | strict_release_pattern) as $release_pattern
     | ($manifest[0].workflow.releaseBranch // $manifest[0].mainBranch // "master") as $release_branch
     | if (.headRefName | test($release_pattern)) and .baseRefName == $release_branch then
-        title_names_ticket($t) and (.body | body_tickets("closes")) == [$t]
+        title_names_ticket($t) and (.body | closes_lines) == [$t]
       else (tickets_are_issues and any(.closingIssuesReferences[]; (.number | type) == "number" and (.number | tostring) == $t and .url == $url)
         or (.body | body_tickets("resolves") | index($t) != null)) end
   ' >/dev/null 2>&1; then
@@ -4243,6 +4246,7 @@ sync_pr_review() {
   while IFS= read -r t; do names_ticket "$t" && tickets+=("$t"); done < <(echo "$live" | jq -r --argjson event "$event" --arg t "$ticket" --arg prefix "${server%/}/${repo}/issues/" '
     ([$t] + (if $event.kind != "delivery" then []
       elif $event.bodyTickets != null then $event.bodyTickets
+      elif $event.linkedInBody != null then $event.linkedInBody
       else [.closingIssuesReferences[] | select((.number | type) == "number" and .url == $prefix + (.number | tostring)) | .number | tostring] end))
     | reduce .[] as $x ([]; if index($x) then . else . + [$x] end) | .[]' 2>/dev/null)
   [[ ${#tickets[@]} -gt 0 ]] || tickets=("$ticket")

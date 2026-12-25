@@ -33,8 +33,10 @@ export function describeParity(groups: string[], differs: Record<string, Differe
         const own = expect.getState().currentTestName
         const transcript = await world.run(keyed(scenario))
         if (expect.getState().currentTestName !== own) return
-        // The doubles write a hash before whatever they are given; the scripts never put one before a key
-        expect(transcript.replace(/✓ (?:Ticket|Comment recorded on) #PROJ-/g, '')).not.toMatch(/#PROJ-\d/)
+        // `canonical` writes both forms alike, so the form of a message is read here, in the raw text: the scripts put no hash before a key, a
+        // placeholder or the number of a ticket (a pull request is #100 or above). The doubles put one before whatever they are given
+        const messages = transcript.replace(/✓ (?:Ticket|Comment recorded on) #PROJ-/g, '')
+        expect(messages).not.toMatch(/#PROJ-|#<(?:ticket|N)>|#(?:4|5|7|0?42|43|420)(?!\w)/)
         const recorded = recording.get(`number style: ${group} ${name} 1`)
         if (recorded === undefined) throw new Error(`No recording of number style for: ${name}`)
         if (name in differs) {

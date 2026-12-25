@@ -1,5 +1,5 @@
 import { execFile } from 'child_process'
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
+import { chmodSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
@@ -11,6 +11,8 @@ const execFileP = promisify(execFile)
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
+// The ticket key grammar, which the CLI loads from the folder next to itself (#1575)
+const CLI_LIB = path.join(path.dirname(CLI), 'lib')
 const BASH = '/bin/bash'
 
 // Builds a sandbox project where:
@@ -111,6 +113,7 @@ echo "srs-cli: $*"
   await mkdir(path.dirname(cli), { recursive: true })
   writeFileSync(cli, readFileSync(CLI))
   chmodSync(cli, 0o755)
+  cpSync(CLI_LIB, path.join(path.dirname(cli), 'lib'), { recursive: true })
 
   // A ticket reaches AI testing with its work pushed (#1104): the sandbox is a checkout on the ticket branch, clean and on origin
   const repo = initPushedRepo(dir)
@@ -353,6 +356,7 @@ describe('sf-workflow CLI — SRS drafting lifecycle', () => {
         await mkdir(path.dirname(agentsSrs), { recursive: true })
         writeFileSync(agentsCli, readFileSync(CLI))
         chmodSync(agentsCli, 0o755)
+        cpSync(CLI_LIB, path.join(path.dirname(agentsCli), 'lib'), { recursive: true })
         writeFileSync(agentsSrs, sandbox.srsShim)
         chmodSync(agentsSrs, 0o755)
         writeFileSync(path.join(sandbox.dir, 'spec.json'), '[]')
