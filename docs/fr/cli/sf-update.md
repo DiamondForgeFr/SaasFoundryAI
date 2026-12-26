@@ -72,8 +72,8 @@ L'aperçu liste chaque fichier que la vraie mise à jour écrit, sous la section
 
 Un rapport de simulation porte aussi `dependencyScan` (les contrôles que le projet a déjà, et si une vraie exécution demanderait : voir
 [Un projet qui a déjà un contrôle](#un-projet-qui-a-deja-un-controle)), et `spikeType` quand la mise à jour apporte le type `sf-spike` : `addedToManifest`, et `board`, qui vaut `to-check` (une vraie
-exécution interactive lit les types d'`organisation` et demande avant d'en créer un), `no-board`, `no-organisation` ou `other-tool` (voir
-[Les spikes dans un projet existant](#les-spikes-dans-un-projet-existant)).
+exécution interactive lit les types d'`organisation` et demande avant d'en créer un), `apps` (la racine d'un projet multirepo : lancez `sf update` dans chaque chemin d'`apps`), `no-board`,
+`unsupported-host`, `no-organisation`, `unreadable-list` ou `other-tool` (voir [Les spikes dans un projet existant](#les-spikes-dans-un-projet-existant)).
 
 `agentInstructions` est rendu à partir du projet tel que le rafraîchissement des templates ou du harness le laisserait : un fichier de skill que le rafraîchissement ajoute montre aussi sa copie
 partagée sous `.agents/skills/`. Chaque liste (`update`, `add`, `conflict`, `remove`) contient des chemins relatifs au projet, si bien que les fichiers de chaque hôte se lisent sous leur répertoire.
@@ -212,14 +212,17 @@ pas de type. La migration ne s'exécute qu'une fois : si vous retirez ensuite `s
 
 **Sur le board.** Un type d'issue GitHub appartient à l'organisation : en créer un change tous ses dépôts. `sf update` ne le fait jamais sans votre réponse :
 
-| Cas                                               | Ce que fait `sf update`                                                                                                                                    |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dans un terminal                                  | Lit les types de l'organisation, nomme ceux que votre manifeste déclare et qui lui manquent, et demande avant de les créer. La réponse par défaut est non. |
-| `--non-interactive`, ou sans terminal             | N'appelle pas GitHub, et affiche la commande à lancer.                                                                                                     |
-| `--dry-run`                                       | N'appelle pas GitHub. Dit ce que ferait la vraie exécution ; avec `--json`, sous `spikeType`.                                                              |
-| Le board appartient à un compte personnel         | Ne crée rien : GitHub n'a de types d'issue que dans les organisations, donc `create-ticket spike` y refuse.                                                |
-| Pas de board, ou un autre outil que GitHub        | Ne crée rien, et dit ce qu'il reste à faire.                                                                                                               |
-| Pas de réseau, ou pas de droit sur l'organisation | Affiche la raison et la commande. Le reste de la mise à jour n'est pas touché, et son code de sortie ne change pas.                                        |
+| Cas                                                                | Ce que fait `sf update`                                                                                                                                                   |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dans un terminal                                                   | Lit les types de l'organisation, nomme ceux que votre manifeste déclare et qui lui manquent, et demande avant de les créer. La réponse par défaut est non.                |
+| `--non-interactive`, ou sans terminal                              | N'appelle pas GitHub, et affiche la commande à lancer.                                                                                                                    |
+| `--dry-run`                                                        | N'appelle pas GitHub. Dit ce que ferait la vraie exécution ; avec `--json`, sous `spikeType`.                                                                             |
+| Le board appartient à un compte personnel                          | Ne crée rien : GitHub n'a de types d'issue que dans les organisations, donc `create-ticket spike` y refuse.                                                               |
+| Pas de board, un board sur un autre hôte GitHub, ou un autre outil | Ne crée rien, et dit pourquoi ou ce qu'il reste à faire.                                                                                                                  |
+| La racine d'un projet multirepo                                    | Ne regarde pas le board : les tickets s'ouvrent depuis les applications. Nomme chaque application où lancer `sf update` ; c'est sa mise à jour qui demande.               |
+| Une entrée de la liste n'est pas un objet avec un nom              | Ne regarde pas le board, et le dit : les scripts du workflow refusent une telle liste.                                                                                    |
+| Pas de réseau, ou pas de droit sur l'organisation                  | Affiche la raison et la commande. Le reste de la mise à jour n'est pas touché, et son code de sortie ne change pas.                                                       |
+| La mise à jour échoue, ou vous faites Ctrl-C à la question         | Affiche la commande avant de s'arrêter, puisqu'aucune mise à jour n'y revient, et nomme les modules d'`--add-modules` qu'elle n'a pas ajoutés si vous l'avez interrompue. |
 
 La question porte sur tous les types déclarés qui manquent à l'organisation, `sf-spike` ou un autre. La commande affichée fait le même travail plus tard, et demande le scope `admin:org` :
 
@@ -227,7 +230,8 @@ La question porte sur tous les types déclarés qui manquent à l'organisation, 
 .claude/skills/sf-tool-github-projects/github-projects-cli.sh ensure-issue-types
 ```
 
-Dans un projet multirepo, chaque application a son propre manifeste : lancez aussi `sf update` dans chacune.
+Un projet sans le skill de board GitHub reçoit à la place une commande `gh api`, qui crée `sf-spike` seul. Dans un projet multirepo, chaque application a son propre manifeste : lancez aussi
+`sf update` dans chacune.
 
 ### CLAUDE.md passe dans AGENTS.md (harness v4)
 
