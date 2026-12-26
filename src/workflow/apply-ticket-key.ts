@@ -65,6 +65,8 @@ interface PlannedWrite {
   path: string
   before: string | undefined
   after: string | undefined
+  /** What is there was not written by the CLI: refused before the first write. */
+  foreign?: boolean
 }
 
 /** Everything a change does beside the manifest of the root, read and checked before the first write. */
@@ -110,13 +112,16 @@ async function bytesOf(path: string): Promise<Buffer | undefined> {
   })
 }
 
+/** How the temporary files of this command are named, after the file they replace, so that what a killed run leaves is recognised. */
+const TEMPORARY = /^(.+)\.sf-ticket-key-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/
+
 /** Writes a file whole or not at all, a run cut short included: a temporary file beside it, then a rename. The mode stays. */
 async function replaceFile(path: string, content: string | Buffer): Promise<void> {
   const mode = await stat(path).then(
     (found) => found.mode & 0o777,
     () => undefined
   )
-  const temporary = `${path}.${randomUUID()}.tmp`
+  const temporary = `${path}.sf-ticket-key-${randomUUID()}.tmp`
   try {
     await writeFile(temporary, content, { flag: 'wx' })
     if (mode !== undefined) await chmod(temporary, mode)
@@ -169,6 +174,7 @@ export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, 
       // Back to numbers, commitlint goes last: it is what tells a switch that was cut short
       plan.writes = next.style === 'key' ? [...generated.writes, ...sentences] : [...sentences, ...generated.writes]
       await checkWrites(plan)
+      await removeLeftovers(plan, directories)
 
       for (const write of plan.writes) {
         const full = join(root, write.path)
@@ -281,6 +287,8 @@ async function planApps({ root, manifest, next, byHand }: Plan, altered: (keyof 
     // A key needs the tool that holds it: an app whose copy of the tool is behind follows the root
     const follow = new Set(next.style === 'key' && child.workflow.tool !== manifest.workflow!.tool ? [...altered, 'tool' as const, 'projectUrl' as const] : altered)
     for (const key of follow) {
+      // The URL of a Jira site is never copied: the app keeps what it has, unless the caller took the field out of the root
+      if (key === 'projectUrl' && manifest.workflow!.tool === 'jira' && (manifest.workflow!.projectUrl !== undefined || !altered.includes(key))) continue
       if (manifest.workflow![key] === undefined) delete child.workflow[key]
       else Object.assign(child.workflow, { [key]: clone(manifest.workflow![key]) })
     }
@@ -326,10 +334,14 @@ async function textOf(path: string): Promise<string | undefined> {
   return readFile(path, 'utf8').catch(() => undefined)
 }
 
-/** Whether a commitlint configuration reads the tickets of the style. One that holds no key at all is taken for numbers. */
-function commitlintReads(text: string, next: TicketKeyStyle): boolean {
+/**
+ * Whether a commitlint configuration reads the tickets of the style. In a project that has numbers, only one that holds both key forms the CLI renders does
+ * not: a single one is the project's own rule. On a switch back, it has to show a number, since a project can make it read its keys in a way of its own.
+ */
+function commitlintReads(text: string, next: TicketKeyStyle, switched: boolean): boolean {
   const keys = commitlintKeys(text)
-  return next.style === 'key' ? keys.length === 2 && keys.every((key) => key === next.projectKey) : keys.length === 0
+  if (next.style === 'key') return keys.length === 2 && keys.every((key) => key === next.projectKey)
+  return switched ? keys.length === 0 && text.includes('\\(#(\\d') : keys.length < 2
 }
 
 /** Whether a text is, to the byte, a configuration this CLI renders: nobody edited it, whatever the baseline says. */
@@ -353,9 +365,8 @@ async function planGeneratedFiles({ root, manifest, next, switched, sidecars, by
     // A file the project deleted stays deleted
     if (text === undefined) continue
     const target = isCommitlint ? commitlint : guard
-    // On a switch back, one the project made read its keys in a way of its own shows no number either
-    const reads = isCommitlint ? commitlintReads(text, next) && (!switched || next.style === 'key' || text.includes('\\(#(\\d')) : text.includes('ticketKey')
-    if (isCommitlint && commitlintKeys(text).length > 0) keyed = true
+    const reads = isCommitlint ? commitlintReads(text, next, switched) : text.includes('ticketKey')
+    if (isCommitlint && commitlintKeys(text).length === 2) keyed = true
     if (!(await isOwnFile(root, path))) {
       if (!reads) byHand.push(path)
       continue
@@ -367,7 +378,7 @@ async function planGeneratedFiles({ root, manifest, next, switched, sidecars, by
       // A project that never switched keeps its baselines: this file may be the template of another release
       if (text === target && (switched || next.style === 'key')) manifest.fileHashes![path] = hashFileContent(target)
       // What an earlier switch proposed, in the style the project leaves
-      if (isCommitlint && proposed !== undefined && !commitlintReads(proposed, next) && isRendered(proposed, shipped)) {
+      if (isCommitlint && proposed !== undefined && !commitlintReads(proposed, next, switched) && isRendered(proposed, shipped)) {
         if (commitlintKeys(proposed).length > 0) keyed = true
         writes.push({ path: sidecar, before: proposed, after: undefined })
       }
@@ -383,7 +394,8 @@ async function planGeneratedFiles({ root, manifest, next, switched, sidecars, by
       byHand.push(path)
     } else {
       sidecars.push(path)
-      if (proposed !== target) writes.push({ path: sidecar, before: proposed, after: target })
+      const foreign = proposed !== undefined && !(isCommitlint && isRendered(proposed, shipped))
+      if (proposed !== target) writes.push({ path: sidecar, before: proposed, after: target, foreign })
     }
   }
   return { writes, keyed }
@@ -449,21 +461,40 @@ async function planUntrackedCommitlint({ root, manifest, next, switched, byHand 
       if (manifest.fileHashes?.[path] !== undefined) continue
       const text = (await textOf(join(root, path))) ?? ''
       // Written by the project, it can read a key in its own way; with numbers, only a switch makes an unknown one worth a look
-      const reads = next.style === 'key' ? text.includes(`${next.projectKey}-`) : commitlintKeys(text).length === 0 && !switched
+      const reads = next.style === 'key' ? text.includes(`${next.projectKey}-`) : !switched && commitlintReads(text, next, switched)
       if (!reads) byHand.push(path)
     }
   }
 }
 
-/** Refused before the first write: a sidecar that is a link, which would lead the write elsewhere. A file that cannot be written fails here too. */
+/** Refused before the first write: a sidecar that is a link, which would lead the write elsewhere, or that holds someone's work. A file that cannot be written fails here too. */
 async function checkWrites({ root, writes }: Plan): Promise<void> {
-  for (const { path } of writes) {
+  for (const { path, foreign } of writes) {
     const full = join(root, path)
     const found = await lstat(full).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return undefined
       throw error
     })
     if (found && !found.isFile()) throw new TicketKeyRefusal(`${path} is not a regular file`, 'Remove it, then run the command again.')
+    if (foreign) throw new TicketKeyRefusal(`${path} holds a text this command did not write`, 'Merge it or move it away, then run the command again.')
     if (found) await access(full, constants.W_OK)
+  }
+}
+
+/** Removes the temporary files a killed run of this command left beside the files it can write. The lock of the manifest is held: no other run owns them. */
+async function removeLeftovers({ root, manifest }: Plan, directories: string[]): Promise<void> {
+  const tracked = Object.keys(manifest.fileHashes ?? {})
+    .map((path) => path.replaceAll('\\', '/'))
+    .filter((path) => `/${path}`.endsWith(`/${GUARD_NAME}`) || (COMMITLINT_CONFIG_NAMES as readonly string[]).includes(path.split('/').pop()!))
+  const texts = directories.flatMap((directory) => [...COMMIT_FORMAT_TEXTS, 'CLAUDE.md'].map((name) => join(directory, name)))
+  const files = new Set([...tracked.flatMap((path) => [path, `${path}${SIDECAR}`]), ...texts].map((path) => join(root, path)))
+  for (const directory of new Set([...files].map((path) => dirname(path)))) {
+    for (const name of await readdir(directory).catch(() => [])) {
+      const replaced = TEMPORARY.exec(name)?.[1]
+      if (replaced === undefined || !files.has(join(directory, replaced))) continue
+      const leftover = join(directory, name)
+      // One that cannot be removed harms nothing
+      if (await isOwnFile(root, leftover)) await rm(leftover).catch(() => undefined)
+    }
   }
 }

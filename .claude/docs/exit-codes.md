@@ -208,9 +208,9 @@ on one whose record cannot be read. An adapter that does not declare `get-ticket
 
 `0`: the project is as asked, changed now or already, a switch that was cut short included; a generated file the project edited is kept beside its `.saasfoundry.new`, and the command names every file
 left to change by hand. `2`: refused and nothing was written (no argument or more than one, a value that is no project key, a key with `workflow.tool: github-projects`, no `workflow` block, a manifest
-whose `workflow` or commit pattern has the wrong type, an app manifest that is not JSON, a `.saasfoundry.new` that is a link, an app of a multirepo project beside its root); the remediation is
-printed. `sf workflow use` exits the same way when it takes a project back to numbers. `1`: a step failed (a manifest that is a link or changed during the run, a file that cannot be written) and every
-file was put back; the message names a file that could not be, and says when the change did land and only the check after it failed.
+whose `workflow` or commit pattern has the wrong type, an app manifest that is not JSON, a `.saasfoundry.new` that is a link or that someone changed, an app of a multirepo project beside its root);
+the remediation is printed. `sf workflow use` exits the same way when it takes a project back to numbers. `1`: a step failed (a manifest that is a link or changed during the run, a file that cannot be
+written) and every file was put back; the message names a file that could not be, and says when the change did land and only the check after it failed.
 
 ## Rules for new CLIs
 
