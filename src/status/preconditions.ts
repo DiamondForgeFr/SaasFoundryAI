@@ -137,7 +137,7 @@ function checkWorkflow(report: StatusReport): Precondition {
 function checkJiraSite(report: StatusReport): Precondition | undefined {
   const workflow = report.manifest?.workflow
   if (workflow?.tool !== 'jira') return undefined
-  const check = { name: 'jira-site', description: 'No Jira site in the manifest or the instructions' }
+  const check = { name: 'jira-site', description: 'No Jira URL in the manifests or in the workflow section of the instructions' }
   const inManifest = holdsJiraSite(workflow)
   const migrates = (report.manifest?.manifestVersion ?? 0) < migration007.to && legacyJiraUrl(report.manifest).action === 'remove'
   const lines = (report.jiraSiteLines ?? []).map(({ file, line }) => `\`${file}\` (line ${line})`)

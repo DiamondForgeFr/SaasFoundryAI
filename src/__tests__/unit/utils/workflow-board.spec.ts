@@ -116,6 +116,9 @@ describe('the URL of a Jira manifest (#1577)', () => {
     expect(finds('http://jira:8080/browse/ABC', 'http://me@JIRA/x')).toBe(true)
     expect(finds('http://jira:8080/browse/ABC', '- **Tool**: jira')).toBe(false)
     expect(finds('https://your-domain.atlassian.net./x', 'on your-domain.atlassian.net.')).toBe(true)
+    // An address encoded in the query of another one
+    expect(finds(JIRA_URL, 'https://example.test/?to=https%3A%2F%2Fyour-domain.atlassian.net%2Fbrowse%2FPROJ')).toBe(true)
+    expect(finds('http://jira:8080/browse/ABC', 'https://example.test/?to=http%3a%2f%2fjira%3A8080')).toBe(true)
     expect([siteHostPattern(GITHUB_URL), siteHostPattern('')]).toEqual([undefined, undefined])
   })
 

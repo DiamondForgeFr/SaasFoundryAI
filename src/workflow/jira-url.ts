@@ -42,13 +42,13 @@ export function holdsJiraSite(workflow: BoardFields | undefined): boolean {
 
 /**
  * What finds the host of a site in a text, its user, port and case left aside. Undefined for a value with no host, and for github.com. A host of one word, such
- * as `jira`, is an address only after `//`.
+ * as `jira`, is an address only after `//`. An address inside another one is encoded: `%2F` is a slash.
  */
 export function siteHostPattern(url: string): RegExp | undefined {
   const host = hostOf(url).replace(/\.$/, '')
   if (host === '' || isOnGitHub(url)) return undefined
   const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`${host.includes('.') ? '(?<![a-z0-9.-])' : '//(?:[^/\\s@]*@)?'}${escaped}(?!\\.?[a-z0-9-])`, 'i')
+  return new RegExp(`${host.includes('.') ? '(?:(?<![a-z0-9.-])|(?<=%2f))' : '(?://|%2f%2f)(?:[^/\\s@]*@)?'}${escaped}(?!\\.?[a-z0-9-])`, 'i')
 }
 
 /** The workflow block to write in another file: the same one, without the URL when it is a Jira site. */
