@@ -171,7 +171,7 @@ export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, 
       // Everything is read and checked before the first write
       const plan: Plan = { root, manifest, next, switched: change.switched, writes: [], sidecars: change.sidecars, byHand: change.byHand, dropped: change.dropped }
       const directories = ['.', ...(await appDirectories(root))]
-      const apps = await planApps(plan, altered, hadNumbers)
+      const apps = await planApps(plan, altered, hadNumbers, before.workflow)
       const generated = await planGeneratedFiles(plan)
       const sentences = await planSentences(plan, directories, before, change.switched || generated.keyed || apps.keyed)
       await planUntrackedCommitlint(plan, directories)
@@ -267,7 +267,7 @@ interface PlannedApps {
 }
 
 /** The manifests of the multirepo apps, with what changed in the workflow of the root. Those that change nothing are left out. */
-async function planApps({ root, manifest, next, byHand, dropped }: Plan, altered: (keyof ManifestWorkflow)[], rootHadNumbers: boolean): Promise<PlannedApps> {
+async function planApps({ root, manifest, next, byHand, dropped }: Plan, altered: (keyof ManifestWorkflow)[], rootHadNumbers: boolean, rootBefore?: ManifestWorkflow): Promise<PlannedApps> {
   const planned: PlannedApps = { writes: [], keyed: false }
   if (manifest.structure !== 'multirepo') return planned
   const shared = withoutJiraSite(manifest.workflow!)
@@ -300,8 +300,8 @@ async function planApps({ root, manifest, next, byHand, dropped }: Plan, altered
     if (isDeepStrictEqual(child, childBefore)) continue
     for (const field of ['tool', 'projectUrl'] as const) {
       const value = childBefore.workflow![field]
-      // The site of a Jira project is not repeated
-      if (value && value !== child.workflow[field]) dropped.push({ path, field, value: field === 'tool' ? value : boardUrlOf(childBefore.workflow) })
+      // What the app only had from the root is no loss. The site of a Jira project is not repeated
+      if (value && value !== child.workflow[field] && value !== rootBefore?.[field]) dropped.push({ path, field, value: field === 'tool' ? value : boardUrlOf(childBefore.workflow) })
     }
     planned.writes.push({ path, snapshot, bytes: Buffer.from(`${JSON.stringify(child, null, 2)}${text.endsWith('\n') ? '\n' : ''}`) })
   }
