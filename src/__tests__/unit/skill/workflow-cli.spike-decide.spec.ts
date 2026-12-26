@@ -535,6 +535,15 @@ describe('workflow-cli.sh decide: the decision of a spike', () => {
       expect(created()).toEqual([45])
     })
 
+    it('writes no type over one the adapter refuses to give', async () => {
+      await decide(go, { FAKE_DIES_AFTER_CREATE: '1' })
+      wrapBoard(`if [ "$1 $2" = "get-issue-type 45" ]; then exit 2; fi`)
+      const res = await finish('go')
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain('#45 exists, but its creation is not complete: its type sf-task.')
+      expect(saved('type-45')).toBe('')
+    })
+
     it('says so when the ticket cannot be read back', async () => {
       await decide(go, { FAKE_DIES_AFTER_CREATE: '1' })
       const res = await finish('go', { FAKE_FAIL: 'issue view 45*' })
