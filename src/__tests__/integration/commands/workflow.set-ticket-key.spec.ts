@@ -422,14 +422,22 @@ describe('everything or nothing', () => {
     const before = snapshot()
     const fs = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises')
     const rename = fs.rename
+    let temporary = ''
     const refused = jest.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (String(to).endsWith('commitlint.config.mjs')) throw new Error('the disk is full')
-      await rename(from, to)
+      if (!String(to).endsWith('commitlint.config.mjs')) return rename(from, to)
+      temporary = String(from)
+      throw new Error('the disk is full')
     })
     spies.push(refused)
     expect(await run('PROJ')).toBe(1)
-    expect(refused).toHaveBeenCalled()
+    expect(temporary).not.toBe('')
     expect(snapshot()).toEqual(before)
+
+    // Killed there, the run would have left it: the next one knows it by its name
+    refused.mockRestore()
+    writeFileSync(temporary, 'half a fi')
+    expect(await run('--number')).toBe(0)
+    expect(existsSync(temporary)).toBe(false)
   })
 
   it.each(['PROJ', '--number'])('removes the temporary files of a killed run, and nothing else, with %s', async (asked) => {
