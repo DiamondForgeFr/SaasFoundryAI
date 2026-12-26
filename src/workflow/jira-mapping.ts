@@ -20,6 +20,8 @@ export type JiraMappingFaultCode =
   | 'status-unknown'
   | 'status-shared'
   | 'type-required'
+  | 'type-case'
+  | 'spike-shared'
   | 'epic-shared'
   | 'subtask-shared'
 
@@ -67,7 +69,8 @@ const shown = (name: string): string => (isJiraLabel(name) && !/[^ ]{33}/u.test(
 /** A key the manifest does not know may be anything, so only a plain word is repeated. */
 const shownKey = (key: string): string => (/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(key) ? shown(key) : HIDDEN)
 /** In the order of the code points, as jq sorts: an object gives its keys made of digits first, and jq does not. */
-const keysOf = (entries: object): string[] => Object.keys(entries).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+const sorted = (names: string[]): string[] => [...names].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+const keysOf = (entries: object): string[] => sorted(Object.keys(entries))
 const list = (names: string[]): string => names.map(shown).join(', ')
 const owns = (entries: object, name: string): boolean => Object.prototype.hasOwnProperty.call(entries, name)
 /** ASCII case only, as the workflow scripts compare a status (`ascii_downcase`). */
@@ -169,11 +172,23 @@ function statusFaults(statuses: Entries, declared: string[]): JiraMappingFault[]
   return faults
 }
 
-function typeFaults(types: Entries, subtaskType: string): JiraMappingFault[] {
+/** The guards of the workflow read a type without its case, and an Epic and a spike have guards of their own: each keeps one spelling and one Jira type. */
+function typeFaults(types: Entries, subtaskType: string, declared: string[]): JiraMappingFault[] {
   const faults: JiraMappingFault[] = []
   const missing = JIRA_REQUIRED_TYPES.filter((name) => !owns(types, name))
   if (missing.length > 0) {
     faults.push({ code: 'type-required', issue: `workflow.jira.types has no entry for ${list(missing)}`, remediation: 'Add one {"id":"10001"} for each of them, with the id of its Jira issue type.' })
+  }
+  const spellings = sorted([...new Set([...Object.keys(types), ...declared])])
+  for (const folded of sorted([...new Set(spellings.map(fold))])) {
+    const same = spellings.filter((name) => fold(name) === folded)
+    if (same.length > 1) {
+      faults.push({
+        code: 'type-case',
+        issue: `workflow.issueTypes and workflow.jira.types write one type in several ways: ${list(same)}`,
+        remediation: 'Write it in one way everywhere: the workflow reads a type without its case.'
+      })
+    }
   }
   const others = keysOf(types).filter((name) => name !== 'sf-epic')
   const epic = owns(types, 'sf-epic') ? types['sf-epic'].id : undefined
@@ -183,6 +198,15 @@ function typeFaults(types: Entries, subtaskType: string): JiraMappingFault[] {
       code: 'epic-shared',
       issue: `workflow.jira gives the id ${epic} to "sf-epic" and to ${[...onEpic.map(shown), ...(subtaskType === epic ? ['subtaskType'] : [])].join(', ')}`,
       remediation: 'Give sf-epic an issue type of its own: an Epic is one level above the others in Jira.'
+    })
+  }
+  const spike = others.find((name) => fold(name) === 'sf-spike')
+  const onSpike = spike === undefined ? [] : others.filter((name) => types[name].id === types[spike].id && fold(name) !== 'sf-spike')
+  if (spike !== undefined && onSpike.length > 0) {
+    faults.push({
+      code: 'spike-shared',
+      issue: `workflow.jira gives the id ${types[spike].id} to "${spike}" and to ${list(onSpike)}`,
+      remediation: `Give "${spike}" an issue type of its own, or remove its entry: a spike that shares one is read as the other type. Without an entry, no spike can be created in Jira.`
     })
   }
   const onSubtask = others.filter((name) => types[name].id === subtaskType)
@@ -227,12 +251,12 @@ export function readJiraMapping(manifest: unknown): JiraMappingRead {
   const { statuses, types, subtaskType } = workflow.jira as { statuses: Entries; types: Entries; subtaskType: { id: string } }
   const names = workflowStatusNames(workflow as unknown as WorkflowConfig)
   const declared = names.filter((name, index) => names.findIndex((other) => fold(other) === fold(name)) === index)
-  const faults = [...statusFaults(statuses, declared), ...typeFaults(types, subtaskType.id)]
+  // The types of a manifest have the shape of its statuses: a name, alone or in an object
+  const issueTypes = workflowStatusNames({ statuses: workflow.issueTypes } as unknown as WorkflowConfig)
+  const faults = [...statusFaults(statuses, declared), ...typeFaults(types, subtaskType.id, issueTypes)]
   if (faults.length > 0) return { ok: false, faults }
 
   const entryOf = (name: string): string => Object.entries(statuses).find(([key]) => fold(key) === fold(name))?.[1].id ?? ''
-  // The types of a manifest have the shape of its statuses: a name, alone or in an object
-  const issueTypes = workflowStatusNames({ statuses: workflow.issueTypes } as unknown as WorkflowConfig)
   return {
     ok: true,
     mapping: {

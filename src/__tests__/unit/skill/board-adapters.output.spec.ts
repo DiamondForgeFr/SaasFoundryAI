@@ -15,11 +15,15 @@ const GITHUB = path.resolve(__dirname, '../../../../scaffolds/skills-templates/t
 
 interface Ticket {
   title: string
-  /** The logical status, null for one the board has and the workflow does not. */
+  /** The logical status, null for a ticket that has none of the workflow. */
   status: string | null
   labels: string[]
   type: string
   parent: string | null
+  /** The column of the GitHub board, when the workflow does not declare it. */
+  column?: string
+  /** The labels as they were typed in Jira, when not as the workflow writes them. */
+  typed?: string[]
 }
 const TICKET: Ticket = { title: 'Sample ticket', status: 'In Progress', labels: ['complexity: medium', 'nature:internal', 'ui'], type: 'sf-story', parent: 'Sample epic' }
 /** Ticket 12 as both tools hold it, or no such ticket, or a tool that answers nothing. */
@@ -67,13 +71,20 @@ async function onGithub(world: World, args: string[]): Promise<Output> {
     if (body !== null) writeFileSync(path.join(github, file), JSON.stringify(body))
   }
   const ticket = typeof world === 'string' ? null : { ...TICKET, ...world }
-  const field = ticket?.status ? { name: ticket.status } : null
+  const column = ticket?.column ?? ticket?.status
+  const field = column ? { name: column } : null
   const absent = { data: { repository: { issue: null } } }
   put('type', ticket ? { data: { repository: { issue: { issueType: { name: ticket.type } } } } } : world === 'absent' ? absent : null)
   put(
     'board',
     ticket
-      ? { data: { repository: { issue: { title: ticket.title, state: 'OPEN', projectItems: { nodes: [{ id: 'x', project: { number: 42 }, fieldValueByName: field }] } } } } }
+      ? {
+          data: {
+            repository: {
+              issue: { title: ticket.title, state: ticket.status === 'Done' ? 'CLOSED' : 'OPEN', projectItems: { nodes: [{ id: 'x', project: { number: 42 }, fieldValueByName: field }] } }
+            }
+          }
+        }
       : world === 'absent'
         ? absent
         : null
@@ -101,7 +112,7 @@ async function onJira(world: World, args: string[]): Promise<Output> {
       summary: ticket.title,
       status,
       type: jira.types[ticket.type].id,
-      labels: ticket.labels.map((label) => label.replace(': ', ':')),
+      labels: ticket.typed ?? ticket.labels.map((label) => label.replace(': ', ':')),
       properties: { 'sf.workflow': { status: ticket.status, at: '2026-12-26T10:00:00Z', by: 'workflow-cli' } }
     }
     site.issues = { 'PROJ-12': issue }
@@ -146,25 +157,42 @@ function differences(before: Output, after: Output): string[] {
 
 /** Jira's ticket is a key, and Jira can say that a ticket was moved outside the workflow (section 2.3 of the plan). */
 const STATUS = ['ticket: number is string', 'record: only in Jira', 'drift: only in Jira']
+const text = (ticket: string, status: string): string => JSON.stringify(`Issue ${ticket}: Sample ticket\nState: OPEN\nStatus: ${status}\n`)
 const NO_LABELS: World = { labels: [] }
+const PARKED: World = { status: null, column: 'Parked' }
+const TWO_LEVELS: World = { labels: ['complexity: low', 'ui', 'complexity: complex'] }
+const IN_CASE: World = { labels: ['complexity: medium', 'nature:internal', 'srs:drafting', 'ui'], typed: ['Complexity:Medium', 'Nature:Internal', 'SRS:Drafting', 'UI'] }
 
 describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
   it.each<[string, string, World, string[]]>([
     ['status PROJ-12 --json', 'a ticket', {}, STATUS],
     ['status PROJ-12 --json', 'a ticket with no label', NO_LABELS, STATUS],
-    ['status PROJ-12 --json', 'a ticket whose status is not one of the workflow', { status: null }, [...STATUS, 'statusId: only in Jira']],
+    ['status PROJ-12 --json', 'a ticket on no column', { status: null }, [...STATUS, 'statusId: only in Jira']],
+    // GitHub gives the name of any column. In Jira a name is translated and may be private: the id is given instead, and `status` holds a status of the workflow or nothing
+    ['status PROJ-12 --json', 'a ticket on a column the workflow does not declare', PARKED, [...STATUS, 'statusId: only in Jira', 'status: "Parked" is ""']],
+    ['status PROJ-12 --json', 'a closed ticket', { status: 'Done' }, STATUS],
+    ['status PROJ-12 --json', 'a ticket with two levels', TWO_LEVELS, STATUS],
+    ['status PROJ-12 --json', 'labels typed in another case', IN_CASE, STATUS],
     ['status PROJ-12 --json', 'no such ticket', 'absent', STATUS],
     // Without an object, workflow-cli.sh runs the command a second time
     ['status PROJ-12 --json', 'a failed read', 'down', ['an object with error unreadable: only in Jira']],
     ['status PROJ-12', 'a ticket', {}, []],
+    ['status PROJ-12', 'a ticket on a column the workflow does not declare', PARKED, [`${text('#12', 'Parked')} is ${text('PROJ-12', '')}`]],
+    ['status PROJ-12', 'a closed ticket', { status: 'Done' }, []],
     ['status PROJ-12', 'no such ticket', 'absent', []],
     ['status PROJ-12', 'a failed read', 'down', []],
     ['get-labels PROJ-12', 'a ticket', {}, []],
     ['get-labels PROJ-12', 'a ticket with no label', NO_LABELS, []],
+    ['get-labels PROJ-12', 'a ticket with two levels', TWO_LEVELS, []],
+    ['get-labels PROJ-12', 'labels typed in another case', IN_CASE, []],
     ['get-labels PROJ-12', 'no such ticket', 'absent', []],
     ['get-labels PROJ-12', 'a failed read', 'down', []],
     ['get-complexity PROJ-12', 'a ticket', {}, []],
     ['get-complexity PROJ-12', 'a ticket with no label', NO_LABELS, []],
+    ['get-complexity PROJ-12', 'a ticket with two levels', TWO_LEVELS, []],
+    ['get-complexity PROJ-12', 'labels typed in another case', IN_CASE, []],
+    // Only the four levels of the workflow are levels in Jira, where a label of the project may look like one
+    ['get-complexity PROJ-12', 'a level that does not exist', { labels: ['complexity: high'] }, ['"high\\n" is "(none)\\n"']],
     // D9: a failure is not "(none)"
     ['get-complexity PROJ-12', 'no such ticket', 'absent', ['exit 0 is 1', '"(none)\\n" is ""']],
     ['get-complexity PROJ-12', 'a failed read', 'down', ['exit 0 is 1', '"(none)\\n" is ""']],

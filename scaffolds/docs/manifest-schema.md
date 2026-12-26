@@ -231,7 +231,9 @@ as such.
   leave its `name` out. A secret of another form is not recognised;
 - a message never repeats a refused value, a key that is no plain word, or a name with more than 32 characters in a row without a space;
 - every status of `workflow.statuses` has an entry (its case is ignored), no entry names another status, and no two statuses share an id;
-- `sf-epic`, `sf-story`, `sf-task` and `sf-issue` have an entry. The other types may share an id, but `sf-epic` and `subtaskType` each have their own;
+- `sf-epic`, `sf-story`, `sf-task` and `sf-issue` have an entry. The other types may share an id, but `sf-epic`, `sf-spike` when it has an entry, and `subtaskType` each have their own: a spike that
+  shares one would be read as the other type;
+- a type is written in one way in `workflow.issueTypes` and `types`: two names that differ only by case are refused, since the workflow reads a type without its case;
 - the block is refused beside a `workflow.tool` other than `jira`.
 
 Another declared type with no entry is not a fault: a ticket of that type cannot be created in Jira. The block is optional and additive, so it needs no migration.

@@ -145,6 +145,32 @@
     },
     { "name": "the Epic type on another type", "set": { "jira.types.sf-story.id": "10010" }, "refused": ["epic-shared"], "says": ["\"sf-story\""] },
     { "name": "the Epic type on subtaskType", "set": { "jira.subtaskType.id": "10010" }, "refused": ["epic-shared"], "says": ["and to subtaskType"] },
+    {
+      "name": "sf-spike on the type of a story",
+      "set": { "jira.types.sf-spike": { "id": "10011" } },
+      "refused": ["spike-shared"],
+      "says": ["10011 to \"sf-spike\" and to \"sf-story\"", "or remove its entry"]
+    },
+    {
+      "name": "a spike in another case, on the type of two others",
+      "set": { "issueTypes": ["SF-Spike"], "jira.types.SF-Spike": { "id": "10011" }, "jira.types.sf-task.id": "10011" },
+      "refused": ["spike-shared"],
+      "says": ["\"SF-Spike\" and to \"sf-story\", \"sf-task\""]
+    },
+    { "name": "a type in another case that is alone on its id", "set": { "issueTypes": ["SF-Spike"], "jira.types.SF-Spike": { "id": "10015" } } },
+    {
+      "name": "an Epic in another case, declared and mapped to the type of a story",
+      "set": { "issueTypes": ["SF-Epic", "sf-story"], "jira.types.SF-Epic": { "id": "10011" } },
+      "refused": ["type-case"],
+      "says": ["several ways: \"SF-Epic\", \"sf-epic\""]
+    },
+    { "name": "an Epic in another case, declared only", "set": { "issueTypes": ["SF-Epic", "sf-story"] }, "refused": ["type-case"], "says": ["\"SF-Epic\", \"sf-epic\""] },
+    {
+      "name": "two types in two cases",
+      "set": { "issueTypes": ["sf-chore", "SF-Chore", "Sf-Task"] },
+      "refused": ["type-case", "type-case"],
+      "says": ["\"SF-Chore\", \"sf-chore\"", "\"Sf-Task\", \"sf-task\""]
+    },
     { "name": "subtaskType on a mapped type", "set": { "jira.subtaskType.id": "10012" }, "refused": ["subtask-shared"], "says": ["\"sf-task\""] },
     {
       "name": "every fault of the content at once",
