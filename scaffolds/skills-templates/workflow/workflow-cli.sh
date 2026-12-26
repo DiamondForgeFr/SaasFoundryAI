@@ -1150,7 +1150,7 @@ check_epic_derived_status_guard() {
 # A spike has no branch and no pull request. It never enters testing or review, and reaches Done only through its decision; once
 # In progress it leaves that column only through it too. A project that does not declare sf-spike in workflow.issueTypes creates
 # no spike: only testing and review, where the type is read anyway, are refused there. As for an Epic, a type that cannot be read
-# is no spike; a ticket that is one, and whose status cannot be read, does not move. One whose decision stands goes back to work through its
+# is no spike; a ticket that is one, and whose status or record cannot be read, does not move. One whose decision stands goes back to work through its
 # revival alone (#1531).
 
 # The one place that names the decision command
@@ -2277,11 +2277,31 @@ revive_usage_line() {
   echo "workflow-cli.sh spike revive $1 --reason <what changed since> --from <token>"
 }
 
-# A spike whose decision stands does not go back to work through update-status, which would leave the record saying drop. What cannot be
-# read lets the move through, as for the other guards of a move. Parking a parked spike is no change.
+# A spike whose decision stands does not go back to work through update-status, which would leave the record saying drop. A record that
+# cannot be read stops the move: only an adapter that has no command to read it lets it through, with a warning (one older than the
+# contract cannot say which of the two it is). Only a spike pays for this read. Parking a parked spike is no change.
 check_spike_revival_guard() {
-  local ticket=$1 target=$2 decided
-  decided=$({ make_spike_tmp && read_spike_records "$ticket" && spike_section "$SPIKE_TMP/current.md" Decision >"$SPIKE_TMP/decided.md" && decide_field Decision; } 2>/dev/null) || return 0
+  local ticket=$1 target=$2 decided unread="Warning: whether a decision stands on spike ${TICKET_REF}$1 is not known: the '${WORKFLOW_TOOL}' adapter"
+  if ! adapter_declares "$WORKFLOW_TOOL" get-ticket; then
+    echo "${unread} does not declare 'get-ticket'. The move is made." >&2
+    return 0
+  fi
+  if ! decided=$(
+    make_spike_tmp
+    read_spike_records "$ticket" && check_spike_damage "$ticket" || exit 1
+    [[ -n "$SPIKE_TOKEN" ]] || exit 0
+    require_spike_sections "$ticket" || exit 1
+    spike_section "$SPIKE_TMP/current.md" Decision >"$SPIKE_TMP/decided.md"
+    decide_field Decision
+  ); then
+    if [[ "$ADAPTER_CONTRACT_STATE" == legacy ]]; then
+      echo "${unread} is older than this script and did not answer (sf update). The move is made." >&2
+      return 0
+    fi
+    echo "Error: the record of spike ${TICKET_REF}${ticket} could not be read, so whether a decision stands on it is not known. Nothing was moved." >&2
+    echo "  Run it again, once what is said above is settled." >&2
+    return 1
+  fi
   [[ -n "$decided" ]] || return 0
   [[ "$decided" != park || "$target" != backlog ]] || return 0
   echo "Error: the developer decided on spike ${TICKET_REF}${ticket} (${decided}): update-status does not take that back." >&2
@@ -2291,7 +2311,7 @@ check_spike_revival_guard() {
 
 # spike revive <ticket> (--reason <text> | --reason-file <file|->) --from <token>
 spike_revive() {
-  local from="" recorded="" date="" revision="" created="" named="" state="" board="" current="" changed=0 revived resumed=0 finished=1 status
+  local from="" recorded="" date="" revision="" created="" named="" state="" board="" current="" changed=0 revived finished=1 status
   DECIDE_TICKET=$(decide_ticket_arg "$1") || spike_usage
   shift
   require_spike_commands "the revival of a spike" get-ticket comment get-issue-type update-status
@@ -2318,11 +2338,18 @@ spike_revive() {
   load_decided_spike
   if [[ -z "$recorded" ]]; then
     revived=$(decide_field Revived)
-    [[ -n "$revived" && "$(render_revival "$revived")" == "$(cat "$SPIKE_TMP/decided.md")" ]] ||
+    [[ -n "$revived" && "$(render_revival "$revived" "$revision")" == "$(cat "$SPIKE_TMP/decided.md")" ]] ||
       decide_refuse 1 "$(decide_ref "$DECIDE_TICKET") has no decision to take back." "If it is not In progress, put it back to work with: workflow-cli.sh update-status ${DECIDE_TICKET} \"In progress\""
-    resumed=1
+    if [[ "$state" == OPEN && "$board" == "in progress" ]]; then
+      echo "$(decide_ref "$DECIDE_TICKET") is already revived and In progress: nothing to do."
+      return 0
+    fi
+    # The record went on after the revival: what closed the spike since is not undone by a command given before it
+    [[ "$revision" == "${SPIKE_TOKEN%%-*}" ]] || check_revival_token "$from"
   elif [[ "$recorded" == go ]]; then
     [[ -z "$created" ]] || decide_refuse 2 "$(decide_ref "$DECIDE_TICKET") was decided go: $(decide_ref "$created") carries on." "Work on that ticket, or open a new spike that links to this one."
+    [[ "$changed" -eq 0 ]] || decide_refuse 2 "$(decide_ref "$DECIDE_TICKET") was decided go, names no ticket, and its brainstorm changed since (revision ${revision}, now ${current}): there is nothing to revive." \
+      "Ask the developer again, and record the answer as a new decision: workflow-cli.sh decide ${DECIDE_TICKET} <go|answered|park|drop> … --from ${SPIKE_TOKEN}"
     decide_refuse 2 "The decision go of $(decide_ref "$DECIDE_TICKET") is not finished." "Finish it: workflow-cli.sh decide ${DECIDE_TICKET} go --finish"
   else
     # A decision being carried out is not overtaken. Once the brainstorm has changed, nothing can finish it any more
@@ -2332,11 +2359,11 @@ spike_revive() {
       [[ "$state" == CLOSED && "$board" == done ]] || finished=0
     fi
     [[ "$finished" -eq 1 || "$changed" -eq 1 ]] ||
-      decide_refuse 2 "The decision ${recorded} of $(decide_ref "$DECIDE_TICKET") is not finished." "Finish it, then revive the spike: workflow-cli.sh decide ${DECIDE_TICKET} ${recorded} --finish"
+      decide_refuse 2 "The decision ${recorded} of $(decide_ref "$DECIDE_TICKET") is not finished, or the spike was moved by hand since." "Finish it, then revive the spike: workflow-cli.sh decide ${DECIDE_TICKET} ${recorded} --finish" \
+        "Moved or reopened by hand: the same. This puts it back where the decision left it, and the revival then says what changed."
     [[ -n "$from" ]] || spike_usage
-    [[ "$from" == "$SPIKE_TOKEN" ]] || decide_refuse 2 "The record of $(decide_ref "$DECIDE_TICKET") is not the one you read (--from does not name the current revision, ${SPIKE_TOKEN%%-*})." \
-      "Read it, then revive the spike with the token it gives: workflow-cli.sh spike show ${DECIDE_TICKET}"
-    render_revival "$(date +%Y-%m-%d), from the decision ${recorded} of revision ${revision}" >"$SPIKE_TMP/section.md"
+    check_revival_token "$from"
+    render_revival "$(date +%Y-%m-%d), from the decision ${recorded} of revision ${revision}" "$(next_spike_revision)" >"$SPIKE_TMP/section.md"
     post_decision || {
       status=$?
       echo "  Nothing else was done. Run the same command again: it reads the record first, and takes up a revival that is on it." >&2
@@ -2344,10 +2371,6 @@ spike_revive() {
     }
   fi
 
-  if [[ "$resumed" -eq 1 && "$state" == OPEN && "$board" == "in progress" ]]; then
-    echo "$(decide_ref "$DECIDE_TICKET") is already revived and In progress: nothing to do."
-    return 0
-  fi
   # The adapter reopens a closed ticket that leaves Done. What it says is not repeated: only the state read back is announced
   route_to_tool "$WORKFLOW_TOOL" update-status "$DECIDE_TICKET" "In progress" </dev/null >/dev/null || revive_unfinished "was not put back In progress" || exit 1
   status=$(route_to_tool "$WORKFLOW_TOOL" get-ticket "$DECIDE_TICKET" --json </dev/null | jq -ers 'if length == 1 then .[0] | "\(.state) \(.boardStatus)" | ascii_downcase else error("unreadable") end' 2>/dev/null) || status=""
@@ -2358,9 +2381,14 @@ spike_revive() {
   echo "  The token for the next update: ${SPIKE_TOKEN}"
 }
 
-# render_revival <date and decision>: the Decision section of a revival
+check_revival_token() {
+  [[ "$1" == "$SPIKE_TOKEN" ]] || decide_refuse 2 "The record of $(decide_ref "$DECIDE_TICKET") is not the one you read (--from does not name the current revision, ${SPIKE_TOKEN%%-*})." \
+    "Read it, then revive the spike with the token it gives: workflow-cli.sh spike show ${DECIDE_TICKET}"
+}
+
+# render_revival <date and decision> <revision>: the Decision section of a revival, which names its own revision as a decision does
 render_revival() {
-  printf -- '- Revived: %s\n\n#### What changed\n\n%s\n' "$1" "$(sed '/[^[:space:]]/,$!d' "$SPIKE_TMP/text-reason.md")"
+  printf -- '- Revived: %s\n- Recorded in: revision %s\n\n#### What changed\n\n%s\n' "$1" "$2" "$(sed '/[^[:space:]]/,$!d' "$SPIKE_TMP/text-reason.md")"
 }
 
 revive_unfinished() {
@@ -2384,7 +2412,7 @@ SPIKE_SEARCH_JQ='
   | if ($title + "\n" + (($revisions[0].body // "") | searched)) | matches then "current"
     else [$revisions[1:][] | select(($title + "\n" + (.body | searched)) | matches) | .revision][0] // empty end'
 spike_search() {
-  local words found ticket count=0 read=0 unread="" complete
+  local words found ticket total count=0 read=0 unread="" complete
   require_spike_commands "the search of spikes" find-tickets get-ticket
   make_spike_tmp
   printf '%s\n' "$*" >"$SPIKE_TMP/words.txt"
@@ -2402,8 +2430,11 @@ spike_search() {
     echo "  An adapter older than this command cannot list tickets by type (sf update), nor a tool that does not have the type sf-spike." >&2
     return 1
   fi
+  total=$(grep -c . <<<"$found")
   while IFS= read -r ticket <&3; do
     [[ -n "$ticket" ]] || continue
+    # The board is asked for each one: a long search says that it goes on, apart from its result
+    [[ "$read" -eq 0 || $((read % 25)) -ne 0 ]] || echo "  ${read} of ${total} spikes read…" >&2
     if ! ticket_is_valid "$ticket"; then
       echo "✗ The list of spikes names what is no ticket of this project: $(spike_clean <<<"$ticket")" >&2
       complete=false

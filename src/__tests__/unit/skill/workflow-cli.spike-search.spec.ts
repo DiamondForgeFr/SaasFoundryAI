@@ -173,6 +173,26 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
       }
     })
 
+    it('refuses words that are not UTF-8', async () => {
+      const res = await new Promise<Run>((resolve) =>
+        execFile(
+          '/bin/bash',
+          ['-c', '"$0" "$1" spike search "$(printf "caf\\351")"', '/bin/bash', workflow],
+          { cwd: dir, env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, GH_REPO: 'FakeOrg/FakeRepo', PWD: dir } },
+          (error, stdout, stderr) => resolve({ code: error ? Number(error.code) : 0, stdout, stderr })
+        )
+      )
+      expect([res.code, res.stdout, res.stderr]).toEqual([1, '', expect.stringContaining('not valid UTF-8')])
+    })
+
+    it('says on stderr, every 25 spikes, that it goes on', async () => {
+      const list = JSON.stringify({ complete: true, tickets: Array.from({ length: 51 }, () => ({ number: id })) })
+      wrapBoard(`case "$1" in find-tickets) echo '${list}'; exit ;; get-ticket) cat "$here/one.json"; exit ;; esac`)
+      writeFileSync(path.join(dir, 'one.json'), JSON.stringify({ ...issue(), boardStatus: 'In progress' }))
+      const res = await search('blockchain')
+      expect([res.code, res.stdout, res.stderr]).toEqual([0, 'No spike matches: 51 read.\n', '  25 of 51 spikes read…\n  50 of 51 spikes read…\n'])
+    })
+
     it('prints no control character of a title or a record', async () => {
       await drop()
       const changed = issue()
@@ -268,7 +288,9 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
       const none = await search('blockchain')
       expect([none.code, none.stdout]).toEqual([1, ''])
       expect(none.stderr).toContain(`Not read, or not to its end: ${ref}12.`)
-      expect((await search('sqlite')).stdout).toContain('Decision: not known, its record is damaged')
+      const found = await search('sqlite')
+      expect([found.code, found.stdout]).toEqual([1, expect.stringContaining('Decision: not known, its record is damaged')])
+      expect(found.stderr).toContain(`Not read, or not to its end: ${ref}12.`)
     })
 
     it('refuses by name an adapter that cannot list tickets', async () => {
@@ -304,7 +326,7 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
       expect(issue().state).toBe('OPEN')
       expect(status()).toBe('In progress')
       expect(issue().comments.slice(0, -1)).toEqual(before)
-      expect(decision()).toBe(`- Revived: ${today()}, from the decision ${word} of revision 3\n\n#### What changed\n\nA customer\npays for it`)
+      expect(decision()).toBe(`- Revived: ${today()}, from the decision ${word} of revision 3\n- Recorded in: revision 4\n\n#### What changed\n\nA customer\npays for it`)
       expect(bodies().at(-1)).toContain('Revision 4, ')
       expect(bodies().at(-1)).toContain('A local cache in SQLite')
       expect(res.stdout).toContain(await token())
@@ -353,6 +375,75 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
       await record('### Size\n\nSmall\n')
       expect((await revive()).code).toBe(0)
       expect(decision()).toContain('from the decision drop of revision 3')
+    })
+
+    it('says what to do with an unfinished go that the brainstorm has left behind: decide again', async () => {
+      await run(['decide', id, 'go', '--drafting', 'new', '--from', await token()], { FAKE_FAIL: 'issue create*' })
+      await record('### Size\n\nSmall\n')
+      const res = await revive()
+      expect([res.code, res.stderr]).toEqual([2, expect.stringContaining(`decide ${id} <go|answered|park|drop> … --from ${await token()}`)])
+      expect(res.stderr).not.toContain('--finish')
+      expect((await decide(['drop', '--reason', 'No'])).code).toBe(0)
+    })
+
+    it('says that a spike reopened by hand is finished again first, then revived', async () => {
+      await drop()
+      save({ ...issue(), state: 'OPEN' })
+      move('In progress')
+      const res = await revive()
+      expect([res.code, res.stderr]).toEqual([2, expect.stringContaining('Moved or reopened by hand: the same.')])
+      await must(['decide', id, 'drop', '--finish'])
+      expect((await revive()).code).toBe(0)
+    })
+
+    it('revives a parked spike that was closed by hand since', async () => {
+      await decide(['park', '--reason', 'Later'])
+      save({ ...issue(), state: 'CLOSED' })
+      move('Done')
+      expect(await revive()).toMatchObject({ code: 0, stderr: '' })
+      expect(decision()).toContain('from the decision park of revision 3')
+      expect([issue().state, status()]).toEqual(['OPEN', 'In progress'])
+    })
+
+    it('does not reopen, on a command given before, a spike whose record went on after its revival', async () => {
+      await drop()
+      const old = ['spike', 'revive', id, '--reason', 'Yes', '--from', await token()]
+      await must(old)
+      await record('### Size\n\nSmall\n')
+      save({ ...issue(), state: 'CLOSED' })
+      move('Done')
+      const res = await run(old)
+      expect([res.code, res.stderr]).toEqual([2, expect.stringContaining('--from does not name the current revision, 5')])
+      expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
+      expect((await revive('Yes')).code).toBe(0)
+      expect([issue().state, status(), bodies().length]).toEqual(['OPEN', 'In progress', 5])
+    })
+
+    it('puts the Epic of the spike back to work, and tells the ledger of the clone', async () => {
+      await drop()
+      save({ ...issue(), number: 50, comments: [] })
+      writeFileSync(path.join(dir, 'type-50'), 'sf-epic')
+      move('Backlog', 50)
+      mkdirSync(path.join(dir, 'node_modules/.bin'), { recursive: true })
+      const cli = path.join(dir, 'node_modules/.bin/saasfoundryai')
+      writeFileSync(cli, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${dir}/ledger.log'\n`)
+      chmodSync(cli, 0o755)
+      expect((await revive()).code).toBe(0)
+      expect(status(50)).toBe('In progress')
+      // The ledger is told in the background, and keeps numbers only
+      if (style === 'key') return
+      const told = (): string => (existsSync(path.join(dir, 'ledger.log')) ? readFileSync(path.join(dir, 'ledger.log'), 'utf8') : '')
+      for (let n = 0; n < 200 && !told().includes('status-event 12 In progress'); n += 1) await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(told()).toContain('agents outcome status-event 12 In progress\n')
+    })
+
+    it.each(['get-ticket', 'comment', 'get-issue-type', 'update-status'])('refuses by name an adapter that lacks %s, before anything is written', async (command) => {
+      await drop()
+      const from = await token()
+      wrapBoard(`if [ "$1" = capabilities ]; then "$real" capabilities | jq -c '.commands -= ["${command}"] | .optional |= map_values(. - ["${command}"])'; exit; fi`)
+      const res = await run(['spike', 'revive', id, '--reason', 'Yes', '--from', from])
+      expect([res.code, res.stderr]).toEqual([2, expect.stringContaining(`'${command}'`)])
+      expect(bodies()).toHaveLength(3)
     })
 
     it('refuses another revision than the current one, and none', async () => {
@@ -413,6 +504,7 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
         ['the reading back of the post', nth('get-ticket', 2, 'exit 1'), 4],
         ['the move', nth('update-status', 1, 'exit 1'), 4],
         ['a move that says yes and does nothing', nth('update-status', 1, 'exit 0'), 4],
+        ['a move of the board that leaves the ticket closed', nth('update-status', 1, `printf 'In progress' > "$here/status-12"; exit 0`), 4],
         ['the reading back of the move', nth('get-ticket', 3, 'exit 1'), 4]
       ])('at %s', async (_, script, left) => {
         await drop()
@@ -471,17 +563,56 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
       expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
     })
 
+    it('does not reopen an answered one either', async () => {
+      await decide(['answered', '--answer', 'Yes', '--evidence', 'Seen'])
+      const res = await run(['update-status', id, 'In progress'])
+      expect([res.code, res.stderr]).toEqual([2, expect.stringContaining(`(answered): update-status does not take that back`)])
+      expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
+    })
+
     it('does not start a parked one, which may stay in Backlog', async () => {
       await decide(['park', '--reason', 'Later'])
       expect((await run(['update-status', id, 'In progress'])).code).toBe(2)
       expect((await run(['update-status', id, 'Backlog'])).code).toBe(0)
     })
 
-    it('starts one that has no decision, and one whose record cannot be read, as before', async () => {
+    it('starts one that has no decision, and one that has no record', async () => {
+      move('Backlog')
+      expect(await run(['update-status', id, 'In progress'])).toMatchObject({ code: 0, stderr: '' })
+      save({ ...issue(), comments: [] })
       move('Backlog')
       expect((await run(['update-status', id, 'In progress'])).code).toBe(0)
+    })
+
+    it('does not reopen one whose record cannot be read: a decision may stand on it', async () => {
       await drop()
-      expect((await run(['update-status', id, 'In progress'], { FAKE_FAIL: 'issue view 12 *comments*' })).code).toBe(0)
+      const res = await run(['update-status', id, 'In progress'], { FAKE_FAIL: 'issue view 12 *comments*' })
+      expect([res.code, res.stderr]).toEqual([2, expect.stringContaining('could not be read, so whether a decision stands on it is not known. Nothing was moved.\n  Run it again')])
+      expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
+    })
+
+    it('does not reopen one whose record is damaged, and says which comment', async () => {
+      await drop()
+      const changed = issue()
+      changed.comments[2].body = changed.comments[2].body.replace('## Brainstorm', '# Brainstorm')
+      save(changed)
+      const res = await run(['update-status', id, 'In progress'])
+      expect([res.code, res.stderr]).toEqual([2, expect.stringContaining('comment 3 of 3')])
+      expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
+    })
+
+    it('lets it through, with a warning, when the adapter has no command to read the record', async () => {
+      await drop()
+      wrapBoard('if [ "$1" = capabilities ]; then "$real" capabilities | jq -c \'.optional |= map_values(. - ["get-ticket"])\'; exit; fi')
+      const res = await run(['update-status', id, 'In progress'])
+      expect([res.code, res.stderr]).toEqual([0, expect.stringContaining("does not declare 'get-ticket'. The move is made.")])
+    })
+
+    it('reads no record of a ticket that is no spike', async () => {
+      writeFileSync(path.join(dir, 'gh-calls.log'), '')
+      // The spike guard lets it by, and the next one, on the complexity, stops it
+      expect((await run(['update-status', id, 'In progress'], { FAKE_TYPE: 'sf-issue' })).stderr).toContain('has no complexity label')
+      expect(readFileSync(path.join(dir, 'gh-calls.log'), 'utf8')).not.toMatch(/issue view .*comments/)
     })
   })
 })

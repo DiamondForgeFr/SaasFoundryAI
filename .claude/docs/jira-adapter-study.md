@@ -45,7 +45,7 @@ Finding and reviving a spike (#1531) asks two more:
   JQL `project = <P> AND issuetype = <mapped type>`, page by page to the last one; `complete: false` when it stopped before, a non-zero exit when the type is not mapped or a page fails, never an empty
   list. `workflow-cli.sh` compares the words itself, on what `get-ticket --json` gives for each key, so no JQL text search is needed.
 - `update-status <K> "In progress"` on a closed issue moves it out of done and clears its resolution (see `close-ticket` above). `get-ticket --json` then gives `state: OPEN` and
-  `boardStatus: In progress`, which is read back before the revival is announced.
+  `boardStatus: In progress`, which is read back before the revival is announced. Without `get-ticket`, `update-status` cannot tell a decided spike, and only warns.
 
 `workflow-cli.spike-search.spec.ts` runs both commands on a stub of this adapter whose tickets are keys.
 
