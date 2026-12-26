@@ -968,7 +968,7 @@
   },
   {
     "name": "a line with a pipe is no table",
-    "markdown": ["**Commit:** `abc` · **Result:** pass | fail"],
+    "markdown": ["**Commit:** `abc` \u00b7 **Result:** pass | fail"],
     "adf": [
       {
         "type": "paragraph",
@@ -997,7 +997,7 @@
           },
           {
             "type": "text",
-            "text": " · "
+            "text": " \u00b7 "
           },
           {
             "type": "text",
@@ -1475,8 +1475,7 @@
   },
   {
     "name": "a number with nine digits is the highest",
-    "markdown": ["999999999. a", "1. b"],
-    "normal": ["999999999. a", "999999999. b"],
+    "markdown": ["999999999. a", "999999999. b"],
     "adf": [
       {
         "type": "orderedList",
@@ -1511,6 +1510,428 @@
                 ]
               }
             ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a number Jira would not show opens another list",
+    "markdown": ["Failed:", "", "2. export", "5. import", "6. print", "6. sort"],
+    "normal": ["Failed:", "", "2. export", "", "5. import", "6. print", "", "6. sort"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Failed:"
+          }
+        ]
+      },
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 2
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "export"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 5
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "import"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "print"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 6
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "sort"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "one number repeated counts, until another one comes",
+    "markdown": ["1. a", "1. b", "1. c", "4. d", "4. e", "", "text", "", "1. f", "1. g", "2. h"],
+    "normal": ["1. a", "2. b", "3. c", "4. d", "", "4. e", "", "text", "", "1. f", "2. g", "", "2. h"],
+    "adf": [
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 1
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "b"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "c"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "d"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 4
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "e"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "text"
+          }
+        ]
+      },
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 1
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "f"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "g"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 2
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "h"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "the indentation of a fence goes from its code, and four spaces close nothing",
+    "markdown": ["  ```", "    a", " b", "    ```", "c", "  ```"],
+    "normal": ["````", "  a", "b", "  ```", "c", "````"],
+    "adf": [
+      {
+        "type": "codeBlock",
+        "content": [
+          {
+            "type": "text",
+            "text": "  a\nb\n  ```\nc"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "the scheme of a link in upper case",
+    "markdown": ["[a](HTTPS://example.com/A) [b](MAILTO:dev@example.com)"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "a",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "HTTPS://example.com/A"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "b",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "MAILTO:dev@example.com"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "code that would be read back as other code leaves the line as text",
+    "markdown": ["Use `x and ``y`` here"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Use `x and ``y`` here"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "what nobody sees goes, what emoji need stays",
+    "markdown": ["a\u200bb\u200ec\u200fd\u061ce\udb40\udc41f\u2066g\u2069 \ud83d\udc69\u200d\ud83d\udcbb \u2764\ufe0f \u200cx"],
+    "normal": ["abcdefg \ud83d\udc69\u200d\ud83d\udcbb \u2764\ufe0f \u200cx"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "abcdefg \ud83d\udc69\u200d\ud83d\udcbb \u2764\ufe0f \u200cx"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a list that starts again at 1 is another list",
+    "markdown": ["1. a", "2. b", "1. c"],
+    "normal": ["1. a", "2. b", "", "1. c"],
+    "adf": [
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 1
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "b"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 1
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "c"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "code that would be read back as other code, next to an issue",
+    "markdown": ["Use `x and ``y`` [DEMO-1](https://your-domain.atlassian.net/browse/DEMO-1)"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Use `x and ``y`` [DEMO-1](https://your-domain.atlassian.net/browse/DEMO-1)"
           }
         ]
       }

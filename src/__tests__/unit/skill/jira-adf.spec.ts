@@ -54,7 +54,9 @@ function expectValid(adf: unknown, of: string): void {
 function textOf(node: Node, before?: Node): string {
   const address = (of?: Node): unknown => of?.marks?.find((mark) => mark.type === 'link')?.attrs?.href
   const own = (node.text ?? '') + (address(node) === address(before) ? '' : (address(node) ?? ''))
-  return own + (node.attrs?.language ?? '') + (node.attrs?.order ?? '') + (node.content ?? []).map((child, index, all) => textOf(child, all[index - 1])).join('')
+  // The number Jira shows before each item of a numbered list is text too.
+  const number = (index: number): string => (typeof node.attrs?.order === 'number' ? String(node.attrs.order + index) : '')
+  return own + (node.attrs?.language ?? '') + (node.content ?? []).map((child, index, all) => number(index) + textOf(child, all[index - 1])).join('')
 }
 /** The characters of a text that are never Markdown, sorted: the converter may move the Markdown around them, never lose one. */
 const letters = (text: string): string => [...text.replace(/[\s*`[\]()>#+.~_-]/g, '')].sort().join('')
@@ -146,6 +148,12 @@ describe('ADF to Markdown', () => {
     expect(jq('to_markdown', input)).toBe('bottom')
   }, 30_000)
 
+  it('takes the nodes without their document, and says when the document holds none', () => {
+    expect(toMarkdown([{ type: 'paragraph', content: [{ type: 'text', text: 'a' }] }, { type: 'rule' }])).toBe('a\n\n---')
+    expect(toMarkdown({ type: 'doc', content: 'a' })).toBe('[content not shown: doc]')
+    expect(toMarkdown(7)).toBe('[content not shown: unknown]')
+  })
+
   it('survives a document that is not one', () => {
     const odd = [
       { type: 'paragraph', content: 'x' },
@@ -222,6 +230,7 @@ describe('hostile text', () => {
     ['spaces inside a line', (size) => `a${' '.repeat(size)}b`],
     ['brackets', (size) => '['.repeat(size)],
     ['open addresses', (size) => `[a](http://${'(a'.repeat(size / 2)}`],
+    ['a long fence', (size) => `${'`'.repeat(size / 2)}\n${'a\n'.repeat(size / 4)}`],
     ['bold and code on one line', (size) => '**a** `b` '.repeat(size / 10)]
   ])(
     'takes about four times the time for four times the text, not sixteen: %s',
@@ -313,7 +322,7 @@ function random(seed: number): (below: number) => number {
 
 describe('texts drawn at random from the marks of Markdown', () => {
   const pieces =
-    '*|**|***|`|``|```|~~~|[|]|](https://e.com/a)|](https://your-domain.atlassian.net/browse/DEMO-1)|](http://e.com/(b))|(|)|!|_|#|## |>|> |- |* |+ |-|1. |7. |999999999. |---|- - -|\n|\n|\n|\n\n|  |    | |   |a|b|c d|é|\u{1F600}|:|x|1|https://e.com/a|\t|\\|<!-- |-->|& '
+    '*|**|***|`|``|```|~~~|[|]|](https://e.com/a)|](https://your-domain.atlassian.net/browse/DEMO-1)|](http://e.com/(b))|(|)|!|_|#|## |>|> |- |* |+ |-|1. |2. |7. |8. |999999999. |---|- - -|\n|\n|\n|\n\n|  |    | |   |a|b|c d|é|\u{1F600}|:|x|1|https://e.com/a|\t|\\|<!-- |-->|& '
       .split('|')
       .concat(['|', '|---|', '| a | b |\n|---|---|\n', '\r\n', '**[a](https://e.com)**', '**a `b` c**', '```js title=x\n', '\n  ', '\n   '])
   const draw = (seed: number, count: number, longest: number): string[] => {
@@ -336,8 +345,10 @@ describe('texts drawn at random from the marks of Markdown', () => {
         const text = texts[index]
         expectValid(adf, text)
         if (again !== normal) throw new Error(`Not stable: ${JSON.stringify({ text, normal, again })}`)
-        // The number of an item is Markdown, as its dash: only the first of a list is kept. An address may cover two links, and is looked for by itself.
-        const words = (from: string): string => letters(addresses.reduce((rest, address) => rest.split(address).join(''), from).replace(/DEMO-1|[0-9]/g, ''))
+        // One number written on several items means "count for me": only then may a digit change. An address may cover two links, and is looked for by itself.
+        const numbers = [...text.matchAll(/([0-9]+)\.(?=\s|$)/g)].map(([, number]) => number)
+        const ignored = new Set(numbers).size === numbers.length ? /DEMO-1/g : /DEMO-1|[0-9]/g
+        const words = (from: string): string => letters(addresses.reduce((rest, address) => rest.split(address).join(''), from).replace(ignored, ''))
         const written = JSON.stringify(adf)
         for (const address of addresses) if (text.includes(address) && !written.includes(address)) throw new Error(`Address lost: ${JSON.stringify({ text, adf })}`)
         if (words(textOf(withoutLinks(adf))) !== words(text)) throw new Error(`Lost in ADF: ${JSON.stringify({ text, adf })}`)
