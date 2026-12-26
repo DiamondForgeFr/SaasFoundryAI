@@ -70,9 +70,9 @@ guard of `update-status` reads that record; who sets the label and when to recor
 
 ## Issue types
 
-Types live at the organisation level, and `workflow.issueTypes` in `.saasfoundry.json` lists them: `ensure-issue-types [--dry-run]` creates the missing ones, `assign-type <issue> <type>` attaches one,
-`delete-issue-type <type>` removes a legacy one. `create-subtask` assigns the type itself, and warns with the command to rerun when it cannot. These three write organisation configuration and need the
-`admin:org` scope: `gh auth refresh --hostname github.com --scopes admin:org`.
+Types live at the organisation level, and `workflow.issueTypes` in `.saasfoundry.json` lists them: `ensure-issue-types [--dry-run]` creates the missing ones, `assign-type <issue> <type>` attaches one
+(not `sf-spike`: `spike convert` does), `delete-issue-type <type>` removes a legacy one. `create-subtask` assigns the type itself, and warns with the command to rerun when it cannot. These three need
+the `admin:org` scope: `gh auth refresh --hostname github.com --scopes admin:org`.
 
 ## Labels
 

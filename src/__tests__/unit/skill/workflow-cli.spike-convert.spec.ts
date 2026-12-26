@@ -1,8 +1,9 @@
-import { execFileSync, spawn } from 'child_process'
+import { spawn } from 'child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 
+import { execFileSync } from '../../helpers/bounded-child'
 import { installCreationScripts } from '../../helpers/creation-scripts'
 import { installKeyStyleAdapter, SPIKE_GH } from '../../helpers/spike-board'
 
@@ -84,6 +85,7 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
   let template: string
   let dir: string
   const id = `${prefix}12`
+  const ticketUrl = style === 'number' ? 'https://github.com/FakeOrg/FakeRepo/issues/12' : 'https://your-domain.atlassian.net/browse/PROJ-12'
 
   beforeAll(() => {
     template = mkdtempSync(path.join(tmpdir(), 'sf-spike-convert-template-'))
@@ -261,8 +263,10 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
         expect(parts.length).toBeGreaterThan(1)
         expect(Math.max(...parts.map((part) => [...part].length))).toBeLessThan(25_000)
         expect(parts.at(-1)).toBe(records()[0])
-        expect(records()[0]).toContain(`It goes on in the comments of this ticket titled "Original description, part 2 of ${parts.length}" and after.`)
-        parts.slice(0, -1).forEach((part, n) => expect(part.startsWith(`## Original description, part ${n + 2} of ${parts.length}\n\n>`)).toBe(true))
+        const digest = /^## Original description ([0-9a-f]{8}), /.exec(parts[0])?.[1] ?? ''
+        expect(digest).not.toBe('')
+        expect(records()[0]).toContain(`It goes on in the comments of this ticket titled "Original description ${digest}, part 2 of ${parts.length}" and after.`)
+        parts.slice(0, -1).forEach((part, n) => expect(part.startsWith(`## Original description ${digest}, part ${n + 2} of ${parts.length}\n\n>`)).toBe(true))
         const all = [originalOf(records()[0]), ...parts.slice(0, -1).map(unquoted)].join('\n')
         expect(all.replace(/\n/g, '')).toBe(body.replace(/\n/g, ''))
         if (body.includes('words')) expect(all).toBe(body.replace(/\n+$/, ''))
@@ -317,11 +321,41 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
           git(dir, 'push', '-q', 'origin', 'develop')
           git(dir, 'reset', '-q', '--hard', 'HEAD~1')
         },
-        'is named by a commit of develop'
+        'is named by a commit: '
       ],
-      ['a commit on the branch of its parent', () => push('feature/50-parent', `feat(${ref}12): its part`), 'has a commit: '],
-      ['a commit listed in a squash elsewhere', () => push('feature/50-parent', `feat: all\n\n* fix(${ref}12): its part`), 'has a commit: '],
-      ['a commit nobody pushed', () => void git(dir, 'commit', '-q', '--allow-empty', '-m', `[${ref}12] offline`), 'has a commit: '],
+      ['a commit on the branch of its parent', () => push('feature/50-parent', `feat(${ref}12): its part`), 'is named by a commit: '],
+      ['a commit listed in a squash elsewhere', () => push('feature/50-parent', `feat: all\n\n* fix(${ref}12): its part`), 'is named by a commit: '],
+      ['a commit nobody pushed', () => void git(dir, 'commit', '-q', '--allow-empty', '-m', `[${ref}12] offline`), 'is named by a commit: '],
+      [
+        'a commit nobody pushed on a detached HEAD',
+        () => {
+          git(dir, 'checkout', '-q', '--detach')
+          git(dir, 'commit', '-q', '--allow-empty', '-m', `feat(${ref}12): offline`)
+        },
+        'is named by a commit: '
+      ],
+      // The other ways code names a ticket: a merge, a URL, a scope, a list, a prefix
+      ...[
+        `Merge branch 'feature/${id}-offline' into develop`,
+        `Merge pull request #7 from FakeOrg/fix/${id}`,
+        `Merge branch 'feature/offline-${id}'`,
+        `fix: offline\n\nCloses ${ticketUrl}`,
+        `feat(api): offline (${ref}12)`,
+        `feat(${ref}11, ${ref}12): offline`
+      ].map((message): Case => [`a commit elsewhere, ${JSON.stringify(message)}`, () => push('chore/other', message), 'is named by a commit: ']),
+      ...[
+        `Resolves ${ticketUrl}`,
+        `Text.\r\n\r\nPart of ${ticketUrl}\r\n`,
+        `Refs ${ref}12`,
+        `Resolves ${ref}11, ${ref}12`,
+        `Closes: ${ref}11, ${ticketUrl} and ${ref}13`,
+        `Fixes [${ref}12](${ticketUrl})`
+      ].map((body): Case => [`a merged pull request, ${JSON.stringify(body)}`, () => pull({ body, state: 'MERGED' }), 'has a pull request: #7 (merged)']),
+      ...(style === 'number'
+        ? ['feature/issue-12-offline', 'gh-12-offline', 'feature/GH12', 'ticket_12', 'feature/offline-12']
+        : ['feature/proj-12-offline', 'proj-12', 'feature/offline_PROJ-12']
+      ).map((branch): Case => [`a branch named ${branch}`, () => push(branch, 'chore: x'), `has a branch: ${branch}`]),
+      ['a branch of another remote', () => void git(dir, 'update-ref', `refs/remotes/fork/feature/${id}-offline`, 'HEAD'), `has a branch: fork/feature/${id}-offline`],
       ['children, all Done', () => undefined, 'has 1 child ticket(s)', { FAKE_CHILDREN: '[[{"number":40}]]' }],
       ['an epic', () => undefined, 'is an epic', { FAKE_TYPE: 'sf-epic' }],
       ['a ticket that drafts the SRS', label('srs:new'), "carries 'srs:new'"],
@@ -351,8 +385,9 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
     }
 
     it('takes no other ticket for this one', async () => {
-      push(`feature/${prefix}112-offline`, `feat(${ref}112): not ours, nor ${ref}12, only named`)
+      push(`feature/${prefix}112-offline`, `feat(${ref}112): not ours\n\nCloses ${ticketUrl}0 and ${ticketUrl.replace(/12$/, '512')}`)
       push('rc-1.12.0', `chore(${ref}120): release 12`)
+      push(`feature/${prefix}412-x`, `Merge branch 'feature/${prefix}112-12x' into rc-1.12.0`)
       pull({ number: 12, title: `feat(${ref}112): x`, headRefName: `feature/${prefix}121-x`, body: `Resolves ${ref}112\nSee ${ref}12` })
       const res = await convert()
       expect([res.code, res.stderr]).toEqual([0, ''])
@@ -417,7 +452,7 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
       expect([cut.code, cut.stderr.includes('were not fetched whole')]).toEqual([1, true])
       rmSync(path.join(dir, 'bin/git'))
       const whole = await convert()
-      expect(whole.stderr).toContain('is named by a commit of develop')
+      expect(whole.stderr).toContain('is named by a commit: ')
       expect([whole.code, writes()]).toEqual([2, []])
     })
 
@@ -469,7 +504,7 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
           else seen.unfinished += 1
           if (stopped.records === 1 && stopped.type !== 'sf-spike') seen.recorded += 1
           const second = await convert({}, project)
-          expect({ ...stopped, code: second.code, stderr: second.stderr.replace(/^The conversion of .*\n/, '') }).toEqual({ ...stopped, code: 0, stderr: '' })
+          expect({ ...stopped, code: second.code, stderr: second.stderr.replace(/^This conversion of .*\n/, '') }).toEqual({ ...stopped, code: 0, stderr: '' })
           expect({ ...stopped, type: type(project), bodies: bodies(project) }).toEqual({ ...stopped, type: 'sf-spike', bodies: expected })
           const third = await convert({}, project)
           expect([third.code, third.stdout, bodies(project)]).toEqual([0, `${ref}12 is already a spike and has its brainstorm record: nothing to do.\n`, expected])
@@ -499,15 +534,85 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
       expect(type()).toBe('sf-story')
       git(path.join(root(dir), 'origin.git'), 'branch', '-D', `feature/${id}-offline`)
       const done = await convert()
-      expect([done.code, done.stderr, type(), records().length]).toEqual([0, `The conversion of ${ref}12 was recorded on ${today()}, with its reason: only the type was missing.\n`, 'sf-spike', 1])
+      expect([done.code, done.stderr, type(), records().length]).toEqual([
+        0,
+        `This conversion of ${ref}12 was recorded on ${today()}, with the same reason and description: only the type was missing.\n`,
+        'sf-spike',
+        1
+      ])
     })
 
-    it('gives no type when the record is not read back as it was posted', async () => {
-      const gh = path.join(dir, 'bin/gh')
-      writeFileSync(gh, SPIKE_GH.replace('authorAssociation: "OWNER"}]\'', 'authorAssociation: "NONE"}]\''))
+    // An interrupted run, or a type set back by hand: what the second command says that the record does not is recorded
+    it('records another reason or another description given the second time', async () => {
+      await convert({ FAKE_FAIL: '*updateIssueIssueType*' })
+      expect((await run(['spike', 'convert', id, '--reason', 'Another reason'])).code).toBe(0)
+      expect(records()).toHaveLength(2)
+      expect(records()[1]).toContain('\n> Another reason\n')
+      expect(records()[1]).toContain('\n#### Before the conversion\n\nThis section held an earlier conversion: read it in revision 1.\n')
+      writeFileSync(path.join(dir, 'type-12'), 'sf-story')
+      save({ ...issue(), body: 'Make it work offline, and fast' })
+      expect((await run(['spike', 'convert', id, '--reason', 'Another reason'])).code).toBe(0)
+      expect(records()).toHaveLength(3)
+      expect(records()[2]).toContain('\n> Make it work offline, and fast\n')
+      // Shorter, by its last lines: still another description
+      save({ ...issue(), body: 'One\n\nTwo' })
+      writeFileSync(path.join(dir, 'type-12'), 'sf-story')
+      await run(['spike', 'convert', id, '--reason', 'Another reason'])
+      save({ ...issue(), body: 'One' })
+      writeFileSync(path.join(dir, 'type-12'), 'sf-story')
+      await run(['spike', 'convert', id, '--reason', 'Another reason'])
+      expect(records()).toHaveLength(5)
+      writeFileSync(path.join(dir, 'type-12'), 'sf-story')
+      expect((await run(['spike', 'convert', id, '--reason', 'Another reason'])).stderr).toContain('only the type was missing')
+      expect(records()).toHaveLength(5)
+    })
+
+    it('titles the parts of two versions of a long description apart', async () => {
+      save({ ...issue(), body: LONG })
+      await convert({ FAKE_FAIL: '*updateIssueIssueType*' })
+      save({ ...issue(), body: `${LONG}And one more line` })
+      expect((await convert()).code).toBe(0)
+      const titles = bodies()
+        .filter((body) => body.startsWith('## Original'))
+        .map((body) => body.split('\n')[0])
+      expect(titles).toHaveLength(2)
+      expect(new Set(titles).size).toBe(2)
+      expect(records()[1]).toContain(`titled "${titles[1].slice(3)}"`)
+    })
+
+    it.each([
+      ['a short description, on its record', 'Short'],
+      ['a long one, on its second part', LONG]
+    ])('an account whose comments do not count posts once, and is told why: %s', async (_name, body) => {
+      save({ ...issue(), body })
+      writeFileSync(path.join(dir, 'bin/gh'), SPIKE_GH.replace('authorAssociation: "OWNER"}]\'', 'authorAssociation: "CONTRIBUTOR"}]\''))
+      const first = await convert()
+      expect([first.code, type(), issue().comments.length]).toEqual([1, 'sf-story', 1])
+      expect(first.stderr).toContain('comment 1 holds this conversion, and its author is not an owner, a member or a collaborator')
+      expect(first.stderr).not.toContain('Run the same command again')
+      const second = await convert()
+      expect([second.code, type(), issue().comments.length]).toEqual([2, 'sf-story', 1])
+      expect(second.stderr).toContain('Delete that comment')
+    })
+
+    it.each([
+      ['the record', 'Short', 'Shorten the reason, or the description'],
+      ['a part of the description', LONG, 'Shorten the description']
+    ])('says what to shorten when the tool takes no text that long: %s', async (_name, body, advice) => {
+      save({ ...issue(), body })
+      wrapBoard('[ "$1" != comment ] || { echo "too long" >&2; exit 2; }')
+      const before = issue()
       const res = await convert()
-      expect([res.code, type()]).toEqual([1, 'sf-story'])
-      expect(res.stderr).toContain('is not a spike yet')
+      expect([res.code, res.stderr.includes(advice), res.stderr.includes('Run the same command again')]).toEqual([2, true, false])
+      expectUntouched(before)
+    })
+
+    it('says so for a revision too', async () => {
+      await convert()
+      writeFileSync(path.join(dir, 'type-12'), 'sf-story')
+      wrapBoard('[ "$1" != comment ] || { echo "too long" >&2; exit 2; }')
+      const res = await run(['spike', 'convert', id, '--reason', 'Another reason'])
+      expect([res.code, res.stderr.includes('open a spike that links to'), res.stderr.includes('same token')]).toEqual([2, true, false])
     })
 
     it('says how to finish a spike that has no record, which is no conversion', async () => {

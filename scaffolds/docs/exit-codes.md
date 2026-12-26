@@ -206,8 +206,9 @@ on one whose record cannot be read. An adapter that does not declare `get-ticket
 
 `workflow-cli.sh spike convert` (#1588) exits `2` when it says no on purpose, and nothing was done: the adapter lacks a command, the project declares no `sf-spike`, its code is not on GitHub, the
 ticket is an epic, closed, off the board, in another status than Backlog or In progress, an SRS drafting ticket or a child delivered on its parent's pull request, it has a child, a branch, a commit or
-a pull request, its record is damaged, it is a spike that has no record, or the command runs in a delegated worktree. It exits `1` for a call that cannot be used, for a fact that could not be read
-(named, nothing was done), and for a conversion that is not carried out to its end: the message says what is missing, and the same command finishes it. A ticket already converted exits `0`.
+a pull request, its record is damaged, it is a spike that has no record, a comment of an account that does not count already holds this conversion, or the command runs in a delegated worktree. It
+exits `2` too when a text is longer than a comment may be: the ticket keeps its type, and the message says what to shorten. It exits `1` for a call that cannot be used, for a fact that could not be
+read (named, nothing was done), and for a conversion that is not carried out to its end: the message says what is missing, and the same command finishes it. A ticket already converted exits `0`.
 `get-issue-type` exits `3` for a ticket that was read and has no type, which `1` (a failed read) does not say; a caller that takes every other code than `0` as "unknown" needs no change. `assign-type`
 exits `2` for `sf-spike` outside a creation and a conversion, before anything is read.
 

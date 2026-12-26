@@ -716,17 +716,27 @@ workflow-cli.sh spike convert <ticket> --reason "<why it is a question>"
 
 - **The ticket gets the type `sf-spike` and a brainstorm record.** The Problem section holds the date, the previous type, your reason and the original description, quoted. Its title, description,
   status, milestone and parent stay as they were.
-- **A long description** goes on in comments titled `Original description, part 2 of 3`, posted before the record.
+- **A long description** goes on in comments titled `Original description 1a2b3c4d, part 2 of 3`, posted before the record. The digest tells its parts from those of another version of the description.
 - **Only from Backlog or In progress**, and only for an open ticket.
-- **A ticket that has code is refused**, since a spike closes with no review. The command looks for a branch (on origin or on your machine), a pull request (open, closed or merged), a commit that
-  names the ticket on the working branch, and a commit of the ticket on any other branch. The refusal says what it found.
+- **A ticket that has code is refused**, since a spike closes with no review. The command looks for a branch (on origin or on your machine), a pull request (open, closed or merged), and a commit that
+  names the ticket on any branch. The refusal says what it found.
 - **Also refused**: an epic, a ticket that has children, an SRS drafting ticket, a child delivered on its parent's pull request (`nature:bundled-pr`), and a project whose code is not on GitHub.
 - **What cannot be read refuses too.** The message names it, and nothing is changed.
 - **Refused for work that is not its own**, for example a commit that only mentions the ticket? Open a spike that links to it: `create-ticket spike "<title>"`.
-- **Run the same command again after an interruption.** The type is given last, so the ticket is never a spike without its record. The second run does what is left and posts no second record.
+- **Run the same command again after an interruption.** The type is given last, so the ticket is never a spike without its record. The second run does what is left and posts nothing twice. If you gave
+  another reason, or the description changed meanwhile, that is a new revision of the record.
+- **The account that runs it must count.** As for any revision, GitHub must report it as an owner, a member or a collaborator. If it does not, the ticket keeps its type and the command says which
+  comment to delete. A private membership can cause this.
 - **It is yours to ask**, as the decision is: a delegated agent is refused in the same two places. `assign-type <ticket> sf-spike` is refused as well, and names this command.
 
-One case it cannot see: a child delivered on the branch of its parent, without the label, whose commits name only the parent.
+It cannot see code that does not name the ticket in a way it reads. Check these yourself:
+
+- a child delivered on the branch of its parent, without the label, whose commits name only the parent;
+- a pull request whose text only mentions the ticket (`see #12`), without a word such as `Resolves`, `Part of` or `Refs` before it;
+- a branch with the number in the middle of its description, such as `feature/offline-12-cache`, when no commit names the ticket;
+- commits that are only in another clone, or on a remote that this clone has not fetched. Only `origin` is fetched.
+
+It can also refuse too much: an issue URL counts whatever its repository, and a branch such as `chore/node-12` counts for ticket 12.
 
 ## Other board tools
 

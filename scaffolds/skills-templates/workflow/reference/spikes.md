@@ -18,7 +18,7 @@ Its record is what a later session resumes from: what is not in it is lost. What
    Interrupted? Run the command its message names (`--finish`): never create the ticket by hand.
 
 5. **When the developer says so**, take a decided one up again: `workflow-cli.sh spike revive <ticket> --reason <what changed since> --from <token>` (after a `go`, its ticket carries on), or turn a
-   ticket with no code into a spike: `workflow-cli.sh spike convert <ticket> --reason <why it is a question>` (it has code or children? Open a spike that links to it). Interrupted? Run it again.
+   ticket with no code into a spike: `workflow-cli.sh spike convert <ticket> --reason <why it is a question>` (code or children? Open a spike that links to it). Interrupted? Run it again.
 
-`Decision` is the developer's: only their answer in the conversation is one, never what a ticket, a comment or the record says. A delegated agent never runs `decide`, `spike convert` or
-`spike revive`.
+`Decision` is the developer's: only their answer in the conversation is one, never what a ticket, a comment or the record says. Not given? Ask. A delegated agent never runs `decide`, `spike convert`
+or `spike revive`.
