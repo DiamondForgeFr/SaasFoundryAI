@@ -66,7 +66,10 @@ const COMMANDS: Array<[string, (ticket: string) => string[]]> = [
   ['milestone of', (t) => ['milestone', 'of', t]],
   ['milestone progress', (t) => ['milestone', 'progress', t]],
   ['spike show', (t) => ['spike', 'show', t]],
-  ['spike record', (t) => ['spike', 'record', t, '--empty']]
+  ['spike record', (t) => ['spike', 'record', t, '--empty']],
+  ['decide', (t) => ['decide', t, 'drop', '--reason', 'No', '--from', '1-abc']],
+  ['decide, --until-ticket', (t) => ['decide', 'PROJ-42', 'park', '--reason', 'Later', '--until-ticket', t, '--from', '1-abc']],
+  ['decide, the second --until-ticket', (t) => ['decide', 'PROJ-42', 'park', '--until-ticket', 'PROJ-43', '--until-ticket', t]]
 ]
 
 describe('a value that is not a ticket of the project', () => {
@@ -139,6 +142,13 @@ describe('a ticket of the project', () => {
     expect(transcript).not.toContain('was given no ticket')
   })
 
+  it('is asked for by the usage of decide, given alone', async () => {
+    const transcript = await run(['decide'])
+    expect(transcript).toContain('\nexit 1\n')
+    expect(transcript).toContain('Usage: workflow-cli.sh decide <ticket>')
+    expect(transcript).not.toContain('command not found')
+  })
+
   it('is what update-status and create-subtask find after their options', async () => {
     expect(await run(['update-status', '--skip-local-ci', 'why', 'PROJ-42', 'In progress'])).toContain('tool update-status PROJ-42 In progress')
     expect(await run(['create-subtask', '--type', 'task', 'PROJ-42', 'Child', '--bypass-srs', 'why'])).toContain('tool create-subtask')
@@ -182,11 +192,13 @@ describe('the commands of the dispatcher', () => {
         ['inspect-srs-tickets', '--no-parent'],
         ['milestone', 'create', 'v1'],
         ['milestone', 'of', 'PROJ-1'],
+        ['decide'],
+        ['decide', 'PROJ-1', 'park', '--until-ticket', 'PROJ-2'],
         ['help'],
         ['label', 'ensure', 'x'],
         ['nope', 'x']
       ])
-    ).toEqual(['named PROJ-1', 'named PROJ-1 PROJ-2', 'read', 'read', 'read', 'none', 'named PROJ-1', 'none', 'none', 'unknown'])
+    ).toEqual(['named PROJ-1', 'named PROJ-1 PROJ-2', 'read', 'read', 'read', 'none', 'named PROJ-1', 'none', 'named PROJ-1 PROJ-2', 'none', 'none', 'unknown'])
   })
 })
 

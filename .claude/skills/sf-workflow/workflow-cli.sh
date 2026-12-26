@@ -1794,15 +1794,16 @@ decide_unfinished() {
   return 1
 }
 
-# The one place that reads a ticket given as an argument, and the one that writes a ticket in a text. 012 is refused: a tool may read it as
-# 12, and the line that ties a ticket to its spike would then have two forms.
+# The one place that reads a ticket given as an argument or named by a record, and the one that writes a ticket in a text. Only a ticket of
+# the project, whole (#1575): not 012, which a tool may read as 12, nor #PROJ-12, since the line that ties a ticket to its spike has one form.
 decide_ticket_arg() {
-  local ticket=${1#\#}
-  [[ "$ticket" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ && ! "$ticket" =~ ^0[0-9]*$ ]] || return 1
+  local ticket=$1
+  [[ "$TICKET_KEY_STYLE" == key ]] || ticket=${ticket#\#}
+  [[ -n "$ticket" ]] && ticket_is_valid "$ticket" || return 1
   printf '%s' "$ticket"
 }
 decide_ref() {
-  if [[ "$1" =~ ^[0-9]+$ ]]; then printf '#%s' "$1"; else printf '%s' "$1"; fi
+  printf '%s%s' "$TICKET_REF" "$1"
 }
 
 # The line that ties the created ticket to the decision, whole: a resumed run looks for it. $1 is the revision that holds the decision.
@@ -1917,9 +1918,9 @@ check_decide_closing() {
 
 # The tickets that say they come from revision $1 of this spike, one on each line. $2 is the date of the decision, so that a long list is
 # not read to its end; without it every ticket is looked through. Returns 1 when the answer is not known: the search failed, or did
-# not reach its end.
+# not reach its end, or it named something that is no ticket of the project.
 decided_tickets() {
-  local marker found since=()
+  local marker found ticket since=()
   marker=$(decide_marker "$1")
   if [[ -n "$2" ]]; then
     found=$(jq -nr --arg d "$2" '"\($d)T00:00:00Z" | fromdateiso8601 - 86400 | todateiso8601' 2>/dev/null) && [[ -n "$found" ]] || return 1
@@ -1928,6 +1929,9 @@ decided_tickets() {
   # An answer with nothing in it is no answer: it would read as "not created"
   found=$(route_to_tool "$WORKFLOW_TOOL" find-tickets --contains "$marker" --state all ${since[@]+"${since[@]}"} </dev/null) &&
     found=$(jq -rs --arg marker "$marker" 'if length != 1 or .[0].complete != true then error("incomplete") else .[0].tickets[] | select((.body // "") | gsub("\r"; "") | split("\n") | any(.[]; . == $marker)) | .number | tostring end' <<<"$found" 2>/dev/null) || return 1
+  while IFS= read -r ticket; do
+    [[ -z "$ticket" ]] || ticket_is_valid "$ticket" || return 1
+  done <<<"$found"
   printf '%s' "$found"
 }
 
@@ -1941,7 +1945,7 @@ find_decided_ticket() {
     found=$(decided_tickets "$1" "" 2>/dev/null) || found=$(decided_tickets "$1" "$(date +%Y-%m-%d)") || found="?"
   fi
   if [[ "$found" == "?" ]]; then
-    echo -e "${ERR_RED}✗ It is not known whether the ticket was already created: the search failed, or did not reach its end.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ It is not known whether the ticket was already created: the search failed, did not reach its end, or named what is no ticket of this project.${ERR_NC}" >&2
     return 1
   fi
   if [[ "$found" == *$'\n'* ]]; then
@@ -1968,9 +1972,10 @@ create_decided_ticket() {
   } >"$SPIKE_TMP/body.md"
   # With --json (#1575) stdout is one object and the lines go to stderr. An adapter that ignores the option prints its lines on stdout.
   "$0" create-ticket "${DECIDE_ARGS[@]}" --json --body-file "$SPIKE_TMP/body.md" </dev/null >"$SPIKE_TMP/created.txt" || status=$?
-  jq -es 'length == 1' "$SPIKE_TMP/created.txt" >/dev/null 2>&1 || cat "$SPIKE_TMP/created.txt"
+  [[ -n "$(ticket_of_object "$SPIKE_TMP/created.txt")" ]] || cat "$SPIKE_TMP/created.txt"
   created=$(created_ticket_of "$SPIKE_TMP/created.txt")
-  [[ "$created" != *$'\n'* && "$created" != "$DECIDE_TICKET" ]] || created=""
+  # Two lines, or what is no ticket of the project: not known to be the one that was created
+  ticket_is_valid "$created" && [[ "$created" != "$DECIDE_TICKET" ]] || created=""
   printf '%s' "$created" >&3
   [[ -n "$created" && "$status" -eq 0 ]]
 }
@@ -2088,10 +2093,10 @@ decide_command() {
   revision=${revision#revision }
   created=$(decide_field Ticket)
   if [[ "$created" == "$DECIDE_NO_TICKET" ]]; then created=""; fi
-  created=${created#\#}
+  [[ "$TICKET_KEY_STYLE" == key ]] || created=${created#\#}
   named=$created
   if [[ -n "$recorded" ]]; then
-    [[ "$recorded" =~ ^(go|answered|park|drop)$ && "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$revision" =~ ^[0-9]{1,6}$ ]] && { [[ -z "$created" ]] || decide_ticket_arg "$created" >/dev/null; } ||
+    [[ "$recorded" =~ ^(go|answered|park|drop)$ && "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$revision" =~ ^[0-9]{1,6}$ ]] && { [[ -z "$created" ]] || ticket_is_valid "$created"; } ||
       decide_refuse 1 "The recorded decision of $(decide_ref "$DECIDE_TICKET") was edited by hand and cannot be read." "Read it, and put its first lines back: workflow-cli.sh spike show ${DECIDE_TICKET}"
     # A decision holds for the text it was taken on: the revision that records it, then for a go the next one, which names its ticket
     current=${SPIKE_TOKEN%%-*} revision=$((10#$revision))
@@ -4943,6 +4948,18 @@ ticket_args() {
         next=$((index + 1))
         if [[ "${!index}" == --ticket ]]; then TICKET_ARGS+=("${!next:-}"); fi
       done
+      ;;
+    # The spike, and the ticket a parked one waits for. Alone, it prints its usage
+    decide)
+      if [[ $# -eq 0 ]]; then
+        TICKET_ARGS_USE=none
+      else
+        TICKET_ARGS=("$1")
+        for ((index = 2; index <= $#; index++)); do
+          next=$((index + 1))
+          if [[ "${!index}" == --until-ticket ]]; then TICKET_ARGS+=("${!next:-}"); fi
+        done
+      fi
       ;;
     milestone)
       case "${1:-}" in
