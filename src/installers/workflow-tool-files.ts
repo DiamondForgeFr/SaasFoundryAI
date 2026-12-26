@@ -216,8 +216,8 @@ export async function refreshToolFiles(root: string, applied: SaaSFoundryManifes
         if (!tool) continue
         const child = await manifestIn(join(root, app))
         const ofApp = Object.fromEntries(Object.entries(child.fileHashes ?? {}).map(([path, hash]) => [`${app}/${path}`, hash]))
-        // The files are rendered from the root: its template says which status documents go with its statuses
-        await refreshApp(root, app, ownRepository, { ...child.workflow, template: workflow.template, tool }, { ...ofApp, ...baselines }, result)
+        // From the manifest of the app, which its statuses and its template come from: a new preset of the root on GitHub leaves both as they are
+        await refreshApp(root, app, ownRepository, { ...child.workflow, template: child.workflow?.template ?? workflow.template, tool }, { ...ofApp, ...baselines }, result)
         await record(root, app, result, child.fileHashes)
       } else {
         // An app of a monorepo is a folder of the project: with no copy of the skill, it has nothing to follow
