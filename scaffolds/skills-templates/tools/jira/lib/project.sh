@@ -15,6 +15,9 @@ JIRA_FACT_JQ="$JIRA_NAME_JQ"'
   def shape($expected): if type == $expected then . else error("shape") end;
   def id: if is_id then . else error("shape") end;'
 
+# The feature of a team-managed project behind Releases. Seen on a real site, not documented by Atlassian.
+JIRA_RELEASES_FEATURE=jsw.agility.releases
+
 # What every filter may use beside the above, for a command that sets it: `include "adf";` in lib/text.sh. jq wants it first.
 JIRA_FACT_INCLUDE=''
 
