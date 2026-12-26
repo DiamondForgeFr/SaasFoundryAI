@@ -67,6 +67,7 @@ const COMMANDS: Array<[string, (ticket: string) => string[]]> = [
   ['milestone progress', (t) => ['milestone', 'progress', t]],
   ['spike show', (t) => ['spike', 'show', t]],
   ['spike record', (t) => ['spike', 'record', t, '--empty']],
+  ['spike revive', (t) => ['spike', 'revive', t, '--reason', 'Yes', '--from', '1-abc']],
   ['decide', (t) => ['decide', t, 'drop', '--reason', 'No', '--from', '1-abc']],
   ['decide, --until-ticket', (t) => ['decide', 'PROJ-42', 'park', '--reason', 'Later', '--until-ticket', t, '--from', '1-abc']],
   ['decide, the second --until-ticket', (t) => ['decide', 'PROJ-42', 'park', '--until-ticket', 'PROJ-43', '--until-ticket', t]]
@@ -194,11 +195,12 @@ describe('the commands of the dispatcher', () => {
         ['milestone', 'of', 'PROJ-1'],
         ['decide'],
         ['decide', 'PROJ-1', 'park', '--until-ticket', 'PROJ-2'],
+        ['spike', 'search', 'PROJ-1'],
         ['help'],
         ['label', 'ensure', 'x'],
         ['nope', 'x']
       ])
-    ).toEqual(['named PROJ-1', 'named PROJ-1 PROJ-2', 'read', 'read', 'read', 'none', 'named PROJ-1', 'none', 'named PROJ-1 PROJ-2', 'none', 'none', 'unknown'])
+    ).toEqual(['named PROJ-1', 'named PROJ-1 PROJ-2', 'read', 'read', 'read', 'none', 'named PROJ-1', 'none', 'named PROJ-1 PROJ-2', 'read', 'none', 'none', 'unknown'])
   })
 })
 
