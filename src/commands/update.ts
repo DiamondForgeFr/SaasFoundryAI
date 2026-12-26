@@ -63,6 +63,7 @@ import {
   validateTechnicalTransitionOptions,
   validateUpdateOutputOptions
 } from './update.options'
+import { ensureSpikeTypeOnBoard, logSpikeTypeReport, spikeTypeReport } from './update.issue-types'
 import { handleProfileTransition } from './update.profile-transition'
 import {
   groupByLockfileRoot,
@@ -1453,6 +1454,11 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
   // original bytes for the transaction compare-and-swap, while building the
   // candidate manifest from this pure in-memory migration result.
   const migrationResult = runManifestMigrations(manifest)
+  // The board side of the migration that declares sf-spike (#1533), run once the manifest that declares it is written
+  const spikeType = spikeTypeReport(manifest, migrationResult.manifest, migrationResult.appliedMigrations)
+  const bringSpikeTypeToBoard = async (): Promise<void> => {
+    if (spikeType) await ensureSpikeTypeOnBoard(spikeType, { interactive: !nonInteractive && process.stdin.isTTY === true })
+  }
   manifest = migrationResult.manifest
   let requestedProfileTransition: UpdateDryRunReport['profileTransition'] | undefined
   const recoveryPending =
@@ -1477,7 +1483,9 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
     if (extraModules.length > 0) {
       throw new Error(`--target-profile cannot be combined with other module additions (${extraModules.join(', ')}). Run a second sf update command for those modules.`)
     }
-    const transition = await handleProfileTransition({ opts, targetProfile, manifest, manifestPath, manifestBytes, cliVersion, conflictStrategy, recoveryPending })
+    const transition = await handleProfileTransition({ opts, targetProfile, manifest, manifestPath, manifestBytes, cliVersion, conflictStrategy, recoveryPending, spikeType })
+    // The transition commits the migrated manifest itself, and a later update finds no migration left to run
+    if (transition.applied) await bringSpikeTypeToBoard()
     if (transition.handled) return
     requestedProfileTransition = transition.profileTransition
     if (transition.addHarness) prefill.selectedModules = [...new Set([...(prefill.selectedModules ?? []), 'harness'])]
@@ -1584,6 +1592,10 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
         }
       : null
     if (languageBackfilled) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'language')
+    if (dryRunReport && spikeType) {
+      dryRunReport.spikeType = spikeType
+      if (spikeType.addedToManifest) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'workflow.issueTypes')
+    }
     if (dryRunReport) {
       const dependencyScan = await dependencyScanReport(manifest, prefill.selectedModules?.includes('harness') === true)
       if (dependencyScan) dryRunReport.dependencyScan = dependencyScan
@@ -1829,6 +1841,7 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
 
     if (!dryRun && manifest.adoption?.refreshPending) {
       console.log(chalk.yellow('  The initial legacy template refresh still has unresolved changes. Resolve them and rerun sf update before adding modules.\n'))
+      await bringSpikeTypeToBoard()
       return
     }
 
@@ -1905,6 +1918,10 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
         )
       }
     }
+
+    // Last of what every update does: the manifest, the skills and the instructions are written, so that nothing depends on GitHub's answer
+    if (!dryRun) await bringSpikeTypeToBoard()
+    else if (spikeType) logSpikeTypeReport(spikeType)
 
     // ─── FLOW 2: Module addition ───
     const availableModules = getAvailableModules(manifest)

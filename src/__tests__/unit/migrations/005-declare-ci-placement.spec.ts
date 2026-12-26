@@ -23,10 +23,9 @@ const manifestWith = (ci?: unknown): SaaSFoundryManifest => ({
 })
 
 describe('migration 005 — declare the CI placement (#1415)', () => {
-  it('goes from 4 to 5 and is the last of the chain', () => {
+  it('goes from 4 to 5 and is the fifth of the chain', () => {
     expect(migration005).toEqual(expect.objectContaining({ from: 4, to: 5, name: 'declare-ci-placement' }))
-    expect(manifestMigrations[manifestMigrations.length - 1]).toBe(migration005)
-    expect(targetManifestVersion()).toBe(5)
+    expect(manifestMigrations[4]).toBe(migration005)
   })
 
   it('records the default placement on a manifest with no ci block, and stamps the version', () => {
@@ -101,8 +100,8 @@ describe('migration 005 — declare the CI placement (#1415)', () => {
 
   it('takes a v4 manifest to the target version through the dispatcher, and a second run changes nothing', () => {
     const first = runManifestMigrations(manifestWith({ overflow: { to: 'github', when: 'loaded' } }))
-    expect(first.appliedMigrations.map((migration) => migration.name)).toEqual(['declare-ci-placement'])
-    expect(first.manifest.manifestVersion).toBe(5)
+    expect(first.appliedMigrations[0].name).toBe('declare-ci-placement')
+    expect(first.manifest.manifestVersion).toBe(targetManifestVersion())
     const second = runManifestMigrations(first.manifest)
     expect(second.appliedMigrations).toEqual([])
     expect(second.manifest).toEqual(first.manifest)

@@ -45,7 +45,8 @@ describe('SaaSFoundryManifest drift-guard', () => {
     expect(snapshot).toEqual({
       // 4: branch patterns name the ticket so the workflow guards can match pull requests (#864).
       // 5: the placement of each kind of CI work is recorded in `ci` (#1415), so the developer sees where it runs and changes it there.
-      targetVersion: 5,
+      // 6: a project that declares its issue types declares sf-spike too, so that create-ticket spike works there (#1533).
+      targetVersion: 6,
       // mainBranch and language added without a version bump: new OPTIONAL fields with
       // read-site fallbacks — the "no migration needed" case of migration-framework.md.
       // For `language`, an absent block resolves exactly like one pinning "en"

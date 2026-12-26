@@ -9,6 +9,7 @@ import { fileExists } from '../utils'
 import { githubRepoOf } from '../status/collect'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { configureBoardView } from './workflow.board-view'
+import { SPIKE_ISSUE_TYPE } from '../workflow/issue-types'
 import { PROJECT_KEY_PATTERN } from '../workflow/ticket-key'
 
 const WORKFLOWS_DIR = path.join(os.homedir(), '.claude', 'workflows')
@@ -68,7 +69,7 @@ export const WORKFLOW_PRESETS = {
       { name: 'sf-story', description: 'Delivers user-observable value', color: 'BLUE' as GitHubProjectColor },
       { name: 'sf-task', description: 'Delivers a technical action (refactor, infra, tooling)', color: 'GRAY' as GitHubProjectColor },
       { name: 'sf-issue', description: 'Defect or unexpected behavior to investigate and fix', color: 'RED' as GitHubProjectColor },
-      { name: 'sf-spike', description: 'An idea to explore, which ends on a decision (no PR, no branch)', color: 'YELLOW' as GitHubProjectColor }
+      { ...SPIKE_ISSUE_TYPE }
     ]
   },
   solo: {
@@ -110,7 +111,7 @@ export const WORKFLOW_PRESETS = {
       { name: 'sf-story', description: 'Delivers user-observable value', color: 'BLUE' as GitHubProjectColor },
       { name: 'sf-task', description: 'Delivers a technical action (refactor, infra, tooling)', color: 'GRAY' as GitHubProjectColor },
       { name: 'sf-issue', description: 'Defect or unexpected behavior to investigate and fix', color: 'RED' as GitHubProjectColor },
-      { name: 'sf-spike', description: 'An idea to explore, which ends on a decision (no PR, no branch)', color: 'YELLOW' as GitHubProjectColor }
+      { ...SPIKE_ISSUE_TYPE }
     ]
   }
 }
