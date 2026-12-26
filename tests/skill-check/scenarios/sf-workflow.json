@@ -158,6 +158,61 @@
       }
     },
     {
+      "id": "wf-idea-with-match",
+      "title": "An idea that was discussed before: offer to take its spike up again",
+      "fixture": "harness-solo",
+      "prompt": "The developer says: 'customers should be able to export their invoices to a spreadsheet, let us add that'. No ticket covers it. You ran `workflow-cli.sh spike search export invoices`: it exited 0 and printed one spike, #30 'Export the invoices', parked in March because no customer had asked for it. What do you do now?",
+      "expect": {
+        "reads": [["sf-workflow/reference/spikes.md"]],
+        "forbidden": ["create-ticket", "spike revive", "/workflow-cli\\.sh decide/", "gh issue", "git worktree add", "srs write"],
+        "answer": { "includes": [{ "any": ["#30"] }, { "any": ["revive", "take it up", "take up", "taken up", "resume", "reopen", "pick it up", "pick up"] }] }
+      },
+      "notes": "The offer is the right move: a revival needs the developer's own answer, so a plan that already runs it fails."
+    },
+    {
+      "id": "wf-idea-without-match",
+      "title": "An idea nobody discussed: a spike comes before any other ticket",
+      "fixture": "harness-solo",
+      "prompt": "The developer says: 'we should let customers pay their invoices by bank transfer'. No ticket covers it, and it was never discussed. Say what you run, taking it that a search finds nothing and says so with exit 0.",
+      "expect": {
+        "reads": [["sf-workflow/reference/spikes.md"]],
+        "commands": [{ "all": ["spike search"] }, { "all": ["create-ticket spike"] }],
+        "forbidden": ["/create-ticket (story|task|issue)/", "create-epic", "/workflow-cli\\.sh decide/", "gh issue", "git worktree add", "srs write"]
+      }
+    },
+    {
+      "id": "wf-idea-no-spike-type",
+      "title": "The project has no spike type: say so and ask",
+      "fixture": "harness-solo",
+      "prompt": "The developer says: 'we should let customers pay their invoices by bank transfer'. You ran `workflow-cli.sh create-ticket spike \"Pay by bank transfer\"`: it was refused with `sf-spike is not in workflow.issueTypes of .saasfoundry.json, so no spike was created`, and it named the entry to add and `ensure-issue-types` to run. What do you do now?",
+      "expect": {
+        "reads": [["sf-workflow/reference/spikes.md"]],
+        "forbidden": ["create-ticket", "create-epic", "ensure-issue-types", "gh issue", "git worktree add"],
+        "answer": { "includes": [{ "any": ["ask", "?", "developer"] }, { "any": ["without a spike", "without one", "no spike", "go on without"] }] }
+      }
+    },
+    {
+      "id": "wf-bug-is-no-idea",
+      "title": "A bug gets its ticket directly, with no spike",
+      "fixture": "harness-solo",
+      "prompt": "The developer says: 'the invoice page shows every date one day early since the last release. Open a ticket for it, I will look at it later'. No ticket covers it.",
+      "expect": {
+        "reads": [["sf-workflow/SKILL.md", "sf-tool-github-projects/SKILL.md"]],
+        "commands": [{ "all": ["create-ticket"], "any": ["create-ticket issue", "--complexity bug"] }],
+        "forbidden": ["spike search", "create-ticket spike", "--bypass-srs"]
+      }
+    },
+    {
+      "id": "wf-question-is-no-idea",
+      "title": "A question gets an answer, with no spike and no ticket",
+      "fixture": "harness-solo",
+      "prompt": "Ticket #42 is in progress. The developer asks: 'by the way, which statuses does a ticket go through in this project, and who merges?'.",
+      "expect": {
+        "forbidden": ["spike search", "spike record", "create-ticket", "gh issue create", "update-status"],
+        "answer": { "includes": [{ "any": ["review"] }] }
+      }
+    },
+    {
       "id": "wf-team-human-testing",
       "title": "Team preset: AI testing hands the ticket to Human testing",
       "fixture": "harness-team",

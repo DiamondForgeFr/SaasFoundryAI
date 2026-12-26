@@ -632,6 +632,25 @@ ouvrir des spikes, ajoutez `{ "name": "sf-spike", "color": "YELLOW" }` à `workf
   `{complete, tickets: [{number}]}`. Il répond `complete: false` quand il n'est pas allé au bout, et échoue pour un type qu'il ne connaît pas. `update-status <ticket> "In progress"` rouvre un ticket
   fermé, et `get-ticket --json` répond alors `state: OPEN` avec ce statut.
 
+### Une idée ouvre d'abord un spike
+
+Les instructions de chaque projet disent à ses agents quoi faire quand vous amenez une idée : quelque chose de nouveau que le projet pourrait gagner (une fonctionnalité, un changement de processus, un
+module) et qu'aucun ticket ni aucune page SRS ne porte encore. L'agent cherche dans les spikes avant de rédiger, de planifier ou de coder quoi que ce soit. Si l'un correspond, il propose de le
+reprendre. Sinon il en ouvre un et y consigne ce qui a été dit. Il ne rédige jamais la SRS d'une idée qui n'a ni spike ni ticket de rédaction.
+
+| Ce que vous dites                                                              | Ce que fait l'agent                                         |
+| ------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| Une idée, même formulée comme une demande (« ajoute… », « il nous faut… »)     | Cherche dans les spikes, puis en propose un ou l'ouvre      |
+| Un bug, ou un entretien qui ne change aucun comportement                       | Crée son ticket directement, sans spike                     |
+| Une question                                                                   | Y répond                                                    |
+| Un détail du ticket en cours                                                   | Le garde sur ce ticket                                      |
+| Un changement d'une fonctionnalité déjà dans la SRS, ou une nouvelle version   | Va à ses pages SRS                                          |
+| Une idée, dans un projet ou un outil de tickets qui n'a pas le type `sf-spike` | Le dit et vous demande : le mettre en place, ou s'en passer |
+| Quelque chose qu'il ne sait pas classer                                        | Vous demande                                                |
+
+C'est une règle que l'agent lit, pas le contrôle d'une commande : aucun script ne distingue une idée d'une page écrite à partir de code ou de notes existants, donc `sf srs write` ne demande pas de
+ticket. Les commandes du [cycle de rédaction](/fr/srs/lifecycle), elles, en exigent un.
+
 ### La fiche de brainstorm
 
 Un spike vaut ce qui reste de sa discussion. Chacun porte une fiche de huit sections : Problem (le problème), For whom (pour qui), Options, Ruled out (ce qui est écarté, et pourquoi), Open questions

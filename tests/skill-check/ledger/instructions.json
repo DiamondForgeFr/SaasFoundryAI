@@ -130,6 +130,21 @@
       }
     },
     {
+      "id": "region-idea-first",
+      "summary": "An idea opens a spike before any draft, plan or code; what an idea is, and what is not one (a bug, upkeep, a question, a detail of the ticket in hand), is said here and nowhere else",
+      "owner": "AGENTS.md",
+      "region": "generated",
+      "tier": "reference",
+      "tokens": [
+        "## An idea opens a spike first",
+        "search the spikes: offer to revive a match, else open a spike",
+        "Never draft an SRS for an idea that has no spike or drafting ticket",
+        "Not an idea: a bug",
+        "When you cannot tell, ask"
+      ],
+      "source": "agent-instructions.spec.ts"
+    },
+    {
       "id": "region-ticket-first",
       "summary": "The ticket exists before the first line of code; an unreachable tool is reported, never worked around",
       "owner": "AGENTS.md",

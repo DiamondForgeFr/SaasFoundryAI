@@ -65,8 +65,7 @@ axis then matters for `nature:bundled-pr` only.
 
 ## UI mockup gate
 
-A ticket labelled `ui` (the marker of a user-interface change, set by the session or the developer) is validated on a mockup before its visual work reaches the developer's review: the UI mockup guard
-refuses the move to review until a complete validation record is on the ticket.
+A ticket labelled `ui` (the marker of a user-interface change, set by the session or the developer) is validated on a mockup before its visual work reaches the developer's review ("UI mockup guard").
 
 A ticket carries the `ui` label: read [reference/ui-gate.md](reference/ui-gate.md) for the commands (`set-ui`, `record-ui-validation`, `get-ui-validation`), the record format and "Working a `ui`
 ticket", which is how the agent that holds the ticket works.
@@ -76,7 +75,7 @@ ticket", which is how the agent that holds the ticket works.
 - **Epic** (issue type `sf-epic`): groups delivery parents and owns no branch, commit or PR. Its status is derived: the first native child entering `In progress` brings it there (through `Ready` on a
   board that declares it), the last child reaching `Done` brings it to `Done`. It never enters testing or review and may span several milestones.
 - **Spike** (`sf-spike`): an idea to explore, no branch, PR, test or review.
-- You open, resume or discuss a spike: read [reference/spikes.md](reference/spikes.md).
+- An idea comes up (it opens a spike before any draft, plan or code), or you open, resume or discuss a spike: read [reference/spikes.md](reference/spikes.md).
 - **Delivery parent** (Story, Task or Issue): owns a branch and a PR. When several deliverables must ship in one PR, make their immediate parent a delivery parent; the Epic only groups it.
 - **Child ticket**: a native sub-issue made with `workflow-cli.sh create-subtask <parent> "<title>"`. A normal child owns its branch and PR; a `nature:bundled-pr` child lands one atomic commit on the
   parent's branch.
@@ -113,7 +112,7 @@ command without it. An `srs:update` ticket takes no plan and files one amendment
 (`task --drafting <new|update>`) or its kind is exempt (`sf srs ticket-gate`; default: a bug, type `issue` or `--complexity bug`, and a `task --internal`, logged as `srs-exempt: <kind>`), both without
 a hatch, or the developer passes `--bypass-srs <reason>` ([escape-hatches.md](escape-hatches.md)).
 
-A conversation turn that looks like a new or changed requirement follows `sf-srs` → "Conversational eval hook".
+A conversation turn that details or changes a requirement follows `sf-srs` → "Conversational eval hook"; an idea opens a spike first ("Ticket hierarchy").
 
 ## Draft PR lifecycle
 
@@ -152,4 +151,4 @@ Several tickets in one PR, a stacked PR, a release ticket or the review listener
 ## Where this sits in a new project
 
 This skill carries phases 5 to 7 (create the tickets, base setup, features) of the zero-to-project flow that `tool-saasfoundry` maps ("The zero-to-project flow"). On a resumed session, run
-`tool-saasfoundry`'s `scripts/recap.sh` before assuming a phase: it reads the manifest and the board, never the chat history.
+`tool-saasfoundry`'s `scripts/recap.sh` before assuming a phase.

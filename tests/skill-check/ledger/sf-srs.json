@@ -28,6 +28,14 @@
       "source": "#240, #244"
     },
     {
+      "id": "new-feature-needs-its-ticket",
+      "summary": "A new feature is not drafted without the number of its spike or drafting ticket; an existing page, a version of a feature and pages drafted from existing material are exempt",
+      "owner": "SKILL.md",
+      "tier": "step",
+      "tokens": ["Refuse to draft a new feature that has no ticket", "the number of its spike or drafting ticket", "Exempt: a page to change, a version of a feature of the SRS"],
+      "source": "idea-first-rule.spec.ts"
+    },
+    {
       "id": "three-levels",
       "summary": "Feature, version, FR: the level comes from position, never from the title; a version of an older feature uses its page id",
       "owner": "SKILL.md",

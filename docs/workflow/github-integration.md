@@ -615,6 +615,25 @@ spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issue
   `complete: false` when it did not reach the end, and fails for a type it does not know. `update-status <ticket> "In progress"` reopens a closed ticket, and `get-ticket --json` then answers
   `state: OPEN` with that status.
 
+### An idea opens a spike first
+
+The instructions of every project tell its agents what to do when you bring up an idea: something new the project may gain, such as a feature, a process change or a module, that no ticket or SRS page
+holds yet. The agent searches the spikes before it drafts, plans or codes anything. When one matches, it offers to take it up again. When none does, it opens a spike and records there what was said.
+It never drafts an SRS for an idea that has no spike or drafting ticket.
+
+| What you say                                                   | What the agent does                               |
+| -------------------------------------------------------------- | ------------------------------------------------- |
+| An idea, even worded as a request ("add…", "we need…")         | Searches the spikes, then offers one or opens it  |
+| A bug, or upkeep that changes no behaviour                     | Creates its ticket directly, with no spike        |
+| A question                                                     | Answers it                                        |
+| A detail of the ticket in hand                                 | Keeps it on that ticket                           |
+| A change to a feature the SRS holds, or a new version of it    | Goes to its SRS pages                             |
+| An idea, in a project or a ticket tool with no `sf-spike` type | Says so and asks you: set it up, or go on without |
+| Something it cannot place                                      | Asks you                                          |
+
+This is a rule the agent reads, not a check of a command: no script can tell an idea from a page written from existing code or notes, so `sf srs write` does not ask for a ticket. The commands of the
+[drafting lifecycle](/srs/lifecycle) do need one.
+
 ### The brainstorm record
 
 A spike is worth what is left of its discussion. Each one carries a record with eight sections: Problem, For whom, Options, Ruled out (with why), Open questions, Size, Links, Decision.

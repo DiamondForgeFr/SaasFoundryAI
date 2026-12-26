@@ -68,9 +68,11 @@ esac
 cat <<EOF
 <system-reminder>
 SRS intent-detector: classified this prompt as signal=${SIGNAL} (confidence=${CONFIDENCE}, target="${TARGET}").
-This looks like a User Requirement / Functional Requirement / Design Spec / Test Case candidate. Before
-coding, consider invoking the \`sf-srs\` skill — propose a diff against the current SRS pages and let the
-user confirm before implementing. If the prompt is just exploratory or a quick clarification, ignore
+This looks like a User Requirement / Functional Requirement / Design Spec / Test Case candidate. If it is
+an idea that no ticket or SRS page holds yet, open a spike first (\`sf-workflow\` skill,
+\`reference/spikes.md\`) and draft nothing. If it details or changes a feature of the SRS, consider invoking
+the \`sf-srs\` skill before coding — propose a diff against the current SRS pages and let the user confirm
+before implementing. If the prompt is just exploratory or a quick clarification, ignore
 this reminder. Disable per-shell with SF_DISABLE_SRS_HOOK=1 or persistently via
 \`.saasfoundry.json\` → \`tools.srs.intentDetectorEnabled = false\`.
 </system-reminder>

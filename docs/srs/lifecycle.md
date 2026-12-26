@@ -149,8 +149,10 @@ All commands are driven from two wrappers :
 
 ## Continuous evaluation (conversational)
 
-Outside of the drafter lifecycle, `tools.srs.enabled = true` turns on a conversational hook : when a chat turn reads like a new **User Requirement**, **Functional Requirement**, **Design decision**,
-or **Test Case**, or like a change to an existing **Functional Requirement**, Claude **interjects**, proposes a diff, and — on accept — applies it through `srs-cli.sh apply-update`.
+Outside of the drafter lifecycle, `tools.srs.enabled = true` turns on a conversational hook : when a chat turn adds a **User Requirement**, **Functional Requirement**, **Design decision**, or **Test
+Case** to a feature the SRS already holds, or changes an existing **Functional Requirement**, Claude **interjects**, proposes a diff, and — on accept — applies it through `srs-cli.sh apply-update`.
+
+An idea that no ticket or SRS page holds yet gets no diff: it [opens a spike first](/workflow/github-integration#an-idea-opens-a-spike-first).
 
 Detection heuristics (summarised here ; canonical list lives in
 [`sf-srs/SKILL.md § Conversational eval hook`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/skills/sf-srs/SKILL.md)) :
