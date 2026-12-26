@@ -301,11 +301,28 @@ wrote a comment (`authorAssociation` is `null`), nor the address of the ticket. 
 | Jira refuses it                                              | Exits `1`, and says that nothing was recorded and why                                                                   |
 | Jira's answer is lost (network, timeout, 409, 5xx, a signal) | Exits `1`, and says that it does not know. It never sends the comment again: read the ticket before you run the command |
 
+### Listing tickets
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh list "In progress"                  # the tickets of the project; without a status, all of them
+.claude/skills/sf-tool-jira/jira-cli.sh list-incomplete-children PROJ-4     # the children of a ticket that are not finished, as JSON
+```
+
+A child is finished when its status is in the Done category of Jira, whatever its name: one in `Cancelled` counts as finished if you put that status in the category. A child in another project counts
+too, under its own key.
+
+The search of Jira can be some seconds late. `list` shows what it holds. `list-incomplete-children` asks Jira to read each child again, so one just finished or just reopened is right. One case stays:
+a ticket created under an Epic a few seconds ago may not be listed yet, so wait a moment before you close that Epic or its last open ticket. Jira also hides the tickets the account may not see: give
+the account of the token the right to browse the whole project.
+
+When a page of the search cannot be read whole, both commands exit `1` and print no list, not even the part that was read. They stop after 50 pages, which is about 5,000 tickets: name a status to
+`list` in a larger project.
+
 ### Coming from the first Jira script
 
 The earlier `jira-cli.sh` read its secrets from `~/.claude/credentials/jira/` and from `.claude/skills/sf-tool-jira/.env`. Neither is read any more: once `whoami` answers with the new source, delete
-both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`), and `workflow-cli.sh` refuses the Jira adapter since #1503. `status` was
-rewritten; the others are removed, and each one now says what replaces it.
+both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`), and `workflow-cli.sh` refuses the Jira adapter since #1503. `status` and `list`
+were rewritten; the others are removed, and each one now says what replaces it.
 
 ## Upgrading tool skills
 
