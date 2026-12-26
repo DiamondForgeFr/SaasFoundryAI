@@ -4,6 +4,9 @@ import path from 'node:path'
 
 import Ajv from 'ajv'
 
+import { renderStoryTicketBody } from '../../../builders/srs/templates/tickets/story.tpl'
+import { mergeBody, parseBody } from '../../../security/blocker/ticket/body'
+import { appendStoryMarker, freshStory, markerOf, parseStoryBody } from '../../../srs/story-body'
 import { spawnSync } from '../../helpers/bounded-child'
 import fromJira from '../../fixtures/adf/from-jira.json'
 import cases from '../../fixtures/adf/markdown.json'
@@ -34,8 +37,17 @@ interface Trip {
   again: string
 }
 
+let inputs: string
+beforeAll(() => {
+  inputs = mkdtempSync(path.join(tmpdir(), 'sf-jira-adf-input-'))
+})
+afterAll(() => rmSync(inputs, { recursive: true, force: true }))
+
+// The input is a file: on macOS, the spawnSync of Node sometimes never ends a stdin of about 9 KB, and jq then waits for the rest of it for ever.
 function jq<T>(filter: string, input: string): T {
-  const result = spawnSync('jq', ['-c', '-L', LIB, `include "adf"; ${filter}`], { input, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  const file = path.join(inputs, 'input.json')
+  writeFileSync(file, input)
+  const result = spawnSync('jq', ['-c', '-L', LIB, `include "adf"; ${filter}`, file], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`jq exited ${result.status}: ${result.stderr.slice(0, 2000)}`)
   return JSON.parse(result.stdout) as T
@@ -97,15 +109,55 @@ describe('the texts the harness writes', () => {
     expectValid(adf, text)
   })
 
-  it.each(['statuses-solo/3-ai-testing.md', 'statuses/4-ai-testing.md'])('keeps the test report template of %s, its table as a code block', (file) => {
+  it.each(['statuses-solo/3-ai-testing.md', 'statuses/4-ai-testing.md'])('gives the test report template of %s back as it was, its table a code block in Jira only', (file) => {
     const template = /```markdown\n(## Test report[\s\S]*?)\n```/.exec(readFileSync(path.join(WORKFLOW, file), 'utf8'))?.[1] as string
     const { adf, normal, again } = trip(template)
     const table = (template.match(/^\|.*(?:\n\|.*)*/m) as RegExpMatchArray)[0]
-    expect(normal).toBe(template.replace(table, `\`\`\`\n${table}\n\`\`\``))
-    expect(normal.split('\n')[0]).toBe('## Test report')
+    expect(normal).toBe(template)
     expect(again).toBe(normal)
     expect(adf.content).toContainEqual({ type: 'codeBlock', content: [{ type: 'text', text: table }] })
     expectValid(adf, template)
+  })
+
+  it('gives every section of a Story back, the criteria as a table and an address as itself', () => {
+    const fr = { id: 'FR-DEMO-004', title: 'Export the rows', description: 'Let a team export its `rows`.' }
+    const spec = {
+      fr,
+      frPageUrl: 'https://example.com/fr-demo-004',
+      mainSpecUrl: 'https://example.com/demo',
+      urRefs: [{ id: 'UR-DEMO-001', narrative: 'As a member, I want my rows' }],
+      acceptanceCriteria: [
+        { id: 'AC-1', text: 'A file with `a|b` and **3 rows**', sourceFr: fr.id },
+        { id: 'AC-2', text: 'Nothing to export:\nthe button is disabled' }
+      ],
+      dsRefs: [{ id: 'DS-DEMO-001', title: 'One file per export' }]
+    }
+    const body = appendStoryMarker(renderStoryTicketBody(spec), markerOf(freshStory(fr.id, { title: 'FR-DEMO-004: Export', spec, complexity: 'low' })))
+    const { adf, normal, again } = trip(body)
+    expect(body).toContain('\n| AC | Criterion | Source FR |\n| --- | --- | --- |\n')
+    expect(normal).toBe(body.replace('[https://example.com/demo](https://example.com/demo)', 'https://example.com/demo'))
+    expect(again).toBe(normal)
+    expectValid(adf, body)
+    const read = parseStoryBody(normal)
+    expect(read.marker).toEqual(parseStoryBody(body).marker)
+    for (const { heading, text } of parseStoryBody(body).sections) {
+      if (heading !== 'Specifications') expect(read.sections).toContainEqual({ heading, text })
+    }
+  })
+
+  it('gives the block of a shared blocker back with its rows and markers, so that a second run adds nothing', () => {
+    const advisory = (id: string, version: string | null) => ({ id, package: '@scope/pkg|x', version, fixedVersion: '4.17.21', surface: 'shipped-runtime', location: 'web' })
+    const addition = { advisories: [advisory('GHSA-aaaa-bbbb-cccc', '4.17.20'), advisory('GHSA-dddd-eeee-ffff', null)], pullRequests: [12, 14], earlier: [7] }
+    const written = mergeBody('Text of a person.\n', addition)
+    if (!written.ok) throw new Error(written.reason)
+    const { adf, normal, again } = trip(written.body)
+    // The only change is a blank line beside a marker line
+    const lines = (text: string): string[] => text.split('\n').filter((line) => line !== '')
+    expect(lines(normal)).toEqual(lines(written.body))
+    expect(again).toBe(normal)
+    expectValid(adf, written.body)
+    expect(parseBody(normal).rows).toHaveLength(2)
+    expect(mergeBody(normal, addition)).toMatchObject({ ok: true, changed: false })
   })
 
   it('gives the empty record of a spike back, as workflow-cli.sh renders it', () => {
@@ -118,6 +170,50 @@ describe('the texts the harness writes', () => {
     expect(record).toContain('### Decision')
     expect(trip(record).normal).toBe(record)
   })
+})
+
+describe('a table, which Jira holds as a block of code', () => {
+  const TABLE = '| a | b |\n|---|---|\n| c | d |'
+  const fenced = (text: string, language = ''): string => `\`\`\`${language}\n${text}\n\`\`\``
+
+  // The two are one ADF, so the shorter one is the normal form
+  it('comes back without a fence, whoever wrote one', () => {
+    expect(trip(fenced(TABLE))).toEqual({ ...trip(TABLE), normal: TABLE, again: TABLE })
+    const nested = `- one\n\n  ${TABLE.split('\n').join('\n  ')}\n\n> ${TABLE.split('\n').join('\n> ')}\n\n1. ${TABLE.split('\n').join('\n   ')}`
+    expect(trip(nested)).toMatchObject({ normal: nested, again: nested })
+  })
+
+  it.each<[string, string]>([
+    ['a language', fenced(TABLE, 'text')],
+    ['a line after the table', fenced(`${TABLE}\nend`)],
+    ['a blank line after it', fenced(`${TABLE}\n`)],
+    ['a blank line before it', fenced(`\n${TABLE}`)],
+    ['a line before it', fenced(`text\n${TABLE}`)],
+    ['two tables', fenced(`${TABLE}\n\n${TABLE}`)],
+    ['no rule', fenced('| a | b |\n| c | d |')],
+    ['a first line that opens a list', fenced(`- ${TABLE}`)],
+    ['a first line that is a title', fenced(`# ${TABLE}`)],
+    ['a row that opens a list', fenced(`${TABLE}\n- a | b`)],
+    ['a table in a fence of its own', `\`\`\`\`\n${fenced(TABLE)}\n\`\`\`\``],
+    ['a first line with spaces before it, in an item', `- ${fenced(`  ${TABLE}`).split('\n').join('\n  ')}`]
+  ])('keeps the fence of a block of code with %s', (_name, text) => {
+    expect(trip(text)).toMatchObject({ normal: text, again: text })
+  })
+
+  it('keeps the fence of a table typed with tabs in Jira, which would not be one once written again', () => {
+    const read = toMarkdown({ type: 'doc', content: [{ type: 'codeBlock', content: [{ type: 'text', text: `\t${TABLE}` }] }] })
+    expect(read).toBe(fenced(`\t${TABLE}`))
+  })
+
+  it('stays the same text once written again, whatever is around it', () => {
+    const next = random(4)
+    const pieces = [TABLE, fenced(TABLE), `  ${TABLE}`, '- a', '  - b', '1. c', '> d', 'text', '', '', '# e', `- ${TABLE}`, `> ${TABLE}`, '| x |\n|---|', '   | y |', '```', '- ', '    ']
+    const texts = Array.from({ length: 3000 }, () => Array.from({ length: 1 + next(7) }, () => ' '.repeat(2 * next(3)) + pieces[next(pieces.length)]).join('\n'))
+    trips(texts).forEach(({ adf, normal, again }, index) => {
+      expectValid(adf, texts[index])
+      if (again !== normal) throw new Error(`Not stable: ${JSON.stringify({ text: texts[index], normal, again })}`)
+    })
+  }, 120_000)
 })
 
 describe('ADF to Markdown', () => {
@@ -205,6 +301,10 @@ describe('hostile text', () => {
     ['digits', `${'1'.repeat(big)}. a`],
     ['short lines', 'a\n'.repeat(big / 2)],
     ['short items', '- a\n'.repeat(big / 4)],
+    ['a long block of code', `\`\`\`\n${'let a | b\n'.repeat(big / 10)}\`\`\``],
+    ['a block of code that starts as a table', `\`\`\`\n| a |\n|---|\n${'| b |\n'.repeat(big / 6)}- c\n\`\`\``],
+    ['a table', `| a |\n|---|\n${'| b |\n'.repeat(big / 6)}`],
+    ['small tables', '| a |\n|---|\n\n'.repeat(big / 13)],
     ['fences', '```\n'.repeat(big / 4)],
     ['rules', '---\n'.repeat(big / 4)]
   ]
@@ -247,6 +347,7 @@ describe('hostile text', () => {
     ['brackets', (size) => '['.repeat(size)],
     ['open addresses', (size) => `[a](http://${'(a'.repeat(size / 2)}`],
     ['a long fence', (size) => `${'`'.repeat(size / 2)}\n${'a\n'.repeat(size / 4)}`],
+    ['a table', (size) => `| a |\n|---|\n${'| b |\n'.repeat(size / 6)}`],
     ['bold and code on one line', (size) => '**a** `b` '.repeat(size / 10)]
   ])(
     'takes about four times the time for four times the text, not sixteen: %s',

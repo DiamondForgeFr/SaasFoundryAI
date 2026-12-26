@@ -600,7 +600,6 @@
   {
     "name": "a heading, a quote, a rule and a table inside an item stay text or code",
     "markdown": ["- # a", "- > b", "- ---", "- | c |", "  |---|"],
-    "normal": ["- # a", "- > b", "- ---", "- ```", "  | c |", "  |---|", "  ```"],
     "adf": [
       {
         "type": "bulletList",
@@ -935,7 +934,7 @@
   {
     "name": "a table is a code block, its lines unchanged",
     "markdown": ["Results:", "| Check | Result |", "| :--- | ---: |", "| lint  | **ok** |", "after"],
-    "normal": ["Results:", "", "```", "| Check | Result |", "| :--- | ---: |", "| lint  | **ok** |", "```", "", "after"],
+    "normal": ["Results:", "", "| Check | Result |", "| :--- | ---: |", "| lint  | **ok** |", "", "after"],
     "adf": [
       {
         "type": "paragraph",

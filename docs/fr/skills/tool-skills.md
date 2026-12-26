@@ -314,11 +314,16 @@ Elle demande plus d'accès que `whoami` :
 .claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12          # titre et description, en Markdown
 .claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12 --json   # et aussi l'état, les labels, le statut et tous les commentaires
 .claude/skills/sf-tool-jira/jira-cli.sh comment PROJ-12 report.md   # ou - pour lire le texte sur l'entrée standard
+.claude/skills/sf-tool-jira/jira-cli.sh normal-text report.md       # le texte tel que Jira le rendra ; - lit l'entrée standard
 ```
 
 Vous écrivez en Markdown, et l'adaptateur convertit vers le format de Jira (ADF) et inversement. Les titres, les listes, le code, le gras et les liens `http`, `https` ou `mailto` gardent leur mise en
-forme. Un tableau devient un bloc de code. Tout le reste demeure du texte : `@nom` ne notifie personne. Ce qu'une autre personne a écrit dans Jira se lit de la même façon : une mention donne
-`@someone`, un fichier donne `[attachment]`.
+forme. Un tableau est un bloc de code dans Jira, et se relit comme le tableau que vous avez écrit. Tout le reste demeure du texte : `@nom` ne notifie personne. Ce qu'une autre personne a écrit dans
+Jira se lit de la même façon : une mention donne `@someone`, un fichier donne `[attachment]`.
+
+Certains textes reviennent écrits autrement : `* un` devient `- un`, une tabulation quatre espaces, `[adresse](adresse)` l'adresse seule, un tableau dans un bloc de code sans langage le tableau seul.
+`normal-text` affiche cette forme, pour un programme qui doit reconnaître son propre texte plus tard. Elle ne demande aucun identifiant et n'appelle rien. Elle sort avec `2` quand le texte n'est pas
+en UTF-8, ou dépasse 32 767 caractères une fois converti.
 
 `get-ticket --json` donne tous les commentaires, ou sort avec `1` sans rien afficher. C'est le cas quand une page est illisible, ou quand un commentaire est supprimé pendant la lecture : relancez la
 commande. Elle ne dit jamais qui a écrit un commentaire (`authorAssociation` vaut `null`), ni l'adresse du ticket. Un statut que le workflow ne connaît pas donne `not mapped: <id>`, avec l'identifiant

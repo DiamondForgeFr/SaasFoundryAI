@@ -398,6 +398,15 @@ def to_adf:
   (. // "") | adf_clean | split("\t") | join("    ") | split("\n")
   | {version: 1, type: "doc", content: [adf_blocks(false; 0)]};
 
+# The text of a code block to_adf would write for a table, and for nothing else: it is then given back as the table it was. The second
+# line is looked at first, so that a long block of code is not parsed for nothing. Not when it starts with a space, which the marker
+# of a list item would take.
+def adf_is_table:
+  . as $text
+  | (startswith(" ") | not)
+    and (split("\n") | .[1] // "" | adf_table_rule)
+    and (to_adf.content == [$text | adf_code_node(null)]);
+
 # ── ADF to Markdown ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 def adf_attr($name): ((if type == "object" then .attrs else null end) | if type == "object" then .[$name] else null end) | if type == "number" then tostring else . end | adf_text;
@@ -506,8 +515,12 @@ def adf_block_md($depth):
         | {$type, md: ("#" * $level + " " + (adf_children | adf_inline_lines | join(" ")) | adf_rtrim)}
       elif $type == "codeBlock" then
         ([adf_children[] | adf_own_text // adf_flat] | join("")) as $code
-        | ("`" * ([3, ($code | adf_cut("`") | .n // empty | . + 1)] | max)) as $fence
-        | {$type, md: ($fence + (adf_attr("language") | if test("\\A[A-Za-z0-9+#._-]{1,30}\\z") then . else "" end) + "\n" + (if $code == "" then "" else $code + "\n" end) + $fence)}
+        | (adf_attr("language") | if test("\\A[A-Za-z0-9+#._-]{1,30}\\z") then . else "" end) as $language
+        | if $language == "" and ($code | adf_is_table) then {$type, md: $code}
+          else
+            ("`" * ([3, ($code | adf_cut("`") | .n // empty | . + 1)] | max)) as $fence
+            | {$type, md: ($fence + $language + "\n" + (if $code == "" then "" else $code + "\n" end) + $fence)}
+          end
       elif $type == "rule" then {$type, md: "---"}
       elif $type == "blockquote" then
         {$type, md: ([inside | .md] | join("\n\n") | if . == "" then ">" else split("\n") | map(if . == "" then ">" else "> " + . end) | join("\n") end)}

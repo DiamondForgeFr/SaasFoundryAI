@@ -2,6 +2,7 @@
 #
 #   jira_show_ticket <key> [--json]     `get-ticket`: the title and the description; with --json, every comment too
 #   jira_comment <key> <file|->         `comment`: the text is converted and measured, the project is read, then one POST
+#   jira_normal_text <file|->           `normal-text`: the text as Jira will give it back. Calls nothing
 #
 # Jira holds ADF, the workflow Markdown: lib/adf.jq converts both ways. A text is data: it goes from a file, stdin or an answer to jq and to curl, on their
 # stdin. It is no argument, no format, no part of a program, and in no temporary file, so a script that is killed leaves none.
@@ -92,15 +93,21 @@ jira_show_ticket() {
   printf '%s\n' "$JIRA_ANSWER"
 }
 
+# What every text given to a command goes through first. The length is the one of the ADF as it is sent, in the units of Java, where an emoji counts for two.
+# shellcheck disable=SC2016
+JIRA_TEXT_JQ='
+  def units: tojson | length + ([explode[] | select(. > 65535)] | length);
+  def refused:
+    if ($text | utf8bytelength) > $bytes then "huge"
+    # jq reads what is not UTF-8 as this character: a text that holds it lost something, here or before
+    elif any($text | explode[]; . == 0 or . == 65533) then "binary"
+    else null end;'
+
 # Two lines: what became of the text, and the body to send. "as-is" is the ADF of the text, "as-code" the whole text in one block of code, which costs little
 # more than its characters; a number is the length of that block, too long as well.
-# The length is the one of the ADF as it is sent, in the units of Java, where an emoji counts for two.
 # shellcheck disable=SC2016
 JIRA_COMMENT_JQ='
-  def units: tojson | length + ([explode[] | select(. > 65535)] | length);
-  if ($text | utf8bytelength) > $bytes then "huge"
-  # jq reads what is not UTF-8 as this character: a text that holds it lost something, here or before
-  elif any($text | explode[]; . == 0 or . == 65533) then "binary"
+  if refused != null then refused
   # Nor is a text of characters nobody sees one: soft hyphen, joiners, word joiner, byte order mark
   elif $text | adf_clean | test("\\A[\\s\u00ad\u200c\u200d\u2060\ufeff]*\\z") then "blank"
   else
@@ -112,39 +119,76 @@ JIRA_COMMENT_JQ='
       else $code | units | tostring end
   end'
 
-# jira_comment_body <file|->: sets _body, or ends the script with nothing sent. The text goes through a pipe, which jq opens as a file: no copy of it is made.
-jira_comment_body() {
-  local answer way
+# jira_convert_text <file|-> <program> <what the text is>: sets _way to the first line jq gives and _body to the rest, or ends the script with nothing sent. The
+# text goes through a pipe, which jq opens as a file: no copy of it is made. A text every command refuses is refused here.
+jira_convert_text() {
+  local answer
   JIRA_DIE_NOTE="Give the path of a text file you can read, or - to give the text on stdin."
   if [[ "$1" == - ]]; then
     # On a closed stdin, the pipe below would wait for ever. Copied to another descriptor: bash takes 0 to 0 for nothing to do
     { : 3<&0; } 2>/dev/null || jira_die "stdin is closed, so there is no text to read. Nothing was sent." 2
   else
-    [[ -e "$1" ]] || jira_die "the file of the comment does not exist. Nothing was sent."
-    [[ ! -d "$1" ]] || jira_die "the file of the comment is a directory. Nothing was sent."
-    [[ -r "$1" ]] || jira_die "the file of the comment cannot be read. Nothing was sent."
-    exec 0<"$1" || jira_die "the file of the comment cannot be read. Nothing was sent."
+    [[ -e "$1" ]] || jira_die "the file of $3 does not exist. Nothing was sent."
+    [[ ! -d "$1" ]] || jira_die "the file of $3 is a directory. Nothing was sent."
+    [[ -r "$1" ]] || jira_die "the file of $3 cannot be read. Nothing was sent."
+    exec 0<"$1" || jira_die "the file of $3 cannot be read. Nothing was sent."
   fi
   JIRA_DIE_NOTE=''
+  # The dot keeps the line ends a command substitution would drop
   answer="$(
     set -o pipefail
     head -c "$((JIRA_COMMENT_MAX_BYTES + 1))" 2>/dev/null |
-      jq -nr -L "$JIRA_LIB_DIR" --rawfile text /dev/stdin --argjson bytes "$JIRA_COMMENT_MAX_BYTES" --argjson limit "$JIRA_COMMENT_LIMIT" "$JIRA_ADF $JIRA_COMMENT_JQ" 2>/dev/null
-  )" || jira_die "the text of the comment could not be read or converted. Nothing was sent." 2
-  way="${answer%%$'\n'*}"
+      jq -nj -L "$JIRA_LIB_DIR" --rawfile text /dev/stdin --argjson bytes "$JIRA_COMMENT_MAX_BYTES" --argjson limit "$JIRA_COMMENT_LIMIT" "$JIRA_ADF $JIRA_TEXT_JQ ($2) + \"\\n.\"" 2>/dev/null
+  )" || jira_die "$3 could not be read or converted. Nothing was sent." 2
+  [[ "$answer" == *$'\n.' ]] || jira_die "$3 could not be converted. Nothing was sent." 2
+  answer="${answer%$'\n.'}"
+  _way="${answer%%$'\n'*}"
   _body="${answer#*$'\n'}"
-  case "$way" in
+  case "$_way" in
+    binary) jira_die "$3 is not a text in UTF-8: it holds a NUL, or a character that was lost. Save it as UTF-8. Nothing was sent." 2 ;;
+    huge | raw\ * | [1-9]*)
+      JIRA_DIE_NOTE="Shorten it, or put the detail in a page and link to it."
+      case "$_way" in
+        huge) _way="over $JIRA_COMMENT_MAX_BYTES bytes" ;;
+        raw*) _way="${_way#raw } characters long" ;;
+        *) _way="$_way characters long in the format of Jira" ;;
+      esac
+      jira_die "$3 is $_way, and Jira takes $JIRA_COMMENT_LIMIT characters at most. Nothing was sent." 2
+      ;;
+  esac
+}
+
+# jira_comment_body <file|->: sets _body, or ends the script with nothing sent.
+jira_comment_body() {
+  local _way
+  jira_convert_text "$1" "$JIRA_COMMENT_JQ" "the comment"
+  case "$_way" in
     as-is) ;;
     as-code) printf 'Notice: with its formatting the comment is longer than the %s characters Jira takes. It is sent whole, as one block of code.\n' "$JIRA_COMMENT_LIMIT" >&2 ;;
     blank) jira_die "the comment is empty. Nothing was sent." 2 ;;
-    binary) jira_die "the comment is not a text in UTF-8: it holds a NUL, or a character that was lost. Save it as UTF-8. Nothing was sent." 2 ;;
-    huge | [1-9]*)
-      JIRA_DIE_NOTE="Shorten it, or put the detail in a page and link to it."
-      if [[ "$way" == huge ]]; then way="over $JIRA_COMMENT_MAX_BYTES bytes"; else way="$way characters long in the format of Jira"; fi
-      jira_die "the comment is $way, and Jira takes $JIRA_COMMENT_LIMIT characters at most. Nothing was sent." 2
-      ;;
-    *) jira_die "the text of the comment could not be converted. Nothing was sent." 2 ;;
+    *) jira_die "the comment could not be converted. Nothing was sent." 2 ;;
   esac
+}
+
+# "ok" and the text as it is read back, or the length that is too much. A description or a record is never sent as one block of code, as a comment is: the markers
+# in it would no longer be read.
+# shellcheck disable=SC2016
+JIRA_NORMAL_JQ='
+  if refused != null then refused
+  # Not even converted, as for a comment: that could take a minute
+  elif ($text | length) > 4 * $limit then "raw \($text | length)"
+  else
+    ($text | to_adf) as $adf
+    | if ($adf | units) > $limit then $adf | units | tostring else "ok\n" + ($adf | to_markdown) end
+  end'
+
+# `normal-text`: no credentials, no manifest and no call. A caller that has to know its own text again later writes this one, and compares with it.
+jira_normal_text() {
+  local _way _body
+  [[ $# -eq 1 ]] || jira_die "usage: jira-cli.sh normal-text <file|->"
+  jira_convert_text "$1" "$JIRA_NORMAL_JQ" "the text"
+  [[ "$_way" == ok ]] || jira_die "the text could not be converted. Nothing was sent." 2
+  printf '%s\n' "$_body"
 }
 
 # Sends the comment once, in a subshell, and prints why it did not go well. Exit 0 when Jira gave the id of the comment; 200 and more when Jira refused it, so

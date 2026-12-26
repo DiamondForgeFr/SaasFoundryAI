@@ -304,10 +304,15 @@ It needs more access than `whoami`:
 .claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12          # title and description, as Markdown
 .claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12 --json   # the state, labels, status and every comment too
 .claude/skills/sf-tool-jira/jira-cli.sh comment PROJ-12 report.md   # or - to read the text on stdin
+.claude/skills/sf-tool-jira/jira-cli.sh normal-text report.md       # the text as Jira will give it back; - reads stdin
 ```
 
-You write Markdown, and the adapter converts it to the format of Jira (ADF) and back. Headings, lists, code, bold and `http`, `https` or `mailto` links keep their formatting. A table becomes a block
-of code. Everything else stays text: `@name` notifies nobody. What somebody else wrote in Jira is read the same way: a mention gives `@someone`, a file gives `[attachment]`.
+You write Markdown, and the adapter converts it to the format of Jira (ADF) and back. Headings, lists, code, bold and `http`, `https` or `mailto` links keep their formatting. A table is a block of
+code in Jira, and is read back as the table you wrote. Everything else stays text: `@name` notifies nobody. What somebody else wrote in Jira is read the same way: a mention gives `@someone`, a file
+gives `[attachment]`.
+
+Some texts come back written another way: `* one` as `- one`, a tab as four spaces, `[address](address)` as the address, a table in a fence with no language as the table alone. `normal-text` prints
+that form, for a program that has to recognise its own text later. It needs no credentials and calls nothing. It exits `2` when the text is not UTF-8, or passes 32,767 characters once converted.
 
 `get-ticket --json` gives every comment, or exits `1` and prints nothing. That is the case when a page cannot be read, or when a comment is deleted while it reads: run it again. It never tells who
 wrote a comment (`authorAssociation` is `null`), nor the address of the ticket. A status the workflow does not map gives `not mapped: <id>`, with the id of the Jira one.
