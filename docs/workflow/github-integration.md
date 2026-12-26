@@ -579,9 +579,10 @@ On some boards anyone can drag a ticket, or an automation can move it, and no gu
 `status --json`), and the workflow scripts act on it. No adapter that you can select today does: the GitHub Projects adapter does not report it, and nothing changes for a project that uses it.
 
 - `workflow-cli.sh status` and `next` warn, with both statuses and the date of the last guarded move, and name two ways out. To keep the status, run
-  `workflow-cli.sh update-status <ticket> "<that status>"`. To go back, move the ticket back on the board, or run the same command with its last guarded status.
+  `workflow-cli.sh update-status <ticket> "<that status>"`. To go back, move the ticket back on the board, or run the same command with its last guarded status. When the board offers no transition to
+  a status, take the ticket to one it does offer, such as the first of the workflow, and follow the workflow from there.
 - A guard that depends on where the ticket comes from judges the move from the last guarded status, not from the one the board shows. A ticket dragged from AI testing to In review still needs what
-  that move needs, and a spike dragged out of In progress still needs its decision.
+  that move needs, and a spike dragged out of In progress still needs its decision. A ticket dragged to AI testing needs what a move from there needs as well.
 - A ticket that has no guarded move on record, for example one made by hand on the board, is judged from the status it is at, so that you can adopt it. Its first `update-status` records that status,
   and no guard saw how the ticket got there. In a workflow with Human testing, taking such a ticket to In review or Done needs what a move from AI testing needs (its `nature:*` label), or an earlier
   status recorded first: the message names the command.
