@@ -57,11 +57,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** A name the block may hold, as a key or as a `name`: no control character, and nothing that looks like a site, a URL, an email or an Atlassian token. */
+/** A name the block may hold, as a key or as a `name`: no control character, those that turn the direction of a text included, and nothing that looks like a site, a URL, an email or an Atlassian token. */
 export function isJiraLabel(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || [...value].length > LABEL_MAX_LENGTH) return false
 
-  return !/[\u0000-\u001f\u007f-\u009f]/.test(value) && !PRIVATE_TEXT.test(value)
+  return !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value) && !PRIVATE_TEXT.test(value)
 }
 
 /** A text of the manifest in a message. A run of more than 32 characters with no space reads like a secret, whoever issued it. */

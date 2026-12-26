@@ -157,7 +157,12 @@ function draftingStatusesList(presetDocs: Set<string>): string {
  * `<name>.saasfoundry.old`, which the workflow CLI does not resolve, and reported. A document no preset ships
  * (one the user wrote for a status of their own) is not the CLI's to retire and stays where it is.
  */
-async function retireStatusDocs(templatePath: string, statusesPath: string, presetDocs: Set<string>, baselines: Record<string, string>): Promise<Pick<WorkflowSkillInstallResult, 'removed' | 'kept'>> {
+export async function retireStatusDocs(
+  templatePath: string,
+  statusesPath: string,
+  presetDocs: Set<string>,
+  baselines: Record<string, string>
+): Promise<Pick<WorkflowSkillInstallResult, 'removed' | 'kept'>> {
   const removed: string[] = []
   const kept: WorkflowSkillInstallResult['kept'] = []
   const otherPresetDocs = new Set<string>()
@@ -188,7 +193,7 @@ async function retireStatusDocs(templatePath: string, statusesPath: string, pres
   return { removed, kept }
 }
 
-async function isShippedStatusDoc(templatePath: string, name: string, content: Buffer): Promise<boolean> {
+export async function isShippedStatusDoc(templatePath: string, name: string, content: Buffer): Promise<boolean> {
   for (const set of STATUS_SETS) {
     const shipped = await readFile(resolve(templatePath, set, name)).catch(() => undefined)
     if (shipped?.equals(content)) return true
@@ -196,7 +201,7 @@ async function isShippedStatusDoc(templatePath: string, name: string, content: B
   return false
 }
 
-async function listFiles(root: string, prefix = ''): Promise<string[]> {
+export async function listFiles(root: string, prefix = ''): Promise<string[]> {
   const files: string[] = []
   for (const entry of await readdir(join(root, prefix), { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name

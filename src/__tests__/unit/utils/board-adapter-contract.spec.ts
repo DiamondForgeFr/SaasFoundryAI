@@ -72,11 +72,18 @@ describe('the board adapter contract, seen from the CLI (#1503)', () => {
       expect(refusal).toContain('Supported today: github-projects')
     })
 
-    it('lets github-projects and none through, and leaves an unknown name to the caller that knows the catalogue', () => {
+    it('lets github-projects, none and no tool through', () => {
       expect(boardToolRefusal('github-projects')).toBeUndefined()
       expect(boardToolRefusal('none')).toBeUndefined()
       expect(boardToolRefusal(undefined)).toBeUndefined()
-      expect(boardToolRefusal('trello')).toBeUndefined()
+    })
+
+    // #1577: a tool written with a capital passed the refusal, and then every check that reads its name
+    it.each(['Jira', 'GitHub-Projects', 'trello', 'https://your-domain.atlassian.net', ''])('refuses %j, which the catalogue does not know, with the known names', (tool) => {
+      const refusal = boardToolRefusal(tool)
+      expect(refusal).toContain('The known names are github-projects, jira')
+      expect(refusal).toContain('none, written like this')
+      expect(refusal).not.toContain('your-domain')
     })
   })
 
