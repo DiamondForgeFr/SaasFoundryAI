@@ -2567,22 +2567,23 @@ check_convert_ticket() {
   [[ "$children" -eq 0 ]] || decide_refuse 2 "${ref} has ${children} child ticket(s): a spike delivers nothing, so it has none."
 }
 
-# The branches, commits and pull requests of the ticket. A branch or a pull request is looked for by more than the delivery naming, and a commit
-# on every branch: here a false "none" costs a review, and a false "one" costs a new spike that links to the ticket.
+# The branches, commits and pull requests of the ticket. Any commit that names it counts, on every branch this clone can have, and a branch or a
+# pull request is looked for by more than the delivery naming: here a false "none" costs a review, and a false "one" costs a new spike that links
+# to the ticket. So the case is ignored, and the URL of an issue counts whatever its repository: a renamed one keeps its old URLs.
 check_convert_code() {
-  local ticket=$CONVERT_TICKET ref patterns branch_part mention own heads names local_names name commit payload found status=0
+  local ticket=$CONVERT_TICKET ref patterns branch_part mention heads names local_names name commit payload found status=0
   local instead="If that is not its work, open a spike that links to it: workflow-cli.sh create-ticket spike \"<title>\""
-  local -a refs=() tips=(--branches --remotes=origin)
+  local -a refs=() tips=(--branches --remotes)
   ref=$(decide_ref "$ticket")
   if [[ "$TICKET_KEY_STYLE" == key ]]; then
-    branch_part="(^|[^A-Za-z0-9])${ticket}([^0-9].*)?\$"
-    mention="(^|[^[:alnum:]_])${ticket}([^0-9]|\$)"
+    branch_part="(^|[^A-Za-z0-9])${ticket}([^0-9]|\$)"
+    mention=$branch_part
   else
-    branch_part="(^|/)#?${ticket}([-_/].*)?\$"
-    mention="(#|GH-)${ticket}([^0-9]|\$)"
+    # feature/12-offline, issue-12, gh12/offline; then feature/offline-12
+    branch_part="(^|/)((issue|ticket|gh)[-_]?)?#?${ticket}([-_/]|\$)|[-_]#?${ticket}\$"
+    # The merge of such a branch may be all that is left of it
+    mention="(#|GH-|/issues/)${ticket}([^0-9]|\$)|^Merge .*(['/]((issue|ticket|gh)[-_]?)?#?${ticket}([-_/']|\$)|[-_]#?${ticket}('|\$))"
   fi
-  # `type(#12): …` or `[#12] …`, in a subject or in the list a squash leaves
-  own="^[[:space:]*-]*(\\[${TICKET_REF}${ticket}\\]|[[:alnum:]_.-]+\\(${TICKET_REF}${ticket}\\)!?:)"
 
   code_host_is_github || decide_refuse 2 "Whether ${ref} has a pull request cannot be read: the code of this project is not on GitHub."
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || decide_refuse 1 "The branches of ${ref} could not be read: this folder is not a git repository."
@@ -2590,34 +2591,36 @@ check_convert_code() {
   patterns=$(delivery_branch_patterns "$ticket")
   [[ "$(grep -c . <<<"$patterns")" -eq 2 ]] || decide_refuse 1 "The branches of ${ref} could not be read: workflow.branchNaming.feature or .fix is not a usable pattern."
   heads=$(GIT_TERMINAL_PROMPT=0 git ls-remote --heads origin 2>/dev/null </dev/null) || decide_refuse 1 "The branches of ${ref} could not be read: origin did not answer."
-  local_names=$(git for-each-ref --format='%(refname)' refs/heads 2>/dev/null) || decide_refuse 1 "The local branches of ${ref} could not be read."
+  # The local branches, and those of another remote as last fetched. Those of origin were just listed.
+  local_names=$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads refs/remotes 2>/dev/null) || decide_refuse 1 "The local branches of ${ref} could not be read."
   names=$(sed -n 's#^[0-9a-f]*[[:space:]]refs/heads/##p' <<<"$heads")
+  local_names="${names}"$'\n'"$(grep -v '^origin/' <<<"$local_names")"
+  name=$(LC_ALL=C grep -iE -- "$branch_part" <<<"$local_names" | head -n 1)
+  [[ -z "$name" ]] || decide_refuse 2 "${ref} has a branch: ${name}." "$instead"
   while IFS= read -r name; do
-    name=${name#refs/heads/}
-    if branch_follows "$name" "$patterns" || [[ "$name" =~ $branch_part ]]; then decide_refuse 2 "${ref} has a branch: ${name}." "$instead"; fi
-  done <<<"$names"$'\n'"$local_names"
+    ! branch_follows "$name" "$patterns" || decide_refuse 2 "${ref} has a branch: ${name}." "$instead"
+  done <<<"$local_names"
 
   grep -qxF -- "$WORKING_BRANCH" <<<"$names" || decide_refuse 1 "The commits of ${WORKING_BRANCH} could not be read: origin has no such branch."
   while IFS= read -r name; do refs+=("origin/${name}"); done <<<"$names"
   ensure_history . "" "${refs[@]}" && [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == false ]] ||
     decide_refuse 1 "The commits that may name ${ref} could not be read: the branches of origin were not fetched whole." "See why with: git fetch --prune origin"
-  # The working branch of origin, whole: any mention counts
-  commit=$(LC_ALL=C git rev-list --max-count=1 --extended-regexp --grep="$mention" "refs/remotes/origin/${WORKING_BRANCH}" -- 2>/dev/null </dev/null) || decide_refuse 1 "The commits of ${WORKING_BRANCH} could not be read."
-  [[ -z "$commit" ]] || decide_refuse 2 "${ref} is named by a commit of ${WORKING_BRANCH}: $(convert_commit "$commit")." "$instead"
-  # Every other branch, the one of a parent included: a commit of the ticket itself
+  # A detached HEAD holds commits that no branch has
   ! git rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 || tips+=(HEAD)
-  commit=$(LC_ALL=C git rev-list --max-count=1 --extended-regexp --grep="$own" "${tips[@]}" -- 2>/dev/null </dev/null) || decide_refuse 1 "The commits that may name ${ref} could not be read."
-  [[ -z "$commit" ]] || decide_refuse 2 "${ref} has a commit: $(convert_commit "$commit")." "$instead"
+  commit=$(LC_ALL=C git rev-list --max-count=1 --regexp-ignore-case --extended-regexp --grep="$mention" "${tips[@]}" -- 2>/dev/null </dev/null) || decide_refuse 1 "The commits that may name ${ref} could not be read."
+  [[ -z "$commit" ]] || decide_refuse 2 "${ref} is named by a commit: $(convert_commit "$commit")." "$instead"
 
   local PR_LIST_LIMIT=$CONVERT_PR_LIMIT
   payload=$(pr_list_complete all number,title,state,headRefName,body,closingIssuesReferences) || status=$?
   [[ "$status" -ne 3 ]] || decide_refuse 1 "The pull requests of ${ref} could not be read: the repository has ${CONVERT_PR_LIMIT} or more, as many as one read takes."
   [[ "$status" -eq 0 ]] && found=$(printf '%s' "$payload" | jq -ers --arg t "$ticket" --arg patterns "$patterns" --arg part "$branch_part" --arg mention "$mention" "${TICKET_JQ_DEFS}${CLOSING_LINES_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}"'
-    ("(?i)(?:^|[^[:alnum:]_])(?:" + closing_verb + "|part\\s+of)\\s*:?\\s+(?:[\\w.-]+/[\\w.-]+)?" + ticket_ref + $t + "(?![0-9])") as $delivers
+    # `Resolves #12`, `Refs: #11, #12`, `Part of https://github.com/o/r/issues/12`, wherever it stands in the text
+    ("\\[?(?:https?://\\S+/(?:issues|browse)/|(?:[\\w.-]+/[\\w.-]+)?" + ticket_ref + ")") as $named
+    | ("(?i)(?:^|[^[:alnum:]_])(?:" + closing_verb + "|part\\s+of|refs?|references?)\\s*:?\\s+(?:" + $named + ticket_re + "\\s*(?:,|&|and\\s)\\s*(?:and\\s+)?)*" + $named + $t + "(?![0-9])") as $delivers
     | ([$patterns | split("\n")[] | select(. != "")] + [$part]) as $branches
     | if length != 1 or (.[0] | type) != "array" or any(.[0][]; (.number | type) != "number" or (.headRefName | type) != "string" or (.closingIssuesReferences | type) != "array") then error("not a list") else .[0] end
-    | [.[] | select((.headRefName as $head | any($branches[]; . as $p | $head | test($p)))
-        or ((.title // "") | test($mention)) or ((.body // "") | test($delivers)) or resolves_ticket($t))
+    | [.[] | select((.headRefName as $head | any($branches[]; . as $p | $head | test($p; "i")))
+        or ((.title // "") | test($mention; "i")) or ((.body // "") | test($delivers)) or resolves_ticket($t))
       | "#\(.number) (\(.state // "state unknown" | ascii_downcase))"] | join(", ")' 2>/dev/null) || decide_refuse 1 "The pull requests of ${ref} could not be read."
   [[ -z "$found" ]] || decide_refuse 2 "${ref} has a pull request: ${found}." "$instead"
 }
@@ -2645,12 +2648,36 @@ convert_posted() {
     ($posted | text) as $posted | any(.comments[]; ((.authorAssociation // "") | ascii_upcase | IN("OWNER", "MEMBER", "COLLABORATOR")) and (.body | text) == $posted)' "$SPIKE_TMP/ticket.json" >/dev/null
 }
 
-# The date of the last conversion the record holds, when it was from the type $1. Nothing when none was.
+# The date of the last conversion the record holds, when it says what this one would say ($SPIKE_TMP/block.md): the previous type, the reason and
+# the description. What was written under it since does not count. Nothing when no conversion does; returns 1 when that could not be told.
 convert_recorded() {
-  jq -r --arg type "$1" '[.revisions[].body | gsub("\r"; "") | capture("(?:\\A|\n)### Problem[ \t]*\n\\s*- Converted on: (?<on>[0-9]{4}-[0-9]{2}-[0-9]{2})\n- Previous type: (?<type>[^\n]+)")] | last // empty | select(.type == $type) | .on' <<<"$SPIKE_RECORDS"
+  jq -c '[.revisions[].body | { body: . } + capture("(?:\\A|\n)### Problem[ \t]*\n\\s*- Converted on: (?<on>[0-9]{4}-[0-9]{2}-[0-9]{2})\n")] | last // empty' <<<"$SPIKE_RECORDS" >"$SPIKE_TMP/last.json" || return 1
+  [[ -s "$SPIKE_TMP/last.json" ]] || return 0
+  jq -r '.body' "$SPIKE_TMP/last.json" | spike_clean >"$SPIKE_TMP/last.md" || return 1
+  spike_section "$SPIKE_TMP/last.md" Problem >"$SPIKE_TMP/problem.md"
+  # A quoted text holds no bare blank line, so what follows one was added under it
+  jq -r --rawfile problem "$SPIKE_TMP/problem.md" --rawfile block "$SPIKE_TMP/block.md" '
+    .on as $on | ($block | rtrimstr("\n") | sub("<date>"; $on)) as $block | select(($problem | rtrimstr("\n")) == $block or ($problem | startswith($block + "\n\n"))) | $on' "$SPIKE_TMP/last.json"
+}
+
+# Exits when a text of this conversion is on the ticket by an author who is not trusted, as for a revision: another run of that account would post
+# it again without end. $1 is the exit code.
+refuse_convert_untrusted() {
+  local at
+  at=$(jq -r --rawfile block "$SPIKE_TMP/block.md" --slurpfile texts "$SPIKE_TMP/texts.json" '
+    ($block | rtrimstr("\n")) as $block
+    | [.comments | to_entries[] | select((.value.authorAssociation // "") | ascii_upcase | IN("OWNER", "MEMBER", "COLLABORATOR") | not)
+      | (.value.body | gsub("\r"; "")) as $body
+      | select(($body | sub("\n- Converted on: [0-9-]{10}\n"; "\n- Converted on: <date>\n") | contains($block)) or any($texts[0][]; . as $text | $body | contains($text))) | .key + 1] | first // empty' "$SPIKE_TMP/ticket.json") ||
+    decide_refuse 1 "The comments of $(decide_ref "$CONVERT_TICKET") could not be read."
+  [[ -n "$at" ]] || return 0
+  echo -e "${ERR_RED}✗ $(decide_ref "$CONVERT_TICKET") is not a spike: comment ${at} holds this conversion, and its author is not an owner, a member or a collaborator of the repository for the tool, so it does not count.${ERR_NC}" >&2
+  echo "  Delete that comment, then run the command with an account that is one. If it is one, its membership may be private: make it public, or use a token that reads it." >&2
+  exit "$1"
 }
 
 convert_unfinished() {
+  refuse_convert_untrusted 1
   echo -e "${ERR_RED}✗ $1${ERR_NC}" >&2
   echo "  Run the same command again: it reads what is on the ticket and does the rest, and records nothing twice." >&2
   exit 1
@@ -2660,29 +2687,48 @@ convert_read_records() {
   read_spike_records "$CONVERT_TICKET" && check_spike_damage "$CONVERT_TICKET"
 }
 
-# The Problem section of the conversion from the type $1, into $SPIKE_TMP/update.md. $SPIKE_TMP/parts.json holds the quoted description.
-render_convert_problem() {
-  local parts kept
-  parts=$(jq 'length' "$SPIKE_TMP/parts.json")
-  printf '### Problem\n\n- Converted on: %s\n- Previous type: %s\n\n#### Why it became a spike\n\n%s\n\n#### Original description\n\n' "$(date +%Y-%m-%d)" "$1" "$(convert_quote "$SPIKE_TMP/reason.md" | jq -r 'join("\n")')"
-  if [[ "$parts" -eq 0 ]]; then echo "The ticket had no description."; else jq -r '.[0]' "$SPIKE_TMP/parts.json"; fi
-  [[ "$parts" -le 1 ]] || printf '\nIt goes on in the comments of this ticket titled "Original description, part 2 of %s" and after.\n' "$parts"
-  # A ticket that was a spike before: what its Problem said is kept, unless it is an earlier conversion, which its own revision keeps
-  [[ -n "$SPIKE_TOKEN" ]] || return 0
-  kept=$(spike_section "$SPIKE_TMP/current.md" Problem)
-  [[ -z "$kept" || "$kept" == "$(spike_section_hint Problem)" || "$kept" == "- Converted on: "* ]] || printf '\n#### Before the conversion\n\n%s\n' "$kept"
+# What the conversion from the type $1 has to say, in $SPIKE_TMP: parts.json, the quoted description; texts.json, the comments that hold its parts
+# after the first; block.md, the text that opens the Problem section, its date left as <date>. A digest of the description tells its parts from
+# those of another version of it.
+render_convert_texts() {
+  local digest
+  jq -j '.body' "$SPIKE_TMP/ticket.json" | spike_clean >"$SPIKE_TMP/body.md" && convert_quote "$SPIKE_TMP/body.md" >"$SPIKE_TMP/parts.json" &&
+    convert_quote "$SPIKE_TMP/reason.md" >"$SPIKE_TMP/why.json" && digest=$(git hash-object --stdin <"$SPIKE_TMP/body.md") && [[ -n "$digest" ]] || return 1
+  jq -c --arg digest "${digest:0:8}" 'length as $of | [to_entries[1:][] | "## Original description \($digest), part \(.key + 1) of \($of)\n\n\(.value)"]' "$SPIKE_TMP/parts.json" >"$SPIKE_TMP/texts.json" &&
+    jq -r --arg type "$1" --arg digest "${digest:0:8}" --slurpfile why "$SPIKE_TMP/why.json" '
+      "- Converted on: <date>\n- Previous type: \($type)\n\n#### Why it became a spike\n\n\($why[0] | join("\n"))\n\n#### Original description\n\n"
+      + if length == 0 then "The ticket had no description."
+        elif length == 1 then .[0]
+        else "It goes on in the comments of this ticket titled \"Original description \($digest), part 2 of \(length)\" and after.\n\n" + .[0] end' "$SPIKE_TMP/parts.json" >"$SPIKE_TMP/block.md"
 }
 
-# Posts the record of a conversion from the type $1, the description parts first
+# The Problem section of the conversion, for an update of the record
+render_convert_problem() {
+  local kept
+  printf '### Problem\n\n'
+  sed "s/^- Converted on: <date>\$/- Converted on: $(date +%Y-%m-%d)/" "$SPIKE_TMP/block.md"
+  # A ticket that was a spike before keeps what its Problem said, by name when it is an earlier conversion
+  [[ -n "$SPIKE_TOKEN" ]] || return 0
+  kept=$(spike_section "$SPIKE_TMP/current.md" Problem)
+  case "$kept" in
+    "" | "$(spike_section_hint Problem)") return 0 ;;
+    "- Converted on: "*) kept="This section held an earlier conversion: read it in revision ${SPIKE_TOKEN%%-*}." ;;
+  esac
+  printf '\n#### Before the conversion\n\n%s\n' "$kept"
+}
+
+# Posts the record of the conversion, the description parts first
 post_convert_record() {
-  local type=$1 ref parts part posted=0
+  local ref parts part posted=0
   ref=$(decide_ref "$CONVERT_TICKET")
-  jq -j '.body' "$SPIKE_TMP/ticket.json" | spike_clean >"$SPIKE_TMP/body.md" && convert_quote "$SPIKE_TMP/body.md" >"$SPIKE_TMP/parts.json" && parts=$(jq -e 'length' "$SPIKE_TMP/parts.json") ||
-    decide_refuse 1 "The description of ${ref} could not be read."
+  parts=$(jq 'length + 1' "$SPIKE_TMP/texts.json")
   for ((part = 2; part <= parts; part++)); do
-    printf '## Original description, part %s of %s\n\n%s\n' "$part" "$parts" "$(jq -r --argjson n "$part" '.[$n - 1]' "$SPIKE_TMP/parts.json")" >"$SPIKE_TMP/part-$part.md"
-    convert_posted "$SPIKE_TMP/part-$part.md" || route_to_tool "$WORKFLOW_TOOL" comment "$CONVERT_TICKET" "$SPIKE_TMP/part-$part.md" </dev/null >/dev/null ||
-      convert_unfinished "Part ${part} of the description could not be posted, so ${ref} is not a spike yet."
+    jq -r --argjson n "$part" '.[$n - 2]' "$SPIKE_TMP/texts.json" >"$SPIKE_TMP/part-$part.md"
+    ! convert_posted "$SPIKE_TMP/part-$part.md" || continue
+    route_to_tool "$WORKFLOW_TOOL" comment "$CONVERT_TICKET" "$SPIKE_TMP/part-$part.md" </dev/null >/dev/null || posted=$?
+    # Exit 2 is the adapter saying no before it sent anything: a text longer than a comment may be. The same command would hear it again.
+    [[ "$posted" -ne 2 ]] || convert_too_long "Shorten the description of ${ref}, or move its detail to a page and link to it, then run the command again."
+    [[ "$posted" -eq 0 ]] || convert_unfinished "Part ${part} of the description could not be posted, so ${ref} is not a spike yet."
   done
   if [[ "$parts" -gt 1 ]]; then
     convert_read_records || convert_unfinished "${ref} could not be read back, so it is not a spike yet."
@@ -2692,15 +2738,24 @@ post_convert_record() {
   fi
 
   if [[ -z "$SPIKE_TOKEN" ]]; then
-    render_convert_problem "$type" >"$SPIKE_TMP/update.md"
+    render_convert_problem >"$SPIKE_TMP/update.md"
     render_spike_record 1 "" "$SPIKE_TMP/update.md" Problem "" >"$SPIKE_TMP/next.md"
-    route_to_tool "$WORKFLOW_TOOL" comment "$CONVERT_TICKET" "$SPIKE_TMP/next.md" </dev/null >/dev/null && confirm_spike_post "$CONVERT_TICKET" 1 0 || posted=1
+    route_to_tool "$WORKFLOW_TOOL" comment "$CONVERT_TICKET" "$SPIKE_TMP/next.md" </dev/null >/dev/null || posted=$?
+    [[ "$posted" -ne 2 ]] || convert_too_long "Shorten the reason, or the description of ${ref}, then run the command again."
+    [[ "$posted" -ne 0 ]] || confirm_spike_post "$CONVERT_TICKET" 1 0 || posted=1
   else
     require_spike_sections "$CONVERT_TICKET" || exit 1
-    render_convert_problem "$type" >"$SPIKE_TMP/update.md"
-    post_spike_revision "$CONVERT_TICKET" "$SPIKE_TMP/update.md" Problem >/dev/null || posted=1
+    render_convert_problem >"$SPIKE_TMP/update.md"
+    post_spike_revision "$CONVERT_TICKET" "$SPIKE_TMP/update.md" Problem >/dev/null 2>"$SPIKE_TMP/errors.txt" || posted=$?
+    [[ "$posted" -ne 2 ]] || convert_too_long "Shorten the reason or the description of ${ref}, then run the command again. If it is the record already on it that is long, open a spike that links to ${ref} instead."
+    cat "$SPIKE_TMP/errors.txt" >&2
   fi
   [[ "$posted" -eq 0 ]] || convert_unfinished "The brainstorm record of ${ref} is not known to be on it, so it is not a spike yet."
+}
+convert_too_long() {
+  echo -e "${ERR_RED}✗ $(decide_ref "$CONVERT_TICKET") is not a spike: its record is longer than a comment may be, and the tool took nothing.${ERR_NC}" >&2
+  echo "  $1" >&2
+  exit 2
 }
 
 # spike convert <ticket> (--reason <text> | --reason-file <file|->)
@@ -2742,11 +2797,13 @@ spike_convert() {
   check_convert_ticket
   check_convert_code
 
-  recorded=$(convert_recorded "$type") || decide_refuse 1 "The brainstorm record of ${ref} could not be read."
+  render_convert_texts "$type" || decide_refuse 1 "The description of ${ref} could not be read."
+  recorded=$(convert_recorded) || decide_refuse 1 "The brainstorm record of ${ref} could not be read."
   if [[ -n "$recorded" ]]; then
-    echo "The conversion of ${ref} was recorded on ${recorded}, with its reason: only the type was missing." >&2
+    echo "This conversion of ${ref} was recorded on ${recorded}, with the same reason and description: only the type was missing." >&2
   else
-    post_convert_record "$type"
+    refuse_convert_untrusted 2
+    post_convert_record
   fi
 
   SF_WORKFLOW_ROUTED="spike convert" route_to_tool "$WORKFLOW_TOOL" assign-type "$CONVERT_TICKET" sf-spike </dev/null >/dev/null || true
