@@ -213,6 +213,9 @@ Un fichier généré que vous avez modifié est conservé, et la nouvelle versio
 lien, n'est pas écrit : la commande le nomme et dit quoi y changer. Terminez d'abord le travail ouvert : une branche ou une pull request nommée d'après un ticket écrit de l'autre façon n'est plus
 reconnue. Dans un projet multirepo, lancez la commande à la racine du projet.
 
+Une application d'un projet multirepo garde son propre outil et son propre board, sauf si son outil refuse les clés ou si la racine est sur Jira : elle prend alors ceux de la racine, et la commande
+nomme ce que l'application perd.
+
 Si une exécution est interrompue, ou si le champ a été posé à la main, relancez la commande avec l'un ou l'autre style : elle compare les fichiers à ce style et termine le changement.
 
 `sf workflow use` avec un modèle GitHub Projects ramène un projet à clés aux numéros d'issue, dans les mêmes fichiers. Tout autre modèle garde la clé.
