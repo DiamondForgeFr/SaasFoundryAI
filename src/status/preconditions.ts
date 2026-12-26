@@ -131,18 +131,24 @@ function checkWorkflow(report: StatusReport): Precondition {
 
 /**
  * A Jira manifest written before #1577 may still hold the URL of the site. A check of its own: the `fail` of an unsupported adapter would hide a warning
- * placed in `checkWorkflow`. It says that a site is there and never which one.
+ * placed in `checkWorkflow`. The instructions generated then hold it too, in the workflow section. It says where a site is and never which one.
  */
 function checkJiraSite(report: StatusReport): Precondition | undefined {
   const workflow = report.manifest?.workflow
   if (workflow?.tool !== 'jira') return undefined
-  const check = { name: 'jira-site', description: 'Manifest holds no Jira site' }
-  if (!holdsJiraSite(workflow)) return { ...check, status: 'ok' }
+  const check = { name: 'jira-site', description: 'No Jira site in the manifest or the instructions' }
+  const inManifest = holdsJiraSite(workflow)
+  const lines = (report.jiraSiteLines ?? []).map(({ file, line }) => `\`${file}\` (line ${line})`)
+  if (!inManifest && lines.length === 0) return { ...check, status: 'ok' }
+  const found = [...(inManifest ? ['`workflow.projectUrl` of `.saasfoundry.json`'] : []), ...lines.map((line) => `the workflow section of ${line}`)]
   return {
     ...check,
     status: 'warn',
-    details: 'workflow.projectUrl holds the URL of a Jira project, and the site belongs outside the repository, with the token',
-    remediation: 'Remove `workflow.projectUrl` from `.saasfoundry.json`. The project key goes in `workflow.ticketKey`: `{"style":"key","projectKey":"PROJ"}`.'
+    details: `the URL of a Jira project is still in ${found.join(' and in ')}, and the site belongs outside the repository, with the token`,
+    remediation: [
+      ...(inManifest ? ['Remove `workflow.projectUrl` from `.saasfoundry.json`. The project key goes in `workflow.ticketKey`: `{"style":"key","projectKey":"PROJ"}`.'] : []),
+      ...(lines.length > 0 ? [`Remove the \`Project URL\` line from ${lines.join(' and ')}.`] : [])
+    ].join(' ')
   }
 }
 

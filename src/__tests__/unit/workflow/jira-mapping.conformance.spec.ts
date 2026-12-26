@@ -220,7 +220,7 @@ describe('sf workflow validate', () => {
   })
 
   it('reports a Jira project with no mapping, and no other project', () => {
-    expect(issues({ set: { jira: '$absent' } })).toEqual([{ issue: 'No Jira mapping (workflow.jira is missing)', remediation: 'Run `sf workflow use solo`.' }])
+    expect(issues({ set: { jira: '$absent' } })).toEqual([{ issue: 'No Jira mapping (workflow.jira is missing)', remediation: 'Jira cannot be used yet: this CLI cannot set up a Jira project.' }])
     expect(issues({ set: { jira: '$absent', tool: 'github-projects' } })).toEqual([])
   })
 })

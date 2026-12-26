@@ -73,7 +73,9 @@ describe('sf new and the board address', () => {
     expect(text).toContain('Your Project URLs')
     expect(text + opened).not.toContain('your-domain')
     expect(text).not.toMatch(/Project Board|GitHub Project/)
-    expect(text).toContain('The Jira project is not set up: no Jira mapping (workflow.jira is missing) and no Jira project key (workflow.ticketKey holds none). Run `sf workflow use solo`.')
+    expect(text).toContain(
+      'The Jira project is not set up: no Jira mapping (workflow.jira is missing) and no Jira project key (workflow.ticketKey holds none). Jira cannot be used yet: this CLI cannot set up a Jira project.'
+    )
   })
 
   it('does not print the site when a browser cannot be opened', async () => {

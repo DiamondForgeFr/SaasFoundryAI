@@ -6,6 +6,7 @@ import { resolveInstructionFile } from '../harness/agent-instructions'
 import type { ModuleInstaller } from '../migrations/module/types'
 import { WorkflowConfig, skillsTemplatesPath } from '../types'
 import { hashFileContent } from '../utils'
+import { boardUrlOf } from '../workflow/jira-url'
 import { readTicketKey } from '../workflow/ticket-key'
 
 export const workflowSkillInstallerMeta: ModuleInstaller = {
@@ -205,7 +206,7 @@ async function listFiles(root: string, prefix = ''): Promise<string[]> {
   return files
 }
 
-const WORKFLOW_SECTION_MARKER = '## Workflow System'
+export const WORKFLOW_SECTION_MARKER = '## Workflow System'
 
 /** The project instructions already carry the generated "Workflow System" section. */
 export async function hasWorkflowSection(targetPath: string): Promise<boolean> {
@@ -267,10 +268,11 @@ function generateWorkflowSection(workflow: WorkflowConfig, projectUrl?: string):
   sections.push('- **Tool**: ' + (workflow.tool === 'github-projects' ? 'GitHub Projects' : workflow.tool))
   // A Jira project is named by its key (#1577): the site never reaches a file of the project, even from a manifest that still holds it
   const ticketKey = workflow.tool === 'jira' ? readTicketKey({ workflow }) : undefined
+  const boardUrl = boardUrlOf({ tool: workflow.tool, projectUrl })
   if (ticketKey?.ok && ticketKey.key.style === 'key') {
     sections.push('- **Project Key**: ' + ticketKey.key.projectKey)
-  } else if (projectUrl && workflow.tool !== 'jira') {
-    sections.push('- **Project URL**: ' + projectUrl)
+  } else if (boardUrl) {
+    sections.push('- **Project URL**: ' + boardUrl)
   }
   sections.push('- **Working Branch**: `' + workingBranch + '`')
   sections.push('- **PR Target Branch**: `' + prTargetBranch + '`')
