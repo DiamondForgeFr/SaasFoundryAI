@@ -209,17 +209,18 @@ migration runs once: if you remove `sf-spike` afterwards, no later update adds i
 
 **On the board.** A GitHub issue type belongs to the organisation, so creating one changes every repository of it. `sf update` never does it without your answer:
 
-| Case                                                      | What `sf update` does                                                                                                                            |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| In a terminal                                             | Reads the types of the organisation, names those your manifest declares and it lacks, and asks before it creates them. The default answer is No. |
-| `--non-interactive`, or no terminal                       | Does not call GitHub, and prints the command to run.                                                                                             |
-| `--dry-run`                                               | Does not call GitHub. Says what the real run would do; with `--json`, under `spikeType`.                                                         |
-| The board belongs to a personal account                   | Creates nothing: GitHub has issue types in organisations only, so `create-ticket spike` refuses there.                                           |
-| No board, a board on another GitHub host, or another tool | Creates nothing, and says why or what is left to do.                                                                                             |
-| The root of a multirepo project                           | Does not look at the board: tickets are opened from the apps. Names each app where `sf update` has to run; its own update asks.                  |
-| An entry of the list is not an object with a name         | Does not look at the board, and says so: the workflow scripts refuse such a list.                                                                |
-| No network, or no right on the organisation               | Prints the reason and the command. The rest of the update is not affected, and its exit code does not change.                                    |
-| The update fails, or you press Ctrl-C at the question     | Prints the command before it ends, since no later update comes back to it, and names the `--add-modules` it did not add when you interrupted it. |
+| Case                                                               | What `sf update` does                                                                                                                              |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| In a terminal                                                      | Reads the types of the organisation, names those your manifest declares and it lacks, and asks before it creates them. The default answer is No.   |
+| `--non-interactive`, or no terminal                                | Does not call GitHub, and prints the command to run.                                                                                               |
+| `--dry-run`                                                        | Does not call GitHub. Says what the real run would do; with `--json`, under `spikeType`.                                                           |
+| The board belongs to a personal account                            | Creates nothing: GitHub has issue types in organisations only, so `create-ticket spike` refuses there.                                             |
+| No board, a board on another GitHub host, or another tool          | Creates nothing, and says why or what is left to do.                                                                                               |
+| The root of a multirepo project                                    | Does not look at the board: tickets are opened from the apps. Names each app where `sf update` has to run; its own update asks.                    |
+| An entry of the list is not an object with a name                  | Does not look at the board, and says so: the workflow scripts refuse such a list.                                                                  |
+| A workflow script you edited does not know spikes yet              | Does not look at the board: a type created then would serve nothing here. Names each `.saasfoundry.new` proposal to merge first, then the command. |
+| No network, or no right on the organisation                        | Prints the reason and the command. The rest of the update is not affected, and its exit code does not change.                                      |
+| The update fails before that, or you press Ctrl-C at that question | Prints the command before it ends, since no later update comes back to it. On Ctrl-C it also names the `--add-modules` it did not add.             |
 
 The question covers every declared type the organisation lacks, `sf-spike` or another. The command it prints does the same work later, and needs the `admin:org` scope:
 
