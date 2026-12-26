@@ -10,7 +10,6 @@ import { githubRepoOf } from '../status/collect'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { configureBoardView } from './workflow.board-view'
 import { SPIKE_ISSUE_TYPE } from '../workflow/issue-types'
-import { PROJECT_KEY_PATTERN } from '../workflow/ticket-key'
 
 const WORKFLOWS_DIR = path.join(os.homedir(), '.claude', 'workflows')
 const CREDENTIALS_DIR = path.join(os.homedir(), '.claude', 'credentials')
@@ -593,7 +592,7 @@ export function workflowConfigFromPreset(presetKey: keyof typeof WORKFLOW_PRESET
       requireCodeReview: true,
       template: preset.name,
       statuses: preset.statuses.map((status) => ({ ...status })),
-      issueTypes: tool === 'github-projects' ? preset.issueTypes.map((issueType) => ({ ...issueType })) : undefined,
+      issueTypes: tool === 'github-projects' || tool === 'jira' ? preset.issueTypes.map((issueType) => ({ ...issueType })) : undefined,
       branchNaming: { ...DEFAULT_BRANCH_NAMING },
       commitFormat: { ...DEFAULT_COMMIT_FORMAT, types: [...DEFAULT_COMMIT_FORMAT.types] }
     },
@@ -925,8 +924,11 @@ export async function promptWorkflowConfiguration(
           ])
           workflowConfig.projectUrl = url
         }
+      } else if (template.tool === 'jira') {
+        // Reached by its key and its mapping, which `sf workflow use` asks for once the project exists (#1577)
+        delete workflowConfig.projectUrl
       } else if (template.tool !== 'none') {
-        // For other tools (Jira, Notion, Linear), just ask for URL
+        // For other tools (Notion, Linear), just ask for URL
         const { projectUrl } = await inquirer.prompt([
           {
             type: 'input',
@@ -1156,21 +1158,11 @@ export async function promptWorkflowConfiguration(
       projectUrl = url
     }
   } else if (tool === 'jira') {
-    const { domain, projectKey } = await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'domain',
-        message: 'Jira domain (e.g., mycompany.atlassian.net):',
-        validate: (input) => input.includes('atlassian.net') || 'Invalid Jira domain'
-      },
-      {
-        type: 'input',
-        name: 'projectKey',
-        message: 'Jira project key (e.g., PROJ):',
-        validate: (input) => PROJECT_KEY_PATTERN.test(input) || 'Invalid project key (two characters or more: an uppercase letter, then uppercase letters, digits or _)'
-      }
-    ])
-    projectUrl = `https://${domain}/browse/${projectKey}`
+    // The statuses are what a Jira project is mapped to. Its key and the mapping are asked by `sf workflow use`, once the project exists (#1577)
+    const presetResult = await promptWorkflowPreset(presetOverride)
+    workflowStatuses = presetResult.statuses
+    isPreconfiguredWorkflow = presetResult.isPreconfigured
+    selectedPresetKey = presetResult.presetKey
   } else if (tool === 'notion') {
     const { url } = await inquirer.prompt([
       {
@@ -1291,13 +1283,13 @@ export async function promptWorkflowConfiguration(
 
   workflowConfig = {
     tool,
-    projectUrl,
+    projectUrl: tool === 'jira' ? undefined : projectUrl,
     workingBranch,
     prTargetBranch,
     requireCodeReview,
     template: selectedPresetKey ? WORKFLOW_PRESETS[selectedPresetKey].name : undefined,
     statuses: workflowStatuses.length > 0 ? workflowStatuses : DEFAULT_STATUSES[tool as keyof typeof DEFAULT_STATUSES],
-    issueTypes: tool === 'github-projects' ? DEFAULT_ISSUE_TYPES : undefined,
+    issueTypes: tool === 'github-projects' || tool === 'jira' ? DEFAULT_ISSUE_TYPES : undefined,
     branchNaming: DEFAULT_BRANCH_NAMING,
     commitFormat: DEFAULT_COMMIT_FORMAT
   }

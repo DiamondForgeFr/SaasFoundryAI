@@ -6,6 +6,7 @@ import path from 'path'
 import os from 'os'
 import { spawnSync } from 'child_process'
 import {
+  DEFAULT_ISSUE_TYPES,
   DEFAULT_WORKING_BRANCH,
   promptWorkflowConfiguration,
   listGlobalWorkflows,
@@ -33,20 +34,24 @@ import {
   NO_JIRA_PROJECT_KEY,
   templateArgument
 } from '../utils/workflow-board'
-import { boardToolRefusal } from '../utils/board-adapter-contract'
+import { computeHarnessFileHashes } from '../installers/harness.installer'
+import { installToolSkill } from '../installers/tool-skill.installer'
+import { boardToolRefusal, installedAdapterPath } from '../utils/board-adapter-contract'
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, moltenPublishesToGithub, moltenStatusContexts } from '../local-ci-gate'
 import { readLineSettings } from '../lines/settings'
 import { applyTicketKey } from '../workflow/apply-ticket-key'
 import { commitPatternInStyle } from '../workflow/commitlint-config'
-import { readJiraMapping } from '../workflow/jira-mapping'
+import { isJiraLabel, readJiraMapping } from '../workflow/jira-mapping'
+import type { JiraMappingBlock } from '../workflow/jira-proposal'
 import { boardUrlOf, withoutJiraSite } from '../workflow/jira-url'
 import { expectedForm, readTicketKey, type TicketKeyStyle } from '../workflow/ticket-key'
 import { definitionsStatus } from '../ci/generate'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { localPlatformOf, readRepositoryFacts } from '../ci/repo-context'
+import { setUpJira, type JiraUseOptions } from './workflow-jira'
 import { workflowLine } from './workflow-line'
 import { reportTicketKeyChange, reportTicketKeyRefusal, setTicketKeyCommand } from './workflow-ticket-key'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
@@ -148,6 +153,7 @@ function showUsage() {
   console.log('  show                        Display current workflow configuration')
   console.log('  use <template>              Apply a global template to current project')
   console.log('      [--project-url <url> | --create-board]  Attach an existing board, or create a GitHub Projects one')
+  console.log('      [--project-key <KEY>] [--mapping <file>]  Jira: the project, and which status and issue type stand for each one (exit 0, 2 refused, 1 not checked)')
   console.log('  set-working-branch <branch> Change the working branch')
   console.log('  set-pr-target-branch <branch> Change the branch pull requests target')
   console.log('  set-local-ci <context...>   Record the commit statuses that must be green before review (local CI gate)')
@@ -241,25 +247,36 @@ interface UseOptions {
   templateName?: string
   projectUrl?: string
   createBoard: boolean
+  jira: JiraUseOptions
 }
 
-/** `use <template> [--project-url <url> | --create-board]`; any other flag is refused rather than ignored. */
+const USE_USAGE = 'Usage: sf workflow use <template-name> [--project-url <url> | --create-board]\n       sf workflow use <template-name> [--project-key <KEY>] [--mapping <file>]   (Jira)\n'
+
+/** `use <template> [--project-url <url> | --create-board]`, or `[--project-key <KEY>] [--mapping <file>]` for Jira; any other flag is refused rather than ignored. */
 export function parseUseArgs(args: string[]): UseOptions {
-  const options: UseOptions = { createBoard: false }
+  const options: UseOptions = { createBoard: false, jira: {} }
+  const withValue = new Map<string, { needs: string; set: (value: string) => void }>([
+    ['--project-url', { needs: 'the board URL', set: (value) => void (options.projectUrl = value) }],
+    ['--project-key', { needs: 'the key of the Jira project', set: (value) => void (options.jira.projectKey = value) }],
+    ['--mapping', { needs: 'a file that holds the Jira mapping', set: (value) => void (options.jira.mapping = value) }]
+  ])
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
-    if (arg === '--project-url' || arg.startsWith('--project-url=')) {
-      const value = arg === '--project-url' ? args[++i] : arg.slice('--project-url='.length)
-      if (!value || value.startsWith('-')) throw new Error('--project-url needs the board URL')
-      options.projectUrl = value
+    const [flag] = arg.split('=', 1)
+    const option = withValue.get(flag)
+    if (option) {
+      const value = arg === flag ? args[++i] : arg.slice(flag.length + 1)
+      if (!value || value.startsWith('-')) throw new Error(`${flag} needs ${option.needs}`)
+      option.set(value)
     } else if (arg === '--create-board') {
       options.createBoard = true
     } else if (arg.startsWith('-')) {
-      throw new Error(`Unknown option for \`sf workflow use\`: ${arg}`)
+      // Without its value: it could be a token, which no option takes
+      throw new Error(`Unknown option for \`sf workflow use\`: ${flag}`)
     } else if (options.templateName === undefined) {
       options.templateName = arg
     } else {
-      throw new Error(`Unexpected argument for \`sf workflow use\`: ${arg}`)
+      throw new Error(`Unexpected argument for \`sf workflow use\`${isJiraLabel(arg) ? `: ${arg}` : ''}`)
     }
   }
   if (options.projectUrl && options.createBoard) throw new Error('--project-url and --create-board are exclusive: attach an existing board, or create one.')
@@ -272,13 +289,13 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     options = parseUseArgs(args)
   } catch (error) {
     console.error(chalk.red(`\n❌ ${error instanceof Error ? error.message : String(error)}\n`))
-    console.log('Usage: sf workflow use <template-name> [--project-url <url> | --create-board]\n')
+    console.log(USE_USAGE)
     process.exit(1)
   }
   const templateName = options.templateName
   if (!templateName) {
     console.error(chalk.red('\n❌ Template name is required\n'))
-    console.log('Usage: sf workflow use <template-name> [--project-url <url> | --create-board]\n')
+    console.log(USE_USAGE)
     process.exit(1)
   }
 
@@ -326,18 +343,28 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     process.exit(1)
   }
 
+  if (template.tool !== 'jira' && (options.jira.projectKey !== undefined || options.jira.mapping !== undefined)) {
+    console.error(chalk.red(`\n❌ --project-key and --mapping set up a Jira project, and this workflow uses ${template.tool}.\n`))
+    process.exit(1)
+  }
   const projectUrl = await resolveUseBoard(manifest, template, options)
-  const appliedTemplate = template
+  // A template recorded before Jira had types to map declares none (#1577)
+  const appliedTemplate = template.tool === 'jira' ? { ...template, issueTypes: template.issueTypes ?? DEFAULT_ISSUE_TYPES } : template
+  const workflowWith = (jira: JiraMappingBlock | undefined) => workflowAfterUse(manifest.workflow, appliedTemplate, templateName, projectUrl, jira)
+  const jiraSetup = appliedTemplate.tool === 'jira' ? await setUpJira({ root: process.cwd(), manifest, templateName, options: options.jira, workflowWith }) : undefined
+  // Said, with its exit code, by the setup: nothing is written
+  if (appliedTemplate.tool === 'jira' && jiraSetup === undefined) return
 
   const applyTemplate = (current: SaaSFoundryManifest): void => {
-    current.workflow = workflowAfterUse(current.workflow, appliedTemplate, templateName, projectUrl)
+    current.workflow = workflowAfterUse(current.workflow, appliedTemplate, templateName, projectUrl, jiraSetup?.jira)
     if (appliedTemplate.aiRules !== undefined) current.aiRules = appliedTemplate.aiRules
+    jiraSetup?.assertVerified(current)
   }
   let appliedManifest: SaaSFoundryManifest
-  if (appliedTemplate.tool === 'github-projects' && !hasNumberTickets(manifest.workflow)) {
-    // The tickets become GitHub issues (#1575): commitlint and the files that show a commit follow in the same write
+  if (jiraSetup !== undefined || (appliedTemplate.tool === 'github-projects' && !hasNumberTickets(manifest.workflow))) {
+    // The tickets become GitHub issues, or Jira keys (#1575, #1577): commitlint and the files that show a commit follow in the same write
     try {
-      const change = await applyTicketKey(process.cwd(), { style: 'number' }, { also: applyTemplate })
+      const change = await applyTicketKey(process.cwd(), jiraSetup?.key ?? { style: 'number' }, { also: applyTemplate })
       reportTicketKeyChange(change)
       appliedManifest = change.manifest
     } catch (error) {
@@ -368,6 +395,8 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     }
   }
 
+  if (jiraSetup !== undefined && (await installJiraAdapter(process.cwd(), appliedManifest))) console.log(chalk.green('✅ Jira adapter installed (.claude/skills/sf-tool-jira)'))
+
   // Align the GitHub Project board with the new status set (best-effort).
   if (appliedManifest.workflow?.tool === 'github-projects' && appliedManifest.workflow.projectUrl && appliedManifest.workflow.statuses?.length) {
     await updateGitHubProjectStatuses(appliedManifest.workflow.projectUrl, appliedManifest.workflow.statuses)
@@ -381,6 +410,22 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
 }
 
 type ManifestWorkflow = NonNullable<SaaSFoundryManifest['workflow']>
+
+/**
+ * Installs the Jira adapter in a project that comes from another tool (#1577): the workflow scripts call the one of the project, and `sf update` adds none to a
+ * project of its own version. One that is there is left to `sf update`. False when there was nothing to do.
+ */
+async function installJiraAdapter(targetPath: string, applied: SaaSFoundryManifest): Promise<boolean> {
+  if (await pathExists(installedAdapterPath(targetPath, 'jira'))) return false
+  await installToolSkill({ targetPath, tool: 'jira' })
+  if (Object.keys(applied.fileHashes ?? {}).some((file) => file.startsWith(`${WORKFLOW_SKILL_DIR}/`))) {
+    const installed = Object.entries(await computeHarnessFileHashes(targetPath)).filter(([file]) => file.startsWith('.claude/skills/sf-tool-jira/'))
+    await mutateProjectManifestSafe(targetPath, (current) => {
+      current.fileHashes = { ...current.fileHashes, ...Object.fromEntries(installed) }
+    })
+  }
+  return true
+}
 
 /**
  * Regenerate the workflow skill for the preset `sf workflow use` applied (#1248). On a project that already had
@@ -420,12 +465,18 @@ export async function switchWorkflowSkill(targetPath: string, previous: Manifest
  * other field the project declares (`releaseBranch`, `localCi`, `lines`, and any field added later) survives by
  * construction, which a list of copied fields could not promise. The branch patterns are merged key by key: a template
  * recorded before the milestone and stream patterns (#1432) carries no such key, and must not take the project's away.
- * A Jira workflow keeps no URL (#1577).
+ * A Jira workflow keeps no URL (#1577), and takes the mapping it is given; any other tool keeps no mapping.
  *
  * `ticketKey` survives like the rest, except on GitHub Projects, whose tickets are issue numbers (#1575). A template records its commit pattern
  * with numbers: a project with keys gets it without the `#`.
  */
-export function workflowAfterUse(current: ManifestWorkflow | undefined, template: WorkflowTemplate, templateName: string, projectUrl: string | undefined): ManifestWorkflow {
+export function workflowAfterUse(
+  current: ManifestWorkflow | undefined,
+  template: WorkflowTemplate,
+  templateName: string,
+  projectUrl: string | undefined,
+  jira?: ManifestWorkflow['jira']
+): ManifestWorkflow {
   const conventions: Partial<ManifestWorkflow> = {}
   for (const key of ['workingBranch', 'prTargetBranch', 'requireCodeReview', 'branchNaming', 'commitFormat'] as const) {
     if (template[key] !== undefined) Object.assign(conventions, { [key]: template[key] })
@@ -444,6 +495,8 @@ export function workflowAfterUse(current: ManifestWorkflow | undefined, template
     issueTypes: template.issueTypes,
     validated: false
   }
+  if (template.tool !== 'jira') delete applied.jira
+  else if (jira !== undefined) applied.jira = jira
   if (hasNumberTickets(current)) return applied
   if (template.tool === 'github-projects') delete applied.ticketKey
   else if (readTicketKey({ workflow: applied }).ok) applied.commitFormat = commitFormatInStyle(applied.commitFormat, 'key')

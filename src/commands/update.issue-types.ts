@@ -196,7 +196,7 @@ function scriptsKnowSpikes(): boolean {
  * Ask, and on Ctrl-C say what is left before the command ends. Inquirer 8 rejects nothing then: it closes the question and sends SIGINT to this very
  * process. The handler lives as long as the question, and passes the signal on, so that the command still ends by it.
  */
-async function askInterruptible<T>(ask: () => Promise<T>, onInterrupt: () => void): Promise<T> {
+export async function askInterruptible<T>(ask: () => Promise<T>, onInterrupt: () => void): Promise<T> {
   const interrupted = (): void => {
     // A signal from elsewhere finds the question still open, and the terminal in raw mode
     if (process.stdin.isRaw) process.stdin.setRawMode(false)
