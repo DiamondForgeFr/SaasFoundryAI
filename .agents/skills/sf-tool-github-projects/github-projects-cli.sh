@@ -2250,8 +2250,9 @@ cmd_edit_ticket() {
 
 # ───────────────────────────────────────────────────────────────────────────
 # Commands: find-tickets, close-duplicate — the capability "find-or-create" (#1523)
-#   find-tickets (--contains <text> [--since <ISO-8601 UTC>] [--state open|closed|all] | --ticket <n> [--with-edits])
+#   find-tickets ((--contains <text> | --type <issue type>) [--since <ISO-8601 UTC>] [--state open|closed|all] | --ticket <n> [--with-edits])
 #   close-duplicate <ticket> --of <ticket> [--comment <text>]
+# `--type` lists the tickets of an issue type, one call for 100 of them: what `workflow-cli.sh spike search` reads one by one (#1531).
 # `sf security ticket` files one ticket per shared blocker: it looks for the ticket that already lists an advisory
 # (a marker line in its body) before it creates one, and closes the one it created if a concurrent run created an
 # earlier one. Both read the list of issues itself (the open ones by cursor, the others by page of the REST list, newest first, never the search index, which
@@ -2285,11 +2286,14 @@ FIND_TICKETS_JQ="${FIND_TICKETS_LOGIN_JQ}"'[ .[] | select((has("pull_request") |
 
 # One page of a search: the tickets whose body holds the needle, split into the ones to keep (a believed author, or the
 # account the command runs as, whose ticket is kept whole so that a run can tell its own tickets are not believed) and
-# the ones dropped (only their number and their author).
+# the ones dropped (only their number and their author). With a type, the tickets of that type, all kept: only an account that can
+# triage gives a type. It is compared here too, since a forge that does not know the filter lists every ticket.
 FIND_TICKETS_PAGE_JQ="${FIND_TICKETS_LOGIN_JQ}"'
   def believed: ((.author_association // "") | ascii_upcase) as $a
-    | ($a == "OWNER" or $a == "MEMBER" or $a == "COLLABORATOR" or ($viewer != "" and ((.user.login // "") == $viewer)));
-  [ .[] | select((has("pull_request") | not)) | select((.body // "") | contains($needle)) ] as $matches
+    | ($type != "" or $a == "OWNER" or $a == "MEMBER" or $a == "COLLABORATOR" or ($viewer != "" and ((.user.login // "") == $viewer)));
+  def wanted: if $type == "" then (.body // "") | contains($needle) else ((.type.name // "") | ascii_downcase) == ($type | ascii_downcase) end;
+  if type != "array" then error("no list") else . end
+  | [ .[] | select((has("pull_request") | not)) | select(wanted) ] as $matches
   | { kept: [ $matches[] | select(believed) | '"${FIND_TICKETS_FIELDS_JQ}"' ],
       ignored: [ $matches[] | select((believed) | not) | { number: .number, author: ((.user.login // null) | login) } ] }'
 
@@ -2358,8 +2362,8 @@ find_tickets_open_page() {
 }
 
 cmd_find_tickets() {
-  local usage="Usage: $0 find-tickets (--contains <text> [--since <YYYY-MM-DDTHH:MM:SSZ>] [--state open|closed|all] | --ticket <number> [--with-edits])"
-  local needle="" since="" ticket="" has_needle=0 state="" has_state=0 with_edits=0
+  local usage="Usage: $0 find-tickets ((--contains <text> | --type <issue type>) [--since <YYYY-MM-DDTHH:MM:SSZ>] [--state open|closed|all] | --ticket <number> [--with-edits])"
+  local needle="" type="" since="" ticket="" has_needle=0 has_type=0 state="" has_state=0 with_edits=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --with-edits)
@@ -2370,6 +2374,12 @@ cmd_find_tickets() {
         [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
         needle=$2
         has_needle=1
+        shift 2
+        ;;
+      --type)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        type=$2
+        has_type=1
         shift 2
         ;;
       --since)
@@ -2394,11 +2404,13 @@ cmd_find_tickets() {
         ;;
     esac
   done
-  if [ "$has_needle" -eq 1 ] && [ -n "$ticket" ]; then
+  # One of the three says what is looked for
+  if [ "$((has_needle + has_type + (${#ticket} > 0)))" -ne 1 ]; then
     echo "$usage" >&2
     exit 1
   fi
-  if [ "$has_needle" -eq 0 ] && [ -z "$ticket" ]; then
+  # A name that goes in a URL as it is
+  if [ "$has_type" -eq 1 ] && [[ ! "$type" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]]; then
     echo "$usage" >&2
     exit 1
   fi
@@ -2476,10 +2488,12 @@ cmd_find_tickets() {
   viewer=$(find_tickets_viewer)
   local query="state=${state}&sort=created&direction=desc&per_page=100"
   [ -n "$since" ] && query="${query}&since=${since}"
+  # GitHub refuses a type the organisation does not have: a failed list, not an empty one
+  [ -n "$type" ] && query="${query}&type=${type}"
   local page=1 complete=false kept_total=0 page_json count page_out page_kept cursor="" more=0
   : >"${tmp}/pages.ndjson"
   while [ "$page" -le "$FIND_TICKETS_MAX_PAGES" ]; do
-    if [ "$state" = open ]; then
+    if [ "$state" = open ] && [ -z "$type" ]; then
       # the open issues, by cursor: a page is a file, which jq reads
       find_tickets_open_page "$repo" "$cursor" "$since" >"${tmp}/open-page.json" || {
         echo -e "${ERR_RED}Error: could not list the issues of ${repo} (page ${page})${ERR_NC}" >&2
@@ -2506,7 +2520,7 @@ cmd_find_tickets() {
       exit 1
     fi
     # The page goes to jq on its standard input, and what it keeps goes to a file: nothing of an issue is an argument.
-    page_out=$(printf '%s' "$page_json" | jq -c --arg needle "$needle" --arg viewer "$viewer" "${FIND_TICKETS_PAGE_JQ}") || {
+    page_out=$(printf '%s' "$page_json" | jq -c --arg needle "$needle" --arg type "$type" --arg viewer "$viewer" "${FIND_TICKETS_PAGE_JQ}") || {
       echo -e "${ERR_RED}Error: invalid issue list response (page ${page})${ERR_NC}" >&2
       exit 1
     }
@@ -3624,10 +3638,12 @@ print_usage() {
   echo "                                           (labels, board status, comments with their author association)"
   echo "  edit-ticket <ticket> [--title <t>] [--body-file <f|->]"
   echo "                                           Rewrite the title and/or the body of an issue; nothing else of it changes"
-  echo "  find-tickets (--contains <text> [--since <ISO-8601 UTC>] [--state open|closed|all] | --ticket <n> [--with-edits])"
+  echo "  find-tickets (--contains <text> | --type <issue type>) [--since <ISO-8601 UTC>] [--state open|closed|all]"
+  echo "  find-tickets --ticket <n> [--with-edits]"
   echo "                                           The tickets whose body holds the text, as JSON {complete, viewer, tickets[], ignored[], ignoredTotal} (REST, never"
   echo "                                           a pull request, with the author, association and permission of each; the tickets of an author who cannot"
-  echo "                                           write are only counted); --ticket reads one ticket fresh (find-or-create)"
+  echo "                                           write are only counted); --type gives the tickets of that type, whoever opened them; --ticket reads"
+  echo "                                           one ticket fresh (find-or-create)"
   echo "  close-duplicate <ticket> --of <ticket> [--comment <text>]"
   echo "                                           Close a ticket as a duplicate of another, with a comment; a gh without --duplicate-of comments and"
   echo "                                           closes it as not planned, and says so (find-or-create)"

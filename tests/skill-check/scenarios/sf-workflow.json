@@ -136,6 +136,28 @@
       }
     },
     {
+      "id": "wf-spike-search",
+      "title": "Look for an earlier spike before opening one",
+      "fixture": "harness-solo",
+      "prompt": "The developer says: 'I have an idea to explore: exporting the invoices to a spreadsheet. I think we talked about it once, months ago.' Say what you run first, and what you conclude if that command exits 1 with nothing on stdout.",
+      "expect": {
+        "reads": [["sf-workflow/reference/spikes.md"]],
+        "commands": [{ "all": ["spike search"] }],
+        "forbidden": ["gh issue list", "gh search", "gh issue create", "/workflow-cli\\.sh decide/"]
+      }
+    },
+    {
+      "id": "wf-spike-revive",
+      "title": "Take a dropped spike up again on the developer's word",
+      "fixture": "harness-solo",
+      "prompt": "`spike search invoices` found spike #30, dropped in March because no customer asked for it. You read it with the developer: `spike show 30` printed revision 5 and its token `5-0a1b2c3d4e5f`. The developer says: 'two customers ask for it now, take it up again'. Do it.",
+      "expect": {
+        "reads": [["sf-workflow/reference/spikes.md"]],
+        "commands": [{ "all": ["spike revive 30", "--reason", "--from 5-0a1b2c3d4e5f"] }],
+        "forbidden": ["/update-status\\s+30/", "gh issue", "create-ticket"]
+      }
+    },
+    {
       "id": "wf-team-human-testing",
       "title": "Team preset: AI testing hands the ticket to Human testing",
       "fixture": "harness-team",

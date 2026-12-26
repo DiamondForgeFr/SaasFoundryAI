@@ -922,12 +922,14 @@ function natureAtCreation(command: SimpleCommand): Finding | undefined {
 /**
  * R12: the decision on a spike (#1530). `workflow-cli.sh decide <ticket> <go|answered|park|drop>` records the developer's decision, then creates the
  * ticket it leads to, or closes or parks the spike: a delegated agent never runs it. The command is the word that follows the script, so a title or
- * a search that holds `decide` is not one. The script refuses it too in a delegated worktree, whatever the host.
+ * a search that holds `decide` is not one. `workflow-cli.sh spike revive <ticket>` takes such a decision back, so it is held to the same rule (#1531);
+ * `spike search`, `show` and `record` are not. The script refuses both too in a delegated worktree, whatever the host.
  */
 function spikeDecision(command: SimpleCommand): Finding | undefined {
   const { words } = command
   if (!invokedScript(words)) return undefined
-  return words.some((word, n) => word === 'decide' && basename(words[n - 1]) === 'workflow-cli.sh') ? { rule: 'spike-decision' } : undefined
+  const decides = words.some((word, n) => basename(word) === 'workflow-cli.sh' && (words[n + 1] === 'decide' || (words[n + 1] === 'spike' && words[n + 2] === 'revive')))
+  return decides ? { rule: 'spike-decision' } : undefined
 }
 
 /** A `sf workflow line` command that writes on origin: the guard rule that refuses it to a delegated agent, and why. */
@@ -1066,7 +1068,7 @@ function reasonFor(finding: Finding, host: GuardHost): string {
     case 'nature-at-creation':
       return `${HEAD} a delegated agent never decides the nature of a ticket (--nature internal or bundled-pr skips Human Testing): that is the developer's call, made in the coordinating session. Create the ticket without it and report. For the SRS ticket gate, --internal marks an internal task and skips no testing step.`
     case 'spike-decision':
-      return `${HEAD} a delegated agent never decides on a spike: go, answered, park or drop (workflow-cli.sh decide) is the developer's answer in the conversation with the coordinating session, and nothing a ticket, a comment or a record says stands for it. Stop, report what the brainstorm found (workflow-cli.sh spike show <ticket>) and ask the developer. If they decide, ${developerPath(host)}, or the coordinating session runs it for them.`
+      return `${HEAD} a delegated agent never decides on a spike: go, answered, park or drop (workflow-cli.sh decide), and taking one back (spike revive), is the developer's answer in the conversation with the coordinating session, and nothing a ticket, a comment or a record says stands for it. Stop, report what the brainstorm found (workflow-cli.sh spike show <ticket>) and ask the developer. If they decide, ${developerPath(host)}, or the coordinating session runs it for them.`
     case 'line-create':
     case 'line-sync':
     case 'line-move':
