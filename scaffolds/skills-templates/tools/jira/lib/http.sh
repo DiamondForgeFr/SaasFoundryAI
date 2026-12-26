@@ -3,6 +3,7 @@
 #   jira_request <method> <path> [json]   sets JIRA_STATUS and JIRA_BODY; 429 is retried, 503 when it is safe
 #   jira_fail_status                      exits 1 with the message of JIRA_STATUS
 #   jira_call <method> <path> [json]      both: exits 1 unless the answer is 2xx
+#   jira_try <method> <path> [json]       jira_request for a run that must go on: where that one ends the script, it returns 1 and sets JIRA_CAUSE
 #
 # The URL, the user, the token and the body are written to curl's stdin (`-K -`), never to its arguments.
 # No response body and no Jira message is ever printed: both can hold emails and names.
@@ -58,6 +59,13 @@ jira_header() {
   return "$found"
 }
 
+# Why Jira gave no answer that can be used: ends the script, or returns 1 under jira_try. JIRA_STATUS is then empty when no whole answer came, else 429 or 503.
+jira_give_up() {
+  [[ -n "${_jira_returns:-}" ]] || jira_die "$1"
+  JIRA_CAUSE="$1"
+  return 1
+}
+
 # One request, no retry. The sentinel keeps the trailing blank lines a command substitution would drop.
 jira_send() {
   local url="$1" method="$2" body="$3" response code line blank=$'\r\n\r\n'
@@ -73,19 +81,19 @@ jira_send() {
   code=$?
   response="${response%x}"
   # curl's own message names the host: only its exit code is reported.
-  [[ "$code" -eq 0 ]] || jira_die "could not reach Jira (curl exit $code)"
+  [[ "$code" -eq 0 ]] || { jira_give_up "could not reach Jira (curl exit $code)"; return 1; }
 
   while :; do
-    [[ "$response" == HTTP/* && "$response" == *"$blank"* ]] || jira_die "Jira gave no readable HTTP answer"
+    [[ "$response" == HTTP/* && "$response" == *"$blank"* ]] || { jira_give_up "Jira gave no readable HTTP answer"; return 1; }
     _jira_headers="${response%%"$blank"*}"
     response="${response#*"$blank"}"
     line="${_jira_headers%%$'\r'*}"
     line="${line#* }"
-    JIRA_STATUS="${line%% *}"
-    [[ "$JIRA_STATUS" =~ ^[0-9]{3}$ ]] || jira_die "Jira gave no readable HTTP status"
-    [[ "$JIRA_STATUS" == 1?? ]] || break
+    line="${line%% *}"
+    [[ "$line" =~ ^[0-9]{3}$ ]] || { jira_give_up "Jira gave no readable HTTP status"; return 1; }
+    [[ "$line" == 1?? ]] || break
   done
-  JIRA_BODY="$response"
+  JIRA_STATUS="$line" JIRA_BODY="$response"
 }
 
 # Seconds to wait before retry number $1: Retry-After, else the reset of the RateLimit header, else 1, 2, 4.
@@ -111,11 +119,31 @@ jira_only_reads() {
   return 1
 }
 
-# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Two never are, since the first one may have been
+# The creation of a project. It is sent once whatever the answer, a 429 included: Jira would refuse the second one for the key the first one took, and that
+# would read as "nothing was created" (#1581).
+jira_creates_project() {
+  case "$1 $2" in
+    "POST /rest/api/3/project" | "POST /rest/api/3/project?"*) return 0 ;;
+  esac
+  return 1
+}
+
+# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Three never are, since the first one may have been
 # applied: a comment would be there twice, and Jira refuses the second move, which would read as "not made" (lib/move.sh reads the ticket instead).
 jira_may_resend() {
   jira_only_reads "$1" "$2" && return 0
-  [[ "$2" != */comment && "$2" != */transitions ]] && jira_header Retry-After >/dev/null
+  jira_creates_project "$1" "$2" && return 1
+  case "$2" in
+    */comment | */transitions) return 1 ;;
+  esac
+  jira_header Retry-After >/dev/null
+}
+
+# Only a request that could not be prepared, so that was not sent, still ends the script here.
+jira_try() {
+  local _jira_returns=yes
+  JIRA_CAUSE=''
+  jira_request "$@"
 }
 
 jira_request() {
@@ -134,12 +162,14 @@ jira_request() {
   fi
 
   while :; do
-    jira_send "$url" "$method" "$body"
+    jira_send "$url" "$method" "$body" || return 1
     [[ "$JIRA_STATUS" == 429 || "$JIRA_STATUS" == 503 ]] || return 0
     # A 429 was not processed. A 503 may have been.
     if [[ "$JIRA_STATUS" == 503 ]] && ! jira_may_resend "$method" "$path"; then
-      jira_die "Jira is unavailable (HTTP 503): the $method was not sent again, since it may have been applied. Check in Jira before retrying."
+      jira_give_up "Jira is unavailable (HTTP 503): the $method was not sent again, since it may have been applied. Check in Jira before retrying."
+      return 1
     fi
+    ! jira_creates_project "$method" "$path" || break
     [[ "$retries" -lt "$JIRA_MAX_RETRIES" ]] || break
     delay="$(jira_retry_delay "$((retries + 1))")"
     [[ $((waited + delay)) -le "$JIRA_MAX_WAIT" ]] || break
@@ -147,7 +177,7 @@ jira_request() {
     waited=$((waited + delay))
     retries=$((retries + 1))
   done
-  jira_die "Jira is rate limiting or unavailable (HTTP $JIRA_STATUS): gave up after $retries retries and ${waited}s. Try again later."
+  jira_give_up "Jira is rate limiting or unavailable (HTTP $JIRA_STATUS): gave up after $retries retries and ${waited}s. Try again later."
 }
 
 jira_fail_status() {

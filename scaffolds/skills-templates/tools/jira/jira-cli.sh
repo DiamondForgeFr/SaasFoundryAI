@@ -70,6 +70,8 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/search.sh" || jira_die "lib/search.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/move.sh
 . "$JIRA_LIB_DIR/move.sh" || jira_die "lib/move.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/provision.sh
+. "$JIRA_LIB_DIR/provision.sh" || jira_die "lib/provision.sh is missing next to jira-cli.sh: run sf update"
 
 # The manifest every command reads. Set here, so nothing in the environment can point it elsewhere; only --manifest does.
 JIRA_MANIFEST=.saasfoundry.json
@@ -85,6 +87,11 @@ Commands:
              --manifest <file>   read this manifest instead of .saasfoundry.json
              exits 0 when no check fails (a warning is not a failure), 2 when one does, 1 when it could not run
   describe The issue types and workflows of the project, as JSON (--json is accepted; --manifest <file> as above)
+  provision --name <name> --account <setup account> --dry-run
+           Whether a Jira project can be created with the key and the statuses of .saasfoundry.json, and the calls that would do it. It only reads, and
+           creates nothing yet. The setup account comes from sources 2 and 3 below only, and is another one than skillsAccounts.jira
+             --manifest <file>   as above
+             exits 0 when it can, 2 when it is refused, with what to do, 1 when Jira gave no answer
   help     This text
 
 Reads of one ticket, by its key (PROJ-12). They write nothing, and exit 1 when Jira gave no whole answer:
@@ -213,6 +220,7 @@ case "$COMMAND" in
     jira_read_options "$@"
     jira_describe
     ;;
+  provision) jira_provision "$@" ;;
   status) jira_show_status "$@" ;;
   get-labels) jira_show_labels "$@" ;;
   get-complexity) jira_show_complexity "$@" ;;
@@ -242,7 +250,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: capabilities, whoami, verify, describe, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, normal-text, list-incomplete-children, list, update-status, set-complexity, help"
+    echo "Available commands: capabilities, whoami, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, normal-text, list-incomplete-children, list, update-status, set-complexity, help"
     exit 1
     ;;
 esac

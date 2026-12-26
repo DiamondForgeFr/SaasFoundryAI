@@ -30,6 +30,12 @@ const CLOUD = '00000000-0000-4000-8000-000000000000'
 export const CLASSIC = { ATLASSIAN_SITE: SITE, ATLASSIAN_EMAIL: EMAIL, ATLASSIAN_API_TOKEN: TOKEN }
 export const SCOPED = { ...CLASSIC, ATLASSIAN_CLOUD_ID: CLOUD }
 
+/** The account with administration rights, which only sets a project up (#1581). `answers` may name it: `setup GET …`. */
+const SETUP_EMAIL = 'admin@example.com'
+const SETUP_TOKEN = 'dummy-setup-token-not-a-secret'
+export const SETUP_CLASSIC = { ATLASSIAN_SITE: SITE, ATLASSIAN_EMAIL: SETUP_EMAIL, ATLASSIAN_API_TOKEN: SETUP_TOKEN }
+export const SETUP_SCOPED = { ...SETUP_CLASSIC, ATLASSIAN_CLOUD_ID: CLOUD }
+
 /** What every answer holds beside the promised fields, and no command may print. */
 const PERSONAL = {
   self: `https://${SITE}/rest/api/3/x`,
@@ -39,7 +45,7 @@ const PERSONAL = {
   lead: { displayName: 'Dummy Person', accountId: 'dummy-account-id' },
   errorMessages: ['Message localise']
 }
-const PRIVATE = [TOKEN, EMAIL, 'placeholder-site', CLOUD, 'Dummy Person', 'dummy-account-id', 'Message localise']
+const PRIVATE = [TOKEN, EMAIL, SETUP_TOKEN, SETUP_EMAIL, 'dummy-setup-id', 'placeholder-site', CLOUD, 'Dummy Person', 'dummy-account-id', 'Message localise']
 
 export type Kind = 'team-managed' | 'company-managed'
 export type Preset = 'solo' | 'team'
@@ -135,6 +141,8 @@ export interface Site {
   permissions: Record<string, boolean>
   releases: string
   boards: { id: number; columns: string[][] }[]
+  /** The keys and the names no new project can take. */
+  taken?: { keys?: string[]; names?: string[] }
   /** Answers to give instead, by the start of `<METHOD> <path>`: a status, or a 200 with this body. */
   answers: Record<string, SiteAnswer>
   /** The most fields one page of a create screen holds, whatever is asked. */
@@ -590,6 +598,15 @@ function answerRequest(site: Site, method: string, at: string, body: string, ref
     }
   }
   const url = new URL(at, 'http://localhost')
+  // Both answer 200 whatever they say, as Atlassian documents them
+  if (url.pathname === '/rest/api/3/projectvalidate/key') {
+    const held = (site.taken?.keys ?? []).includes(url.searchParams.get('key') ?? '')
+    return { body: { errorMessages: [], errors: held ? { projectKey: 'Message localise' } : {} } }
+  }
+  if (url.pathname === '/rest/api/3/projectvalidate/validProjectName') {
+    const name = url.searchParams.get('name') ?? ''
+    return { body: (site.taken?.names ?? []).includes(name) ? `${name} 2` : name }
+  }
   const commented = /^\/rest\/api\/3\/issue\/([^/]+)\/comment$/.exec(url.pathname)?.[1]
   if (commented !== undefined) return commentPage(site, commented, url.searchParams)
   const key = /^\/rest\/api\/3\/issue\/([^/]+)$/.exec(url.pathname)?.[1]
@@ -649,20 +666,35 @@ export async function buildSandbox(): Promise<Sandbox> {
   const counted = [`echo call >> "${s.log}/jq"`, `[ -z "$BROKEN_JQ_CALL" ] || [ "$(grep -c call "${s.log}/jq")" != "$BROKEN_JQ_CALL" ] || exit "$BROKEN_JQ_EXIT"`]
   stub(path.join(s.bin, 'jq'), [`printf '%s\\n' "jq $*" >> "${s.log}/argv"`, ...counted, `exec "${realTool('jq')}" "$@"`])
   stub(path.join(s.bin, 'sleep'), [`printf '%s\\n' "$1" >> "${s.log}/sleeps"`])
-  for (const name of ['security', 'secret-tool']) stub(path.join(s.bin, name), ['exit 44'])
+  // The account is the fifth argument of both. Empty unless a spec adds an item (addAccount).
+  for (const name of ['security', 'secret-tool']) stub(path.join(s.bin, name), [`[ -f "${dir}/keychain/$5" ] || exit 44`, `exec cat "${dir}/keychain/$5"`])
   stub(path.join(s.bin, 'curl'), [
     `printf '%s\\n' "curl $*" >> "${s.log}/argv"`,
     `while IFS= read -r line; do case "$line" in 'url = '* | 'proto = '*) ;; *) config="$config$line"$'\\n' ;; esac; case "$line" in 'url = "'*) url="\${line#*\\"}"; url="\${url%\\"}" ;; 'request = "'*) method="\${line#*\\"}"; method="\${method%\\"}" ;; 'data-raw = '*) data="\${line#*= }" ;; esac; done`,
     `case "$url" in https://${SITE}/*) at="\${url#https://${SITE}}" ;; https://api.atlassian.com/ex/jira/${CLOUD}/*) at="\${url#https://api.atlassian.com/ex/jira/${CLOUD}}" ;; *) echo "$url" >> "${s.log}/forbidden"; exit 6 ;; esac`,
+    `who=other; case "$config" in *'user = "${EMAIL}:${TOKEN}"'*) who=daily ;; *'user = "${SETUP_EMAIL}:${SETUP_TOKEN}"'*) who=setup ;; esac`,
     `printf '%s %s\\n' "$method" "$at" >> "${s.log}/requests"`,
+    `printf '%s %s %s\\n' "$who" "$method" "$at" >> "${s.log}/signed"`,
     `[ -z "$data" ] || printf '%s\\n' "$data" >> "${s.log}/bodies"`,
     // A file is a GET, or the one POST that only reads (publish). Everything else goes to the server, which refuses a write the spec did not allow (AC-3).
     `name="$method $at"; name="\${name//[^A-Za-z0-9.-]/_}"`,
     `if [ "$method" = POST ]; then call="$(grep -c "^POST " "${s.log}/requests")"; [ ! -f "${dir}/site/$name.$call" ] || name="$name.$call"; fi`,
+    `[ ! -f "${dir}/site/$who.$name" ] || name="$who.$name"`,
     `if [ -f "${dir}/site/$name" ]; then exec cat "${dir}/site/$name"; fi`,
     `printf 'url = "http://127.0.0.1:${(server.address() as AddressInfo).port}%s"\\n%s' "$at" "$config" | "${realTool('curl')}" -q -K -`
   ])
   return s
+}
+
+/** An account the adapter finds by its label: a 0600 entry, or an item of the keychain, which comes first. `clearAccounts` takes them all away. */
+export async function addAccount(s: Sandbox, label: string, values: Record<string, string>, where: 'entry' | 'keychain' = 'entry'): Promise<void> {
+  const folder = where === 'entry' ? path.join(s.dir, 'home/.claude/credentials/atlassian') : path.join(s.dir, 'keychain')
+  await mkdir(folder, { recursive: true })
+  const text = Object.entries(values).map(([key, value]) => `${key}=${value}\n`)
+  writeFileSync(path.join(folder, where === 'entry' ? `${label}.env` : label), text.join(''), { mode: 0o600 })
+}
+export async function clearAccounts(s: Sandbox): Promise<void> {
+  for (const folder of ['home/.claude', 'keychain']) await rm(path.join(s.dir, folder), { recursive: true, force: true })
 }
 
 export async function removeSandbox(s: Sandbox): Promise<void> {
@@ -681,6 +713,18 @@ async function publish(s: Sandbox, site: Site): Promise<void> {
   const answer = (request: string, body: unknown): void => {
     const instead = insteadOf(site, request)
     writeFileSync(path.join(folder, fileOf(request)), typeof instead === 'number' ? http(instead, PERSONAL) : http(200, instead ? textOf(instead) : body))
+  }
+  /** What this account alone gets, whatever the other one does. */
+  const answerTo = (who: 'setup' | 'daily', request: string, body: unknown): void => {
+    const instead = insteadOf(site, `${who} ${request}`) ?? insteadOf(site, request)
+    writeFileSync(path.join(folder, `${who}.${fileOf(request)}`), typeof instead === 'number' ? http(instead, PERSONAL) : http(200, instead ? textOf(instead) : body))
+  }
+  answerTo('setup', 'GET /rest/api/3/myself', { ...PERSONAL, emailAddress: SETUP_EMAIL, accountId: 'dummy-setup-id' })
+  answerTo('daily', 'GET /rest/api/3/myself', PERSONAL)
+  for (const who of ['setup', 'daily'] as const) {
+    answerTo(who, 'GET /rest/api/3/serverInfo', { ...PERSONAL, baseUrl: `https://${SITE}`, deploymentType: 'Cloud' })
+    const rights = { ADMINISTER: { id: '0', key: 'ADMINISTER', name: 'Droit factice', type: 'GLOBAL', havePermission: who === 'setup' } }
+    answerTo(who, 'GET /rest/api/3/mypermissions?permissions=ADMINISTER', { permissions: rights })
   }
 
   const permission = (names: string[]): unknown => ({
@@ -734,6 +778,8 @@ export interface Run {
   stdout: string
   stderr: string
   requests: string[]
+  /** The same, after the account that signed each: `setup`, `daily`, or `other` for a token that is neither. */
+  signed: string[]
   bodies: string[]
   /** How many times jq was called. */
   jqCalls: number
@@ -784,5 +830,5 @@ export async function runOnSite(s: Sandbox, site: Site, manifest: unknown, args:
   expect(argv).not.toMatch(/ref-100|havePermission":|statusReference":/)
   for (const { summary } of Object.values(site.issues)) expect(argv).not.toContain(summary)
   expect(filesOf(s)).toEqual(files)
-  return { ...run, requests: lines(path.join(s.log, 'requests')), bodies: lines(path.join(s.log, 'bodies')), jqCalls: lines(path.join(s.log, 'jq')).length }
+  return { ...run, requests: lines(path.join(s.log, 'requests')), signed: lines(path.join(s.log, 'signed')), bodies: lines(path.join(s.log, 'bodies')), jqCalls: lines(path.join(s.log, 'jq')).length }
 }

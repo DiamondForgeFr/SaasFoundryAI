@@ -317,7 +317,7 @@ jira_verify() {
       jira_read_fields "$key" "$ids"
       fields="$JIRA_FIELDS_FACT"
       if [[ "$project" == *'"kind":"team-managed"'* ]]; then
-        jira_fact '{releases: ([.features | shape("array")[] | select(.feature == "jsw.agility.releases") | .state][0] | shape("string") == "ENABLED")}' \
+        jira_fact '{releases: ([.features | shape("array")[] | select(.feature == "'"$JIRA_RELEASES_FEATURE"'") | .state][0] | shape("string") == "ENABLED")}' \
           GET "/rest/api/3/project/$key/features"
         features="$JIRA_FACT"
       fi

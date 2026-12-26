@@ -34,6 +34,10 @@ jira_parse_pairs() {
   done < <(printf '%s\n' "$1")
 }
 
+jira_is_account_label() {
+  [[ "$1" =~ ^[A-Za-z0-9_-]+$ && "$1" != *[Aa][Tt][Aa][Tt][Tt]* ]]
+}
+
 # skillsAccounts.jira: a label, never an email (it names a keychain item and a file).
 jira_account_label() {
   local manifest="${JIRA_MANIFEST:-.saasfoundry.json}"
@@ -41,7 +45,7 @@ jira_account_label() {
   [[ -f "$manifest" ]] || return 0
   _jira_account="$(jq -r '.skillsAccounts.jira? // empty | tostring' "$manifest" 2>/dev/null)" || jira_die "cannot read .saasfoundry.json"
   # The label is repeated in messages and in arguments: a token pasted there is refused first
-  if [[ -n "$_jira_account" && (! "$_jira_account" =~ ^[A-Za-z0-9_-]+$ || "$_jira_account" == *[Aa][Tt][Aa][Tt][Tt]*) ]]; then
+  if [[ -n "$_jira_account" ]] && ! jira_is_account_label "$_jira_account"; then
     jira_die "skillsAccounts.jira of .saasfoundry.json must be a label of letters, digits, - and _ (an email is refused), and not a token"
   fi
 }
@@ -99,8 +103,28 @@ jira_no_credentials() {
   jira_die "$message"
 }
 
+# jira_find_stored <account>: its values from the keychain, else from its 0600 entry. Returns 1 when neither holds it.
+jira_find_stored() {
+  local account="$1" secret entry content
+  secret="$(jira_keychain_secret "$account")" || secret=''
+  if [[ -n "$secret" ]]; then
+    _jira_source='keychain'
+    jira_parse_secret "$secret"
+    return 0
+  fi
+
+  entry="${HOME:-}/.claude/credentials/atlassian/$account.env"
+  [[ -f "$entry" ]] || return 1
+  if [[ "$(jira_file_mode "$entry")" != 600 ]]; then
+    jira_die "the credentials entry of account '$account' is not mode 0600, so it was not used. Run: chmod 600 ~/.claude/credentials/atlassian/$account.env"
+  fi
+  content="$(<"$entry")" || jira_die "cannot read the credentials entry of account '$account'"
+  _jira_source='credentials entry'
+  jira_parse_pairs "$content"
+}
+
 jira_find_credentials() {
-  local secret entry content env_refused=''
+  local content env_refused=''
   jira_reset_values
   _jira_source='' _jira_account=''
 
@@ -117,25 +141,7 @@ jira_find_credentials() {
   [[ -z "$_jira_source" ]] || return 0
 
   jira_account_label
-  if [[ -n "$_jira_account" ]]; then
-    secret="$(jira_keychain_secret "$_jira_account")" || secret=''
-    if [[ -n "$secret" ]]; then
-      _jira_source='keychain'
-      jira_parse_secret "$secret"
-      return 0
-    fi
-
-    entry="${HOME:-}/.claude/credentials/atlassian/$_jira_account.env"
-    if [[ -f "$entry" ]]; then
-      if [[ "$(jira_file_mode "$entry")" != 600 ]]; then
-        jira_die "the credentials entry of account '$_jira_account' is not mode 0600, so it was not used. Run: chmod 600 ~/.claude/credentials/atlassian/$_jira_account.env"
-      fi
-      content="$(<"$entry")" || jira_die "cannot read the credentials entry of account '$_jira_account'"
-      _jira_source='credentials entry'
-      jira_parse_pairs "$content"
-      return 0
-    fi
-  fi
+  if [[ -n "$_jira_account" ]] && jira_find_stored "$_jira_account"; then return 0; fi
 
   if [[ -f .env ]]; then
     if jira_env_is_ignored; then
@@ -189,9 +195,41 @@ jira_check_values() {
   [[ "$_jira_site" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?\.atlassian\.net$ ]] || jira_die "ATLASSIAN_SITE $from is not a Jira Cloud site: give the site name, or <name>.atlassian.net"
 }
 
-jira_resolve_credentials() {
+jira_need_tools() {
   command -v jq >/dev/null 2>&1 || jira_die "jq is required"
   command -v curl >/dev/null 2>&1 || jira_die "curl is required"
+}
+
+jira_resolve_credentials() {
+  jira_need_tools
   jira_find_credentials
   jira_check_values
+}
+
+# The account of this label and no other (#1581), for the setup of a project: a daily token in the environment or in a .env never stands in for it.
+# The caller checked the label.
+jira_resolve_named_credentials() {
+  jira_need_tools
+  jira_reset_values
+  _jira_source='' _jira_account="$1"
+  jira_find_stored "$1" \
+    || jira_die "no Jira credentials found for the account '$1' in the OS keychain nor in its entry. Run: sf tools add atlassian $1. The environment and a .env are not read for this account."
+  jira_check_values
+}
+
+# Two accounts in one run: `keep` puts the current values aside under a name, `use` takes them back for the next requests.
+jira_keep_account() {
+  local part value
+  for part in site email token cloud kind source account; do
+    value="_jira_$part"
+    printf -v "_jira_${1}_$part" '%s' "${!value}"
+  done
+}
+
+jira_use_account() {
+  local part value
+  for part in site email token cloud kind source account; do
+    value="_jira_${1}_$part"
+    printf -v "_jira_$part" '%s' "${!value}"
+  done
 }

@@ -56,8 +56,9 @@ lacks are a `warn`.
 
 The Jira adapter (#1578) declares the core, `get-ticket`, `comment`, `list`, `set-complexity`, `get-complexity` and `normal-text` (the capability `text`: a tool that declares none gives a text back as
 it is). So these exit `2` on a Jira project, with nothing sent to Jira: `create-ticket`, `create-subtask`, `create-epic`, `edit-ticket`, `add-to-project`, `link-subtask`, `unlink-subtask`,
-`inspect-srs-tickets`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe` and `capabilities` are its
-own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is refused whole until `sf update` refreshes it.
+`inspect-srs-tickets`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe`, `provision` and
+`capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is refused whole until `sf update`
+refreshes it.
 
 The pull request commands (`create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`) are not in that table: they are the code host's, not the board's (`github-pr-cli.sh`, #1513). Their refusal tests the
 host of `origin`, never `workflow.tool`: exit `2` with "needs the code on GitHub" when `origin` is not a repository of GitHub (nothing is sent to it). Whatever the board, they run when the code is on
@@ -125,12 +126,16 @@ what keeps that true, so it follows rules:
    adapter then refuse each other whole until `sf update` brings both to one release, so it is never done to add a command. A change to the files an adapter deposits is a module-file-set change: read
    `.claude/docs/migration-framework.md` first.
 
-## The Jira project (`jira-cli.sh verify` and `describe`, #1577)
+## The Jira project (`jira-cli.sh verify`, `describe` and `provision`, #1577 and #1581)
 
 `verify` exits `0` when no check fails (a warning is not a failure), `2` when at least one does, a refusal with its remediation, and `1` when it could not run: no credentials, `/myself` refused, no
 network, a rate limit, a manifest that cannot be read. With `--json`, a run that exits `1` writes nothing on stdout. A fact Jira would not give is a failed check, so it exits `2`. A check that waits
 for another one (`reason: "blocked"`, with `blockedBy`) keeps its status in the JSON; the text report groups these as `not checked` and counts them apart from the failures. `describe` exits `2` with
 no project key, or when the project or its workflows cannot be read. `jira_type_id`, in `lib/mapping.sh`, returns `2` for a type with no Jira issue type.
+
+`provision --dry-run` (#1581) exits `0` when a Jira project could be created with the key, the name and the two accounts it was given, and prints the calls. It exits `2`, with what to do, for a key, a
+name, an account or a list of statuses a new project cannot have, one account for both roles, two sites, a setup account that does not administer Jira, and a key or a name Jira says is taken. It exits
+`1` for a wrong argument, no credentials, and an answer Jira did not give. Nothing is on stdout but with `0`. Without `--dry-run` it exits `2` before it reads any credentials: it creates nothing yet.
 
 The reads of one ticket (`status`, `get-labels`, `get-complexity`, `get-issue-type`, `get-parent`, #1578) exit `1` with nothing on stdout when Jira gave no whole answer: refused, not found, a field
 missing, a ticket that left the project. `get-parent` exits `1` too when there is no parent, and says so on stderr with no `Error:`. `status --json` still prints its object then, with `error`

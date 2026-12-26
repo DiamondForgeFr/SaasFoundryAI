@@ -693,6 +693,68 @@ describe('what the adapter starts', () => {
     expect(requests(s)).toHaveLength(1)
   })
 
+  // #1581 — a second creation would be refused for the key the first one took, and read as "nothing was created"
+  it.each([
+    [503, '/rest/api/3/project', 1],
+    [429, '/rest/api/3/project', 1],
+    [503, '/rest/api/3/project?x=1', 1],
+    [503, '/rest/api/3/projects', 4],
+    [429, '/rest/api/3/projects', 4]
+  ])('answered %i with Retry-After, sends a POST to %s %i time(s)', async (status, at, count) => {
+    const s = await build()
+    for (let n = 1; n <= 4; n++) answer(s, n, status, { 'retry-after': '1' })
+
+    const result = await run(probe(s, [`jira_call POST ${at} '{"key":"PROJ"}'`]), [], CLASSIC)
+
+    expect(result.code).toBe(1)
+    expect(requests(s)).toHaveLength(count)
+    expect(result.stderr.includes('may have been applied')).toBe(status === 503 && count === 1)
+  })
+
+  // #1581 — a run that created something has to undo it, so no answer may end the script
+  describe('jira_try, which returns where jira_request ends the script', () => {
+    const tried = async (arrange: (s: Sandbox) => void, request = 'PUT /rest/api/3/statuses') => {
+      const s = await build()
+      arrange(s)
+      const result = await run(probe(s, [`jira_try ${request} '{"a":1}'`, `printf '%s|%s|%s' "$?" "$JIRA_STATUS" "$JIRA_CAUSE"`]), [], SCOPED)
+      expectNoLeak(s, result)
+      return { ...result, count: requests(s).length }
+    }
+    const always =
+      (status: number, headers: Record<string, string> = {}) =>
+      (s: Sandbox) => {
+        for (let n = 1; n <= 4; n++) answer(s, n, status, headers)
+      }
+
+    it.each([
+      ['a cut connection', (s: Sandbox) => writeFileSync(path.join(s.log, 'curl-exit'), ''), '1||could not reach Jira (curl exit 6)', 1],
+      ['an answer that is not HTTP', (s: Sandbox) => writeFileSync(path.join(s.log, 'answers', '1'), 'nothing'), '1||Jira gave no readable HTTP answer', 1],
+      ['an unreadable status', (s: Sandbox) => writeFileSync(path.join(s.log, 'answers', '1'), 'HTTP/2 abc\r\n\r\n'), '1||Jira gave no readable HTTP status', 1],
+      ['a 100 and nothing after it', (s: Sandbox) => writeFileSync(path.join(s.log, 'answers', '1'), 'HTTP/1.1 100 \r\n\r\n'), '1||Jira gave no readable HTTP answer', 1],
+      ['a 503', always(503), '1|503|Jira is unavailable (HTTP 503): the PUT was not sent again', 1],
+      ['a 429 to the end', always(429, { 'retry-after': '1' }), '1|429|Jira is rate limiting or unavailable (HTTP 429): gave up after 3 retries', 4],
+      ['a refusal, which is an answer', always(400), '0|400|', 1],
+      ['a good answer', always(200), '0|200|', 1]
+    ])('%s', async (_case, arrange, says, count) => {
+      const result = await tried(arrange)
+      expect(result.code).toBe(0)
+      expect(result.stdout.startsWith(says)).toBe(true)
+      expect(result.count).toBe(count)
+    })
+
+    it('leaves jira_request as it was, and no cause from an earlier try', async () => {
+      const s = await build()
+      answer(s, 1, 503)
+      answer(s, 3, 503)
+      const lines = ['jira_try PUT /rest/api/3/x', 'jira_try PUT /rest/api/3/x', `printf '[%s]' "$JIRA_CAUSE"`, 'jira_request PUT /rest/api/3/x', 'printf after']
+
+      const result = await run(probe(s, lines), [], CLASSIC)
+
+      expect(result).toMatchObject({ code: 1, stdout: '[]' })
+      expect(requests(s)).toHaveLength(3)
+    })
+  })
+
   it('retries a POST answered 429 without Retry-After, which Jira did not process', async () => {
     const s = await build()
     answer(s, 1, 429)
@@ -820,8 +882,8 @@ const DECLARED = {
   commands: ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children'],
   optional: { ticket: ['get-ticket', 'comment', 'list'], text: ['normal-text'], complexity: ['set-complexity', 'get-complexity'] }
 }
-/** Answered, and no command of a board: the connection, the check of the project, and the help. */
-const APART = ['capabilities', 'whoami', 'verify', 'describe', 'help']
+/** Answered, and no command of a board: the connection, the check of the project, its creation, and the help. */
+const APART = ['capabilities', 'whoami', 'verify', 'describe', 'provision', 'help']
 
 describe('the contract of the adapter (#1503, #1578)', () => {
   it('declares what it implements, and Jira can be selected', async () => {

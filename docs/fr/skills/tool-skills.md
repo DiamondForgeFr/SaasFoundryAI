@@ -308,6 +308,31 @@ Elle demande plus d'accès que `whoami` :
 - un jeton avec portées a aussi besoin de `read:workflow:jira` (en bêta chez Atlassian), et de `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` et `read:project:jira` pour les
   colonnes du tableau. Sa portée d'écriture ne peut pas être lue sans écrire : `verify` avertit donc toujours à ce sujet.
 
+### Préparer la création d'un projet
+
+SaaSFoundry ne sait pas encore créer le projet Jira d'un workflow. Cette commande vérifie qu'il le pourrait, et affiche les appels qu'il enverrait. Elle ne fait que lire : elle n'écrit rien dans Jira
+ni sur votre machine.
+
+```bash
+sf tools add atlassian my-admin     # un compte avec des droits d'administration, pour la mise en place seulement
+.claude/skills/sf-tool-jira/jira-cli.sh provision --name "Mon projet" --account my-admin --dry-run
+```
+
+La clé vient de `workflow.ticketKey.projectKey` et les statuts de `workflow.statuses` dans `.saasfoundry.json`. Un nouveau projet prend une clé de 2 à 10 lettres majuscules et chiffres, et les statuts
+du modèle Solo ou du modèle d'équipe, dans leur ordre. Pour d'autres statuts, créez le projet vous-même dans Jira, puis associez-le avec
+[`sf workflow use`](/fr/cli/sf-workflow#configurer-un-projet-jira-use).
+
+Deux comptes interviennent, sur le même site Jira :
+
+- **Le compte de mise en place**, nommé par `--account`, a besoin de la permission **Administer Jira**. Il est lu dans le trousseau du système ou dans son entrée, jamais dans l'environnement ni dans
+  un `.env` : un jeton de tous les jours ne peut donc pas prendre sa place sans que vous le voyiez. Son jeton avec portées demande `read:jira-user`, `read:jira-work`, `manage:jira-project` et
+  `manage:jira-configuration`.
+- **Le compte de tous les jours**, `skillsAccounts.jira`, fait ensuite vivre le projet. Ce doit être un autre compte : la commande refuse le même libellé, et avertit si les deux portent le même jeton.
+
+La commande se connecte avec les deux comptes, compare leurs sites, lit la permission du compte de mise en place, puis demande à Jira si la clé et le nom sont libres. Une clé peut être tenue par un
+projet que vous ne voyez pas, par un projet renommé ou par un projet dans la corbeille. La commande sort avec `0` si une création pourrait commencer, `2` si quelque chose est refusé, en disant quoi
+faire, et `1` si Jira n'a pas répondu. Jira ne peut pas juger les appels eux-mêmes avant que le projet existe.
+
 ### Lire et écrire le texte d'un ticket
 
 ```bash

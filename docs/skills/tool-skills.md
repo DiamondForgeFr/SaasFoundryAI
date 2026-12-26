@@ -298,6 +298,28 @@ It needs more access than `whoami`:
 - a scoped token also needs `read:workflow:jira` (in beta at Atlassian), and `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` and `read:project:jira` for the board columns. Its
   write scope cannot be read without writing, so `verify` always warns about it.
 
+### Preparing the creation of a project
+
+SaaSFoundry cannot create the Jira project of a workflow yet. This command checks that it could, and prints the calls it would send. It only reads: it writes nothing in Jira or on your machine.
+
+```bash
+sf tools add atlassian my-admin     # an account with administration rights, for the setup only
+.claude/skills/sf-tool-jira/jira-cli.sh provision --name "My project" --account my-admin --dry-run
+```
+
+The key comes from `workflow.ticketKey.projectKey` and the statuses from `workflow.statuses` of `.saasfoundry.json`. A new project takes a key of 2 to 10 capital letters and digits, and the statuses
+of the Solo or the team preset, in their order. For other statuses, create the project in Jira yourself, then map it with [`sf workflow use`](/cli/sf-workflow#setting-up-a-jira-project-use).
+
+Two accounts take part, on the same Jira site:
+
+- **The setup account**, named by `--account`, needs the **Administer Jira** permission. It is read from the OS keychain or from its entry, never from the environment or a `.env`, so a daily token
+  cannot take its place unnoticed. Its scoped token needs `read:jira-user`, `read:jira-work`, `manage:jira-project` and `manage:jira-configuration`.
+- **The daily account**, `skillsAccounts.jira`, runs the project afterwards. It must be another one: the command refuses the same label, and warns when both hold the same token.
+
+The command signs in with both accounts, compares their sites, reads the permission of the setup account, then asks Jira whether the key and the name are free. A key can be held by a project you
+cannot see, by a project that was renamed, or by one in the trash. It exits `0` when a creation could start, `2` when something is refused, with what to do, and `1` when Jira gave no answer. Jira
+cannot judge the calls themselves before the project exists.
+
 ### Reading and writing the text of a ticket
 
 ```bash
