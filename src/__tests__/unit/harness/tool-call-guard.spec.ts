@@ -488,6 +488,9 @@ describe('evaluateToolCall', () => {
       ['spike-decision', 'finishing one', `./workflow-cli.sh decide 12 drop --finish`],
       ['spike-decision', 'a quoted command', `${WORKFLOW} 'decide' 12 drop --finish`],
       ['spike-decision', 'the copy of another host', `.agents/skills/sf-workflow/workflow-cli.sh decide 12 drop --finish`],
+      // #1531: taking the decision back is the developer's too
+      ['spike-decision', 'a revival', `${WORKFLOW} spike revive 12 --reason "Yes" --from 3-abc`],
+      ['spike-decision', 'a revival through bash, quoted', `bash ${WORKFLOW} spike 're'vive 12 --reason-file r.md --from 3-abc`],
       // R9 (#1437): a line is created by the developer's session, never by a delegated agent
       ['line-create', 'a milestone line', 'sf workflow line create --milestone 1.8.0'],
       ['line-create', 'a stream', 'sf workflow line create --stream skylode --label stream:skylode'],
@@ -560,6 +563,7 @@ describe('evaluateToolCall', () => {
     it.each([
       ['the consent status', 'sf agents delegation status'],
       ['the record of a spike', `${WORKFLOW} spike record 12 --from 2-abc --body-file decide.md`],
+      ['a search of spikes', `${WORKFLOW} spike search revive decide`],
       ['a ticket whose title is the word of the decision', `${WORKFLOW} create-ticket task decide --complexity low`],
       ['a search for the command', `grep -n "decide" ${WORKFLOW}`],
       ['reading the declared scan', 'sf security status'],

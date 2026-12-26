@@ -39,6 +39,16 @@ The decision on a spike (#1530) asks three more things of the adapter:
   gives it when the whole list was too long.
 - `add-to-project`, `assign-type` and `set-complexity`, sent only when `get-ticket --json` and `get-issue-type` show that an interrupted creation left one out.
 
+Finding and reviving a spike (#1531) asks two more:
+
+- `find-tickets --type sf-spike --state all`: every issue of the type mapped to `sf-spike`, done or not, whoever created it, as `{complete, tickets: [{number: "<K>"}]}` with the full key in `number`.
+  JQL `project = <P> AND issuetype = <mapped type>`, page by page to the last one; `complete: false` when it stopped before, a non-zero exit when the type is not mapped or a page fails, never an empty
+  list. `workflow-cli.sh` compares the words itself, on what `get-ticket --json` gives for each key, so no JQL text search is needed.
+- `update-status <K> "In progress"` on a closed issue moves it out of done and clears its resolution (see `close-ticket` above). `get-ticket --json` then gives `state: OPEN` and
+  `boardStatus: In progress`, which is read back before the revival is announced.
+
+`workflow-cli.spike-search.spec.ts` runs both commands on a stub of this adapter whose tickets are keys.
+
 - **D5** `jira-cli.sh` in bash, curl and jq, with the commands and output of `github-projects-cli.sh`; the token comes from the OS keychain or a parsed credentials file, never the manifest or the
   command line.
 - **D6** The full key everywhere (`feature/PROJ-123-…`, `feat(PROJ-123): …`, `Resolves PROJ-123`), driven by one ticket-key setting.

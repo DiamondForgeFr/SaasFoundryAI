@@ -283,6 +283,48 @@ describe('github-projects-cli.sh find-tickets and close-duplicate, the capabilit
     })
   })
 
+  describe('find-tickets --type (#1531)', () => {
+    const typed = (number: number, name: string | null, extra: Record<string, unknown> = {}): Record<string, unknown> => issue(number, { type: name === null ? null : { name }, ...extra })
+    const numbers = (stdout: string): number[] => (JSON.parse(stdout) as { tickets: { number: number }[] }).tickets.map((ticket) => ticket.number)
+
+    it('lists the tickets of the type to the last page, whoever opened them, and asks GitHub for that type alone', async () => {
+      box.fixture(
+        'page-1.json',
+        Array.from({ length: 100 }, (_, n) => typed(n + 1, 'sf-spike', { state: n % 2 ? 'open' : 'closed' }))
+      )
+      box.fixture('page-2.json', [
+        typed(101, 'SF-Spike', { author_association: 'NONE', user: { login: 'stranger' } }),
+        typed(102, 'sf-task'),
+        typed(103, null),
+        typed(104, 'sf-spike', { pull_request: {} })
+      ])
+      const result = await box.run(['find-tickets', '--type', 'sf-spike', '--state', 'all'])
+      expect(result.code).toBe(0)
+      expect(numbers(result.stdout)).toEqual(Array.from({ length: 101 }, (_, n) => n + 1))
+      expect(JSON.parse(result.stdout)).toMatchObject({ complete: true, ignoredTotal: 0 })
+      const lists = box.calls().filter((call) => call.includes('/issues?'))
+      expect(lists).toHaveLength(2)
+      expect(lists.every((call) => call.includes('&type=sf-spike&'))).toBe(true)
+    })
+
+    it('says when it did not reach the end, and reads the open ones too', async () => {
+      const page = Array.from({ length: 100 }, (_, n) => typed(n + 1, 'sf-spike'))
+      for (let n = 1; n <= 6; n += 1) box.fixture(`page-${n}.json`, page)
+      expect(JSON.parse((await box.run(['find-tickets', '--type', 'sf-spike'])).stdout)).toMatchObject({ complete: false })
+      box.fixture('page-1.json', [typed(1, 'sf-spike'), typed(2, 'sf-spike', { state: 'closed' })])
+      expect(numbers((await box.run(['find-tickets', '--type', 'sf-spike', '--state', 'open'])).stdout)).toEqual([1])
+    })
+
+    it('fails when the list fails: GitHub refuses a type the organisation does not have', async () => {
+      expect(await box.run(['find-tickets', '--type', 'sf-spike'], { LIST_FAILS: '1' })).toMatchObject({ code: 1, stdout: '' })
+    })
+
+    it.each([[['--type']], [['--type', '']], [['--type', 'a&state=open']], [['--type', 'x', '--contains', 'y']], [['--type', 'x', '--ticket', '4']]])('refuses %j', async (args) => {
+      const result = await box.run(['find-tickets', ...args])
+      expect([result.code, result.stdout, box.calls()]).toEqual([1, '', []])
+    })
+  })
+
   describe('find-tickets --ticket', () => {
     it('reads one ticket fresh', async () => {
       box.fixture('issue-7.json', issue(7, { body: `${MARKER}\n`, state: 'closed', state_reason: 'duplicate' }))

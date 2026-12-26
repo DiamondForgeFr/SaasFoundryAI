@@ -610,7 +610,10 @@ spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issue
   can comment is trusted, the adapter says `MEMBER`. A revision whose author is missing is neither trusted nor left out: the command stops with exit 2 and names the adapter;
 - exit 2 from `comment` when it refuses a text before sending anything, for example one longer than the tool takes (65,536 characters on GitHub);
 - carry out its decision: `close-ticket <ticket> --reason <completed|not-planned>` closes the ticket with that reason and reads it back, does nothing on one already closed with it, and fails on one
-  closed with another. `find-tickets` finds the ticket a `go` created, by a line of its text. An adapter that lacks one of them is refused by name before a decision that needs it.
+  closed with another. `find-tickets` finds the ticket a `go` created, by a line of its text. An adapter that lacks one of them is refused by name before a decision that needs it;
+- let it be found and revived: `find-tickets --type sf-spike --state all` lists every ticket of that type, open or closed, whoever opened it, as `{complete, tickets: [{number}]}`. It says
+  `complete: false` when it did not reach the end, and fails for a type it does not know. `update-status <ticket> "In progress"` reopens a closed ticket, and `get-ticket --json` then answers
+  `state: OPEN` with that status.
 
 ### The brainstorm record
 
@@ -662,8 +665,40 @@ script itself in a delegated worktree.
   already exists is the exception, and can always be finished.
 - **Two runs at the same instant** can each create a ticket, since a board has no lock. The command then names both, closes nothing and says which line to take out of the one you do not keep.
 - **A spike that delivered something is not closed**: `decide` refuses one that has a pull request, or a child that is not Done.
-- **To decide again**, a parked spike takes any decision. A closed one is reopened first (`update-status <ticket> "In progress"`). A `go` that created its ticket is final.
+- **To decide again**, a parked spike takes any decision. A closed one is revived first ([below](#find-and-revive-a-spike)). A `go` that created its ticket is final.
 - A text can also come from a file or from stdin: `--reason-file`, `--answer-file`, `--evidence-file`.
+
+### Find and revive a spike
+
+| Command                                                                              | What it does                                                                           |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `workflow-cli.sh spike search <word>...`                                             | Lists the spikes that hold every word, whatever became of them, each with its decision |
+| `workflow-cli.sh spike revive <ticket> --reason <what changed since> --from <token>` | Takes back `park`, `drop` or `answered`: reopens the spike and puts it In progress     |
+
+**Search** looks in the title and in the brainstorm record, and prints the state, the decision, its date, and its reason or answer:
+
+```
+#12 Offline mode
+  State: closed, Done
+  Decision: drop, 2026-03-02
+  Reason: Costs more than it brings
+```
+
+- A word is plain text, in any case and any order. Nothing in it is an expression or an option.
+- Every revision is searched. When only an earlier one matches, the result says which. As in `spike show`, a revision whose author is not trusted does not count.
+- **A search that did not read everything exits 1** and says what is missing: the list failed or was cut short, a spike could not be read, a record is damaged. "No spike matches" is said, with exit 0,
+  only once every spike was read.
+- **What it costs.** A brainstorm is in the comments of a ticket, which no search of titles or texts reaches. The adapter lists the tickets of the type `sf-spike` (one call for 100 of them), then each
+  spike is read (two calls on GitHub). The other tickets of the project cost nothing: 30 spikes among 600 tickets are about 65 calls.
+
+**Revive** is yours, as the decision was: a delegated agent is refused in the same two places. The agent runs it on your word.
+
+- The revival is a new revision, which says what changed and has no decision, so the next `decide` is a new one. The earlier revisions stay as they are, the decision included.
+- Run the same command again after an interruption: it finds its own revision, posts no second one, and does the rest. The spike is announced as reopened only once it is read back open and In
+  progress.
+- A spike decided `go` is not revived: the refusal names the ticket that carries on. A decision that is not finished is finished first.
+- `update-status` does not reopen a dropped or answered spike, nor start a parked one: it names this command. Otherwise the record would still say `drop`.
+- `--reason-file <file|->` reads the reason from a file or from stdin.
 
 ## Other board tools
 

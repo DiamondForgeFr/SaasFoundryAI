@@ -4,6 +4,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 
 import { installCreationScripts } from '../../helpers/creation-scripts'
+import { installKeyStyleAdapter, SPIKE_GH } from '../../helpers/spike-board'
 
 // FR-SPIKE-003 (#1530): the developer's decision on a spike. The real workflow script, its rules and the real GitHub adapter run on a `gh` that
 // keeps the tickets, their comments and their board status in files. A variable FAKE_FAIL names the one call that fails, so that every
@@ -24,68 +25,6 @@ interface Issue {
   comments: { body: string; authorAssociation: string }[]
 }
 
-const GH = `#!/bin/bash
-here=$(cd "$(dirname "$0")/.." && pwd)
-all="$*"
-printf '%s\\n' "$all" >> "$here/gh-calls.log"
-[ -z "$FAKE_FAIL" ] || case "$all" in $FAKE_FAIL) echo "HTTP 502" >&2; exit 1 ;; esac
-edit() { jq -c "$2" "\${@:3}" "$here/issue-$1.json" > "$here/tmp" && mv "$here/tmp" "$here/issue-$1.json"; }
-case "$1 $2" in
-  "repo view") echo "FakeOrg/FakeRepo" ;;
-  "project view") echo '{"id":"PVT_FAKE"}' ;;
-  "project field-list") echo '{"fields":[{"id":"F","name":"Status","options":[{"id":"Backlog","name":"Backlog"},{"id":"In progress","name":"In progress"},{"id":"Done","name":"Done"}]}]}' ;;
-  "project item-add") echo "PVTI_\${all##*/}" | cut -d' ' -f1 ;;
-  "project item-edit") item=\${4#PVTI_}; printf '%s' "\${10}" > "$here/status-$item"; echo '{}' ;;
-  "issue create")
-    n=45; while [ -f "$here/issue-$n.json" ]; do n=$((n + 1)); done
-    shift 2; title="" body="" labels='[]'
-    while [ $# -gt 0 ]; do
-      case "$1" in --title) title=$2 ;; --body) body=$2 ;; --body-file) body=$(cat "$2") ;; --label) labels=$(jq -c --arg l "$2" '. + [{name: $l}]' <<<"$labels") ;; esac
-      shift 2
-    done
-    jq -nc --argjson n $n --arg t "$title" --arg b "$body" --argjson l "$labels" '{number: $n, title: $t, body: $b, state: "OPEN", stateReason: "", url: "u", labels: $l, comments: []}' > "$here/issue-$n.json"
-    [ -z "$FAKE_TWIN" ] || jq -c '.number += 1' "$here/issue-$n.json" > "$here/issue-$((n + 1)).json"
-    [ -z "$FAKE_DIES_AFTER_CREATE" ] || exit 1
-    echo "https://github.com/FakeOrg/FakeRepo/issues/$n" ;;
-  "issue view")
-    [ -f "$here/issue-$3.json" ] || exit 1
-    case "$all" in *"--jq .id"*) echo "I_$3" ;; *"--jq .state"*) jq -r .state "$here/issue-$3.json" ;; *"--jq .url"*) echo "https://github.com/FakeOrg/FakeRepo/issues/$3" ;; *) cat "$here/issue-$3.json" ;; esac ;;
-  "issue comment")
-    if [ "$4" = --body-file ]; then cat "$5" > "$here/note"; else printf '%s' "$5" > "$here/note"; fi
-    edit "$3" '.comments += [{body: $b, authorAssociation: "OWNER"}]' --rawfile b "$here/note" ;;
-  "issue close")
-    # As GitHub: a closed issue keeps the reason it was closed with
-    [ "$(jq -r .state "$here/issue-$3.json")" = CLOSED ] || edit "$3" '.state = "CLOSED" | .stateReason = ($r | ascii_upcase | gsub(" "; "_"))' --arg r "$5" ;;
-  "issue reopen") edit "$3" '.state = "OPEN" | .stateReason = "REOPENED"' ;;
-  "issue edit") [ "$4" != --add-label ] || edit "$3" '.labels += [{name: $l}]' --arg l "$5" ;;
-  "pr list") case "$all" in *"--state \${FAKE_PR_STATE:-none}"*) echo '[{"number":7,"title":"t","headRefName":"feature/12-offline","headRefOid":"0","headRepository":{"name":"FakeRepo"},"headRepositoryOwner":{"login":"FakeOrg"},"isCrossRepository":false,"baseRefName":"develop","body":"Resolves #12","mergedAt":"2026-01-01T00:00:00Z","mergeCommit":{"oid":"0"},"closingIssuesReferences":[]}]' ;; *) echo '[]' ;; esac ;;
-  "api graphql")
-    n=$(grep -oE '(n|number)=[0-9]+' <<<"$all" | head -n 1 | cut -d= -f2)
-    case "$all" in
-      *"issueTypes(first"*) echo '{"data":{"organization":{"issueTypes":{"nodes":[{"id":"IT_sf-spike","name":"sf-spike"},{"id":"IT_sf-task","name":"sf-task"},{"id":"IT_sf-issue","name":"sf-issue"}]}}}}' ;;
-      *updateIssueIssueType*)
-        n=$(grep -oE 'iid=I_[0-9]+' <<<"$all" | cut -d_ -f2); type=$(grep -oE 'tid=IT_[a-z-]+' <<<"$all" | cut -d_ -f2)
-        printf '%s' "$type" > "$here/type-$n"
-        printf '{"data":{"updateIssueIssueType":{"issue":{"number":%s,"issueType":{"name":"%s"}}}}}' "$n" "$type" ;;
-      *"issueType{name}"*)
-        type=$(cat "$here/type-$n" 2>/dev/null)
-        [ "$n" != 12 ] || type=\${FAKE_TYPE:-sf-spike}
-        jq -nc --arg t "$type" '{data: {repository: {issue: {issueType: (if $t == "" then null else {name: $t} end)}}}}' ;;
-      *) status=$(cat "$here/status-$n" 2>/dev/null)
-         jq -c --arg n "$n" --arg s "$status" '{data: {repository: {issue: {title, state, projectItems: {nodes: (if $s == "" then [] else [{id: "PVTI_\\($n)", project: {number: 42}, fieldValueByName: {name: $s}}] end)}}}}}' "$here/issue-$n.json" ;;
-    esac ;;
-  *)
-    case "$all" in
-      *"/issues/12/sub_issues"*) echo "\${FAKE_CHILDREN:-[[]]}" ;;
-      *"/issues/50/sub_issues"*) echo '[[{"number":12}]]' ;;
-      *"/issues/12/parent"*) [ -f "$here/issue-50.json" ] || exit 1; echo '{"number":50}' ;;
-      *"/milestones"*) printf '{"title":"v2.0","state":"open","id":"1","dueOn":null}\\n{"title":"v1.0","state":"closed","id":"2","dueOn":null}\\n' ;;
-      *"/issues?state=all"*) [ -z "$FAKE_LIST_EMPTY" ] || exit 0; jq -cs 'map({number, title, body, state, author_association: "OWNER", user: {login: "dev"}})' "$here"/issue-*.json ;;
-      *) echo '{}' ;;
-    esac ;;
-esac
-`
-
 describe('workflow-cli.sh decide: the decision of a spike', () => {
   let dir: string
   let workflow: string
@@ -94,7 +33,7 @@ describe('workflow-cli.sh decide: the decision of a spike', () => {
     dir = mkdtempSync(path.join(tmpdir(), 'sf-spike-decide-'))
     workflow = installCreationScripts(dir).workflow
     mkdirSync(path.join(dir, 'bin'))
-    writeFileSync(path.join(dir, 'bin/gh'), GH)
+    writeFileSync(path.join(dir, 'bin/gh'), SPIKE_GH)
     chmodSync(path.join(dir, 'bin/gh'), 0o755)
     manifest({})
     writeFileSync(path.join(dir, 'issue-12.json'), JSON.stringify({ number: 12, title: 'Offline mode', body: 'An idea', state: 'OPEN', stateReason: '', url: 'u', labels: [], comments: [] }))
@@ -455,11 +394,11 @@ describe('workflow-cli.sh decide: the decision of a spike', () => {
     it('go, when the record cannot be written after the ticket exists', async () => {
       // The second revision is the first comment that names a ticket
       const gh = path.join(dir, 'bin/gh')
-      writeFileSync(gh, GH.replace('  "issue comment")\n', '  "issue comment")\n    ! grep -q "^- Ticket: #" "$5" 2>/dev/null || exit 1\n'))
+      writeFileSync(gh, SPIKE_GH.replace('  "issue comment")\n', '  "issue comment")\n    ! grep -q "^- Ticket: #" "$5" 2>/dev/null || exit 1\n'))
       const res = await decide(go)
       expect(res.code).toBe(1)
       expect(res.stderr).toContain('#45 exists, but the record of the spike does not name it')
-      writeFileSync(gh, GH)
+      writeFileSync(gh, SPIKE_GH)
 
       const done = await finish('go')
       expect(done.code).toBe(0)
@@ -525,7 +464,8 @@ describe('workflow-cli.sh decide: the decision of a spike', () => {
     it('does not take up the same decision, and records it again with the current token', async () => {
       const first = await token()
       expect((await run(['decide', '12', ...park, '--from', first])).code).toBe(0)
-      expect((await run(['update-status', '12', 'In progress'])).code).toBe(0)
+      // Moved on the board by hand: update-status refuses it since #1531, and names `spike revive`
+      writeFileSync(path.join(dir, 'status-12'), 'In progress')
       expect((await record('A cheaper way')).code).toBe(0)
 
       for (const [from, code] of [
@@ -798,12 +738,12 @@ describe('workflow-cli.sh decide: the decision of a spike', () => {
       expect(records()[1]).toContain('- Decision: park')
     })
 
-    it('a closed spike is reopened first, and a go that has its ticket is final', async () => {
+    it('a closed spike is revived first (#1531), and a go that has its ticket is final', async () => {
       await decide(['drop', '--reason', 'No'])
       const closed = await decide(['park', '--reason', 'Later'])
       expect(closed.code).toBe(2)
-      expect(closed.stderr).toContain('update-status 12 "In progress"')
-      expect((await run(['update-status', '12', 'In progress'])).code).toBe(0)
+      expect(closed.stderr).toContain('spike revive 12 --reason')
+      expect((await run(['spike', 'revive', '12', '--reason', 'Needed after all', '--from', await token()])).code).toBe(0)
 
       expect((await decide(['go', '--drafting', 'new'])).code).toBe(0)
       const second = await decide(['go', '--ticket', 'issue'])
@@ -845,28 +785,7 @@ describe('workflow-cli.sh decide: the decision of a spike', () => {
       const project = JSON.parse(readFileSync(file, 'utf8')) as { workflow: Record<string, unknown> }
       Object.assign(project.workflow, { tool, ticketKey: { style, projectKey: 'PROJ' } })
       writeFileSync(file, JSON.stringify(project))
-      // The real adapter, behind a board that takes keys and answers with keys
-      const skill = path.join(dir, '.claude/skills/sf-tool-jira')
-      mkdirSync(skill, { recursive: true })
-      writeFileSync(
-        path.join(skill, 'jira-cli.sh'),
-        `#!/bin/bash
-args=()
-for a in "$@"; do [[ ! "$a" =~ ^PROJ-[0-9]+$ ]] || a=\${a#PROJ-}; args+=("$a"); done
-err=$(mktemp)
-out=$("$(dirname "$0")/../sf-tool-github-projects/github-projects-cli.sh" "\${args[@]}" 2>"$err")
-status=$?
-case "$1" in
-  create-ticket) sed -E 's/#([0-9]+)/PROJ-\\1/g; s/"ticket": ?"([0-9]+)"/"ticket":"PROJ-\\1"/' <<<"$out" ;;
-  get-ticket | find-tickets | get-parent | list-incomplete-children) jq -c 'walk(if type == "object" and has("number") then .number |= "PROJ-\\(.)" else . end)' <<<"$out" ;;
-  *) [ -z "$out" ] || sed -E 's/#([0-9]+)/PROJ-\\1/g' <<<"$out" ;;
-esac
-sed -E 's/#([0-9]+)/PROJ-\\1/g' "$err" >&2
-rm -f "$err"
-exit $status
-`
-      )
-      chmodSync(path.join(skill, 'jira-cli.sh'), 0o755)
+      installKeyStyleAdapter(dir)
     })
 
     // A key never has a `#`, in a message or on the board

@@ -50,8 +50,8 @@ const FULL_RUN_FILTER = "|*'npm'*'test'*|*'npm'*' tst'*|*'npm'*' it'*|*'npm'*' c
  */
 const LINE_REWRITE_FILTER = "|*[Gg][Ii][Tt]*'push'*"
 
-/** The pair of the spike decision rule (#1530), which comes last in the filter: the workflow script, then `decide`. v1.5.0 and the releases before it had none. */
-const SPIKE_DECISION_FILTER = "|*'workflow-cli'*'decide'*"
+/** The pairs of the spike decision rule (#1530, #1531), which come last in the filter: the workflow script, then `decide` or `revive`. v1.5.0 and the releases before it had none. */
+const SPIKE_DECISION_FILTER = "|*'workflow-cli'*'decide'*|*'workflow-cli'*'revive'*"
 
 /** The pair the branch of #1473 first wrote, in lower case only: a line of an unreleased build, which a refresh replaces where it stands. */
 const LINE_REWRITE_PAIR_FILTER = "|*'git'*'push'*"
@@ -447,7 +447,8 @@ describe('the filter of the hook line lets through every call the guard refuses 
     'spike-decision': [
       '.claude/skills/sf-workflow/workflow-cli.sh decide 12 drop --reason "No" --from 2-abc',
       'bash .agents/skills/sf-workflow/workflow-cli.sh decide 12 go --finish',
-      '.claude/skills/sf-workflow/workflow-cli.sh "de"cide 12 park --finish'
+      '.claude/skills/sf-workflow/workflow-cli.sh "de"cide 12 park --finish',
+      '.claude/skills/sf-workflow/workflow-cli.sh spike revive 12 --reason "Yes" --from 3-abc'
     ],
     'line-create': [
       'sf workflow line create --milestone 1.8.0',
@@ -554,6 +555,7 @@ describe('the filter of the hook line lets through every call the guard refuses 
     'sf workflow list',
     '.claude/skills/sf-workflow/workflow-cli.sh status 1106',
     '.claude/skills/sf-workflow/workflow-cli.sh spike show 1530',
+    '.claude/skills/sf-workflow/workflow-cli.sh spike search invoices',
     // #1513 — the commands of the code-host script that mark nothing ready and skip nothing are not worth a Node start either
     '.claude/skills/sf-workflow/github-pr-cli.sh help',
     '.claude/skills/sf-workflow/github-pr-cli.sh create-pr 1513 --draft',
