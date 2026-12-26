@@ -79,7 +79,7 @@ A ticket labelled `srs:drafting`, `srs:update` or `srs:new` stays in the `In pro
 
 Stories under an SRS Epic come from the spawner, never from hand-written tickets: `workflow-cli.sh transition-drafting <parent> spawning --epic <feature> [--version <version>] [--milestone <release>] --reconciliation-plan <path>`. Preview with `--dry-run`, then rerun the same command without it. An `srs:update` ticket takes no plan and files one amendment Story. With `tools.srs.backend` set, the three creation commands exit 2 unless the ticket drafts the SRS (`task --drafting <new|update>`) or its kind is exempt (`sf srs ticket-gate`; default: a bug, type `issue` or `--complexity bug`, and a `task --internal`, logged as `srs-exempt: <kind>`), both without a hatch, or the developer passes `--bypass-srs <reason>` ([escape-hatches.md](escape-hatches.md)).
 
-A conversation turn that details or changes a requirement follows `sf-srs` → "Conversational eval hook"; an idea opens a spike first ("Ticket hierarchy").
+A conversation turn that details or changes a requirement follows `sf-srs` → "Conversational eval hook"; an idea opens a spike first.
 
 ## Draft PR lifecycle
 
