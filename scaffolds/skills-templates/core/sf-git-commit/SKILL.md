@@ -26,7 +26,7 @@ Quick commit in the project's commit format, then push.
 
 2. **Generate commit message** from the commit format above:
    - **Configured** (an object is printed): follow its `pattern` exactly and use only its `types`. With the default pattern `type(#N): description`, the scope is the ticket number, never a module name.
-   - **Ticket number**: when `requireTicket` is true, take it from the branch (`feature/<N>-…`, `fix/<N>-…`) or from the ticket being worked on. If neither gives one, stop and say that the format requires a ticket: never invent one, never drop the `(#N)`.
+   - **Ticket number**: when `requireTicket` is true, take it from the branch (`feature/<N>-…`, `fix/<N>-…`) or from the ticket being worked on. If neither gives one, stop and say that the format requires a ticket: never invent one, never drop the `(#N)`. With the pattern `type(N): description` the ticket is a key, without `#`: `feature/PROJ-12-…` gives `feat(PROJ-12): …`.
    - **Not configured** (`null`): conventional commits, `type(scope): description`, types `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`, `revert`
    - Under 72 chars, imperative mood, lowercase after colon
    - Example on branch `feature/42-version-endpoint` with the default format: `feat(#42): add the version endpoint`

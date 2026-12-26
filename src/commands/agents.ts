@@ -404,7 +404,7 @@ export function registerAgentCommands(command: Command): void {
     .option('--provider <agent>', ROUTING_PROVIDERS.join(', '))
     .option('--no-trial', 'Answer the routed tier even when a bounded trial of the cheaper tier is due (reading the route for display)')
     .option('--record', 'Issue a route record for a delegation: prints a route id the delegate echoes in its SF-DELEGATION line, and reserves a trial (needs --provider)')
-    .option('--ticket <number>', 'With --record: the ticket the delegation serves')
+    .option('--ticket <ticket>', 'With --record: the ticket the delegation serves, a number or a key such as PROJ-12')
     .option('--complexity <level>', 'With --record: bug, low, medium, complex (default: the complexity: label of --ticket, read through the workflow tool; a failed read is a warning)')
     .option('--nature <nature>', 'With --record: user-facing, internal, bundled-pr (default: the nature: label of --ticket)')
     .option('--retry-of <id>', 'With --record: the route or run id of the delegation this one retries on a stronger tier after it failed')

@@ -236,6 +236,9 @@ A project generated with its application stack also enforces it in its git hooks
 
 A project installed with the harness alone has no git hooks of SaaSFoundryAI: the instructions carry the rule there.
 
+A project whose tickets have keys instead of issue numbers (`PROJ-12`) says so with `sf workflow set-ticket-key PROJ`. Its branches are `feature/PROJ-12-…` and its commits `feat(PROJ-12): …`, without
+a `#`, and the same hooks check them. See [Ticket keys](/cli/sf-workflow#ticket-keys).
+
 ## Status and configuration commands
 
 ```bash

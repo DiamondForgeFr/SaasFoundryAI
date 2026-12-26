@@ -296,7 +296,7 @@ export function registerOutcomeCommands(agents: Command): Command {
     .requiredOption('--tier <tier>', 'The tier agent that ran: light, edit, build, fix, plan, terminal')
     .option('--kind <kind>', `The task kind (${TASK_KINDS.join(', ')}); without it the run is censored`)
     .option('--outcome <code>', 'success, execution-failed, validation-failed, candidate-unavailable, cancelled, or pass / fail; without it the outcome is unknown')
-    .option('--ticket <number>', 'The ticket the delegation served')
+    .option('--ticket <ticket>', 'The ticket the delegation served: a number, or a key such as PROJ-12')
     .option('--complexity <level>', 'bug, low, medium, complex')
     .option('--nature <nature>', 'user-facing, internal, bundled-pr')
     .option('--model <id>', 'The model that ran')
@@ -314,7 +314,7 @@ export function registerOutcomeCommands(agents: Command): Command {
   outcome
     .command('mark')
     .description('Tie a later signal to a delegated step: the session reworked it, or a Human Testing defect came back')
-    .argument('<target>', 'A ticket number or a run id')
+    .argument('<target>', 'A ticket (a number, or a key such as PROJ-12) or a run id')
     .argument('<signal>', 'rework or human-defect')
     .option('--kind <kind>', 'The task kind to mark, with a ticket (default: the kind that delivered the ticket: multi-file-feature, scoped-edit, bug-fix, tests, terminal-ci; never a review)')
     .option('--note <text>', 'A short note')
@@ -323,7 +323,7 @@ export function registerOutcomeCommands(agents: Command): Command {
   outcome
     .command('status-event')
     .description('Record that a ticket changed status (run by workflow-cli.sh update-status, best effort): the report shows how long a ticket took')
-    .argument('<ticket>', 'The ticket number')
+    .argument('<ticket>', 'The ticket: a number, or a key such as PROJ-12')
     .argument('<status>', 'Its new status, e.g. "In progress"')
     .option('--json', 'Output the versioned result')
     .action((ticket: string, status: string, options: { json?: boolean }) => outcomeStatusEvent(ticket, status, options))

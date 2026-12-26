@@ -26,6 +26,8 @@ const DEFAULT_NAMING = { feature: 'feature/{N}-{description}', fix: 'fix/{N}-{de
 const HOST_BRANCH = /^worktree-agent-[A-Za-z0-9._-]+$/
 const DELEGATED_WORKTREE = /[\\/]\.(claude|codex)[\\/]worktrees[\\/]/
 const HATCH = 'SF_WORKFLOW_BYPASS_BRANCH_GUARD'
+/** The spellings of the ticket placeholder the workflow scripts read. With numbers, this guard has only ever read `{N}`. */
+const TICKET_PLACEHOLDER = /^\{(?:N|ticket|number|issue-number)\}$/
 
 /** The manifest of the repository, or of the project around it (a multirepo app sits in `apps/<name>`). */
 function readManifest(root) {
@@ -47,11 +49,32 @@ function readManifest(root) {
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** `fix/{N}-{description}` → /^fix\/[0-9]+-\S+$/: `{N}` is a ticket number, any other placeholder a word. */
-function templatePattern(template) {
+/**
+ * How a ticket is written (`workflow.ticketKey`, #1575): an issue number, or a key such as `PROJ-12` with the `projectKey` of the
+ * manifest. This file stands alone, so it holds its own copy of the grammar of `sf-workflow/lib/ticket-key.sh`. A field that does not
+ * hold is never read as numbers: `fault` says what is wrong and no ticket branch matches, while a long-lived branch still passes, so
+ * that the manifest can be repaired.
+ */
+function readTicketStyle(workflow) {
+  const numbers = { placeholders: /^\{N\}$/, source: '[0-9]+' }
+  const refuse = (fault) => ({ placeholders: TICKET_PLACEHOLDER, source: '(?!)', fault })
+  const field = workflow.ticketKey
+  if (field === undefined || field === null) return numbers
+  if (typeof field !== 'object' || Array.isArray(field)) return refuse('workflow.ticketKey is not an object')
+  if (field.style === 'number') return numbers
+  if (field.style !== 'key') return refuse('workflow.ticketKey.style is neither "number" nor "key"')
+  if (typeof field.projectKey !== 'string' || !/^[A-Z][A-Z0-9_]+$/.test(field.projectKey)) {
+    return refuse('workflow.ticketKey.projectKey is not a project key such as PROJ')
+  }
+  if (workflow.tool === 'github-projects') return refuse('workflow.ticketKey.style is "key" and workflow.tool is "github-projects", whose tickets are numbers')
+  return { placeholders: TICKET_PLACEHOLDER, source: `${field.projectKey}-[1-9][0-9]*`, projectKey: field.projectKey }
+}
+
+/** `fix/{N}-{description}` → /^fix\/[0-9]+-\S+$/: `{N}` is a ticket, any other placeholder a word. */
+function templatePattern(template, ticket) {
   const source = template
     .split(/(\{[^{}]+\})/)
-    .map((part) => (part === '{N}' ? '[0-9]+' : /^\{[^{}]+\}$/.test(part) ? '\\S+' : escapeRegExp(part)))
+    .map((part) => (ticket.placeholders.test(part) ? ticket.source : /^\{[^{}]+\}$/.test(part) ? '\\S+' : escapeRegExp(part)))
     .join('')
   return new RegExp(`^${source}$`)
 }
@@ -63,7 +86,8 @@ function allowedBranches(manifest) {
   const names = [...new Set([manifest.mainBranch, workflow.workingBranch, workflow.prTargetBranch, workflow.releaseBranch].filter(isName))]
   const naming = workflow.branchNaming && typeof workflow.branchNaming === 'object' ? workflow.branchNaming : DEFAULT_NAMING
   const templates = [...new Set([...Object.values(naming).filter(isName), DEFAULT_NAMING.release])]
-  return { names, templates, patterns: templates.map(templatePattern) }
+  const ticket = readTicketStyle(workflow)
+  return { names, templates, ticket, patterns: templates.map((template) => templatePattern(template, ticket)) }
 }
 
 function isAllowed(branch, allowed, stage) {
@@ -114,12 +138,17 @@ if (process.env[HATCH]) {
 }
 
 const ticketBranch = allowed.templates.find((template) => template.includes('{N}')) ?? DEFAULT_NAMING.fix
-const example = ticketBranch.replace('{N}', '<N>').replace(/\{([^{}]+)\}/g, '<$1>')
+const example = ticketBranch.replace('{N}', allowed.ticket.projectKey ? `${allowed.ticket.projectKey}-<N>` : '<N>').replace(/\{([^{}]+)\}/g, '<$1>')
 const action = stage === 'commit' ? 'commit' : 'push'
 console.error(`✖ Workflow branch guard (#1232): ${action} refused on ${refused.map((branch) => `"${branch}"`).join(', ')}.`)
 console.error('  Work happens on a branch named after its ticket (.saasfoundry.json → workflow.branchNaming):')
 console.error(`    ${allowed.templates.join(', ')}`)
+if (allowed.ticket.projectKey) console.error(`  The ticket is a key, such as ${allowed.ticket.projectKey}-12 (workflow.ticketKey).`)
 if (allowed.names.length > 0) console.error(`  or on a long-lived branch: ${allowed.names.join(', ')}.`)
+if (allowed.ticket.fault) {
+  console.error(`  No ticket branch can match until .saasfoundry.json is repaired: ${allowed.ticket.fault}.`)
+  console.error('  Repair it on a long-lived branch: `sf workflow validate` says what is expected.')
+}
 if (stage === 'commit') {
   console.error(`  The ticket exists first: create it, then rename this branch after it, git branch -m ${example}`)
 } else {
