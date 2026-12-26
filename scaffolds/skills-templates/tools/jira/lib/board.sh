@@ -1,8 +1,9 @@
 # The reads of one Jira issue (FR-BRD-004, #1578). Sourced by jira-cli.sh after lib/project.sh.
 #
 #   jira_project_needed                                ends the script when the manifest names no Jira project; sets JIRA_KEY to its key
-#   jira_ticket_key <key>                            ends the script unless it is a ticket of the declared project; sets JIRA_KEY to the project key
-#   jira_issue <key> <fields> <properties> <filter>    the one way to read a ticket, in one call; sets JIRA_ANSWER to the text the filter makes of it
+#   jira_ticket_key <key>                              ends the script unless it is a ticket of the declared project; sets JIRA_KEY to the project key
+#   jira_issue <key> <fields> <properties> <filter> [transitions]
+#                                                      the one way to read a ticket, in one call; sets JIRA_ANSWER to the text the filter makes of it
 #   jira_show_status, jira_show_labels, jira_show_complexity, jira_show_issue_type, jira_show_parent      the commands
 #
 # The output is the one of github-projects-cli.sh, which the guards of workflow-cli.sh read. The differences are listed in board-adapters.output.spec.ts.
@@ -46,6 +47,7 @@ JIRA_ISSUE_JQ='
   # A ticket inside a list. It is finished in the Done category only: one whose category cannot be read is open.
   def child: {id: (.id | id), key: (.key | ticket), title: (.fields.summary | text), status: (.fields.status.id | id),
     open: ([.fields.status.statusCategory | objects | .key] != ["done"])};
+  def is_level: IN("complexity: bug", "complexity: low", "complexity: medium", "complexity: complex");
   def issue_field($name):
     if $name == "parent" then .parent | if . == null then null else {key: (.key | ticket), title: (.fields.summary | text)} end
     elif has($name) | not then error("missing")
@@ -57,6 +59,12 @@ JIRA_ISSUE_JQ='
     elif $name == "description" then .description | if . == null then . else shape("object") end
     elif $name == "subtasks" then [.subtasks | shape("array")[] | child]
     else error("unknown field") end;
+  # What a transition asks for: no field when it has no screen, nothing said when the screen came without its fields
+  def transition: {
+    id: (.id | id), to: (.to.id | id), available: (.isAvailable != false),
+    asks: (if .hasScreen == false then [] elif .fields == null then null
+      else [.fields | shape("object") | to_entries[] | select((.value.required | shape("boolean")) and .value.hasDefaultValue != true)
+        | .key | if test("\\A[A-Za-z0-9_.-]{1,64}\\z") then . else "a field" end] end)};
   def issue($key; $project; $names):
     (.fields | shape("object")) as $fields
     # The old key of a ticket moved to another project answers with the ticket under its new one
@@ -65,17 +73,23 @@ JIRA_ISSUE_JQ='
       else {key: $key, id, properties: (if .properties == null then {} else .properties | shape("object") end)}
         + ([$names | split(",")[] as $name | {($name): ($fields | issue_field($name))}] | add)
         + {projectType: $fields.project.projectTypeKey}
+        # A label is removed in the spelling Jira stores, which `labels` does not give
+        + (if $fields | has("labels") then {storedLabels: [$fields.labels[] | {stored: ., label: (text | logical_label)}]} else {} end)
       end;'
 
 # The filter runs in the same pass as the checks and gives one text, which may be empty: an answer. The `=` in front of it tells that from a jq that gave nothing.
 jira_issue() {
   jira_ticket_key "$1"
-  local note="$JIRA_DIE_NOTE"
+  local note="$JIRA_DIE_NOTE" expand='' transitions='{}'
+  if [[ -n "${5:-}" ]]; then
+    expand='&expand=transitions,transitions.fields'
+    transitions='{transitions: [.transitions | shape("array")[] | transition]}'
+  fi
   # A caller that has something graver to say, a move just sent for example, keeps its own words
   [[ -n "$note" ]] || JIRA_DIE_NOTE="$1 was not read. This is a failure, not an empty answer."
   # Without failFast, Jira answers 200 without the value of a field that failed to load
-  jira_fact "$JIRA_ISSUE_JQ issue(\"$1\"; \"$JIRA_KEY\"; \"$2\") | if .other then \"other \" + .other else \"=\" + ($4 | shape(\"string\")) end" \
-    GET "/rest/api/3/issue/$1?fields=${2:+$2,}project${3:+&properties=$3}&failFast=true"
+  jira_fact "$JIRA_ISSUE_JQ . as \$raw | issue(\"$1\"; \"$JIRA_KEY\"; \"$2\") | if .other then \"other \" + .other else \"=\" + (. + (\$raw | $transitions) | $4 | shape(\"string\")) end" \
+    GET "/rest/api/3/issue/$1?fields=${2:+$2,}project${3:+&properties=$3}$expand&failFast=true"
   if [[ "$JIRA_STATUS" == 404 ]]; then
     # Jira can answer a bad token with 404
     jira_call GET /rest/api/3/myself
@@ -114,14 +128,21 @@ jira_status_unread() {
 
 # `drift` compares the status Jira holds with the last move the workflow recorded. A record of another shape is none.
 # shellcheck disable=SC2016
-JIRA_STATUS_JQ='
+JIRA_DRIFT_JQ='
   def record:
     if type == "object" and (.status | is_label)
       and (.at | type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z"))
       and (.by | type == "string" and test("\\A[a-z][a-z0-9-]{0,31}\\z"))
     then {status, at, by} else null end;
-  . as $issue
-  | (first($mapping.statuses[] | select(.id == $issue.status.id) | .logical) // "") as $status
+  # The status of the workflow an id stands for, "" for none
+  def logical_status($id): first($mapping.statuses[] | select(.id == $id) | .logical) // "";
+  def drift($status; $record):
+    if $status == "" then "moved" elif $record == null then "unrecorded"
+    elif ($record.status | ascii_downcase) != ($status | ascii_downcase) then "moved" else null end;'
+
+# shellcheck disable=SC2016
+JIRA_STATUS_JQ="$JIRA_DRIFT_JQ"'
+  logical_status(.status.id) as $status
   | (.properties["sf.workflow"] | record) as $record
   | {
       ticket: .key,
@@ -130,8 +151,7 @@ JIRA_STATUS_JQ='
       status: $status,
       labels,
       record: $record,
-      drift: (if $status == "" then "moved" elif $record == null then "unrecorded"
-        elif ($record.status | ascii_downcase) != ($status | ascii_downcase) then "moved" else null end)
+      drift: drift($status; $record)
     }
     + (if $status == "" then {statusId: .status.id} else {} end)'
 

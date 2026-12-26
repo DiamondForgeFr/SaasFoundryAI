@@ -231,7 +231,8 @@ Consultez l'[intégration GitHub](/fr/workflow/github-integration) pour comprend
 
 ## Se connecter à Jira
 
-L'adaptateur Jira se connecte à un projet Jira Cloud. Il sait lire un ticket mais pas encore le déplacer : Jira ne peut donc pas être choisi comme outil de workflow.
+L'adaptateur Jira se connecte à un projet Jira Cloud. Il sait lire un ticket, le déplacer et fixer sa complexité. Il ne sait pas encore lister les tickets ni écrire leur texte : Jira ne peut donc pas
+être choisi comme outil de workflow.
 
 ```bash
 sf tools add atlassian my-account   # le libellé du compte, jamais un e-mail
@@ -332,11 +333,43 @@ la recherche de Jira laisse de côté les projets archivés.
 Quand une page de la recherche ne peut pas être lue en entier, les deux commandes sortent avec `1` et n'affichent aucune liste, pas même la partie déjà lue. Elles s'arrêtent après 50 pages, soit
 environ 5 000 tickets : donnez un statut à `list` dans un projet plus grand.
 
+### Déplacer un ticket
+
+Un déplacement passe par `workflow-cli.sh update-status`, qui exécute d'abord les garde-fous. Appelée seule, `jira-cli.sh update-status` refuse, avec le code `2`, et donne la commande à lancer. Il
+faut les permissions _Transition issues_ et _Edit issues_, et la portée `write:jira-work` pour un jeton avec portées.
+
+L'adaptateur lit le ticket, envoie une seule transition, relit le ticket, et dit seulement alors que le déplacement est fait. Il l'enregistre dans une propriété du ticket Jira, `sf.workflow` : le
+statut, la date et `workflow-cli`. Un ticket dont le statut n'est pas celui enregistré a été déplacé hors du workflow, à la main sur le tableau ou par une automatisation. Un déplacement manuel
+continue alors avec un avis, puisque les garde-fous ont lu le statut que porte Jira ; celui que fait la synchronisation d'une pull request est refusé. Pour accepter le statut d'un ticket, lancez
+`update-status` vers ce même statut : rien ne bouge, et l'enregistrement est écrit.
+
+Toute personne qui peut modifier le ticket peut modifier cette propriété. Elle révèle les accidents et les automatisations ; elle n'arrête pas quelqu'un qui veut la falsifier.
+
+| Ce qui arrive                                                          | Ce que fait la commande                                                                                                                         |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plusieurs transitions mènent au statut                                 | Elle en prend une qui ne demande aucun champ, le plus petit identifiant d'abord                                                                 |
+| Toutes demandent un champ, une résolution par exemple                  | Elle n'envoie rien et nomme les champs. Elle n'invente jamais de valeur : remplissez le champ dans Jira, ou retirez-le de l'écran de transition |
+| Aucune transition n'y mène                                             | Elle n'envoie rien. Le workflow du projet n'en a pas, ou le compte ne peut pas déplacer de ticket : lancez `verify`                             |
+| Jira refuse le déplacement                                             | Elle dit que rien n'a bougé, et pourquoi                                                                                                        |
+| La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx)        | Elle ne renvoie jamais le déplacement. Elle relit le ticket ; s'il est ailleurs, elle dit que le sort du déplacement n'est pas connu            |
+| Une autre personne ou une automatisation déplace le ticket entre-temps | Elle sort avec `1` et n'enregistre rien                                                                                                         |
+| Le déplacement est fait et son enregistrement ne l'est pas             | Elle sort avec `1`. La même commande, relancée, écrit seulement l'enregistrement                                                                |
+
+Une erreur se termine toujours par la commande à lancer ensuite. La relancer est sans risque : elle commence par lire le ticket.
+
+### Les labels de complexité
+
+Jira refuse un label qui contient une espace : `complexity: medium` est donc stocké sous la forme `complexity:medium`, et lu quelle que soit la casse. `workflow-cli.sh retag` retire et ajoute ces
+labels par leur nom, et n'envoie jamais la liste entière : un label ajouté par quelqu'un au même moment est conservé.
+
+Dans un projet associé au workflow, `complexity:bug`, `complexity:low`, `complexity:medium` et `complexity:complex` appartiennent au workflow. Si le projet utilise déjà l'un d'eux pour autre chose,
+renommez-le d'abord. Les autres labels, `complexity:high` compris, ne sont jamais modifiés.
+
 ### Venir du premier script Jira
 
 L'ancien `jira-cli.sh` lisait ses secrets dans `~/.claude/credentials/jira/` et dans `.claude/skills/sf-tool-jira/.env`. Ni l'un ni l'autre n'est plus lu : une fois que `whoami` répond depuis la
 nouvelle source, supprimez les deux. `sf tools add` ne pouvait pas configurer ses commandes (`create-subtask`, `update-status`, `transition`, `status`, `list`), et `workflow-cli.sh` refuse
-l'adaptateur Jira depuis #1503. `status` et `list` ont été réécrites ; les autres sont retirées, et chacune indique maintenant ce qui la remplace.
+l'adaptateur Jira depuis #1503. `status`, `list` et `update-status` ont été réécrites ; les autres sont retirées, et chacune indique maintenant ce qui la remplace.
 
 ## Mettre à niveau les skills d'outils
 
