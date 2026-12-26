@@ -41,9 +41,20 @@ import type { ClaudeHooksConfig } from '../utils/claude-settings'
 /**
  * What an escape-hatch rule needs the payload to mention (#1106); the nature label is matched whatever its case. `SF_WORKFLOW_ROUTED` is the routing
  * marker of a ticket creation (#1543): it is no hatch, but the rule that refuses it reads the same places, so a payload that sets it reaches the guard
- * through the same pre-filter, in every quoting the stripped copy of the payload undoes.
+ * through the same pre-filter, in every quoting the stripped copy of the payload undoes. `SF_WORKFLOW_SYNC_MOVE`, by which a sync tells the adapter that nobody
+ * watches its move (#1578), is refused by the same rule.
  */
-const ESCAPE_HATCH_PATTERNS = ['*SF_WORKFLOW_BYPASS_*', '*SF_WORKFLOW_ROUTED*', '*skip-local-ci*', '*[Nn][Aa][Tt][Uu][Rr][Ee]*', '*addLabels*', '*delegation*', '*ready*', '*merge*']
+const ESCAPE_HATCH_PATTERNS = [
+  '*SF_WORKFLOW_BYPASS_*',
+  '*SF_WORKFLOW_ROUTED*',
+  '*SF_WORKFLOW_SYNC_MOVE*',
+  '*skip-local-ci*',
+  '*[Nn][Aa][Tt][Uu][Rr][Ee]*',
+  '*addLabels*',
+  '*delegation*',
+  '*ready*',
+  '*merge*'
+]
 
 /**
  * What the shell shape rule needs it to mention (#1251), each as the text between two `*`; a pair is two pieces in

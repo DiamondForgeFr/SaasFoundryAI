@@ -322,7 +322,7 @@ function pullRequestCommands(): Scenario[] {
   ]
 }
 
-function syncBuilders(world: NumberStyleWorld) {
+export function syncBuilders(world: NumberStyleWorld) {
   const head = world.sha('feature/42-work')
   const base = world.sha('develop')
   const review = (name: string, live: Partial<FakePr> = {}, rest: Partial<Scenario> = {}, event: { action?: string; defaultBranch?: string; draft?: boolean; body?: string } = {}): Scenario => {

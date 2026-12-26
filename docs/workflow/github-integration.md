@@ -561,6 +561,9 @@ and the guards let a failed read through so that being offline never blocks a mo
 - a command the adapter does not declare (a ticket command, a milestone, a label, a ui marker, a pull request command) exits `2` for that command alone and says that the adapter does not implement it
   (`The 'jira' adapter does not implement milestones yet`);
 - a command the adapter declares and that fails, because you are offline or the API answered an error, behaves as before: the interactive guards let it through, the privileged paths refuse;
+- a command the adapter declares and that it **refuses to answer** (exit `2`: the project is not set up as it needs, a mapping that does not hold for example) stops the move, or the pull request
+  command, and gives the reason. It would refuse every time, so letting it through would switch the guard off;
+- a ticket labelled `ui` is refused on its way to the review when the adapter keeps no mockup validation, since nothing can say that a mockup was validated;
 - `workflow.tool: none` has no adapter and nothing to declare, so the git-only commands keep answering.
 
 **Growing the core.** A command added for a new feature is a capability, not core: declare it under `optional` and ask for it where it is sent, with no version change. A command a guard or a rule
@@ -569,6 +572,18 @@ refused for those commands only, naming the command, until `sf update` refreshes
 another shape, a command that means something else. It is never bumped to add a command, or a project refreshed in part would be wedged. The same rule is in `.claude/docs/exit-codes.md`.
 
 The exit codes are in `.claude/docs/exit-codes.md` (the "Board adapters" section).
+
+### A ticket moved outside the workflow
+
+On some boards anyone can drag a ticket, or an automation can move it, and no guard sees it. An adapter that keeps the last guarded move beside the ticket reports the difference (`drift` in
+`status --json`), and the workflow scripts act on it. No adapter that you can select today does: the GitHub Projects adapter does not report it, and nothing changes for a project that uses it.
+
+- `workflow-cli.sh status` and `next` warn, with both statuses and the date of the last guarded move. To keep the status, run `workflow-cli.sh update-status <ticket> "<that status>"`: its guards then
+  run, and the move is recorded.
+- The sync of a pull request, which nobody watches, refuses with exit `2` and changes no ticket, even when the ticket is already in Done. It names the command to run by hand.
+- A status that could not be read is a failure, never an empty status.
+
+The record detects accidents and automations. Whoever can edit the ticket can edit the record, so it is no protection against a person who wants to forge a move.
 
 ::: warning A project refreshed in part
 

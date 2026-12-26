@@ -317,7 +317,9 @@ const isBypassName = (name: string): boolean => {
  * creates nothing without it, so setting it by hand is the way past those rules: rule 8 first, which asks the developer's `--bypass-srs`.
  */
 const ROUTING_MARKER = 'SF_WORKFLOW_ROUTED'
-const ROUTING_ASSIGNMENT = new RegExp(`^${ROUTING_MARKER}\\+?=`)
+/** Every marker `workflow-cli.sh` alone gives the adapter: the routing one, also set for a move (#1578), and the one that says a sync makes the move. */
+const ROUTING_MARKERS: readonly string[] = [ROUTING_MARKER, 'SF_WORKFLOW_SYNC_MOVE']
+const ROUTING_ASSIGNMENT = new RegExp(`^(${ROUTING_MARKERS.join('|')})\\+?=`)
 const WORKTREE_PATH = /(^|\/)\.(claude|codex)\/worktrees\//
 
 const basename = (word: string | undefined): string => (word === undefined ? '' : word.slice(word.lastIndexOf('/') + 1))
@@ -602,14 +604,15 @@ function bypassVariable(command: SimpleCommand): Finding | undefined {
 }
 
 /**
- * R10: a `SF_WORKFLOW_ROUTED=…` assignment, in every place R1 reads: in front of a command, in `export`/`declare`/`env`, in a script handed to a
+ * R10: a `SF_WORKFLOW_ROUTED=…` or `SF_WORKFLOW_SYNC_MOVE=…` assignment, in every place R1 reads: in front of a command, in `export`/`declare`/`env`, in a script handed to a
  * shell, in a command a wrapper or the queue runs. Whoever sets it calls the board adapter as `workflow-cli.sh` does, after the rules of ticket
  * creation: the same call, without them. It is not an escape hatch (nobody may apply it), so it is refused to the developer's own session as well as
  * to a delegated agent, and the reason points to the entry point.
  */
 function routingMarker(command: SimpleCommand): Finding | undefined {
-  const set = assignmentWords(command).some((word) => ROUTING_ASSIGNMENT.test(word)) || builtinTargets(command).includes(ROUTING_MARKER)
-  return set ? { rule: 'routing-marker', detail: ROUTING_MARKER } : undefined
+  const assigned = assignmentWords(command).flatMap((word) => ROUTING_ASSIGNMENT.exec(word)?.[1] ?? [])[0]
+  const marker = assigned ?? builtinTargets(command).find((name) => ROUTING_MARKERS.includes(name))
+  return marker === undefined ? undefined : { rule: 'routing-marker', detail: marker }
 }
 
 /** R2: `--skip-local-ci` given to one of the workflow scripts. */
@@ -1029,7 +1032,7 @@ function reasonFor(finding: Finding, host: GuardHost): string {
     case 'bypass-variable':
       return `${HEAD} this command sets ${finding.detail ?? 'SF_WORKFLOW_BYPASS_*'}, which switches a workflow guard off. ${hatch} If this is text (a commit message, a comment body), pass it through a file (git commit -F, --body-file) instead of writing it in the command.`
     case 'routing-marker':
-      return `${HEAD} this command sets ${finding.detail ?? ROUTING_MARKER}, the marker by which ${getSkillDirectory(host)}/sf-workflow/workflow-cli.sh tells the board script that a ticket creation passed the rules of ticket creation (rule 8, the SRS ticket gate, what a ticket cannot be, the milestone of a child). Setting it by hand calls the board script as if those rules had run: they are the workflow's and nobody sets the marker. Create the ticket through ${getSkillDirectory(host)}/sf-workflow/workflow-cli.sh create-ticket | create-subtask | create-epic, without it. If a rule refuses the ticket, that refusal stands: report it to the developer, whose decision it is. If this is text (a commit message, a comment body), pass it through a file (git commit -F, --body-file) instead of writing it in the command.`
+      return `${HEAD} this command sets ${finding.detail ?? ROUTING_MARKER}, a marker by which ${getSkillDirectory(host)}/sf-workflow/workflow-cli.sh tells the board script that a ticket creation passed the rules of ticket creation (rule 8, the SRS ticket gate, what a ticket cannot be, the milestone of a child), or that a move passed the guards. Setting it by hand calls the board script as if they had run: they are the workflow's and nobody sets the marker. Create the ticket through ${getSkillDirectory(host)}/sf-workflow/workflow-cli.sh create-ticket | create-subtask | create-epic, and move it through update-status of the same script, without it. If a rule or a guard refuses the ticket, that refusal stands: report it to the developer, whose decision it is. If this is text (a commit message, a comment body), pass it through a file (git commit -F, --body-file) instead of writing it in the command.`
     case 'skip-local-ci':
       return `${HEAD} this command passes --skip-local-ci, which skips the local CI gate. ${hatch} Run the project's local CI on the pull request head instead, through the queue (\`sf ci queue run --ticket <n> -- molten ci run <branch>\`, or \`sf ci queue run --ticket <n> -- npm test\` and \`sf ci queue run --ticket <n> -- npm run test:pre-push\`): a delegated agent never starts a full test run outside it.`
     case 'nature-label':

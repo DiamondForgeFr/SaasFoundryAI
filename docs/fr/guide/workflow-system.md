@@ -1058,7 +1058,8 @@ dans la session principale comme dans un agent délégué :
 - une affectation `SF_WORKFLOW_ROUTED=…`, aux mêmes endroits qu’une variable de contournement : `workflow-cli.sh create-ticket | create-subtask | create-epic` applique les règles de création (dont la
   règle 8) puis remet au script du board cette seule variable pour ce seul appel, afin que le script du board refuse une création qui n’est pas passée par elles. Ce n’est ni un secret ni une frontière
   de sécurité ; personne d’autre ne la pose. Le hook lit `printf -v` et `read` vers elle, et un enveloppeur tel que `env`, `script`, `watch` ou `arch` ; un fichier de script qui la pose échappe au
-  hook.
+  hook. `workflow-cli.sh update-status` la donne aussi pour un passage, avec `SF_WORKFLOW_SYNC_MOVE` quand c’est la synchronisation d’une pull request qui le fait : cette variable est refusée de la
+  même façon.
 
 Pour un **agent délégué** seulement (un identifiant d’agent dans l’événement, ou un répertoire de travail sous `.claude/worktrees/` ou `.codex/worktrees/`), il refuse aussi
 `sf agents delegation allow|decline|clear`, `ready-pr` (appelé par `workflow-cli.sh`, par `github-pr-cli.sh` ou par le raccourci de `github-projects-cli.sh`) et `gh pr ready`, `gh pr merge`,
