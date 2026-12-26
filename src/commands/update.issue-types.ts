@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import chalk from 'chalk'
 
 import { runWorkflowCli, seconds, type Outcome } from '../lines/run-workflow-cli'
@@ -6,7 +7,7 @@ import { migration006 } from '../migrations/manifest/006-declare-spike-type'
 import type { ManifestMigration } from '../migrations/manifest/types'
 import { promptWithPrefill } from '../prompts/helpers'
 import type { SaaSFoundryManifest } from '../types'
-import { installedAdapterPath, templateAdapterPath } from '../utils/board-adapter-contract'
+import { installedAdapterPath, installedWorkflowCliPath, templateAdapterPath } from '../utils/board-adapter-contract'
 import { SPIKE_ISSUE_TYPE, declaredIssueType, declaresIssueType, hasUnreadableIssueType } from '../workflow/issue-types'
 
 /**
@@ -48,7 +49,8 @@ export interface SpikeTypeReport {
   command?: string
 }
 
-const BOARD_URL = /^https?:\/\/github\.com\/(orgs|users)\/([^/\s]+)\/projects\/[0-9]+/i
+/** The addresses the adapter reads (`load_config` of github-projects-cli.sh), its case included. */
+const BOARD_URL = /^https?:\/\/github\.com\/(orgs|users)\/([^/\s]+)\/projects\/[0-9]+/
 const URL_HOST = /^https?:\/\/(?:[^/\s@]*@)?([a-z0-9.-]+)/i
 const COLORS = ['gray', 'blue', 'green', 'yellow', 'orange', 'red', 'pink', 'purple']
 
@@ -93,7 +95,7 @@ export function spikeTypeReport(before: SaaSFoundryManifest, after: SaaSFoundryM
     if (host && host !== 'github.com') return { ...report, board: 'unsupported-host', host }
     return { ...report, board: 'no-board', ...(adapter ? { command: adapter } : {}) }
   }
-  if (kind.toLowerCase() === 'users') return { ...report, board: 'no-organisation' }
+  if (kind === 'users') return { ...report, board: 'no-organisation' }
   return { ...report, board: 'to-check', organisation, command: adapter ?? apiCommand(organisation, after) }
 }
 
@@ -122,7 +124,10 @@ function logBoardLeftAlone(report: SpikeTypeReport): void {
     warn('workflow.issueTypes holds an entry that is not an object with a name. The workflow scripts cannot read such a list: create-ticket spike refuses, and the board was not checked.')
     warn(`Write each entry as { "name": "${report.type}", "color": "${SPIKE_ISSUE_TYPE.color}" }${command ? `, then create the missing types with: ${command}` : '.'}`)
   }
-  if (board === 'no-board') warn(`workflow.projectUrl names no GitHub board.${command ? ` Once it does, create the missing issue types with: ${command}` : ''}`)
+  if (board === 'no-board')
+    warn(
+      `workflow.projectUrl names no GitHub board: the board scripts read https://github.com/orgs/<owner>/projects/<number>.${command ? ` Once it does, create the missing issue types with: ${command}` : ''}`
+    )
   if (board === 'unsupported-host') warn(`The board is on ${report.host}, and the board scripts read github.com only: this host is not supported, and create-ticket spike refuses on this board.`)
   if (board === 'no-organisation') warn('The board belongs to a personal account, and GitHub has issue types in organisations only: create-ticket spike refuses on this board.')
   if (board === 'other-tool') warn(`sf update creates no ticket type in ${report.tool}: give ${report.type} a type there before you open a spike.`)
@@ -161,14 +166,69 @@ function failureOf(outcome: Outcome, timeoutMs: number): string[] | undefined {
   return lines.length > 0 ? lines.slice(-REASON_LINES) : [`It exited with ${outcome.code}.`]
 }
 
+const WORKFLOW_CLI = installedWorkflowCliPath('.')
+/** The three scripts `create-ticket spike` goes through, and what each holds once it knows spikes. A spec checks the scripts this CLI ships against it. */
+export const SPIKE_SCRIPTS: ReadonlyArray<{ path: string; knows: RegExp }> = [
+  { path: WORKFLOW_CLI, knows: /^create_spike\(\)/m },
+  { path: join(dirname(WORKFLOW_CLI), 'ticket-rules.sh'), knows: /^\s*story \| task \| issue \| spike\)/m },
+  { path: installedAdapterPath('.', 'github-projects'), knows: /^require_spike_type\(\)/m }
+]
+
+/**
+ * Whether the project's own scripts can open a spike, said when they cannot. The refresh leaves a script the project edited as it is, and writes the new
+ * one beside it: a type created in the organisation would then serve nothing here.
+ */
+function scriptsKnowSpikes(): boolean {
+  if (!existsSync(WORKFLOW_CLI)) {
+    warn('The workflow scripts are not installed in this project, so nothing opens a spike here yet, and the board was not checked. sf update --add-modules harness installs them.')
+    return false
+  }
+  const outdated = SPIKE_SCRIPTS.filter(({ path, knows }) => !existsSync(path) || !knows.test(readFileSync(path, 'utf8')))
+  if (outdated.length === 0) return true
+  warn('The workflow scripts of this project do not know spikes yet: create-ticket spike refuses, and the board was not checked. First bring these up to date:')
+  for (const { path } of outdated) {
+    const proposal = `${path}.saasfoundry.new`
+    warn(existsSync(proposal) ? `  merge ${proposal} into ${path}` : `  ${path}: run sf update again, then merge the ${proposal} it leaves`)
+  }
+  return false
+}
+
+/**
+ * Ask, and on Ctrl-C say what is left before the command ends. Inquirer 8 rejects nothing then: it closes the question and sends SIGINT to this very
+ * process. The handler lives as long as the question, and passes the signal on, so that the command still ends by it.
+ */
+async function askInterruptible<T>(ask: () => Promise<T>, onInterrupt: () => void): Promise<T> {
+  const interrupted = (): void => {
+    // A signal from elsewhere finds the question still open, and the terminal in raw mode
+    if (process.stdin.isRaw) process.stdin.setRawMode(false)
+    onInterrupt()
+    process.kill(process.pid, 'SIGINT')
+  }
+  process.once('SIGINT', interrupted)
+  // Once the question is closed nothing else keeps the process up until the signal is read: it would end with 0, and in silence
+  const awake = setInterval(() => undefined, 1000)
+  try {
+    return await ask()
+  } finally {
+    clearInterval(awake)
+    process.removeListener('SIGINT', interrupted)
+  }
+}
+
+export interface BoardStepOptions {
+  interactive: boolean
+  /** What the update still had to do, said on Ctrl-C after what is left of the board. */
+  onInterrupt?: () => void
+  limits?: typeof BOARD_LIMITS
+}
+
 /**
  * Bring the declared types to the board, for an update that has written the manifest. It runs the adapter this CLI ships, whose commands are known,
- * rather than the project's copy, which may be an edited or an older one. It never throws for the board, nor sets an exit code; only an interrupted
- * question (Ctrl-C) rejects, as every other question of `sf update` does.
+ * rather than the project's copy, which may be an edited or an older one. It never throws for the board, nor sets an exit code.
  */
-export async function ensureSpikeTypeOnBoard(report: SpikeTypeReport, { interactive, limits = BOARD_LIMITS }: { interactive: boolean; limits?: typeof BOARD_LIMITS }): Promise<void> {
+export async function ensureSpikeTypeOnBoard(report: SpikeTypeReport, { interactive, onInterrupt, limits = BOARD_LIMITS }: BoardStepOptions): Promise<void> {
   if (report.addedToManifest) say(`Added ${report.type} to workflow.issueTypes.`)
-  if (report.board !== 'to-check') return logBoardCommand(report)
+  if (report.board !== 'to-check' || !scriptsKnowSpikes()) return logBoardCommand(report)
   if (!interactive) {
     warn(`The issue types of the GitHub organisation '${report.organisation}' were not checked: a scripted update creates none.`)
     return logBoardCommand(report)
@@ -194,9 +254,13 @@ export async function ensureSpikeTypeOnBoard(report: SpikeTypeReport, { interact
 
   warn(`The GitHub organisation '${report.organisation}' lacks ${missing.length} issue type(s) this project declares: ${missing.join(', ')}.`)
   warn('An issue type is created for the whole organisation: every repository in it can use it.')
-  const { create } = await promptWithPrefill<{ create: boolean }>([
-    { type: 'confirm', name: 'create', message: `Create ${missing.length === 1 ? 'it' : 'them'} in '${report.organisation}' now?`, default: false }
-  ])
+  const { create } = await askInterruptible(
+    () => promptWithPrefill<{ create: boolean }>([{ type: 'confirm', name: 'create', message: `Create ${missing.length === 1 ? 'it' : 'them'} in '${report.organisation}' now?`, default: false }]),
+    () => {
+      logSpikeTypeLeftUndone(report)
+      onInterrupt?.()
+    }
+  )
   if (!create) {
     say('No issue type was created.')
     return logBoardCommand(report)
