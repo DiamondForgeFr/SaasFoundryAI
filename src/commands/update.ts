@@ -1460,15 +1460,13 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
   let spikeTypeOwed = false
   const bringSpikeTypeToBoard = async (requestedModules: string[] = []): Promise<void> => {
     if (!spikeType) return
+    await ensureSpikeTypeOnBoard(spikeType, {
+      interactive: !nonInteractive && process.stdin.isTTY === true,
+      onInterrupt: () => {
+        if (requestedModules.length > 0) console.log(chalk.yellow(`  Not added: ${requestedModules.join(', ')}. Run the same sf update command again to add them.\n`))
+      }
+    })
     spikeTypeOwed = false
-    try {
-      await ensureSpikeTypeOnBoard(spikeType, { interactive: !nonInteractive && process.stdin.isTTY === true })
-    } catch (error) {
-      // Ctrl-C at the question ends the command, as at every other question: say what it leaves undone
-      logSpikeTypeLeftUndone(spikeType)
-      if (requestedModules.length > 0) console.log(chalk.yellow(`  Not added: ${requestedModules.join(', ')}. Run the same sf update command again to add them.\n`))
-      throw error
-    }
   }
   manifest = migrationResult.manifest
   let requestedProfileTransition: UpdateDryRunReport['profileTransition'] | undefined

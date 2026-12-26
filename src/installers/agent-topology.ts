@@ -1,3 +1,4 @@
+import { existsSync } from 'fs'
 import { cp, lstat, mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join, posix } from 'path'
@@ -67,7 +68,9 @@ export interface SelectedAgentInstructionsSummary {
   manifests: string[]
 }
 
-const agentTargets = (manifest: SaaSFoundryManifest, projectName: string): string[] => (manifest.structure === 'multirepo' ? [`apps/${projectName}-api`, `apps/${projectName}-web`] : ['.'])
+/** The app checkouts of a multirepo project may not all be there: one that is missing takes its instructions from its own update. */
+const agentTargets = (manifest: SaaSFoundryManifest, projectName: string): string[] =>
+  manifest.structure === 'multirepo' ? [`apps/${projectName}-api`, `apps/${projectName}-web`].filter((path) => existsSync(path)) : ['.']
 
 const atRoot = (targetPath: string, path: string): string => (targetPath === '.' ? path : posix.join(targetPath, path))
 
