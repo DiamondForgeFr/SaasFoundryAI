@@ -212,11 +212,11 @@ If a run is cut short, or the field was set by hand, run the command again with 
 
 `sf workflow use` with a GitHub Projects template puts a project with keys back to issue numbers, in the same files. Any other template keeps the key.
 
-| Exit code | Meaning                                                                                                                                                                                                    |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`       | The project is as asked (changed now, or already). The command names each file that is left to you                                                                                                         |
-| `2`       | Refused, and nothing was written: a value that is no project key, keys with GitHub Projects, no workflow, a manifest it cannot read, a `.saasfoundry.new` that is a link, or an app of a multirepo project |
-| `1`       | A step failed, and every file was put back as it was. If one could not be, or the final check of the manifest failed, the message says so                                                                  |
+| Exit code | Meaning                                                                                                                                                                                                                            |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | The project is as asked (changed now, or already). The command names each file that is left to you                                                                                                                                 |
+| `2`       | Refused, and nothing was written: a value that is no project key, keys with GitHub Projects, no workflow, a manifest it cannot read, a `.saasfoundry.new` that is a link or that someone changed, or an app of a multirepo project |
+| `1`       | A step failed, and every file was put back as it was. If one could not be, or the final check of the manifest failed, the message says so                                                                                          |
 
 ### Finding the lines (`line list`)
 
