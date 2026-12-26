@@ -216,20 +216,30 @@ describe('hostile text', () => {
     60_000
   )
 
-  it('takes about four times the time for four times the text, not sixteen', () => {
-    const line = '- **a** `b` [c](https://example.com/d) x_y_z ``` [ ** (e)\n'
-    const time = (size: number): number => {
-      const text = line.repeat(size)
-      const runs = [0, 1, 2].map(() => {
-        const started = process.hrtime.bigint()
-        trip(text)
-        return Number(process.hrtime.bigint() - started) / 1e6
-      })
-      return Math.min(...runs)
-    }
-    const small = time(150)
-    expect(time(600) / small).toBeLessThan(9)
-  }, 120_000)
+  // The bound above only stops what never ends; this one sees a filter that has become quadratic.
+  it.each<[string, (size: number) => string]>([
+    ['lines of every mark', (size) => '- **a** `b` [c](https://example.com/d) x_y_z ``` [ ** (e)\n'.repeat(size / 50)],
+    ['spaces inside a line', (size) => `a${' '.repeat(size)}b`],
+    ['brackets', (size) => '['.repeat(size)],
+    ['open addresses', (size) => `[a](http://${'(a'.repeat(size / 2)}`],
+    ['bold and code on one line', (size) => '**a** `b` '.repeat(size / 10)]
+  ])(
+    'takes about four times the time for four times the text, not sixteen: %s',
+    (_name, textOfSize) => {
+      const time = (size: number): number => {
+        const text = textOfSize(size)
+        const runs = [0, 1, 2].map(() => {
+          const started = process.hrtime.bigint()
+          trip(text)
+          return Number(process.hrtime.bigint() - started) / 1e6
+        })
+        return Math.min(...runs)
+      }
+      const small = time(7_500)
+      expect(time(30_000) / small).toBeLessThan(9)
+    },
+    120_000
+  )
 
   it('converts 32 KB of a report in a bounded time', () => {
     const report = `## Test report\n\n${'- Scenario 1: `npm test` gives **pass**, see [the run](https://example.com/run/1)\n'.repeat(420)}`

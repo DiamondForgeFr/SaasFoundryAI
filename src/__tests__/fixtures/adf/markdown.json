@@ -1420,5 +1420,100 @@
         ]
       }
     ]
+  },
+  {
+    "name": "the lines of a table keep their outer spaces",
+    "markdown": ["  | a | b |  ", "  |---|---|", "  | c |   "],
+    "normal": ["```", "  | a | b |  ", "  |---|---|", "  | c |   ", "```"],
+    "adf": [
+      {
+        "type": "codeBlock",
+        "content": [
+          {
+            "type": "text",
+            "text": "  | a | b |  \n  |---|---|\n  | c |   "
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a line indented by four stays in the item above",
+    "markdown": ["  1. a", "", "    ```b"],
+    "normal": ["1. a", "", "   ```b", "   ```"],
+    "adf": [
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 1
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              },
+              {
+                "type": "codeBlock",
+                "attrs": {
+                  "language": "b"
+                },
+                "content": []
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a number with nine digits is the highest",
+    "markdown": ["999999999. a", "1. b"],
+    "normal": ["999999999. a", "999999999. b"],
+    "adf": [
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 999999999
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "b"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
   }
 ]
