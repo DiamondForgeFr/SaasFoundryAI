@@ -146,7 +146,8 @@ comment les tickets avancent.
 - **Custom** permet d'enregistrer et synchroniser des statuts avancés. En v1, seuls Team et Solo génèrent des documents de statut et garde-fous complets ; un parcours personnalisé exige d'étendre le
   skill installé.
 
-Pour la V1, GitHub Projects fournit le contrat de workflow complet. Les adaptateurs Jira et Linear sont expérimentaux. Notion fournit le backend SRS V1 complet, et non un tracker de workflow complet.
+Pour la V1, GitHub Projects fournit le contrat de workflow complet. L'adaptateur Jira en couvre [une partie](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui), et celui de Linear est
+expérimental. Notion fournit le backend SRS V1 complet, et non un tracker de workflow complet.
 
 ## Situation 3 : dépôt existant ou POC
 

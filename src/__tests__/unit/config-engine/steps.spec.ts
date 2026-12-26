@@ -348,7 +348,7 @@ describe('workflowStep', () => {
 
     it('is not asked for by the refusal of --create-board', async () => {
       const collected = workflowStep.collect?.(stepContext({ nonInteractive: true, derived: toJira(), prefill: { workflowPreset: 'solo', workflowBoard: { create: true } } }))
-      await expect(collected).rejects.toThrow('not a jira one. Jira cannot be used yet: this CLI cannot set up a Jira project.')
+      await expect(collected).rejects.toThrow('not a jira one. Run `sf workflow use <template>`.')
     })
   })
 

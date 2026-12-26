@@ -3,8 +3,10 @@
 La compétence `sf-tool-github-projects` est l'adaptateur de référence du workflow SaaSFoundryAI v1. Elle relie les statuts, la complexité et les sous-issues natives à GitHub Projects V2 et GitHub
 Issues.
 
-GitHub Projects est le seul adaptateur qui couvre aujourd'hui tout le workflow v1, et le seul à déclarer le [contrat d'adaptateur](#le-contrat-d-adaptateur) que les scripts du workflow exigent. Les
-adaptateurs Jira et Linear restent expérimentaux et ne peuvent pas encore être sélectionnés. Notion fournit un backend SRS complet, mais pas encore un adaptateur complet de suivi des tickets.
+GitHub Projects est le seul adaptateur qui couvre aujourd'hui tout le workflow v1. Le [contrat d'adaptateur](#le-contrat-d-adaptateur) dit quelles commandes un adaptateur possède, et les scripts du
+workflow l'exigent. Jira déclare le sien et peut être choisi : les tickets existants suivent le workflow, et
+[leur création viendra plus tard](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui). L'adaptateur Linear reste expérimental et ne peut pas encore être sélectionné. Notion fournit un backend
+SRS complet, mais pas encore un adaptateur complet de suivi des tickets.
 
 ## Modèle de données
 
@@ -565,7 +567,7 @@ pas. Désormais :
   envoyé et aucune garde ne lit à travers lui. « Ne déclare aucun contrat » veut dire pas de commande `capabilities` (elle sort en erreur, ou n'imprime rien) ; un adaptateur qui y répond par quelque
   chose qui n'est pas un contrat (du texte qui n'est pas du JSON, une autre version, une forme que le script ne sait pas lire) est refusé lui aussi, quel que soit l'outil ;
 - un adaptateur qui déclare son contrat mais n'a pas une commande du **socle** est refusé **commande par commande**, avec le code `2`, en nommant la commande manquante : le passage d'un ticket dont
-  une garde aurait lu à travers cette commande est refusé (`The 'jira' adapter does not declare 'get-labels', which update-status reads through`), alors qu'une simple lecture comme `status`, qui ne la
+  une garde aurait lu à travers cette commande est refusé (`The 'acme' adapter does not declare 'get-labels', which update-status reads through`), alors qu'une simple lecture comme `status`, qui ne la
   lit pas, continue de répondre. Une garde n'est jamais sautée parce qu'une commande manque : le passage s'arrête à la place. Il en va de même pour la base d'un ticket, que l'on trouve par ses labels
   : sans `get-labels`, `base-branch` et `create-pr` (sauf si vous donnez `--base`) sont refusés au lieu d'être dirigés vers la branche de travail, et `ticket-facts` sans `get-ticket` dit que l'outil
   ne sait pas faire, et non qu'une lecture a échoué ;
@@ -793,6 +795,7 @@ nomme le même numéro d'un autre projet, comme le changelog d'une dépendance c
 
 ## Autres outils
 
-Seul un adaptateur qui déclare son contrat peut être sélectionné. `sf workflow use` et `sf new --tracker` refusent un outil dont l'adaptateur n'a pas de `capabilities` (aujourd'hui Jira, Notion et
-Linear) et n'écrivent rien ; `sf new` liste un tel tracker sans le laisser choisir, et `sf status` signale un manifeste qui en nomme un comme une précondition `workflow` en échec. GitHub Projects
-couvre le workflow v1 complet. Notion couvre la SRS v1 (le backend de documentation, que cela ne touche pas) sans être un tracker de workflow.
+Seul un adaptateur qui déclare son contrat peut être sélectionné. `sf workflow use` et `sf new --tracker` refusent un outil dont l'adaptateur n'a pas de `capabilities` (aujourd'hui Notion et Linear)
+et n'écrivent rien ; `sf new` liste un tel tracker sans le laisser choisir, et `sf status` signale un manifeste qui en nomme un comme une précondition `workflow` en échec. GitHub Projects couvre le
+workflow v1 complet. Jira en couvre [une partie](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui). Notion couvre la SRS v1 (le backend de documentation, que cela ne touche pas) sans être un
+tracker de workflow.

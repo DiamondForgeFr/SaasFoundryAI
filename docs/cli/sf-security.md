@@ -489,10 +489,11 @@ any size, or hundreds of issues, cannot stop it. Read for one ticket with `--wit
 save, and no account), or `null` when the forge gives none. `close-duplicate` closes a ticket as a duplicate of another, and refuses a ticket as its own duplicate; a `gh` older than `--duplicate-of`
 gets one close as not planned, with the comment in the same call, and says which way it closed.
 
-| Ticket tool          | What it does                                                                                                                             |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `github-projects`    | Declares `find-or-create`: the command files the blocker                                                                                 |
-| Jira, Linear, Notion | Their adapters declare no contract today: the answer is `unsupported` (`no-contract`), nothing is created, and the advisories are listed |
+| Ticket tool       | What it does                                                                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `github-projects` | Declares `find-or-create`: the command files the blocker                                                                                 |
+| Jira              | Its adapter creates no ticket yet: the answer is `unsupported` (`missing-capability`), nothing is created, and the advisories are listed |
+| Linear, Notion    | Their adapters declare no contract today: the answer is `unsupported` (`no-contract`), nothing is created, and the advisories are listed |
 
 ### The answer
 
@@ -704,7 +705,7 @@ Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write 
 | `unsupported-forge`     | `unsupported` | The `origin` remote names no GitHub repository                                      |
 | `no-ticket-tool`        | `unsupported` | The project has no ticket tool                                                      |
 | `adapter-not-installed` | `unsupported` | The adapter of the ticket tool is not installed: run `sf update`                    |
-| `no-contract`           | `unsupported` | The adapter declares no contract (Jira, Linear and Notion today)                    |
+| `no-contract`           | `unsupported` | The adapter declares no contract (Linear and Notion today)                          |
 | `adapter-unreadable`    | `unsupported` | The adapter declares a contract this command cannot read                            |
 | `missing-capability`    | `unsupported` | The adapter lacks a command the flow sends, the same ones as `sf security ticket`   |
 | `gh-missing`            | `failed`      | The GitHub CLI (`gh`) is not installed                                              |

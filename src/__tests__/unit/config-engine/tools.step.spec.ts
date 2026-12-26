@@ -98,11 +98,11 @@ describe('toolsStep', () => {
     // #1503 — a tracker whose adapter declares no contract is refused by every workflow script: shown, never pickable
     it('lists the trackers whose adapter declares no contract as disabled, and never defaults to one', async () => {
       const render = renderReturning({ tool_tracker: 'github-projects', tool_docs: '__none__', tool_design: [] })
-      await toolsStep.collect?.(stepContext({ render, derived: { selectedTracker: 'jira' } }))
+      await toolsStep.collect?.(stepContext({ render, derived: { selectedTracker: 'linear' } }))
 
       const trackerPrompt = (render as jest.Mock).mock.calls.find((c) => c[0][0].name === 'tool_tracker')?.[0][0]
       const disabled = (trackerPrompt.choices as Array<{ value: string; disabled?: string }>).filter((choice) => choice.disabled).map((choice) => choice.value)
-      expect(disabled).toEqual(['jira', 'notion', 'linear'])
+      expect(disabled).toEqual(['notion', 'linear'])
       expect(trackerPrompt.default).toBe('__none__')
 
       // the docs category is not a board: Notion stays pickable as an SRS backend

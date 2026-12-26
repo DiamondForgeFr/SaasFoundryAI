@@ -66,7 +66,7 @@ async function saveTemplate(name: string, tool: string): Promise<void> {
   await writeFile(join(dir, `${name}.json`), JSON.stringify({ name, tool, statuses: manifestFor(tool).workflow.statuses, workingBranch: 'main', prTargetBranch: 'main' }, null, 2))
 }
 
-// #1503 — a tool whose adapter declares no contract (no `capabilities` command: jira, notion, linear today) is refused by every
+// #1503 — a tool whose adapter declares no contract (no `capabilities` command: notion and linear today) is refused by every
 // workflow script, so `sf workflow use` refuses it first and writes nothing: neither the manifest, nor the workflow skill, nor the history.
 describe('sf workflow use and the adapter contract', () => {
   let projectDir: string
@@ -102,14 +102,14 @@ describe('sf workflow use and the adapter contract', () => {
 
   const errors = () => errorSpy.mock.calls.map((call) => String(call[0])).join('\n')
 
-  it.each(['jira', 'notion', 'linear'])('refuses the preset of a manifest that names %s, exits 1, and writes nothing', async (tool) => {
+  it.each(['notion', 'linear'])('refuses the preset of a manifest that names %s, exits 1, and writes nothing', async (tool) => {
     const before = JSON.stringify(manifestFor(tool), null, 2)
     await writeFile('.saasfoundry.json', before)
 
     await expect(workflowCommand('use', 'saasfoundry')).rejects.toThrow('process.exit(1)')
 
     expect(errors()).toContain(`The ${tool} adapter declares no contract`)
-    expect(errors()).toContain('Supported today: github-projects')
+    expect(errors()).toContain('Supported today: github-projects, jira')
     // The tool comes from the manifest, not from the preset: the message must not say the template names it
     expect(errors()).toContain(`The workflow tool of this project is ${tool}, which cannot be used yet.`)
     expect(errors()).not.toContain('Template "saasfoundry" names')
@@ -122,15 +122,15 @@ describe('sf workflow use and the adapter contract', () => {
   it('refuses a saved template that names such a tool, and leaves the manifest of the project as it was', async () => {
     const before = JSON.stringify(manifestFor('github-projects'), null, 2)
     await writeFile('.saasfoundry.json', before)
-    await saveTemplate('client-a-jira', 'jira')
+    await saveTemplate('client-a-linear', 'linear')
 
-    await expect(workflowCommand('use', 'client-a-jira')).rejects.toThrow('process.exit(1)')
+    await expect(workflowCommand('use', 'client-a-linear')).rejects.toThrow('process.exit(1)')
 
-    expect(errors()).toContain('Template "client-a-jira" names jira')
+    expect(errors()).toContain('Template "client-a-linear" names linear')
     expect(await readFile('.saasfoundry.json', 'utf8')).toBe(before)
     expect(await readdir(projectDir)).toEqual(['.saasfoundry.json'])
     // nothing was added next to the template that was read: no workflow history
-    expect(await filesUnder(HOME_DIR)).toEqual([join(HOME_DIR, '.claude', 'workflows', 'client-a-jira.json')])
+    expect(await filesUnder(HOME_DIR)).toEqual([join(HOME_DIR, '.claude', 'workflows', 'client-a-linear.json')])
   })
 
   it('refuses a template that writes the tool with a capital, names the known ones, and writes nothing', async () => {

@@ -31,7 +31,7 @@ hero:
   <p class="sf-home-lead">
     Le preset équipe suit sept étapes visibles. La nature du ticket active des raccourcis explicites et contrôlés pour le travail interne, les changements groupés et les Epics. Les humains valident
     l'intention et le comportement ; l'automatisation vérifie le code ; le board connecté conserve la piste d'audit. GitHub Projects fournit le contrat de livraison v1 complet ;
-    les adaptateurs de board Jira et Linear sont expérimentaux.
+    l'adaptateur Jira en couvre une partie, et celui de Linear est expérimental.
   </p>
 
   <ol class="sf-status-flow" aria-label="Workflow SaaSFoundry équipe en sept étapes">

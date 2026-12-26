@@ -2,8 +2,8 @@
 
 A hands-on walkthrough of the SaaSFoundryAI team workflow, from an idea in your backlog to a verified merge. You will drive one real ticket through the complete seven-status preset.
 
-**Time required**: ~20 minutes **Prerequisites**: a project generated with `sf new` and a GitHub Project board wired to it. GitHub Projects provides the complete v1 contract; Jira and Linear are
-experimental board adapters, while Notion is the v1 SRS backend.
+**Time required**: ~20 minutes **Prerequisites**: a project generated with `sf new` and a GitHub Project board wired to it. GitHub Projects provides the complete v1 contract; the Jira adapter covers
+part of it, the Linear one is an experimental board adapter, and Notion is the v1 SRS backend.
 
 ## The example feature
 

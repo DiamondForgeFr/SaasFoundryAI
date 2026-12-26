@@ -413,7 +413,7 @@ print_contract_refusal() {
   if [[ "$ADAPTER_CONTRACT_STATE" == absent ]]; then
     echo "  This script asks a board adapter, once, which commands it implements (its \`capabilities\` command), and refuses one that cannot say:" >&2
     echo "  a guard that reads through a command the adapter lacks would let the move pass. Nothing was sent to the adapter." >&2
-    echo "  Add \`capabilities\` to this adapter, or select a tool whose adapter declares a contract (github-projects does; \`sf status\` reports the tool of this project)." >&2
+    echo "  Refresh it with \`sf update\`. If it still has none, add \`capabilities\` to it, or select a tool whose adapter declares a contract (github-projects and jira do; \`sf status\` reports the tool of this project)." >&2
     echo "  What a contract holds, and the exit codes of this script: .claude/docs/exit-codes.md, \"Board adapters\"." >&2
   else
     echo "  Nothing was sent to the adapter. Refresh the adapter and this skill together with \`sf update\`, or fix its \`capabilities\` (.claude/docs/exit-codes.md, \"Board adapters\")." >&2
@@ -1856,7 +1856,7 @@ spike_show() {
     [[ $# -eq 2 && "$1" == --revision && "$2" =~ ^[0-9]{1,6}$ ]] || spike_usage
     revision=$((10#$2))
   fi
-  require_spike_record_commands get-ticket
+  require_spike_record_commands get-ticket create-ticket
   make_spike_tmp
   read_spike_records "$ticket" || return $?
   # An intact revision asked for by its number is shown; which one is current cannot be said
@@ -2422,7 +2422,7 @@ decide_command() {
   case "$DECIDE_WORD" in go | answered | park | drop) ;; *) decide_usage ;; esac
   shift 2
   load_config
-  require_spike_commands "the decision of a spike" get-ticket comment get-issue-type update-status
+  require_spike_commands "the decision of a spike" get-ticket comment get-issue-type update-status create-ticket
   [[ "$DECIDE_WORD" != go ]] || require_spike_commands "the decision go" create-ticket find-tickets
   [[ "$DECIDE_WORD" == park ]] || require_spike_commands "the closing of a spike" close-ticket list-incomplete-children
   # An adapter that predates the contract is taken to have every command, and lacks the closing with a reason
@@ -2661,7 +2661,7 @@ spike_revive() {
   local from="" recorded="" date="" revision="" created="" named="" state="" board="" current="" changed=0 revived finished=1 status
   DECIDE_TICKET=$(decide_ticket_arg "$1") || spike_usage
   shift
-  require_spike_commands "the revival of a spike" get-ticket comment get-issue-type update-status
+  require_spike_commands "the revival of a spike" get-ticket comment get-issue-type update-status create-ticket
   make_spike_tmp
   while [[ $# -gt 0 ]]; do
     [[ $# -ge 2 && -n "$2" ]] || spike_usage

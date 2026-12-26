@@ -3,8 +3,6 @@ import inquirer from 'inquirer'
 jest.mock('inquirer')
 // The prompts look for signed-in tools first: none here
 jest.mock('child_process', () => ({ ...jest.requireActual('child_process'), execFileSync: jest.fn(() => '') }))
-// The Jira adapter declares no contract yet, so the prompts refuse the tool before asking its questions
-jest.mock('../../../utils/board-adapter-contract', () => ({ ...jest.requireActual('../../../utils/board-adapter-contract'), boardToolRefusal: () => undefined }))
 
 import { isProjectKey, promptJiraChoice, promptJiraProjectKey } from '../../../prompts/jira-mapping.prompts'
 import { promptWorkflowConfiguration } from '../../../prompts/workflow.prompts'

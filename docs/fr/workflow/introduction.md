@@ -97,12 +97,12 @@ séparément.
 
 Le moteur délègue les opérations de tableau à un adaptateur. Leur disponibilité en v1 est volontairement explicite :
 
-| Outil               | Portée v1                                                                                 |
-| ------------------- | ----------------------------------------------------------------------------------------- |
-| **GitHub Projects** | Adaptateur de workflow complet : statuts, sous-issues natives, complexité et pull request |
-| **Notion**          | Backend SRS complet ; ce n'est pas encore un adaptateur complet de suivi des tickets      |
-| **Jira**            | Adaptateur expérimental                                                                   |
-| **Linear**          | Adaptateur expérimental                                                                   |
+| Outil               | Portée v1                                                                                                                                    |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GitHub Projects** | Adaptateur de workflow complet : statuts, sous-issues natives, complexité et pull request                                                    |
+| **Notion**          | Backend SRS complet ; ce n'est pas encore un adaptateur complet de suivi des tickets                                                         |
+| **Jira**            | En partie : [les tickets existants suivent le workflow, aucun n'est encore créé](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
+| **Linear**          | Adaptateur expérimental                                                                                                                      |
 
 Le point d'entrée `sf-workflow` route les commandes vers l'adaptateur déclaré. GitHub Projects constitue l'intégration de référence pour le cycle v1 complet.
 

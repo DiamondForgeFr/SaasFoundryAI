@@ -56,12 +56,12 @@ et la limite de l'hôte, au lieu de prétendre que chaque runtime se comporte co
 
 `sf-workflow` porte la sémantique de livraison. Une skill de tableau effectue les opérations réelles sur les tickets.
 
-| Adaptateur                | Statut v1                                                                |
-| ------------------------- | ------------------------------------------------------------------------ |
-| `sf-tool-github-projects` | Contrat de livraison v1 complet                                          |
-| Adaptateur Jira           | Expérimental ; aucune promesse de parité des garde-fous ni de hiérarchie |
-| Adaptateur Linear         | Expérimental ; aucune promesse de parité des garde-fous ni de hiérarchie |
-| Notion                    | Backend SRS v1 complet ; pas un outil de suivi complet du workflow       |
+| Adaptateur                | Statut v1                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sf-tool-github-projects` | Contrat de livraison v1 complet                                                                                                              |
+| Adaptateur Jira           | En partie : [les tickets existants suivent le workflow, aucun n'est encore créé](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
+| Adaptateur Linear         | Expérimental ; aucune promesse de parité des garde-fous ni de hiérarchie                                                                     |
+| Notion                    | Backend SRS v1 complet ; pas un outil de suivi complet du workflow                                                                           |
 
 La skill de workflow lit la séquence de statuts configurée, qu'il s'agisse du préréglage d'équipe à sept statuts, du préréglage Solo à cinq statuts ou d'un modèle personnalisé. Elle n'a jamais besoin
 d'une skill de workflow « avancée » distincte : la complexité règle la profondeur de l'analyse et de la revue au sein de l'unique workflow.

@@ -57,9 +57,9 @@ Elle se termine par les statuts du workflow, par leur nom, dans l'ordre et l'ort
 sf workflow use my-template
 ```
 
-`sf workflow use` refuse un modèle dont l'outil n'a pas de contrat d'adaptateur (aujourd'hui `jira`, `notion` et `linear` : leur adaptateur n'a pas de commande `capabilities`, donc les scripts du
-workflow refuseraient toute commande de ticket). Il sort en `1`, dit quels outils sont utilisables, et n'écrit rien : ni le manifeste, ni la skill de workflow. Les préréglages intégrés (`solo`,
-`saasfoundry`) gardent l'outil du projet : ils sont donc refusés pour un manifeste qui en nomme déjà un. Voir [le contrat d'adaptateur](/fr/workflow/github-integration#le-contrat-d-adaptateur).
+`sf workflow use` refuse un modèle dont l'outil n'a pas de contrat d'adaptateur (aujourd'hui `notion` et `linear` : leur adaptateur n'a pas de commande `capabilities`, donc les scripts du workflow
+refuseraient toute commande de ticket). Il sort en `1`, dit quels outils sont utilisables, et n'écrit rien : ni le manifeste, ni la skill de workflow. Les préréglages intégrés (`solo`, `saasfoundry`)
+gardent l'outil du projet : ils sont donc refusés pour un manifeste qui en nomme déjà un. Voir [le contrat d'adaptateur](/fr/workflow/github-integration#le-contrat-d-adaptateur).
 
 ```bash
 # Définir la branche de travail
@@ -164,14 +164,8 @@ supprimée avec sa référence quand elle contient les octets enregistrés, et c
 
 ### Configurer un projet Jira (`use`)
 
-::: info Pas encore disponible
-
-Jira ne peut pas être choisi tant que son adaptateur ne sait pas déplacer un ticket : `sf workflow use` le refuse aujourd'hui, comme indiqué plus haut. Cette section décrit ce que fera la commande
-ensuite.
-
-:::
-
-Pour un workflow dont l'outil est Jira, `sf workflow use <modèle>` associe aussi le workflow à un projet Jira existant. Elle ne crée et ne modifie rien dans Jira.
+Pour un workflow dont l'outil est Jira, `sf workflow use <modèle>` associe aussi le workflow à un projet Jira existant. Elle ne crée et ne modifie rien dans Jira. Ce que le workflow sait y faire est
+dans [Ce qui marche avec Jira aujourd'hui](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui).
 
 1. **La clé du projet** (`PROJ` pour les tickets `PROJ-1`, `PROJ-2`). Elle est demandée quand le manifeste n'en a pas.
 2. **La correspondance** : quel type de ticket Jira tient lieu de chaque type du workflow, lequel sert aux sous-tâches, et quel statut Jira tient lieu de chaque statut. Chaque question ne liste que ce
@@ -240,9 +234,9 @@ Projects applique le garde-fou.
 | Dans le corps | `Resolves #12`               | `Resolves PROJ-12`                         |
 | Manifeste     | pas de `workflow.ticketKey`  | `{ "style": "key", "projectKey": "PROJ" }` |
 
-Un dépôt a une seule clé de projet, en majuscules : une lettre, puis des lettres, des chiffres ou `_`. Les clés sont refusées avec `github-projects`, dont les tickets sont des issues GitHub.
-L'adaptateur Jira ne peut pas encore être sélectionné ([autres outils](/fr/workflow/github-integration#autres-outils)) : aujourd'hui, les clés servent donc à un projet dont `workflow.tool` vaut
-`none`, dont les hooks contrôlent les branches et les commits.
+Un dépôt a une seule clé de projet, en majuscules : une lettre, puis des lettres, des chiffres ou `_`. Les clés sont refusées avec `github-projects`, dont les tickets sont des issues GitHub. Un projet
+Jira en demande une, que [`sf workflow use`](#configurer-un-projet-jira-use) vous demande. Un projet dont `workflow.tool` vaut `none` peut aussi utiliser des clés : ses hooks contrôlent les branches
+et les commits.
 
 La commande change tout ceci ensemble, ou rien du tout :
 
@@ -298,7 +292,8 @@ Les règles, les champs du rapport, chaque code de problème et quoi faire sont 
 La CLI du workflow lit ce rapport pour créer la branche d'un ticket depuis sa ligne et ouvrir sa pull request vers elle (`workflow-cli.sh base-branch <ticket>`, et `create-pr`). Ce qu'elle décide et
 quand elle refuse sont dans [Créer la branche d'un ticket depuis sa ligne](/fr/guide/workflow-system#creer-la-branche-d-un-ticket-depuis-sa-ligne).
 
-GitHub Projects fournit le workflow V1 complet. Les adaptateurs Jira et Linear restent expérimentaux ; Notion est le backend SRS V1 complet, et non un gestionnaire de workflow complet.
+GitHub Projects fournit le workflow V1 complet. L'adaptateur Jira en couvre [une partie](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui), et celui de Linear est expérimental ; Notion est
+le backend SRS V1 complet, et non un gestionnaire de workflow complet.
 
 ### La porte de la milestone (`line gate`)
 

@@ -30,7 +30,7 @@ hero:
   <h2>Guardrails live before the pull request.</h2>
   <p class="sf-home-lead">
     The team preset follows seven visible stages. Ticket nature activates explicit, guarded shortcuts for internal work, bundled changes and Epics. Humans approve intent and behavior; automation
-    verifies the code; the connected board keeps the audit trail. GitHub Projects provides the complete v1 delivery contract; Jira and Linear board adapters are experimental.
+    verifies the code; the connected board keeps the audit trail. GitHub Projects provides the complete v1 delivery contract; the Jira adapter covers part of it, and the Linear one is experimental.
   </p>
 
   <ol class="sf-status-flow" aria-label="SaaSFoundry team workflow with seven stages">

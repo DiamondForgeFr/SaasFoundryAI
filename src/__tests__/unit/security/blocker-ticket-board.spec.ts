@@ -163,7 +163,7 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       expect(await box.board().capabilities()).toEqual({ ok: false, reason: 'missing-capability', missing: ['close-duplicate'] })
     })
 
-    it.each(['jira', 'linear', 'notion'])('says %s declares no contract: it ships no capabilities command, so nothing is created', async (tool) => {
+    it.each(['linear', 'notion'])('says %s declares no contract: it ships no capabilities command, so nothing is created', async (tool) => {
       const template = readFileSync(path.join(REPO_ROOT, `scaffolds/skills-templates/tools/${tool}/${tool}-cli.sh`), 'utf8')
       box.installAdapter(tool, template)
       expect(await box.board(tool).capabilities()).toMatchObject({ ok: false, reason: 'no-contract', missing: expect.arrayContaining(['find-tickets', 'close-duplicate']) })

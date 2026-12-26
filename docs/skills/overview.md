@@ -56,12 +56,12 @@ of pretending every runtime behaves like Claude Code.
 
 `sf-workflow` owns the delivery semantics. A board skill performs the actual ticket operations.
 
-| Adapter                   | v1 status                                                  |
-| ------------------------- | ---------------------------------------------------------- |
-| `sf-tool-github-projects` | Complete v1 delivery contract                              |
-| Jira adapter              | Experimental; no promise of full guard or hierarchy parity |
-| Linear adapter            | Experimental; no promise of full guard or hierarchy parity |
-| Notion                    | Complete v1 SRS backend; not a complete workflow tracker   |
+| Adapter                   | v1 status                                                                                                              |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `sf-tool-github-projects` | Complete v1 delivery contract                                                                                          |
+| Jira adapter              | In part: [existing tickets go through the workflow, none is created yet](/skills/tool-skills#what-works-on-jira-today) |
+| Linear adapter            | Experimental; no promise of full guard or hierarchy parity                                                             |
+| Notion                    | Complete v1 SRS backend; not a complete workflow tracker                                                               |
 
 The workflow skill reads the configured status sequence, including the seven-status team preset, the five-status Solo preset or a custom template. It never needs a separate “advanced” workflow skill:
 complexity controls analysis and review depth inside the one workflow.

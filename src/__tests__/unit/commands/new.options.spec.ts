@@ -332,22 +332,23 @@ describe('buildPrefillFromOptions — output language', () => {
       expect(() => buildPrefillFromOptions({ nonInteractive: true, createBoard: true })).toThrow('--create-board configures a workflow')
     })
 
-    // #1503 — jira, notion and linear ship no adapter contract: the tracker is refused before the board flags are read, so
+    // #1503 — notion and linear ship no adapter contract: the tracker is refused before the board flags are read, so
     // `--create-board` for another tracker cannot be reached with one of them
     it('refuses a tracker whose adapter declares no contract before it reads the board flags', () => {
-      expect(() => buildPrefillFromOptions({ workflow: 'solo', tracker: 'jira', createBoard: true })).toThrow('--tracker jira: The jira adapter declares no contract')
+      expect(() => buildPrefillFromOptions({ workflow: 'solo', tracker: 'linear', createBoard: true })).toThrow('--tracker linear: The linear adapter declares no contract')
     })
   })
 
   // #1503 — a tool whose adapter ships no `capabilities` is never selected: every ticket command of the project would be refused
   describe('--tracker and the adapter contract', () => {
-    it.each(['jira', 'notion', 'linear'])('refuses %s, naming the tools it can use instead', (tracker) => {
+    it.each(['notion', 'linear'])('refuses %s, naming the tools it can use instead', (tracker) => {
       expect(() => buildPrefillFromOptions({ tracker })).toThrow(`--tracker ${tracker}: The ${tracker} adapter declares no contract`)
-      expect(() => buildPrefillFromOptions({ tracker })).toThrow('Supported today: github-projects')
+      expect(() => buildPrefillFromOptions({ tracker })).toThrow('Supported today: github-projects, jira')
     })
 
-    it('still accepts github-projects and none, and a docs backend named like a refused tracker', () => {
+    it('accepts github-projects, jira and none, and a docs backend named like a refused tracker', () => {
       expect(buildPrefillFromOptions({ tracker: 'github-projects' }).toolSelections).toEqual({ tracker: { name: 'github-projects' } })
+      expect(buildPrefillFromOptions({ tracker: 'jira' }).toolSelections).toEqual({ tracker: { name: 'jira' } })
       expect(buildPrefillFromOptions({ tracker: 'none' }).toolSelections).toEqual({ tracker: { name: 'none' } })
       expect(buildPrefillFromOptions({ docs: 'notion' }).toolSelections).toEqual({ docs: { name: 'notion' } })
     })

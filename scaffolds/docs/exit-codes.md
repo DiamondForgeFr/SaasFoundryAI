@@ -49,10 +49,15 @@ version of the declaration, `commands` the core (the commands a guard or a rule 
 
 The last row is the only tolerated gap, and only for an adapter that has no `capabilities` command at all: a project whose GitHub adapter is a hand-edited copy kept beside its `.saasfoundry.new`
 sidecar keeps working until `sf update` and a merge refresh it, and `sf status` warns about it. An adapter that answers `capabilities` has claimed a contract: what it prints is read, and refused when
-it is no contract, whatever the tool. `sf workflow use` and `sf new --tracker` refuse a tool whose adapter ships no `capabilities` (today `jira`, `notion` and `linear`) and write nothing; `sf status`
-reports a manifest that names one as `fail`, and an installed adapter that is not the GitHub one and declares nothing, or declares a contract the script cannot read, as `fail` too. It also reports as
-`fail` an adapter that lacks a core command every move of a ticket reads (`update-status`, `status`, `get-labels`: `WF_EVERY_MOVE_COMMANDS` in `workflow-cli.sh`), since no ticket can move; the others
-it lacks are a `warn`.
+it is no contract, whatever the tool. `sf workflow use` and `sf new --tracker` refuse a tool whose adapter ships no `capabilities` (today `notion` and `linear`) and write nothing; `sf status` reports
+a manifest that names one as `fail`, and an installed adapter that is not the GitHub one and declares nothing, or declares a contract the script cannot read, as `fail` too. It also reports as `fail`
+an adapter that lacks a core command every move of a ticket reads (`update-status`, `status`, `get-labels`: `WF_EVERY_MOVE_COMMANDS` in `workflow-cli.sh`), since no ticket can move; the others it
+lacks are a `warn`.
+
+The Jira adapter (#1578) declares the core, `get-ticket`, `comment`, `list`, `set-complexity` and `get-complexity`. So these exit `2` on a Jira project, with nothing sent to Jira: `create-ticket`,
+`create-subtask`, `create-epic`, `edit-ticket`, `add-to-project`, `link-subtask`, `unlink-subtask`, `inspect-srs-tickets`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui`
+marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe` and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older
+than that has one with no `capabilities`: it is refused whole until `sf update` refreshes it.
 
 The pull request commands (`create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`) are not in that table: they are the code host's, not the board's (`github-pr-cli.sh`, #1513). Their refusal tests the
 host of `origin`, never `workflow.tool`: exit `2` with "needs the code on GitHub" when `origin` is not a repository of GitHub (nothing is sent to it). Whatever the board, they run when the code is on
@@ -246,13 +251,13 @@ ticket was created or written before it, or that a ticket may exist. The remedia
 say no on purpose (`refused`: a ticket or a fix pull request that is not the one of a shared blocker, or a record that cannot be written into the body; `unsupported`: the forge or the ticket tool) and
 `1` when they cannot be used or a call to GitHub or to the ticket tool failed. Neither merges, pushes or re-runs anything, and `verify` writes one record in the ticket and nothing else.
 
-`workflow-cli.sh spike show` and `spike record` (#1529) exit `2` when they say no on purpose, and nothing was posted: the adapter does not declare `get-ticket`, `comment`, `get-issue-type` or, for
-`record`, `create-ticket` (a tool that cannot create a spike keeps no record of one, #1578), the ticket is not a spike, the update was written from another revision than the current one, it changes
-the Decision section, a revision was damaged by hand (the message names the comment and its repair), the adapter does not say who wrote a revision (`authorAssociation`), or its `comment` exits `2`,
-which means that it sent nothing (a text too long). They exit `1` for a call that cannot be used (its options, a file that does not read as sections), for a ticket whose type or comments could not be
-read, for a ticket that was read and has no record or no such revision (the message tells the two apart), and for a post that the tool did not confirm, whose text is not read back, or that landed at
-the same time as another one. `create-ticket spike` exits `1` when the ticket exists without its record, naming the command that posts it. An update that changes nothing, and `--empty` on a spike that
-has a record, exit `0` and post nothing.
+`workflow-cli.sh spike show` and `spike record` (#1529) exit `2` when they say no on purpose, and nothing was posted: the adapter does not declare `get-ticket`, `comment`, `get-issue-type` or
+`create-ticket` (a tool that cannot create a spike keeps no record of one, and none of the spike commands or `decide` runs on it, #1578), the ticket is not a spike, the update was written from another
+revision than the current one, it changes the Decision section, a revision was damaged by hand (the message names the comment and its repair), the adapter does not say who wrote a revision
+(`authorAssociation`), or its `comment` exits `2`, which means that it sent nothing (a text too long). They exit `1` for a call that cannot be used (its options, a file that does not read as
+sections), for a ticket whose type or comments could not be read, for a ticket that was read and has no record or no such revision (the message tells the two apart), and for a post that the tool did
+not confirm, whose text is not read back, or that landed at the same time as another one. `create-ticket spike` exits `1` when the ticket exists without its record, naming the command that posts it.
+An update that changes nothing, and `--empty` on a spike that has a record, exit `0` and post nothing.
 
 `workflow-cli.sh decide` (#1530) exits `2` when it says no on purpose, and nothing was done: the adapter lacks a command the decision needs, the ticket is not a spike, the decision was taken on
 another revision than the current one, a `go` asks for a delivery ticket the SRS ticket gate does not exempt, the spike has a pull request or a child that is not `Done`, it is closed, it already led

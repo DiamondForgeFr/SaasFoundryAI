@@ -474,7 +474,7 @@ describe('sf security ticket, the command (#1523)', () => {
       copyFileSync(resolve(__dirname, '../../../..', 'scaffolds/skills-templates/tools', template), target)
     }
 
-    it.each(['jira', 'linear', 'notion'])('creates nothing with %s, whose adapter declares no contract, lists the advisories and says why', async (tool) => {
+    it.each(['linear', 'notion'])('creates nothing with %s, whose adapter declares no contract, lists the advisories and says why', async (tool) => {
       await manifest({ security: { scan: harnessScanDeclaration() }, workflow: { tool } })
       install(tool, `${tool}/${tool}-cli.sh`)
       const forge = scenario()

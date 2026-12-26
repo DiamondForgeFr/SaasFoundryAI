@@ -1,14 +1,19 @@
 ---
 name: sf-tool-jira
 description: >-
-  Jira adapter of the workflow: connection to a Jira Cloud project (`jira-cli.sh whoami`). Triggers on "jira ticket", "create jira subtask", "update jira status", "jira issue", "jira board", "jira
-  credentials", "jira token".
+  Jira adapter of the workflow: reads, comments on and moves the tickets of a Jira Cloud project, and checks that the project can carry the workflow. It creates no ticket yet. Triggers on "jira ticket",
+  "update jira status", "jira issue", "jira board", "jira credentials", "jira token".
 ---
 
 # Jira Tool
 
-Connection to Jira Cloud. **Board commands are not available yet**: Jira cannot be selected as the workflow tool, and `sf workflow use` refuses it. Never work around that with `curl` or another client;
-tell the developer.
+The tickets of a Jira Cloud project, by their key (`PROJ-12`). **Go through `workflow-cli.sh`** (`status`, `next`, `update-status`, `retag`, `get-ticket`, `comment`, `list`, `create-pr`): it holds the
+guards, and `jira-cli.sh update-status` refuses without them.
+
+**Not there yet**: creating or editing a ticket, sub-tasks, `sf srs spawn`, milestones, spikes and `decide`, the validation of a mockup (a ticket labelled `ui` cannot go to review). `workflow-cli.sh`
+refuses each with exit `2` and sends nothing to Jira. Never work around that with `curl` or another client: ask the developer to create or edit the ticket in Jira, and go on with its key.
+
+A pull request event moves no Jira ticket by itself: run `update-status` yourself after the review starts and after the merge.
 
 ## Commands
 
@@ -16,7 +21,7 @@ tell the developer.
 .claude/skills/sf-tool-jira/jira-cli.sh whoami   # token kind, and whether the Jira project can be read
 .claude/skills/sf-tool-jira/jira-cli.sh verify   # whether the Jira project can carry the workflow; --json, --manifest <file>
 .claude/skills/sf-tool-jira/jira-cli.sh describe # the issue types and workflows of the project, as JSON
-.claude/skills/sf-tool-jira/jira-cli.sh help
+.claude/skills/sf-tool-jira/jira-cli.sh help     # every command, with what it prints and its exit codes
 ```
 
 `verify` and `describe` write nothing in Jira. `verify` reads the mapping `workflow.jira` of `.saasfoundry.json` (which Jira status and issue type, by id, stand for each logical one) and checks the
@@ -44,7 +49,7 @@ sf tools use jira <account>        # records skillsAccounts.jira
 
 `ATLASSIAN_TOKEN_KIND` is `scoped` or `classic`; without it, a cloud id means scoped. A scoped token goes to `api.atlassian.com`, a classic one to `<name>.atlassian.net`, and nowhere else.
 
-A scoped token needs the scopes `read:jira-user` and `read:jira-work`, plus `write:jira-work` for the board commands to come. `verify` also needs `read:workflow:jira`, and for the board columns
+A scoped token needs the scopes `read:jira-user` and `read:jira-work`, plus `write:jira-work` to move, label or comment. `verify` also needs `read:workflow:jira`, and for the board columns
 `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` and `read:project:jira`. An account that does not administer the project needs the _View (read-only) workflow_ permission.
 
 ## When a command fails
@@ -54,6 +59,8 @@ A scoped token needs the scopes `read:jira-user` and `read:jira-work`, plus `wri
 - **a check of `verify` is `unreadable`**: Jira did not give the fact, which is a failure and not a pass. Give the developer the permission or the scope the remediation names.
 - **a check is `not checked`** (`blocked` with `--json`): fix the check it names first, then run `verify` again.
 - **not mode 0600**: ask the developer to run the `chmod 600` the message names.
-- **rate limiting** (429, 503): the command already waited, up to 3 retries and 60 s. Try again later. A write answered 503 with no `Retry-After` is not sent again: check in Jira first.
+- **rate limiting** (429, 503): the command already waited, up to 3 retries and 60 s. Try again later.
+- **a write whose answer was lost** (network, 409, 5xx): it is not sent again. Do what the error says: a move is safe to run again, a comment is not before you read the ticket.
+- **moved outside the workflow**: somebody dragged the ticket in Jira. Tell the developer the two statuses the message gives, and let them choose.
 
 Requirements: bash, curl and jq.

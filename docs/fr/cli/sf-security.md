@@ -504,10 +504,11 @@ de son corps que la forge garde (l'heure et le corps entier de chacun, et aucun 
 refuse un ticket comme son propre doublon ; un `gh` plus ancien que `--duplicate-of` reçoit une seule fermeture comme non planifié, avec le commentaire dans le même appel, et dit de quelle façon il a
 fermé.
 
-| Outil de tickets     | Ce qu'il fait                                                                                                                                     |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `github-projects`    | Déclare `find-or-create` : la commande dépose le blocage                                                                                          |
-| Jira, Linear, Notion | Leurs adaptateurs ne déclarent aucun contrat aujourd'hui : la réponse est `unsupported` (`no-contract`), rien n'est créé, et les avis sont listés |
+| Outil de tickets  | Ce qu'il fait                                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `github-projects` | Déclare `find-or-create` : la commande dépose le blocage                                                                                          |
+| Jira              | Son adaptateur ne crée pas encore de ticket : la réponse est `unsupported` (`missing-capability`), rien n'est créé, et les avis sont listés       |
+| Linear, Notion    | Leurs adaptateurs ne déclarent aucun contrat aujourd'hui : la réponse est `unsupported` (`no-contract`), rien n'est créé, et les avis sont listés |
 
 ### La réponse
 
@@ -722,7 +723,7 @@ Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write 
 | `unsupported-forge`     | `unsupported` | Le remote `origin` ne désigne aucun dépôt GitHub                                                      |
 | `no-ticket-tool`        | `unsupported` | Le projet n'a pas d'outil de tickets                                                                  |
 | `adapter-not-installed` | `unsupported` | L'adaptateur de l'outil de tickets n'est pas installé : lancez `sf update`                            |
-| `no-contract`           | `unsupported` | L'adaptateur ne déclare aucun contrat (Jira, Linear et Notion aujourd'hui)                            |
+| `no-contract`           | `unsupported` | L'adaptateur ne déclare aucun contrat (Linear et Notion aujourd'hui)                                  |
 | `adapter-unreadable`    | `unsupported` | L'adaptateur déclare un contrat que cette commande ne sait pas lire                                   |
 | `missing-capability`    | `unsupported` | Il manque à l'adaptateur une commande que le déroulement envoie, comme pour `sf security ticket`      |
 | `gh-missing`            | `failed`      | La CLI GitHub (`gh`) n'est pas installée                                                              |

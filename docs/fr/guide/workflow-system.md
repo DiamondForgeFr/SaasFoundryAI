@@ -178,7 +178,8 @@ citer le marqueur, ou auquel manque un champ (la maquette, l'approbateur et la d
 
 Le garde-fou laisse passer quand les labels du ticket sont illisibles (un `gh` hors ligne, un jeton expiré), comme le garde-fou de nature, pour qu'un incident d'infrastructure ne bloque pas le
 workflow. Il refuse quand le ticket porte le marqueur et que ses commentaires sont illisibles : une lecture en échec n'est jamais prise pour un ticket sans enregistrement. Les autres outils de
-workflow (Jira, Linear, Notion) refusent les commandes du marqueur et de l'enregistrement avec le code de sortie `2`, et leur `update-status` ne lit aucun enregistrement.
+workflow (Jira, Linear, Notion) refusent les commandes du marqueur et de l'enregistrement avec le code de sortie `2`. Avec Jira, un ticket qui porte le label `ui` est refusé à l'entrée en revue, car
+rien ne peut dire qu'une maquette a été validée.
 
 Le refus est levé par `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1`, une [échappatoire](#echappatoires) qui vous revient, annoncée et consignée sur le ticket comme les autres. Le hook de garde refuse l'agent
 qui l'active.
@@ -989,12 +990,12 @@ travail.
 
 ## Prise en charge des outils
 
-| Adaptateur      | Contrat v1                                                                                            |
-| --------------- | ----------------------------------------------------------------------------------------------------- |
-| GitHub Projects | Complet : issues, enfants natifs, champs de statut, milestones, garde-fous de PR et preuves de fusion |
-| Jira            | Expérimental : des opérations utiles existent, sans garantie de parité complète                       |
-| Linear          | Expérimental : des opérations sur les issues existent, sans garantie de parité complète               |
-| Notion          | Backend SRS et documentaire, pas un tracker de workflow v1 complet                                    |
+| Adaptateur      | Contrat v1                                                                                                                                                                                                                                      |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Projects | Complet : issues, enfants natifs, champs de statut, milestones, garde-fous de PR et preuves de fusion                                                                                                                                           |
+| Jira            | En partie : les tickets existants suivent les statuts avec leurs garde-fous ; [la création de tickets, les jalons, les spikes et la validation des maquettes n'existent pas encore](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
+| Linear          | Expérimental : des opérations sur les issues existent, sans garantie de parité complète                                                                                                                                                         |
+| Notion          | Backend SRS et documentaire, pas un tracker de workflow v1 complet                                                                                                                                                                              |
 
 Exécutez `sf status --agent-friendly --no-network` pour inspecter la configuration déclarée sans prétendre que les identifiants ou l’accès réseau fonctionnent. Ne vérifiez la connexion que lorsque la
 tâche a réellement besoin du service externe.
