@@ -284,6 +284,32 @@ Elle demande plus d'accès que `whoami` :
 - un jeton avec portées a aussi besoin de `read:workflow:jira` (en bêta chez Atlassian), et de `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` et `read:project:jira` pour les
   colonnes du tableau. Sa portée d'écriture ne peut pas être lue sans écrire : `verify` avertit donc toujours à ce sujet.
 
+### Lire et écrire le texte d'un ticket
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12          # titre et description, en Markdown
+.claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12 --json   # et aussi l'état, les labels, le statut et tous les commentaires
+.claude/skills/sf-tool-jira/jira-cli.sh comment PROJ-12 report.md   # ou - pour lire le texte sur l'entrée standard
+```
+
+Vous écrivez en Markdown, et l'adaptateur convertit vers le format de Jira (ADF) et inversement. Les titres, les listes, le code, le gras et les liens `http`, `https` ou `mailto` gardent leur mise en
+forme. Un tableau devient un bloc de code. Tout le reste demeure du texte : `@nom` ne notifie personne. Ce qu'une autre personne a écrit dans Jira se lit de la même façon : une mention donne
+`@someone`, un fichier donne `[attachment]`.
+
+`get-ticket --json` donne tous les commentaires, ou sort avec `1` sans rien afficher. C'est le cas quand une page est illisible, ou quand un commentaire est supprimé pendant la lecture : relancez la
+commande. Elle ne dit jamais qui a écrit un commentaire (`authorAssociation` vaut `null`), ni l'adresse du ticket.
+
+`comment` demande la permission _Add comments_, et la portée `write:jira-work` pour un jeton avec portées. Elle envoie un seul commentaire, jamais une mention, et ces cas diffèrent de GitHub :
+
+| Ce qui arrive                                                              | Ce que fait la commande                                                                                                               |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Le texte converti dépasse 32 767 caractères                                | Elle envoie le texte entier dans un seul bloc de code, qui coûte moins, et le dit                                                     |
+| Il est encore trop long                                                    | Elle sort avec `2` et n'envoie rien : raccourcissez-le, ou donnez le lien d'une page qui porte le détail                              |
+| Il est vide, contient un NUL ou n'est pas en UTF-8                         | Elle sort avec `2` et n'envoie rien                                                                                                   |
+| Le projet est un centre de services, ou d'un genre qu'elle ne connaît pas  | Elle sort avec `2` et n'envoie rien, car des clients pourraient lire le commentaire : écrivez-le vous-même dans Jira, en note interne |
+| Jira le refuse                                                             | Elle sort avec `1`, et dit que rien n'a été enregistré et pourquoi                                                                    |
+| La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx, un signal) | Elle sort avec `1`, et dit qu'elle ne sait pas. Elle ne renvoie jamais le commentaire : lisez le ticket avant de relancer la commande |
+
 ### Venir du premier script Jira
 
 L'ancien `jira-cli.sh` lisait ses secrets dans `~/.claude/credentials/jira/` et dans `.claude/skills/sf-tool-jira/.env`. Ni l'un ni l'autre n'est plus lu : une fois que `whoami` répond depuis la
