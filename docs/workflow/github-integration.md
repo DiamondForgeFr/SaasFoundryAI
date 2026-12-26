@@ -561,6 +561,9 @@ and the guards let a failed read through so that being offline never blocks a mo
 - a command the adapter does not declare (a ticket command, a milestone, a label, a ui marker, a pull request command) exits `2` for that command alone and says that the adapter does not implement it
   (`The 'jira' adapter does not implement milestones yet`);
 - a command the adapter declares and that fails, because you are offline or the API answered an error, behaves as before: the interactive guards let it through, the privileged paths refuse;
+- a command the adapter declares and that it **refuses to answer** (exit `2`: the project is not set up as it needs, a mapping that does not hold for example) stops the move, or the pull request
+  command, and gives the reason. It would refuse every time, so letting it through would switch the guard off;
+- a ticket labelled `ui` is refused on its way to the review when the adapter keeps no mockup validation, since nothing can say that a mockup was validated;
 - `workflow.tool: none` has no adapter and nothing to declare, so the git-only commands keep answering.
 
 **Growing the core.** A command added for a new feature is a capability, not core: declare it under `optional` and ask for it where it is sent, with no version change. A command a guard or a rule
@@ -569,6 +572,26 @@ refused for those commands only, naming the command, until `sf update` refreshes
 another shape, a command that means something else. It is never bumped to add a command, or a project refreshed in part would be wedged. The same rule is in `.claude/docs/exit-codes.md`.
 
 The exit codes are in `.claude/docs/exit-codes.md` (the "Board adapters" section).
+
+### A ticket moved outside the workflow
+
+On some boards anyone can drag a ticket, or an automation can move it, and no guard sees it. An adapter that keeps the last guarded move beside the ticket reports the difference (`drift` in
+`status --json`), and the workflow scripts act on it. No adapter that you can select today does: the GitHub Projects adapter does not report it, and nothing changes for a project that uses it.
+
+- `workflow-cli.sh status` and `next` warn, with both statuses and the date of the last guarded move, and name two ways out. To keep the status, run
+  `workflow-cli.sh update-status <ticket> "<that status>"`. To go back, move the ticket back on the board, or run the same command with its last guarded status. When the board offers no transition to
+  a status, take the ticket to one it does offer, such as the first of the workflow, and follow the workflow from there.
+- A guard that depends on where the ticket comes from judges the move from the last guarded status, not from the one the board shows. A ticket dragged from AI testing to In review still needs what
+  that move needs, and a spike dragged out of In progress still needs its decision. A ticket dragged to AI testing needs what a move from there needs as well, and a spike dragged to In progress needs
+  a decision to leave it: if the drag was a mistake, move it back on the board itself.
+- A ticket that has no guarded move on record, for example one made by hand on the board, is judged from the status it is at, so that you can adopt it. Its first `update-status` records that status,
+  and no guard saw how the ticket got there. In a workflow with Human testing, taking such a ticket to In review or Done needs what a move from AI testing needs (its `nature:*` label), or an earlier
+  status recorded first: the message names the command.
+- The sync of a pull request, which nobody watches, refuses with exit `2` and changes no ticket, even when the ticket is already in Done. It names the command to run by hand: its own move when the
+  ticket was ready for it, else the status to take the ticket back to.
+- A status that could not be read is a failure, never an empty status.
+
+The record detects accidents and automations. Whoever can edit the ticket can edit the record, so it is no protection against a person who wants to forge a move.
 
 ::: warning A project refreshed in part
 

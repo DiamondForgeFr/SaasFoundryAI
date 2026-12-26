@@ -837,6 +837,60 @@ describe('workflow-cli.sh decide: the decision of a spike', () => {
       expect(decision()).toContain(`- Ticket: ${ref}45\n`)
     })
 
+    if (style === 'key') {
+      it('writes no type over one the adapter refuses to give', async () => {
+        await take(go, { FAKE_DIES_AFTER_CREATE: '1' })
+        wrapBoard(`if [ "$1 $2" = "get-issue-type ${prefix}45" ]; then exit 2; fi`, tool)
+        const res = await end('go')
+        expect(res.code).toBe(1)
+        expect(res.stderr).toContain(`${ref}45 exists, but its creation is not complete: its type sf-task.`)
+        expect(saved('type-45')).toBe('')
+      })
+
+      // A board that keeps the last guarded move and gives the drift (#1578)
+      describe.each([
+        ['park', ['park', '--reason', 'Later'], 'Backlog'],
+        ['drop', ['drop', '--reason', 'No'], 'Done']
+      ])('%s, on a spike somebody dragged', (word, words, target) => {
+        const record = (): string => readFileSync(path.join(dir, 'record-12'), 'utf8')
+        const drag = (to: string): void => writeFileSync(path.join(dir, 'status-12'), to)
+        beforeEach(() => {
+          writeFileSync(path.join(dir, 'record-12'), 'In progress')
+          wrapBoard(
+            `here='${dir}'
+if [ "$1 $3" = "status --json" ]; then
+  jq -nc --arg s "$(cat "$here/status-12")" --arg r "$(cat "$here/record-12")" '{status: $s, record: {status: $r, at: "2026-12-26T10:00:00Z"}, drift: (if $s == $r then null else "moved" end)}'
+  exit
+fi
+if [ "$1" = update-status ]; then
+  [ ! -f "$here/refuses" ] || { echo "Error: the board refused the move" >&2; exit 1; }
+  printf '%s' "$3" > "$here/record-12"
+fi`,
+            tool
+          )
+        })
+
+        it('records the move even where the board already holds its target', async () => {
+          drag(target)
+          expect((await take(words)).code).toBe(0)
+          expect([status(12), record()]).toEqual([target, target])
+          expect((await run(['status', id])).stderr).not.toContain('outside the workflow')
+        })
+
+        it('records it with --finish, after a run that could not', async () => {
+          writeFileSync(path.join(dir, 'refuses'), '')
+          expect((await take(words)).code).toBe(1)
+          rmSync(path.join(dir, 'refuses'))
+          drag(target)
+          expect((await end(word)).code).toBe(0)
+          expect(record()).toBe(target)
+          // Nothing is left to do, and nothing is done
+          writeFileSync(path.join(dir, 'refuses'), '')
+          expect((await end(word)).code).toBe(0)
+        })
+      })
+    }
+
     it('names both tickets of two runs', async () => {
       expect((await take(go, { FAKE_TWIN: '1' })).stderr).toContain(`Two runs created a ticket for this decision: ${ref}45 ${ref}46 `)
       expect((await end('go')).stderr).toContain(`Several tickets say they come from this decision: ${prefix}45 ${prefix}46.`)

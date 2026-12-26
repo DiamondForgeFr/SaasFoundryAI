@@ -573,6 +573,9 @@ pas. Désormais :
   l'implémente pas (`The 'jira' adapter does not implement milestones yet`) ;
 - une commande que l'adaptateur déclare et qui échoue, parce que vous êtes hors ligne ou que l'API a répondu une erreur, se comporte comme avant : les gardes interactives laissent passer, les chemins
   privilégiés refusent ;
+- une commande que l'adaptateur déclare et à laquelle il **refuse de répondre** (code `2` : le projet n'est pas configuré comme il le lui faut, une correspondance qui ne tient pas par exemple) arrête
+  le passage, ou la commande de pull request, et donne la raison. Il refuserait à chaque fois : laisser passer reviendrait à éteindre la garde ;
+- un ticket qui porte le label `ui` est refusé à l'entrée de la relecture quand l'adaptateur ne conserve pas la validation de la maquette, puisque rien ne peut dire qu'une maquette a été validée ;
 - `workflow.tool: none` n'a pas d'adaptateur et rien à déclarer : les commandes qui ne touchent que git continuent de répondre.
 
 **Faire grandir le socle.** Une commande ajoutée pour une nouvelle fonctionnalité est une capacité, pas du socle : déclarez-la sous `optional` et demandez-la là où elle est envoyée, sans changer de
@@ -582,6 +585,27 @@ incrémentée (ici et dans chaque adaptateur) que pour un changement qu'un lecte
 l'incrémente jamais pour ajouter une commande, sinon un projet rafraîchi en partie se retrouverait bloqué. La même règle figure dans `.claude/docs/exit-codes.md`.
 
 Les codes de sortie sont dans `.claude/docs/exit-codes.md` (section « Board adapters »).
+
+### Un ticket déplacé hors du workflow
+
+Sur certains boards, n'importe qui peut faire glisser un ticket, ou une automatisation peut le déplacer, sans qu'aucune garde ne le voie. Un adaptateur qui conserve le dernier passage gardé à côté du
+ticket signale l'écart (`drift` dans `status --json`), et les scripts du workflow en tiennent compte. Aucun adaptateur que l'on peut choisir aujourd'hui ne le fait : celui de GitHub Projects ne le
+signale pas, et rien ne change pour un projet qui l'utilise.
+
+- `workflow-cli.sh status` et `next` avertissent, avec les deux statuts et la date du dernier passage gardé, et donnent deux issues. Pour garder le statut, lancez
+  `workflow-cli.sh update-status <ticket> "<ce statut>"`. Pour revenir en arrière, remettez le ticket à sa place sur le board, ou lancez la même commande avec son dernier statut gardé. Quand le board
+  ne propose pas de transition vers un statut, amenez le ticket à un statut qu'il propose, par exemple le premier du workflow, et suivez le workflow à partir de là.
+- Une garde qui dépend de l'endroit d'où vient le ticket juge le passage depuis le dernier statut gardé, et non depuis celui que le board affiche. Un ticket glissé d'AI testing à In review a toujours
+  besoin de ce que ce passage demande, et un spike sorti d'In progress a toujours besoin de sa décision. Un ticket glissé vers AI testing a aussi besoin de ce qu'un passage depuis ce statut demande,
+  et un spike glissé vers In progress a besoin d'une décision pour en sortir : si c'était une erreur, remettez-le à sa place sur le board même.
+- Un ticket sans passage gardé enregistré, par exemple créé à la main sur le board, est jugé depuis le statut où il se trouve, pour que vous puissiez l'adopter. Son premier `update-status` enregistre
+  ce statut, et aucune garde n'a vu comment le ticket y est arrivé. Dans un workflow avec Human testing, amener un tel ticket à In review ou à Done demande ce qu'un passage depuis AI testing demande
+  (son label `nature:*`), ou d'enregistrer d'abord un statut antérieur : le message donne la commande.
+- La synchronisation d'une pull request, que personne ne surveille, refuse avec le code `2` et ne change aucun ticket, même quand le ticket est déjà dans Done. Elle donne la commande à lancer à la
+  main : son propre passage quand le ticket y était prêt, sinon le statut auquel ramener le ticket.
+- Un statut qui n'a pas pu être lu est un échec, jamais un statut vide.
+
+L'enregistrement détecte les accidents et les automatisations. Qui peut modifier le ticket peut modifier l'enregistrement : il ne protège pas contre une personne qui veut falsifier un passage.
 
 ::: warning Un projet rafraîchi en partie
 

@@ -57,10 +57,10 @@ const SPIKE_DECISION_FILTER = "|*'workflow-cli'*'decide'*|*'workflow-cli'*'reviv
 const LINE_REWRITE_PAIR_FILTER = "|*'git'*'push'*"
 
 /**
- * The pattern of the routing marker of a ticket creation (#1543), the second of the filter, right after the bypass variables: v1.5.0 and the releases before it
+ * The patterns of the routing marker of a ticket creation (#1543) and of the marker of a sync (#1578), right after the bypass variables: v1.5.0 and the releases before it
  * had none.
  */
-const ROUTING_MARKER_FILTER = '|*SF_WORKFLOW_ROUTED*'
+const ROUTING_MARKER_FILTER = '|*SF_WORKFLOW_ROUTED*|*SF_WORKFLOW_SYNC_MOVE*'
 
 /** A command with the filter the releases up to v1.5.0 had (one `case` on the payload, no ANSI-C pattern, no routing marker), to compare it with the line a release shipped. */
 const withTheFilterOfV150 = (command: string): string =>
@@ -77,7 +77,8 @@ describe('guardCommand', () => {
 
   it('leaves before Node starts unless the payload mentions what a refused call needs', () => {
     expect(CLAUDE_GUARD_COMMAND.startsWith(`p=$(cat); ${FILTER_FUNCTION}`)).toBe(true)
-    for (const word of ['SF_WORKFLOW_BYPASS_', 'SF_WORKFLOW_ROUTED', 'skip-local-ci', 'delegation', 'ready', 'merge', 'addLabels']) expect(CLAUDE_GUARD_COMMAND).toContain(`*${word}*`)
+    for (const word of ['SF_WORKFLOW_BYPASS_', 'SF_WORKFLOW_ROUTED', 'SF_WORKFLOW_SYNC_MOVE', 'skip-local-ci', 'delegation', 'ready', 'merge', 'addLabels'])
+      expect(CLAUDE_GUARD_COMMAND).toContain(`*${word}*`)
     // the nature label is matched whatever its case
     expect(CLAUDE_GUARD_COMMAND).toContain('*[Nn][Aa][Tt][Uu][Rr][Ee]*')
     expect(CLAUDE_GUARD_COMMAND).toContain(`${FILTER_CALLS}; d=`)
@@ -346,7 +347,12 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'watch -n 5 env SF_WORKFLOW_ROUTED=create-epic .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-epic "T"',
       'arch -arm64 env SF_WORKFLOW_ROUTED=create-epic .claude/skills/sf-tool-github-projects/github-projects-cli.sh create-epic "T"',
       'printf -v SF_WORKFLOW_ROUTED create-ticket',
-      'read SF_WORKFLOW_ROUTED <<< create-ticket'
+      'read SF_WORKFLOW_ROUTED <<< create-ticket',
+      // #1578 — the same marker for a move, and the one of a sync
+      'SF_WORKFLOW_ROUTED=update-status .claude/skills/sf-tool-jira/jira-cli.sh update-status PROJ-12 Done',
+      'SF_WORKFLOW_SYNC_MOVE=1 .claude/skills/sf-workflow/workflow-cli.sh update-status 42 Done',
+      'export SF_WORKFLOW_SYNC_MOVE=1',
+      'read -r SF_WORKFLOW_SYNC_MOVE <<< 0'
     ],
     'skip-local-ci': [
       '.claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Human testing" --skip-local-ci x',

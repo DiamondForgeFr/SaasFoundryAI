@@ -41,7 +41,9 @@ version of the declaration, `commands` the core (the commands a guard or a rule 
 | A `capabilities` that answers (exit `0`, and prints something) with something that is no contract: text that is not JSON, not an object, another `contract` version, a shape it cannot read                                           | `2`       | Names the version, or what is malformed. The whole adapter is refused, the GitHub one included: it claimed a contract, so it is not the adapter that predates them.                                                                                             |
 | A core command left out, for a command whose guards read it (`update-status` without `get-labels`, `Done` without `list-incomplete-children`, `base-branch` or `create-pr` without `get-labels`, `ticket-facts` without `get-ticket`) | `2`       | `The 'jira' adapter does not declare 'get-labels', which update-status reads through`; that command alone is refused, the guard is never skipped, nothing is read through a base that could not be told. A read that does not read it (`status`) still answers. |
 | A command the adapter does not declare (`create-ticket`, `get-ticket`, `milestone`, `label ensure`, `set-ui`)                                                                                                                         | `2`       | `The 'jira' adapter does not implement …`; that command alone, nothing is sent to it. A caller can tell "cannot" from "broke".                                                                                                                                  |
-| A command the adapter declares, and that fails (offline, an API error)                                                                                                                                                                | as before | A failed read: the interactive guards let it through, the privileged paths refuse.                                                                                                                                                                              |
+| A command the adapter declares, and that fails with exit `1` (offline, an API error)                                                                                                                                                  | as before | A failed read: the interactive guards let it through, the privileged paths refuse.                                                                                                                                                                              |
+| A command the adapter declares, that a guard reads through and that the adapter refuses with exit `2` (a mapping that does not hold)                                                                                                  | `2`       | Stops the move, or the pull request command, with the reason of the adapter: it will not answer until the project is fixed, so the guard would be off for good (#1578).                                                                                         |
+| A ticket labelled `ui` on its way to the review, and an adapter that does not declare `get-ui-validation`                                                                                                                             | `2`       | Refused: nothing can say that the developer validated the mockup. The developer removes the label, or decides (#1578).                                                                                                                                          |
 | `workflow.tool: none`                                                                                                                                                                                                                 | as before | No adapter, nothing to declare: the git-only commands answer, a board command exits `1`.                                                                                                                                                                        |
 | A `github-projects` adapter with no `capabilities` (a project refreshed in part)                                                                                                                                                      | as before | It is taken to implement what the workflow asked of it before the contract, and says so once on stderr.                                                                                                                                                         |
 
@@ -65,6 +67,43 @@ environment `SF_WORKFLOW_ROUTED` (the command that went through the rules), `SF_
 for that call alone. A creation that is not what the rules read exits `1` (an option a ticket cannot carry) or `2` (Rule 8). A rules file `workflow-cli.sh` cannot read, or a manifest the rules cannot
 read, exits `2` and creates nothing: a guard that cannot read is never skipped. The GitHub Projects adapter refuses a creation that did not come through `workflow-cli.sh` with exit `2`, naming the
 command to run; the marker is no secret and no security boundary, and the guard hook refuses an agent that sets it.
+
+### A ticket moved outside the workflow (`record`, `drift`, #1578)
+
+A board where anyone can drag a ticket lets a move past every guard. An adapter that can keep the last guarded move beside the ticket says so in `status --json`, with keys that are optional and that
+the GitHub Projects adapter does not give:
+
+| Key        | Value                                                                                                                                                                                                                            |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `record`   | The last guarded move, `{"status", "at", "by"}`, or `null`                                                                                                                                                                       |
+| `drift`    | `null`: the workflow put the ticket where it is. `"moved"`: the board holds another status than the record, or one the workflow does not map. `"unrecorded"`: no guarded move on record. `"unread"`: with `error`, a failed read |
+| `statusId` | The id of the status the board holds, when the workflow maps none to it (`status` is then empty)                                                                                                                                 |
+
+The adapter judges the drift, and prints the object even when it fails. `workflow-cli.sh` reads it in one place (`read_ticket_status`) and takes a value it does not know for `"unread"`:
+
+| Path                                                   | `moved`, `unrecorded`                                                                          | `unread`                                |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `status`, `next`                                       | A warning on stderr with the way to keep the status, and the way back when there is a record   | Exit `1`, or `2` when the adapter did   |
+| `update-status` by hand                                | The guards run, from the status below, then the adapter warns                                  | Exit `2`, no move                       |
+| `transition-drafting`                                  | A warning, and the phase is judged from the status below                                       | Exit `2`, with the reason               |
+| The rollup of a parent                                 | The adapter warns                                                                              | A warning, the parent stays where it is |
+| The sync of a pull request, ready for review or merged | Exit `2`, no ticket changed, before "already Done". It names the command to run, or the status | Exit `2`, no ticket changed             |
+
+A guard that depends on where the ticket comes from (nature, spike) judges a `moved` ticket **from its record**, not from the status the board holds: dragging a ticket out of AI testing or In progress
+would otherwise be a way round it. A ticket with no record (`unrecorded`) is judged from the status it is at, so that one made by hand can be adopted. The first `update-status` then records a status
+that no guard saw being reached. In a workflow with Human testing, a move of such a ticket to In review or Done therefore needs what the nature guard asks from AI testing (the `nature:*` label), or an
+earlier status recorded first, which the message names. A record that is no status of the workflow counts as none.
+
+The status the board holds counts as well for the nature guard: a `moved` ticket that is **at** AI testing needs its label too, whatever its record says. So does the spike guard: a spike dragged to In
+progress leaves it on a decision, or on the board itself. An exit `2` of the GitHub Projects adapter on a read stays a failed read, as it is the code of a cancelled `gh`.
+
+An answer that is no readable object is `"unread"` as well, unless it has the `Status:` line of an adapter without `--json`. For the GitHub Projects adapter alone it stays an empty status. A readable
+object without `drift` is read as before.
+
+Two variables go to the adapter with `update-status`, set by `workflow-cli.sh` for that call. The guard hook refuses an agent that sets either.
+
+- `SF_WORKFLOW_ROUTED=update-status`: the move came through the guards. An adapter that keeps the record refuses a move without it (exit `2`), or it would record a move no guard saw as a guarded one.
+- `SF_WORKFLOW_SYNC_MOVE=1`: a sync makes the move and nobody watches it. The adapter refuses on a drift instead of warning, since the ticket may have moved after the check of the sync.
 
 ### Growing the list, or bumping the version
 
@@ -183,12 +222,13 @@ ticket was created or written before it, or that a ticket may exist. The remedia
 say no on purpose (`refused`: a ticket or a fix pull request that is not the one of a shared blocker, or a record that cannot be written into the body; `unsupported`: the forge or the ticket tool) and
 `1` when they cannot be used or a call to GitHub or to the ticket tool failed. Neither merges, pushes or re-runs anything, and `verify` writes one record in the ticket and nothing else.
 
-`workflow-cli.sh spike show` and `spike record` (#1529) exit `2` when they say no on purpose, and nothing was posted: the adapter does not declare `get-ticket`, `comment` or `get-issue-type`, the
-ticket is not a spike, the update was written from another revision than the current one, it changes the Decision section, a revision was damaged by hand (the message names the comment and its
-repair), the adapter does not say who wrote a revision (`authorAssociation`), or its `comment` exits `2`, which means that it sent nothing (a text too long). They exit `1` for a call that cannot be
-used (its options, a file that does not read as sections), for a ticket whose type or comments could not be read, for a ticket that was read and has no record or no such revision (the message tells
-the two apart), and for a post that the tool did not confirm, whose text is not read back, or that landed at the same time as another one. `create-ticket spike` exits `1` when the ticket exists
-without its record, naming the command that posts it. An update that changes nothing, and `--empty` on a spike that has a record, exit `0` and post nothing.
+`workflow-cli.sh spike show` and `spike record` (#1529) exit `2` when they say no on purpose, and nothing was posted: the adapter does not declare `get-ticket`, `comment`, `get-issue-type` or, for
+`record`, `create-ticket` (a tool that cannot create a spike keeps no record of one, #1578), the ticket is not a spike, the update was written from another revision than the current one, it changes
+the Decision section, a revision was damaged by hand (the message names the comment and its repair), the adapter does not say who wrote a revision (`authorAssociation`), or its `comment` exits `2`,
+which means that it sent nothing (a text too long). They exit `1` for a call that cannot be used (its options, a file that does not read as sections), for a ticket whose type or comments could not be
+read, for a ticket that was read and has no record or no such revision (the message tells the two apart), and for a post that the tool did not confirm, whose text is not read back, or that landed at
+the same time as another one. `create-ticket spike` exits `1` when the ticket exists without its record, naming the command that posts it. An update that changes nothing, and `--empty` on a spike that
+has a record, exit `0` and post nothing.
 
 `workflow-cli.sh decide` (#1530) exits `2` when it says no on purpose, and nothing was done: the adapter lacks a command the decision needs, the ticket is not a spike, the decision was taken on
 another revision than the current one, a `go` asks for a delivery ticket the SRS ticket gate does not exempt, the spike has a pull request or a child that is not `Done`, it is closed, it already led

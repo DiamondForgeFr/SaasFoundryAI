@@ -93,7 +93,7 @@ key=$(printf '%s' "\${2:-}" | tr -c 'A-Za-z0-9_' '_')
 of() { local own="$1_$key"; printf '%s' "\${!own:-\${!1:-}}"; }
 case "$1" in
   status) jq -cn --arg s "$(of STATUS)" '{status: $s, title: "Delivery", state: "OPEN"}' ;;
-  get-labels) [ "\${LABEL_FAIL:-}" = 1 ] && exit 1; of LABELS; echo ;;
+  get-labels) [ -z "\${LABEL_FAIL:-}" ] || exit "$LABEL_FAIL"; of LABELS; echo ;;
   get-issue-type) t=$(of TYPE); jq -cn --arg n "\${t:-sf-story}" '{name: $n}' ;;
   get-parent) [ -n "$(of PARENT)" ] || exit 1; of PARENT; echo ;;
   list-incomplete-children) c=$(of CHILDREN); echo "\${c:-[]}" ;;
