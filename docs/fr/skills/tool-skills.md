@@ -321,9 +321,13 @@ du statut Jira.
 Un enfant est terminé quand son statut est dans la catégorie Terminé de Jira, quel que soit son nom : un ticket en `Cancelled` compte comme terminé si vous avez mis ce statut dans la catégorie. Un
 enfant d'un autre projet compte aussi, sous sa propre clé.
 
-La recherche de Jira peut avoir quelques secondes de retard. `list` montre ce qu'elle contient. `list-incomplete-children` demande à Jira de relire chaque enfant : un ticket qui vient d'être terminé
-ou rouvert est donc juste. Un cas demeure : un ticket créé sous un Epic il y a quelques secondes peut manquer à la liste. Attendez donc un instant avant de fermer cet Epic ou son dernier ticket
-ouvert. Jira cache aussi les tickets que le compte ne peut pas voir : donnez au compte du jeton le droit de parcourir tout le projet.
+La recherche de Jira peut avoir du retard, de quelques secondes à quelques minutes. `list` montre ce qu'elle contient. `list-incomplete-children` demande à Jira de relire chaque enfant : un ticket qui
+vient d'être terminé ou rouvert est donc juste. Un cas demeure : un ticket qui vient d'être créé ou déplacé sous un Epic peut manquer à la liste. Attendez donc quelques minutes avant de fermer cet
+Epic ou son dernier ticket ouvert.
+
+Jira cache aussi les tickets que le compte ne peut pas voir : donnez au compte du jeton le droit de parcourir tout le projet. Une sous-tâche qu'il ne peut pas lire peut encore être nommée par son
+parent. Elle reste alors dans la liste, avec le statut que donne le parent, jusqu'à ce qu'elle soit terminée. Un enfant ouvert dans un projet archivé n'est pas listé et ne retient pas son parent, car
+la recherche de Jira laisse de côté les projets archivés.
 
 Quand une page de la recherche ne peut pas être lue en entier, les deux commandes sortent avec `1` et n'affichent aucune liste, pas même la partie déjà lue. Elles s'arrêtent après 50 pages, soit
 environ 5 000 tickets : donnez un statut à `list` dans un projet plus grand.

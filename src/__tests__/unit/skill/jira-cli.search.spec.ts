@@ -182,6 +182,26 @@ describe('jira-cli.sh list-incomplete-children', () => {
       expect((await open(site)).children).toEqual([{ number: 'PROJ-11', title: 'Sample child', status: 'In Progress' }])
     })
 
+    it.each<[string, number, number, string]>([
+      ['on page 2 of the second read', 3, 1, 'PROJ-12'],
+      ['in the second batch of 50', 51, 100, 'PROJ-61']
+    ])('lists a child just reopened %s', async (_name, count, searchPageSize, reopened) => {
+      const site = { ...family({ ...many(count, DONE), [reopened]: child(PROGRESS) }), searchPageSize, indexed: { [reopened]: { status: DONE } } }
+      expect(await numbers(site)).toEqual([reopened])
+    })
+
+    it('still knows the children of a parent that changes project between the two reads', async () => {
+      const site = onPage(family({ 'PROJ-11': child(PROGRESS) }), (page, answer) => {
+        if (page === 2) {
+          site.issues['OTHER-9'] = { ...site.issues['PROJ-4'], id: issueId('PROJ-4') }
+          site.issues['PROJ-11'].parent = 'OTHER-9'
+          delete site.issues['PROJ-4']
+        }
+        return answer()
+      })
+      expect(await numbers(site)).toEqual(['PROJ-11'])
+    })
+
     it('lists a sub-task it does not know yet', async () => {
       const site = family({ 'PROJ-11': child(PROGRESS, { type: SUBTASK }) })
       site.indexed = { 'PROJ-11': null }
@@ -237,7 +257,9 @@ describe('jira-cli.sh list-incomplete-children', () => {
     ['gives a child without a title', ({ issues, ...page }) => ({ ...page, issues: issues.map(({ fields, ...issue }) => ({ ...issue, fields: { ...(fields as object), summary: undefined } })) })],
     ['gives a child without a status', ({ issues, ...page }) => ({ ...page, issues: issues.map(({ fields, ...issue }) => ({ ...issue, fields: { ...(fields as object), status: undefined } })) })],
     ['gives a child with no key', ({ issues, ...page }) => ({ ...page, issues: issues.map(({ id, fields }) => ({ id, fields })) })],
-    ['gives a parent with no key', ({ issues, ...page }) => ({ ...page, issues: issues.map(({ fields, ...issue }) => ({ ...issue, fields: { ...(fields as object), parent: {} } })) })]
+    // What Jira does when no field asked for has a value
+    ['gives a child with no fields at all', ({ issues, ...page }) => ({ ...page, issues: issues.map(({ id, key }) => ({ id, key })) })],
+    ['gives a parent with no id', ({ issues, ...page }) => ({ ...page, issues: issues.map(({ fields, ...issue }) => ({ ...issue, fields: { ...(fields as object), parent: {} } })) })]
   ])('gives nothing when the second read %s', async (_name, change) => {
     const site = onPage(family(many(3, DONE)), (page, answer) => (page === 2 ? { body: change((answer() as { body: Page }).body) } : answer()))
     expect(await open(site)).toMatchObject(NOTHING)
@@ -288,6 +310,7 @@ describe('jira-cli.sh list-incomplete-children', () => {
     ['no list', undefined],
     ['null', null],
     ['an object', {}],
+    ['a sub-task with no fields', [{ id: '1', key: 'PROJ-11' }]],
     ['a sub-task with no status', [{ id: '1', key: 'PROJ-11', fields: { summary: 'x' } }]],
     ['a sub-task with no id', [{ key: 'PROJ-11', fields: { summary: 'x', status: { id: DONE } } }]]
   ])('gives nothing when the parent has %s for its sub-tasks', async (_name, subtasks) => {
@@ -363,11 +386,21 @@ describe('jira-cli.sh list', () => {
     })
   })
 
-  it('refuses a ticket of another project', async () => {
+  it('leaves out a ticket that is now in another project, and says so without its key', async () => {
     const site = onPage(board(), (_page, answer) => ({ raw: JSON.stringify((answer() as { body: Page }).body).replace('PROJ-13', 'OTHER-13') }))
-    const result = await run(site, ['list'])
-    expect(result).toMatchObject(NOTHING)
-    expect(result.stderr).not.toContain('OTHER')
+    expect(await run(site, ['list'])).toMatchObject({
+      code: 0,
+      stdout: 'PROJ-4 [In Progress] Sample parent\nPROJ-12 [not mapped: 10042] a \\ "b" %sc\nPROJ-100 [Backlog] Later\n',
+      stderr: 'Notice: 1 left out of the list: Jira gives them under another project key than PROJ.\n'
+    })
+  })
+
+  it('gives a ticket that Jira gives twice once', async () => {
+    const site = onPage(family({ 'PROJ-11': child(DONE) }), (_page, answer) => {
+      const { body } = answer() as { body: Page }
+      return { body: { ...body, issues: [...body.issues, ...body.issues] } }
+    })
+    expect((await run(site, ['list'])).stdout).toBe('PROJ-4 [In Progress] Sample parent\nPROJ-11 [Done] Sample child\n')
   })
 })
 

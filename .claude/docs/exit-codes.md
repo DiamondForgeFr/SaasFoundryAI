@@ -102,7 +102,8 @@ comment: it is never sent again, and the ticket is read before the command is ru
 `list-incomplete-children` and `list` need the mapping too, exit `2` without one. They exit `1` with nothing on stdout when one page of one search was refused, cut or of another shape, when Jira warns
 that a result is cut, and after 50 pages: `[]` with exit `0` closes a parent, so it is printed only when everything was read. A child is open unless its status is in the Done category. Each one is
 read again by its id (`reconcileIssues`), since the search index is late, and one that is not given back is exit `1`, or keeps the state its parent gives when it is a sub-task. A child of another
-project is listed by its own key. What stays: a child of an Epic created some seconds before is not listed yet. `list` with a status the workflow does not declare exits `1`, before any call.
+project is listed by its own key. What stays: a child just created or moved under an Epic is not listed until the index has it, seconds to minutes later. `list` leaves out a ticket that is now in
+another project, with a notice on stderr. `list` with a status the workflow does not declare exits `1`, before any call.
 
 ## The queue of full runs (`sf ci queue run`, #1330)
 
