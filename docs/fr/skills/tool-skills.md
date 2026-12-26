@@ -231,7 +231,8 @@ Consultez l'[intégration GitHub](/fr/workflow/github-integration) pour comprend
 
 ## Se connecter à Jira
 
-L'adaptateur Jira se connecte à un projet Jira Cloud. Il sait lire un ticket mais pas encore le déplacer : Jira ne peut donc pas être choisi comme outil de workflow.
+L'adaptateur Jira se connecte à un projet Jira Cloud. Il sait lister les tickets, en lire un avec son texte, le commenter, le déplacer et fixer sa complexité. Il ne déclare pas encore son contrat :
+Jira ne peut donc pas être choisi comme outil de workflow.
 
 ```bash
 sf tools add atlassian my-account   # le libellé du compte, jamais un e-mail
@@ -253,7 +254,7 @@ Un jeton avec portées passe par la passerelle Atlassian (`api.atlassian.com`) a
 `<name>.atlassian.net`. Le jeton n'est envoyé à aucun autre hôte, aucune redirection n'est suivie, et il n'apparaît jamais dans une ligne de commande ni dans la sortie.
 
 Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s au total. Un 503 est réessayé de la même façon pour une lecture ; une écriture n'est renvoyée que si Jira le demande avec
-`Retry-After`, car elle a pu être appliquée.
+`Retry-After`, car elle a pu être appliquée. Un déplacement et un commentaire ne sont jamais renvoyés.
 
 ### Vérifier le projet
 
@@ -284,11 +285,93 @@ Elle demande plus d'accès que `whoami` :
 - un jeton avec portées a aussi besoin de `read:workflow:jira` (en bêta chez Atlassian), et de `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` et `read:project:jira` pour les
   colonnes du tableau. Sa portée d'écriture ne peut pas être lue sans écrire : `verify` avertit donc toujours à ce sujet.
 
+### Lire et écrire le texte d'un ticket
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12          # titre et description, en Markdown
+.claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12 --json   # et aussi l'état, les labels, le statut et tous les commentaires
+.claude/skills/sf-tool-jira/jira-cli.sh comment PROJ-12 report.md   # ou - pour lire le texte sur l'entrée standard
+```
+
+Vous écrivez en Markdown, et l'adaptateur convertit vers le format de Jira (ADF) et inversement. Les titres, les listes, le code, le gras et les liens `http`, `https` ou `mailto` gardent leur mise en
+forme. Un tableau devient un bloc de code. Tout le reste demeure du texte : `@nom` ne notifie personne. Ce qu'une autre personne a écrit dans Jira se lit de la même façon : une mention donne
+`@someone`, un fichier donne `[attachment]`.
+
+`get-ticket --json` donne tous les commentaires, ou sort avec `1` sans rien afficher. C'est le cas quand une page est illisible, ou quand un commentaire est supprimé pendant la lecture : relancez la
+commande. Elle ne dit jamais qui a écrit un commentaire (`authorAssociation` vaut `null`), ni l'adresse du ticket. Un statut que le workflow ne connaît pas donne `not mapped: <id>`, avec l'identifiant
+du statut Jira.
+
+`comment` demande la permission _Add comments_, et la portée `write:jira-work` pour un jeton avec portées. Elle envoie un seul commentaire, jamais une mention, et ces cas diffèrent de GitHub :
+
+| Ce qui arrive                                                              | Ce que fait la commande                                                                                                               |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Le texte converti dépasse 32 767 caractères                                | Elle envoie le texte entier dans un seul bloc de code, qui coûte moins, et le dit                                                     |
+| Il est encore trop long                                                    | Elle sort avec `2` et n'envoie rien : raccourcissez-le, ou donnez le lien d'une page qui porte le détail                              |
+| Il est vide, contient un NUL ou n'est pas en UTF-8                         | Elle sort avec `2` et n'envoie rien                                                                                                   |
+| Le projet est un centre de services, ou d'un genre qu'elle ne connaît pas  | Elle sort avec `2` et n'envoie rien, car des clients pourraient lire le commentaire : écrivez-le vous-même dans Jira, en note interne |
+| Jira le refuse                                                             | Elle sort avec `1`, et dit que rien n'a été enregistré et pourquoi                                                                    |
+| La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx, un signal) | Elle sort avec `1`, et dit qu'elle ne sait pas. Elle ne renvoie jamais le commentaire : lisez le ticket avant de relancer la commande |
+
+### Lister les tickets
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh list "In progress"                  # les tickets du projet ; sans statut, tous
+.claude/skills/sf-tool-jira/jira-cli.sh list-incomplete-children PROJ-4     # les enfants d'un ticket qui ne sont pas terminés, en JSON
+```
+
+Un enfant est terminé quand son statut est dans la catégorie Terminé de Jira, quel que soit son nom : un ticket en `Cancelled` compte comme terminé si vous avez mis ce statut dans la catégorie. Un
+enfant d'un autre projet compte aussi, sous sa propre clé.
+
+La recherche de Jira peut avoir du retard, de quelques secondes à quelques minutes. `list` montre ce qu'elle contient. `list-incomplete-children` demande à Jira de relire chaque enfant : un ticket qui
+vient d'être terminé ou rouvert est donc juste. Un cas demeure : un ticket qui vient d'être créé ou déplacé sous un Epic peut manquer à la liste. Attendez donc quelques minutes avant de fermer cet
+Epic ou son dernier ticket ouvert.
+
+Jira cache aussi les tickets que le compte ne peut pas voir : donnez au compte du jeton le droit de parcourir tout le projet. Une sous-tâche qu'il ne peut pas lire peut encore être nommée par son
+parent. Elle reste alors dans la liste, avec le statut que donne le parent, jusqu'à ce qu'elle soit terminée. Un enfant ouvert dans un projet archivé n'est pas listé et ne retient pas son parent, car
+la recherche de Jira laisse de côté les projets archivés.
+
+Quand une page de la recherche ne peut pas être lue en entier, les deux commandes sortent avec `1` et n'affichent aucune liste, pas même la partie déjà lue. Elles s'arrêtent après 50 pages, soit
+environ 5 000 tickets : donnez un statut à `list` dans un projet plus grand.
+
+### Déplacer un ticket
+
+Un déplacement passe par `workflow-cli.sh update-status`, qui exécute d'abord les garde-fous. Appelée seule, `jira-cli.sh update-status` refuse, avec le code `2`, et donne la commande à lancer. Il
+faut les permissions _Transition issues_ et _Edit issues_, et la portée `write:jira-work` pour un jeton avec portées.
+
+L'adaptateur lit le ticket, envoie une seule transition, relit le ticket, et dit seulement alors que le déplacement est fait. Il l'enregistre dans une propriété du ticket Jira, `sf.workflow` : le
+statut, la date et `workflow-cli`. Un ticket dont le statut n'est pas celui enregistré a été déplacé hors du workflow, à la main sur le tableau ou par une automatisation. Un déplacement manuel
+continue alors avec un avis, puisque les garde-fous ont été exécutés ; celui que fait la synchronisation d'une pull request est refusé. Pour accepter le statut d'un ticket, lancez `update-status` vers
+ce même statut : rien ne bouge, et l'enregistrement est écrit.
+
+Toute personne qui peut modifier le ticket peut modifier cette propriété. Elle révèle les accidents et les automatisations ; elle n'arrête pas quelqu'un qui veut la falsifier.
+
+| Ce qui arrive                                                          | Ce que fait la commande                                                                                                                         |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plusieurs transitions mènent au statut                                 | Elle en prend une qui ne demande aucun champ, le plus petit identifiant d'abord                                                                 |
+| Toutes demandent un champ, une résolution par exemple                  | Elle n'envoie rien et nomme les champs. Elle n'invente jamais de valeur : remplissez le champ dans Jira, ou retirez-le de l'écran de transition |
+| Aucune transition n'y mène                                             | Elle n'envoie rien. Le workflow du projet n'en a pas, ou le compte ne peut pas déplacer de ticket : lancez `verify`                             |
+| Jira refuse le déplacement                                             | Elle dit que rien n'a bougé, et pourquoi                                                                                                        |
+| La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx)        | Elle ne renvoie jamais le déplacement. Elle relit le ticket ; s'il est ailleurs, elle dit que le sort du déplacement n'est pas connu            |
+| Une autre personne ou une automatisation déplace le ticket entre-temps | Elle sort avec `1` et n'enregistre rien                                                                                                         |
+| Le déplacement est fait et son enregistrement ne l'est pas             | Elle sort avec `1`. La même commande, relancée, écrit seulement l'enregistrement                                                                |
+
+Une erreur dit d'abord ce qu'il est advenu du ticket, puis pourquoi, puis la commande à lancer. La relancer est sans risque : elle commence par lire le ticket. Si Jira refuse l'enregistrement à chaque
+fois (403), il manque la permission _Edit issues_ au compte, ou le statut interdit toute modification (sa propriété de workflow `jira.issue.editable`) : le ticket est bien là où vous l'avez déplacé,
+et il apparaît comme déplacé hors du workflow tant que ce n'est pas corrigé dans Jira.
+
+### Les labels de complexité
+
+Jira refuse un label qui contient une espace : `complexity: medium` est donc stocké sous la forme `complexity:medium`, et lu quelle que soit la casse. `workflow-cli.sh retag` retire et ajoute ces
+labels par leur nom, et n'envoie jamais la liste entière : un label ajouté par quelqu'un au même moment est conservé.
+
+Dans un projet associé au workflow, `complexity:bug`, `complexity:low`, `complexity:medium` et `complexity:complex` appartiennent au workflow. Si le projet utilise déjà l'un d'eux pour autre chose,
+renommez-le d'abord. Les autres labels, `complexity:high` compris, ne sont jamais modifiés.
+
 ### Venir du premier script Jira
 
 L'ancien `jira-cli.sh` lisait ses secrets dans `~/.claude/credentials/jira/` et dans `.claude/skills/sf-tool-jira/.env`. Ni l'un ni l'autre n'est plus lu : une fois que `whoami` répond depuis la
 nouvelle source, supprimez les deux. `sf tools add` ne pouvait pas configurer ses commandes (`create-subtask`, `update-status`, `transition`, `status`, `list`), et `workflow-cli.sh` refuse
-l'adaptateur Jira depuis #1503. `status` a été réécrite ; les autres sont retirées, et chacune indique maintenant ce qui la remplace.
+l'adaptateur Jira depuis #1503. `status`, `list` et `update-status` ont été réécrites ; les autres sont retirées, et chacune indique maintenant ce qui la remplace.
 
 ## Mettre à niveau les skills d'outils
 

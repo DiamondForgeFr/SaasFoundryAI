@@ -93,6 +93,25 @@ missing, a ticket that left the project. `get-parent` exits `1` too when there i
 (`not-found` or `unreadable`). A status the workflow does not map is an answer, exit `0`: `status` is empty, `statusId` or a notice on stderr gives its Jira id. They exit `2`, before any call, with no
 project key, and `status` and `get-issue-type` with no mapping that holds. `get-issue-type` exits `2` too, after its call, for a Jira type the manifest does not map: a retry changes nothing.
 
+`get-ticket` follows the same rules, and `get-ticket --json` needs the mapping: a status it does not map gives a `boardStatus` of `not mapped: <id>`, never `null`. It exits `1` with nothing on stdout
+when one page of the comments was not read whole, when their total disagrees, or when one was deleted meanwhile: a list in part would hide a record. `comment` exits `0` only when Jira gave the id of
+the comment. It exits `2` when it says no before it sends anything: a text that is empty, too long or not UTF-8, a closed stdin, a project where customers could read a comment, no project key. It
+exits `1` for a wrong argument, a file or a ticket it cannot read, a refusal of Jira ("was not recorded"), and an answer that was lost ("it is not known whether"). Only that last one may have left a
+comment: it is never sent again, and the ticket is read before the command is run again.
+
+`list-incomplete-children` and `list` need the mapping too, exit `2` without one. They exit `1` with nothing on stdout when one page of one search was refused, cut or of another shape, when Jira warns
+that a result is cut, and after 50 pages: `[]` with exit `0` closes a parent, so it is printed only when everything was read. A child is open unless its status is in the Done category. Each one is
+read again by its id (`reconcileIssues`), since the search index is late, and one that is not given back is exit `1`, or keeps the state its parent gives when it is a sub-task. A child of another
+project is listed by its own key. What stays: a child just created or moved under an Epic is not listed until the index has it, seconds to minutes later. `list` leaves out a ticket that is now in
+another project, with a notice on stderr. `list` with a status the workflow does not declare exits `1`, before any call.
+
+The writes on one ticket (`update-status`, `set-complexity`, #1578) exit `0` only when Jira confirmed the result, and print one `✓` line then, nothing on stdout otherwise. Both exit `2`, before any
+call, with no project key. `update-status` exits `0` when the ticket was read back at the status and the move is on record. It exits `2`, with no write, when it did not come through `workflow-cli.sh`
+(`SF_WORKFLOW_ROUTED`), when the mapping does not hold, and, under `SF_WORKFLOW_SYNC_MOVE`, when the ticket was moved outside the workflow. It exits `1` for everything else: an unknown status, no
+transition that can be sent, a refusal of Jira, and a move that was made or may have been made without its record. stderr tells these apart and names the command to run, which is always safe: it reads
+first, never repeats a move that was made, and only writes the record when nothing else is missing. After a sync, that command is `update-status` by hand, since a sync refuses a ticket with no record.
+`set-complexity` exits `1` when the answer of Jira does not hold the new level and no other.
+
 ## The queue of full runs (`sf ci queue run`, #1330)
 
 `run` exits with the code of the command it wraps, passed through. Its own codes: `75` (EX_TEMPFAIL) when no slot came in time (`--wait`) or none was free under `--no-wait`, the holders named and a

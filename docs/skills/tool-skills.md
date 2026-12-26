@@ -224,7 +224,8 @@ See [GitHub Integration](/workflow/github-integration) for how the skill talks t
 
 ## Connecting to Jira
 
-The Jira adapter connects to a Jira Cloud project. It can read a ticket and cannot move one yet, so Jira cannot be selected as the workflow tool.
+The Jira adapter connects to a Jira Cloud project. It can list tickets, read one with its text, comment on it, move it and set its complexity. It does not declare its contract yet, so Jira cannot be
+selected as the workflow tool.
 
 ```bash
 sf tools add atlassian my-account   # the label of the account, never an email
@@ -246,7 +247,7 @@ A scoped token goes to the Atlassian gateway (`api.atlassian.com`) with the clou
 token is sent to no other host, no redirect is followed, and it never appears in a command line or in the output.
 
 A request answered 429 is retried, up to 3 times and 60 s in all. A 503 is retried the same way for a read; a write is sent again only when Jira asks for it with `Retry-After`, since it may already
-have been applied.
+have been applied. A move and a comment are never sent again.
 
 ### Checking the project
 
@@ -276,11 +277,88 @@ It needs more access than `whoami`:
 - a scoped token also needs `read:workflow:jira` (in beta at Atlassian), and `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` and `read:project:jira` for the board columns. Its
   write scope cannot be read without writing, so `verify` always warns about it.
 
+### Reading and writing the text of a ticket
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12          # title and description, as Markdown
+.claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12 --json   # the state, labels, status and every comment too
+.claude/skills/sf-tool-jira/jira-cli.sh comment PROJ-12 report.md   # or - to read the text on stdin
+```
+
+You write Markdown, and the adapter converts it to the format of Jira (ADF) and back. Headings, lists, code, bold and `http`, `https` or `mailto` links keep their formatting. A table becomes a block
+of code. Everything else stays text: `@name` notifies nobody. What somebody else wrote in Jira is read the same way: a mention gives `@someone`, a file gives `[attachment]`.
+
+`get-ticket --json` gives every comment, or exits `1` and prints nothing. That is the case when a page cannot be read, or when a comment is deleted while it reads: run it again. It never tells who
+wrote a comment (`authorAssociation` is `null`), nor the address of the ticket. A status the workflow does not map gives `not mapped: <id>`, with the id of the Jira one.
+
+`comment` needs the _Add comments_ permission, and the scope `write:jira-work` for a scoped token. It sends one comment, never a mention, and these cases differ from GitHub:
+
+| What happens                                                 | What the command does                                                                                                   |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| The text passes 32,767 characters once converted             | Sends the whole text as one block of code, which costs less, and says so                                                |
+| It is still too long                                         | Exits `2` and sends nothing: shorten it, or link to a page that holds the detail                                        |
+| It is empty, holds a NUL or is not UTF-8                     | Exits `2` and sends nothing                                                                                             |
+| The project is a service desk, or of a kind it does not know | Exits `2` and sends nothing, since customers could read the comment: write it in Jira yourself, as an internal note     |
+| Jira refuses it                                              | Exits `1`, and says that nothing was recorded and why                                                                   |
+| Jira's answer is lost (network, timeout, 409, 5xx, a signal) | Exits `1`, and says that it does not know. It never sends the comment again: read the ticket before you run the command |
+
+### Listing tickets
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh list "In progress"                  # the tickets of the project; without a status, all of them
+.claude/skills/sf-tool-jira/jira-cli.sh list-incomplete-children PROJ-4     # the children of a ticket that are not finished, as JSON
+```
+
+A child is finished when its status is in the Done category of Jira, whatever its name: one in `Cancelled` counts as finished if you put that status in the category. A child in another project counts
+too, under its own key.
+
+The search of Jira can be late, by seconds to minutes. `list` shows what it holds. `list-incomplete-children` asks Jira to read each child again, so one just finished or just reopened is right. One
+case stays: a ticket just created or moved under an Epic may not be listed yet, so wait a few minutes before you close that Epic or its last open ticket.
+
+Jira also hides the tickets the account may not see: give the account of the token the right to browse the whole project. A sub-task it may not read can still be named by its parent. It then stays in
+the list with the status the parent gives, until it is finished. An open child in an archived project is not listed and does not hold its parent, since the search of Jira leaves archived projects out.
+
+When a page of the search cannot be read whole, both commands exit `1` and print no list, not even the part that was read. They stop after 50 pages, which is about 5,000 tickets: name a status to
+`list` in a larger project.
+
+### Moving a ticket
+
+A move goes through `workflow-cli.sh update-status`, which runs the guards first. `jira-cli.sh update-status` called on its own refuses, with exit `2`, and names the command to run. It needs the
+_Transition issues_ and _Edit issues_ permissions, and the scope `write:jira-work` for a scoped token.
+
+The adapter reads the ticket, sends one transition, reads the ticket again, and only then says that the move was made. It records the move in a property of the Jira issue, `sf.workflow`: the status,
+the date, and `workflow-cli`. A ticket whose status is not the recorded one was moved outside the workflow, by a drag on the board or an automation. A move by hand then goes on with a notice, since
+the guards ran; a move made by the sync of a pull request is refused. To accept the status a ticket has, run `update-status` to that same status: nothing moves, and the record is written.
+
+Anyone who can edit the issue can edit that property. It shows accidents and automations; it does not stop somebody who wants to forge it.
+
+| What happens                                               | What the command does                                                                                                       |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Several transitions lead to the status                     | Takes one that asks for no field, the lowest id first                                                                       |
+| Every one asks for a field, a resolution for example       | Sends nothing and names the fields. It never makes up a value: fill the field in Jira, or take it off the transition screen |
+| No transition leads there                                  | Sends nothing. The workflow of the project has none, or the account may not move tickets: run `verify`                      |
+| Jira refuses the move                                      | Says that nothing moved and why                                                                                             |
+| Jira's answer is lost (network, timeout, 409, 5xx)         | Never sends the move again. It reads the ticket; if it is elsewhere, it says that the outcome is not known                  |
+| Another person or an automation moves the ticket meanwhile | Exits `1` and records nothing                                                                                               |
+| The move was made and its record was not                   | Exits `1`. The same command, run again, only writes the record                                                              |
+
+An error says first what became of the ticket, then why, then the command to run next. Running it again is safe: it reads the ticket first. If Jira refuses the record each time (403), the account
+lacks _Edit issues_, or the status forbids every edit (its workflow property `jira.issue.editable`): the ticket is where you moved it, and it reads as moved outside the workflow until that is fixed in
+Jira.
+
+### The complexity labels
+
+Jira refuses a label with a space, so `complexity: medium` is stored as `complexity:medium`, and read in any case. `workflow-cli.sh retag` removes and adds these labels by name, and never sends the
+whole list: a label somebody adds at the same time is kept.
+
+In a mapped project, `complexity:bug`, `complexity:low`, `complexity:medium` and `complexity:complex` belong to the workflow. If the project already uses one of them for something else, rename it
+first. Other labels, `complexity:high` included, are never changed.
+
 ### Coming from the first Jira script
 
 The earlier `jira-cli.sh` read its secrets from `~/.claude/credentials/jira/` and from `.claude/skills/sf-tool-jira/.env`. Neither is read any more: once `whoami` answers with the new source, delete
-both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`), and `workflow-cli.sh` refuses the Jira adapter since #1503. `status` was
-rewritten; the others are removed, and each one now says what replaces it.
+both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`), and `workflow-cli.sh` refuses the Jira adapter since #1503. `status`, `list` and
+`update-status` were rewritten; the others are removed, and each one now says what replaces it.
 
 ## Upgrading tool skills
 

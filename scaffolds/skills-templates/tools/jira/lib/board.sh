@@ -1,7 +1,9 @@
 # The reads of one Jira issue (FR-BRD-004, #1578). Sourced by jira-cli.sh after lib/project.sh.
 #
+#   jira_project_needed                                ends the script when the manifest names no Jira project; sets JIRA_KEY to its key
 #   jira_ticket_key <key>                              ends the script unless it is a ticket of the declared project; sets JIRA_KEY to the project key
-#   jira_issue <key> <fields> <properties> <filter>    the one way to read a ticket, in one call; sets JIRA_ANSWER to the text the filter makes of it
+#   jira_issue <key> <fields> <properties> <filter> [transitions]
+#                                                      the one way to read a ticket, in one call; sets JIRA_ANSWER to the text the filter makes of it
 #   jira_show_status, jira_show_labels, jira_show_complexity, jira_show_issue_type, jira_show_parent      the commands
 #
 # The output is the one of github-projects-cli.sh, which the guards of workflow-cli.sh read. The differences are listed in board-adapters.output.spec.ts.
@@ -11,13 +13,16 @@
 
 JIRA_KEY='' JIRA_ANSWER=''
 
+jira_project_needed() {
+  [[ -z "$JIRA_KEY" ]] || return 0
+  command -v jq >/dev/null 2>&1 || jira_die "jq is required"
+  jira_manifest_readable
+  JIRA_KEY="$(jira_declared_key)"
+  [[ -n "$JIRA_KEY" ]] || jira_die 'workflow.ticketKey of .saasfoundry.json holds no Jira project key: write {"style":"key","projectKey":"PROJ"} there' 2
+}
+
 jira_ticket_key() {
-  if [[ -z "$JIRA_KEY" ]]; then
-    command -v jq >/dev/null 2>&1 || jira_die "jq is required"
-    jira_manifest_readable
-    JIRA_KEY="$(jira_declared_key)"
-    [[ -n "$JIRA_KEY" ]] || jira_die 'workflow.ticketKey of .saasfoundry.json holds no Jira project key: write {"style":"key","projectKey":"PROJ"} there' 2
-  fi
+  jira_project_needed
   # A range such as [0-9] follows the locale in some C libraries. What was given is not repeated: it may be the address of a ticket.
   local LC_ALL=C
   [[ "$1" =~ ^$JIRA_KEY-[1-9][0-9]*$ ]] || jira_die "that is not a ticket of project $JIRA_KEY: write $JIRA_KEY-<number>"
@@ -27,7 +32,11 @@ jira_ticket_key() {
 # Jira leaves `parent` out when there is none, on a sub-task too: it is the one field whose absence is an answer. failFast covers one that failed to load.
 # shellcheck disable=SC2016
 JIRA_ISSUE_JQ='
-  def text: shape("string") | explode | map(select(. >= 32 and (. < 127 or . > 159))) | implode;
+  # One line, without what adf_clean of lib/adf.jq removes: controls, marks that change the order a text is shown in, and what nobody sees
+  def text: shape("string") | explode
+    | map(select(. >= 32 and (. < 127 or . > 159) and . != 1564 and . != 65279 and (. < 917504 or . > 917631)
+        and (. < 8203 or . == 8204 or . == 8205 or (. > 8207 and . < 8234) or (. > 8238 and . < 8294) or . > 8297)))
+    | implode;
   def ticket: if type == "string" and test("\\A[A-Z][A-Z0-9_]+-[1-9][0-9]*\\z") then . else error("shape") end;
   # Jira refuses a label with a space, so a level is stored without it, and it keeps the case a label was typed in, where GitHub has one spelling for each.
   # The labels the workflow reads are given as it writes them; every other one is as stored.
@@ -35,6 +44,10 @@ JIRA_ISSUE_JQ='
     | if $low | IN("complexity:bug", "complexity:low", "complexity:medium", "complexity:complex") then $low | sub(":"; ": ")
       elif $low | IN("srs:drafting", "srs:update", "srs:new", "srs:reviewed", "nature:internal", "nature:user-facing", "nature:bundled-pr", "ui", "internal") then $low
       else . end;
+  # A ticket inside a list. It is finished in the Done category only: one whose category cannot be read is open.
+  def child: {id: (.id | id), key: (.key | ticket), title: (.fields.summary | text), status: (.fields.status.id | id),
+    open: ([.fields.status.statusCategory | objects | .key] != ["done"])};
+  def is_level: IN("complexity: bug", "complexity: low", "complexity: medium", "complexity: complex");
   def issue_field($name):
     if $name == "parent" then .parent | if . == null then null else {key: (.key | ticket), title: (.fields.summary | text)} end
     elif has($name) | not then error("missing")
@@ -42,25 +55,41 @@ JIRA_ISSUE_JQ='
     elif $name == "status" then .status | {id: (.id | id), state: (if (.statusCategory.key | shape("string")) == "done" then "CLOSED" else "OPEN" end)}
     elif $name == "labels" then reduce (.labels | shape("array")[] | text | logical_label | select(length > 0)) as $label ([]; if index($label) then . else . + [$label] end)
     elif $name == "issuetype" then .issuetype.id | id
+    # An ADF document, null for none: lib/text.sh makes Markdown of it
+    elif $name == "description" then .description | if . == null then . else shape("object") end
+    elif $name == "subtasks" then [.subtasks | shape("array")[] | child]
     else error("unknown field") end;
+  # What a transition asks for: no field when it has no screen, nothing said when the screen came without its fields
+  def transition: {
+    id: (.id | id), to: (.to.id | id), available: (.isAvailable != false),
+    asks: (if .hasScreen == false then [] elif .fields == null then null
+      else [.fields | shape("object") | to_entries[] | select((.value.required | shape("boolean")) and .value.hasDefaultValue != true)
+        | .key | if test("\\A[A-Za-z0-9_.-]{1,64}\\z") then . else "a field" end] end)};
   def issue($key; $project; $names):
     (.fields | shape("object")) as $fields
     # The old key of a ticket moved to another project answers with the ticket under its new one
     | if ($fields.project.key | shape("string")) != $project then {other: "project"}
       elif (.key | shape("string")) != $key then {other: "ticket"}
-      else {key: $key, properties: (if .properties == null then {} else .properties | shape("object") end)}
+      else {key: $key, id, properties: (if .properties == null then {} else .properties | shape("object") end)}
         + ([$names | split(",")[] as $name | {($name): ($fields | issue_field($name))}] | add)
+        + {projectType: $fields.project.projectTypeKey}
+        # A label is removed in the spelling Jira stores, which `labels` does not give
+        + (if $fields | has("labels") then {storedLabels: [$fields.labels[] | {stored: ., label: (text | logical_label)}]} else {} end)
       end;'
 
 # The filter runs in the same pass as the checks and gives one text, which may be empty: an answer. The `=` in front of it tells that from a jq that gave nothing.
 jira_issue() {
   jira_ticket_key "$1"
-  local note="$JIRA_DIE_NOTE"
+  local note="$JIRA_DIE_NOTE" expand='' transitions='{}'
+  if [[ -n "${5:-}" ]]; then
+    expand='&expand=transitions,transitions.fields'
+    transitions='{transitions: [.transitions | shape("array")[] | transition]}'
+  fi
   # A caller that has something graver to say, a move just sent for example, keeps its own words
   [[ -n "$note" ]] || JIRA_DIE_NOTE="$1 was not read. This is a failure, not an empty answer."
   # Without failFast, Jira answers 200 without the value of a field that failed to load
-  jira_fact "$JIRA_ISSUE_JQ issue(\"$1\"; \"$JIRA_KEY\"; \"$2\") | if .other then \"other \" + .other else \"=\" + ($4 | shape(\"string\")) end" \
-    GET "/rest/api/3/issue/$1?fields=$2,project${3:+&properties=$3}&failFast=true"
+  jira_fact "$JIRA_ISSUE_JQ . as \$raw | issue(\"$1\"; \"$JIRA_KEY\"; \"$2\") | if .other then \"other \" + .other else \"=\" + (. + (\$raw | $transitions) | $4 | shape(\"string\")) end" \
+    GET "/rest/api/3/issue/$1?fields=${2:+$2,}project${3:+&properties=$3}$expand&failFast=true"
   if [[ "$JIRA_STATUS" == 404 ]]; then
     # Jira can answer a bad token with 404
     jira_call GET /rest/api/3/myself
@@ -97,16 +126,24 @@ jira_status_unread() {
   JIRA_DIE_JSON="{\"ticket\":\"$1\",\"title\":\"\",\"state\":\"\",\"status\":\"\",\"labels\":[],\"record\":null,\"drift\":\"unread\",\"error\":\"unreadable\"}"
 }
 
-# `drift` compares the status Jira holds with the last move the workflow recorded. A record of another shape is none.
+# `drift` compares the status Jira holds with the last move the workflow recorded. A record of another shape is none, and so is one whose status the workflow
+# does not have: anyone who can edit the ticket can write there, and that text would reach whoever reads the messages.
 # shellcheck disable=SC2016
-JIRA_STATUS_JQ='
+JIRA_DRIFT_JQ='
   def record:
-    if type == "object" and (.status | is_label)
+    if type == "object" and (.status | type == "string" and (ascii_downcase | IN($mapping.statuses[].logical | ascii_downcase)))
       and (.at | type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z"))
       and (.by | type == "string" and test("\\A[a-z][a-z0-9-]{0,31}\\z"))
     then {status, at, by} else null end;
-  . as $issue
-  | (first($mapping.statuses[] | select(.id == $issue.status.id) | .logical) // "") as $status
+  # The status of the workflow an id stands for, "" for none
+  def logical_status($id): first($mapping.statuses[] | select(.id == $id) | .logical) // "";
+  def drift($status; $record):
+    if $status == "" then "moved" elif $record == null then "unrecorded"
+    elif ($record.status | ascii_downcase) != ($status | ascii_downcase) then "moved" else null end;'
+
+# shellcheck disable=SC2016
+JIRA_STATUS_JQ="$JIRA_DRIFT_JQ"'
+  logical_status(.status.id) as $status
   | (.properties["sf.workflow"] | record) as $record
   | {
       ticket: .key,
@@ -115,8 +152,7 @@ JIRA_STATUS_JQ='
       status: $status,
       labels,
       record: $record,
-      drift: (if $status == "" then "moved" elif $record == null then "unrecorded"
-        elif ($record.status | ascii_downcase) != ($status | ascii_downcase) then "moved" else null end)
+      drift: drift($status; $record)
     }
     + (if $status == "" then {statusId: .status.id} else {} end)'
 

@@ -1,4 +1,5 @@
 import { execFile } from 'child_process'
+import { createHash } from 'crypto'
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, realpath, rm } from 'fs/promises'
 import { createServer, type Server } from 'http'
@@ -50,6 +51,10 @@ export interface SiteTransition {
   validators?: unknown[]
   conditions?: unknown
   transitionScreen?: unknown
+  /** Its id, when not its place in the list. */
+  id?: string
+  /** What Jira answers on an issue, when not a transition with no screen: `hasScreen`, `fields`, `isAvailable`. */
+  onIssue?: Record<string, unknown>
 }
 export interface SiteField {
   fieldId: string
@@ -57,6 +62,8 @@ export interface SiteField {
   hasDefaultValue: boolean
 }
 export interface SiteIssue {
+  /** Made from its key without one. */
+  id?: string
   summary: string
   /** The ids of its status and of its type. */
   status: string
@@ -68,15 +75,52 @@ export interface SiteIssue {
   properties: Record<string, unknown>
   /** The fields Jira fails to load. */
   failing?: string[]
+  /** An ADF document, null for none. */
+  description?: unknown
+  /** The oldest first. */
+  comments?: SiteComment[]
 }
-/** A status, a 200 with this body, or a 200 with this text as it is: an empty, cut or doubled body, or a page. */
-export type SiteAnswer = number | { body: unknown } | { raw: string }
+export interface SiteComment {
+  id: string
+  /** An ADF document. */
+  body: unknown
+}
+/** A status (with a header or a body), a 200 with this body, or a 200 with this text as it is: an empty, cut or doubled body, or a page. */
+export type SiteAnswer = number | { body: unknown; status?: number; headers?: Record<string, string> } | { raw: string }
+/**
+ * What happens to one call instead of a good answer. `applied` says whether Jira did what it was asked first. 'lost' cuts the connection; a signal ends the
+ * script at that moment, while it waits.
+ */
+export interface SiteEvent {
+  applied?: boolean
+  gives: SiteAnswer | 'lost' | NodeJS.Signals
+}
+/** The body of a search, as the adapter sent it. */
+export interface SearchBody {
+  jql: string
+  fields: string[]
+  maxResults?: number
+  nextPageToken?: string
+  reconcileIssues?: number[]
+}
 export interface Site {
   /** By key. */
   issues: Record<string, SiteIssue>
+  /** What the search index still holds of an issue, when it is late: older values, or null for an issue it does not know. */
+  indexed: Record<string, Partial<SiteIssue> | null>
+  /** The most issues one page of a search holds, whatever is asked. */
+  searchPageSize: number
+  /** Called for each page of a search: it can change the site before it answers, or answer something else. */
+  onSearch?: (page: { asked: SearchBody | undefined; answer: () => SiteAnswer; site: Site }) => SiteAnswer
   /** Old key to new key, for an issue moved between projects: Jira answers both. */
   moved: Record<string, string>
-  /** The writes a spec allows, by `<METHOD> <path>`: each changes the site, and gives the answer. */
+  /** `software` without one. */
+  projectType?: string
+  /** The most comments one page holds, whatever is asked. */
+  commentPageSize?: number
+  /** Called before each request on an issue, from 1 in each run: it may change the site, as another person would, or say what happens to the call. */
+  before?: (call: number, site: Site, request: string) => SiteEvent | void
+  /** The writes a spec allows, by `<METHOD> <path>`: each changes the site, and gives the answer. One that throws fails the run. */
   writes: Record<string, (body: unknown, site: Site) => SiteAnswer>
   kind: Kind
   archived?: boolean
@@ -190,6 +234,8 @@ export function siteOf(kind: Kind, preset: Preset): Site {
       : targets.map((to) => ({ type: 'DIRECTED', to: idOf(to), from: MOVES[preset].filter(([, target]) => target === to).map(([from]) => idOf(from)) }))
   return {
     issues: {},
+    indexed: {},
+    searchPageSize: 100,
     moved: {},
     writes: {},
     kind,
@@ -256,6 +302,8 @@ export function manifestOf(preset: Preset): Manifest {
 }
 
 const PROJECT_ID = '10100'
+/** A page token is given with a quote and a backslash in front: a body that is not built as JSON breaks on it. */
+const TOKEN_START = 'dummy-page-'
 /** A reference is not the id: it only joins the parts of one answer. */
 const reference = (id: string): string => `ref-${id}`
 
@@ -295,21 +343,110 @@ function previewAnswer(site: Site, asked = site.types.map(({ id }) => id)): unkn
       name: `Flux ${name}`,
       queryContext: [{ project: project ?? PROJECT_ID, issueTypes: typesOf(name) }],
       statuses: statuses.map((id) => ({ deprecated: false, statusReference: reference(id) })),
-      transitions: transitions.map(({ type, to, from, ...rules }, index) => ({
+      transitions: transitions.map(({ type, to, from, id: own, validators, conditions, transitionScreen }, index) => ({
         actions: [],
         description: '',
-        id: String(index + 1),
+        id: own ?? String(index + 1),
         links: (from ?? []).map((id) => ({ fromPort: 0, fromStatusReference: reference(id), toPort: 0 })),
         name: `Passage ${index}`,
         toStatusReference: reference(to),
         triggers: [],
         type,
-        validators: [],
-        ...rules
+        validators: validators ?? [],
+        conditions,
+        transitionScreen
       }))
     }))
   }
 }
+
+/** The id of an issue, which every read of it gives: the one it was created with, when it was moved to another key. */
+export const issueId = (key: string): string => String(Number(key.split('-')[1]) + (key.startsWith('PROJ-') ? 20000 : 70000))
+const idOf = (site: Site, key: string): string => site.issues[key].id ?? issueId(key)
+
+function statusOf(site: Site, id: string): unknown {
+  const { name, category } = site.statuses.find((status) => status.id === id) ?? { name: 'Statut factice', category: 'IN_PROGRESS' }
+  const categoryKey = { TODO: 'new', IN_PROGRESS: 'indeterminate', DONE: 'done' }[category] ?? 'undefined'
+  return { self: PERSONAL.self, id, name, description: '', statusCategory: { self: PERSONAL.self, id: 4, key: categoryKey, name: 'Categorie factice' } }
+}
+
+const isSubtask = (site: Site, { type }: SiteIssue): boolean => site.types.find(({ id }) => id === type)?.level === -1
+/** An issue inside another one: its parent, or a sub-task. */
+const linked = (site: Site, key: string): unknown => {
+  const { summary, status } = site.issues[key]
+  return { id: idOf(site, key), key, self: PERSONAL.self, fields: { summary, status: statusOf(site, status) } }
+}
+
+/** Every field of an issue. `parent` is left out when there is none. */
+function fieldsOf(site: Site, key: string, issue: SiteIssue): Record<string, unknown> {
+  return {
+    project: {
+      self: PERSONAL.self,
+      id: PROJECT_ID,
+      key: issue.project ?? key.split('-')[0],
+      name: 'Projet factice',
+      projectTypeKey: site.projectType ?? 'software',
+      simplified: site.kind === 'team-managed'
+    },
+    summary: issue.summary,
+    description: issue.description ?? null,
+    status: statusOf(site, issue.status),
+    labels: issue.labels,
+    issuetype: { self: PERSONAL.self, id: issue.type, name: 'Type factice', subtask: isSubtask(site, issue) },
+    ...(issue.parent !== undefined && site.issues[issue.parent] ? { parent: linked(site, issue.parent) } : {}),
+    subtasks: Object.keys(site.issues)
+      .filter((child) => site.issues[child].parent === key && isSubtask(site, site.issues[child]))
+      .map((child) => linked(site, child)),
+    assignee: PERSONAL
+  }
+}
+const only = (from: Record<string, unknown>, wanted: string[]): Record<string, unknown> => Object.fromEntries(Object.entries(from).filter(([name]) => wanted.includes(name)))
+
+/** What the adapter may send to the search, and nothing else: another JQL, or a list of ids Jira does not take, is refused. */
+const JQL = /^(?:parent = "([A-Z]+-\d+)"|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+))?)(?: ORDER BY key)?$/
+
+/**
+ * One page of `POST /search/jql`. The index answers with what it holds (`indexed`), but for the issues named in `reconcileIssues`, which are read as they are.
+ * As on the real site, a page is the last one when it is not full, so the last one can be empty, and only a page before it gives a token.
+ */
+function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
+  const jql = JQL.exec(asked?.jql ?? '')
+  const known = asked?.reconcileIssues ?? []
+  if (!asked || !jql || known.length > 50 || known.some((id) => !Number.isInteger(id))) return 400
+  const [, parent, ids, project, status] = jql
+  // A token goes on with the search that made it: the same JQL, and the same ids to reconcile on every page
+  const search = createHash('sha256')
+    .update(JSON.stringify([asked.jql, known]))
+    .digest('hex')
+  const [start, given] = asked.nextPageToken === undefined ? ['0', search] : asked.nextPageToken.replace(`"\\${TOKEN_START}`, '').split('-')
+  if (given !== search || !/^\d+$/.test(start)) return 400
+  const from = Number(start)
+  const found = Object.keys(site.issues)
+    .map((key) => ({ key, id: idOf(site, key), late: known.includes(Number(idOf(site, key))) ? undefined : site.indexed[key] }))
+    .filter(({ late }) => late !== null)
+    .map(({ key, id, late }) => ({ key, id, issue: { ...site.issues[key], ...late } }))
+    .filter(({ key, id, issue }) =>
+      parent !== undefined ? issue.parent === parent : ids !== undefined ? ids.split(',').includes(id) : key.startsWith(`${project}-`) && (status === undefined || issue.status === status)
+    )
+  const size = Math.min(asked.maxResults ?? 50, site.searchPageSize)
+  const page = found.slice(from, from + size)
+  return {
+    body: {
+      issues: page.map(({ key, id, issue }) => (asked.fields.join() === 'id' ? { id } : { ...PERSONAL, expand: '', id, key, fields: only(fieldsOf(site, key, issue), asked.fields) })),
+      ...(page.length < size ? { isLast: true } : { isLast: false, nextPageToken: `"\\${TOKEN_START}${from + size}-${search}` })
+    }
+  }
+}
+
+/** The transitions an issue has from its status, with their ids. None without the permission: Jira gives no error. */
+function transitionsOf(site: Site, issue: SiteIssue): (SiteTransition & { id: string })[] {
+  if (!site.permissions.TRANSITION_ISSUES) return []
+  const workflow = site.types.find(({ id }) => id === issue.type)?.workflow ?? 'main'
+  return site.workflows[workflow].transitions
+    .map((transition, index) => ({ ...transition, id: transition.id ?? String(index + 1) }))
+    .filter(({ type, from }) => type === 'GLOBAL' || (type === 'DIRECTED' && from?.includes(issue.status)))
+}
+const NO_SCREEN = { hasScreen: false, isGlobal: true, isInitial: false, isAvailable: true, isConditional: false, isLooped: false, fields: {} }
 
 /** One issue as `GET /issue/{key}` gives it: the fields asked for, one that fails left out, and no `parent` when there is none. */
 function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAnswer {
@@ -319,36 +456,99 @@ function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAns
   const failing = issue.failing ?? []
   const names = (query.get('fields') ?? '').split(',')
   if (query.get('failFast') === 'true' && failing.some((name) => names.includes(name))) return 500
-  const statusOf = (id: string): unknown => {
-    const { name, category } = site.statuses.find((status) => status.id === id) ?? { name: 'Statut factice', category: 'IN_PROGRESS' }
-    const categoryKey = { TODO: 'new', IN_PROGRESS: 'indeterminate', DONE: 'done' }[category] ?? 'undefined'
-    return { self: PERSONAL.self, id, name, description: '', statusCategory: { self: PERSONAL.self, id: 4, key: categoryKey, name: 'Categorie factice' } }
-  }
-  const projectKey = issue.project ?? key.split('-')[0]
-  const parent = issue.parent === undefined ? undefined : site.issues[issue.parent]
-  const values: Record<string, unknown> = {
-    project: { self: PERSONAL.self, id: PROJECT_ID, key: projectKey, name: 'Projet factice', projectTypeKey: 'software', simplified: site.kind === 'team-managed' },
-    summary: issue.summary,
-    status: statusOf(issue.status),
-    labels: issue.labels,
-    issuetype: { self: PERSONAL.self, id: issue.type, name: 'Type factice', subtask: site.types.find(({ id }) => id === issue.type)?.level === -1 },
-    ...(parent ? { parent: { id: '1', key: issue.parent, self: PERSONAL.self, fields: { summary: parent.summary, status: statusOf(parent.status) } } } : {}),
-    assignee: PERSONAL
-  }
-  const only = (from: Record<string, unknown>, wanted: string[]): unknown => Object.fromEntries(Object.entries(from).filter(([name]) => wanted.includes(name)))
   const properties = query.get('properties')
+  const expand = query.get('expand')?.split(',') ?? []
   return {
     body: {
       ...PERSONAL,
-      id: '10500',
+      id: idOf(site, key),
       key,
       fields: only(
-        values,
+        fieldsOf(site, key, issue),
         names.filter((name) => !failing.includes(name))
       ),
-      ...(properties === null ? {} : { properties: only(issue.properties, properties.split(',')) })
+      ...(properties === null ? {} : { properties: only(issue.properties, properties.split(',')) }),
+      ...(expand.includes('transitions')
+        ? {
+            transitions: transitionsOf(site, issue).map(({ id, to, onIssue }) => {
+              const { fields, ...rest } = { ...NO_SCREEN, ...onIssue }
+              return { id, name: `Passage factice ${id}`, to: statusOf(site, to), ...rest, ...(expand.includes('transitions.fields') ? { fields } : {}) }
+            })
+          }
+        : {})
     }
   }
+}
+
+/** One comment as Jira gives it, with the person who wrote it. */
+const commentAnswer = ({ id, body }: SiteComment): unknown => ({ self: PERSONAL.self, id, author: PERSONAL, updateAuthor: PERSONAL, body, created: '2026-12-26T10:00:00.000+0100', jsdPublic: true })
+
+/** One page of the comments of an issue, the oldest first. */
+function commentPage(site: Site, asked: string, query: URLSearchParams): SiteAnswer {
+  const comments = site.issues[site.moved[asked] ?? asked]?.comments ?? []
+  if (!site.issues[site.moved[asked] ?? asked]) return 404
+  if (query.get('orderBy') !== 'created') return 400
+  const startAt = Number(query.get('startAt'))
+  const maxResults = Math.min(Number(query.get('maxResults')), site.commentPageSize ?? 100)
+  return { body: { startAt, maxResults, total: comments.length, comments: comments.slice(startAt, startAt + maxResults).map(commentAnswer) } }
+}
+
+/** The write of a comment on one ticket, and nothing else: a body that holds anything more than an ADF document throws, which fails the run. */
+export function allowComments(site: Site, key = 'PROJ-12'): Site {
+  site.writes[`POST /rest/api/3/issue/${key}/comment`] = (sent, { issues }) => {
+    const { body } = sent as { body: { version: number; type: string; content: unknown[] } }
+    if (Object.keys(sent as object).join() !== 'body' || body.version !== 1 || body.type !== 'doc' || !Array.isArray(body.content)) throw new Error('a comment is an ADF document, and nothing else')
+    if (JSON.stringify(body).length > 32767) return { status: 400, body: { ...PERSONAL, errors: { comment: 'Message localise' } } }
+    const comment = { id: String(30000 + (issues[key].comments ?? []).length), body }
+    issues[key].comments = [...(issues[key].comments ?? []), comment]
+    return { status: 201, body: commentAnswer(comment) }
+  }
+  return site
+}
+
+const LEVEL = /^complexity:(bug|low|medium|complex)$/i
+const keysOf = (value: unknown): string => Object.keys(value as object).join(',')
+
+/**
+ * The three writes of a move and of a complexity, on one ticket, and nothing else: another path is refused by the site, and a body that holds anything more
+ * throws, which fails the run. Each answers as Jira does.
+ */
+export function allowMoves(site: Site, key = 'PROJ-12'): Site {
+  const at = `/rest/api/3/issue/${key}`
+  const issueOf = ({ issues }: Site): SiteIssue => issues[key]
+  site.writes[`POST ${at}/transitions`] = (body, current) => {
+    const { transition } = body as { transition: { id: string } }
+    if (keysOf(body) !== 'transition' || keysOf(transition) !== 'id' || typeof transition.id !== 'string') throw new Error('a move holds the id of its transition, and nothing else')
+    const chosen = transitionsOf(current, issueOf(current)).find(({ id }) => id === transition.id)
+    // A transition the ticket no longer has: an error message, and no field name
+    if (!chosen) return 400
+    const { hasScreen, fields } = { ...NO_SCREEN, ...chosen.onIssue } as { hasScreen: boolean; fields?: Record<string, { required: boolean; hasDefaultValue?: boolean }> }
+    const missing = Object.entries(fields ?? { resolution: { required: true } }).filter(([, { required, hasDefaultValue }]) => hasScreen && required && !hasDefaultValue)
+    if (missing.length > 0) return { status: 400, body: { ...PERSONAL, errors: Object.fromEntries(missing.map(([name]) => [name, 'Message localise'])) } }
+    issueOf(current).status = chosen.to
+    return 204
+  }
+  site.writes[`PUT ${at}/properties/sf.workflow`] = (body, current) => {
+    const { status, at: date, by } = body as Record<string, string>
+    if (keysOf(body) !== 'status,at,by' || by !== 'workflow-cli' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(date)) throw new Error('the record is {status, at, by}')
+    if (Math.abs(Date.now() - Date.parse(date)) > 120_000) throw new Error(`the record is dated ${date}`)
+    const known = 'sf.workflow' in issueOf(current).properties
+    issueOf(current).properties['sf.workflow'] = { status, at: date, by }
+    return known ? 200 : 201
+  }
+  site.writes[`PUT ${at}?returnIssue=true`] = (body, current) => {
+    const { update } = body as { update: { labels: Record<string, string>[] } }
+    if (keysOf(body) !== 'update' || keysOf(update) !== 'labels') throw new Error('only the labels of a ticket are written')
+    const issue = issueOf(current)
+    for (const change of update.labels) {
+      const [verb, label] = Object.entries(change)[0]
+      if (keysOf(change) !== verb || !['add', 'remove'].includes(verb) || !LEVEL.test(label)) throw new Error(`a level label is added or removed, nothing else: ${keysOf(change)}`)
+      // Jira removes a label in its own spelling only, and has no error for one that is not there (W5 checks it)
+      issue.labels = issue.labels.filter((stored) => stored !== label).concat(verb === 'add' ? [label] : [])
+    }
+    return issueAnswer(current, key, new URLSearchParams('fields=project,summary,status,labels,issuetype'))
+  }
+  return site
 }
 
 export interface Sandbox {
@@ -360,6 +560,8 @@ export interface Sandbox {
   server: Server
   /** The site the server answers from: the one of the current run. Shared by the copies of a sandbox. */
   served: { site?: Site }
+  /** The requests on issues of the current run, and how to end it. */
+  running: { calls: number; end?: (signal: NodeJS.Signals) => void }
 }
 
 const textOf = (answer: SiteAnswer): string => (typeof answer === 'number' ? JSON.stringify(PERSONAL) : 'raw' in answer ? answer.raw : JSON.stringify(answer.body))
@@ -367,20 +569,37 @@ const insteadOf = (site: Site, request: string): SiteAnswer | undefined => Objec
 
 function answerRequest(site: Site, method: string, at: string, body: string, refuse: (request: string) => void): SiteAnswer {
   const request = `${method} ${at}`
-  if (method !== 'GET' && !site.writes[request]) {
+  const search = request === 'POST /rest/api/3/search/jql'
+  if (method !== 'GET' && !search && !site.writes[request]) {
     refuse(request)
     return 405
   }
   const instead = insteadOf(site, request)
   if (instead !== undefined) return instead
-  if (method !== 'GET') return site.writes[request](body === '' ? undefined : (JSON.parse(body) as unknown), site)
+  if (search) {
+    const asked = body === '' ? undefined : (JSON.parse(body) as SearchBody)
+    const answer = (): SiteAnswer => searchPage(site, asked)
+    return site.onSearch ? site.onSearch({ asked, answer, site }) : answer()
+  }
+  if (method !== 'GET') {
+    try {
+      return site.writes[request](body === '' ? undefined : (JSON.parse(body) as unknown), site)
+    } catch (error) {
+      refuse(`${request}: ${(error as Error).message}`)
+      return 400
+    }
+  }
   const url = new URL(at, 'http://localhost')
+  const commented = /^\/rest\/api\/3\/issue\/([^/]+)\/comment$/.exec(url.pathname)?.[1]
+  if (commented !== undefined) return commentPage(site, commented, url.searchParams)
   const key = /^\/rest\/api\/3\/issue\/([^/]+)$/.exec(url.pathname)?.[1]
   return key === undefined ? 404 : issueAnswer(site, key, url.searchParams)
 }
 
+/** Each one gives its environment too, when asked: what it holds is what the adapter lets a child see. */
 const stub = (file: string, lines: string[]): void => {
-  writeFileSync(file, ['#!/bin/bash', ...lines, ''].join('\n'))
+  const log = path.join(path.dirname(file), '../log/environment')
+  writeFileSync(file, ['#!/bin/bash', `[ -z "$LOG_ENVIRONMENT" ] || /usr/bin/env >> "${log}"`, ...lines, ''].join('\n'))
   chmodSync(file, 0o755)
 }
 const realTool = (name: string): string => execFileSync('/usr/bin/which', [name], { encoding: 'utf8' }).trim()
@@ -394,13 +613,34 @@ export async function buildSandbox(): Promise<Sandbox> {
     request.on('data', (chunk: Buffer) => chunks.push(chunk))
     request.on('end', () => {
       const refuse = (refused: string): void => appendFileSync(path.join(s.log, 'forbidden'), `${refused}\n`)
-      const given = answerRequest(s.served.site as Site, request.method as string, request.url as string, Buffer.concat(chunks).toString('utf8'), refuse)
-      response.writeHead(typeof given === 'number' ? given : 200, { 'content-type': 'application/json' })
+      const site = s.served.site as Site
+      const [method, at, body] = [request.method as string, request.url as string, Buffer.concat(chunks).toString('utf8')]
+      s.running.calls += 1
+      const event = site.before?.(s.running.calls, site, `${method} ${at}`) ?? undefined
+      // A write no spec allows is refused, whatever was to happen to the call
+      const answer = !event || event.applied || (method !== 'GET' && !site.writes[`${method} ${at}`]) ? answerRequest(site, method, at, body, refuse) : 500
+      const given = event ? event.gives : answer
+      if (typeof given === 'string') {
+        if (given !== 'lost') s.running.end?.(given)
+        request.socket.destroy()
+        return
+      }
+      const whole = typeof given === 'object' && 'body' in given ? given : undefined
+      response.writeHead(typeof given === 'number' ? given : (whole?.status ?? 200), { 'content-type': 'application/json', ...whole?.headers })
       response.end(textOf(given))
     })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const s: Sandbox = { dir, project: path.join(dir, 'project'), cli: path.join(skill, 'jira-cli.sh'), log: path.join(dir, 'log'), bin: path.join(dir, 'bin'), server, served: {} }
+  const s: Sandbox = {
+    dir,
+    project: path.join(dir, 'project'),
+    cli: path.join(skill, 'jira-cli.sh'),
+    log: path.join(dir, 'log'),
+    bin: path.join(dir, 'bin'),
+    server,
+    served: {},
+    running: { calls: 0 }
+  }
   for (const folder of [s.log, s.bin, path.join(dir, 'home'), path.join(dir, 'tmp'), path.join(dir, 'site'), path.dirname(skill)]) await mkdir(folder, { recursive: true })
   execFileSync('/bin/cp', ['-R', ADAPTER, skill])
   // Every command the adapter may start records its arguments: `ps` would show them.
@@ -437,6 +677,7 @@ async function publish(s: Sandbox, site: Site): Promise<void> {
   for (const name of readdirSync(s.log)) await rm(path.join(s.log, name), { recursive: true, force: true })
   const http = (status: number, body: unknown): string => [`HTTP/2 ${status} `, 'content-type: application/json', '', typeof body === 'string' ? body : JSON.stringify(body)].join('\r\n')
   s.served.site = site
+  s.running.calls = 0
   const answer = (request: string, body: unknown): void => {
     const instead = insteadOf(site, request)
     writeFileSync(path.join(folder, fileOf(request)), typeof instead === 'number' ? http(instead, PERSONAL) : http(200, instead ? textOf(instead) : body))
@@ -487,25 +728,31 @@ const filesOf = (s: Sandbox): string[] =>
 
 /**
  * Runs one command of the adapter on the site, under `bash -x`, and checks what holds for every run: no write the site does not allow, no private value, no
- * French name, no title in an argument, no file left.
+ * French name, no title in an argument, no file left. `input` is what the command reads on its stdin.
  */
-export async function runOnSite(s: Sandbox, site: Site, manifest: unknown, args: string[], env: Record<string, string> = CLASSIC): Promise<Run> {
+export async function runOnSite(s: Sandbox, site: Site, manifest: unknown, args: string[], env: Record<string, string> = CLASSIC, input: string | Buffer = ''): Promise<Run> {
   await publish(s, site)
   writeFileSync(path.join(s.project, '.saasfoundry.json'), typeof manifest === 'string' ? manifest : JSON.stringify(manifest))
   const clean: NodeJS.ProcessEnv = { ...process.env }
-  for (const key of Object.keys(clean)) if (key.startsWith('ATLASSIAN_') || key.startsWith('JIRA_') || /_proxy$/i.test(key)) delete clean[key]
+  for (const key of Object.keys(clean)) if (/^(ATLASSIAN|JIRA|SF_WORKFLOW)_|_proxy$/i.test(key)) delete clean[key]
   const files = filesOf(s)
   const options = {
     cwd: s.project,
     env: { ...clean, HOME: path.join(s.dir, 'home'), TMPDIR: path.join(s.dir, 'tmp'), PATH: `${s.bin}:${hermeticPath('/usr/bin:/bin')}`, NO_COLOR: '1', ...env },
-    timeout: 60_000
+    timeout: 60_000,
+    maxBuffer: 64 * 1024 * 1024
   }
   let run: { code: number; stdout: string; stderr: string }
   try {
-    run = { code: 0, ...(await execFileP('/bin/bash', ['-x', s.cli, ...args], options)) }
+    const running = execFileP('/bin/bash', ['-x', s.cli, ...args], options)
+    s.running.end = (signal) => running.child.kill(signal)
+    // A command that ends before it reads its stdin closes it: that is no failure of the run
+    running.child.stdin?.on('error', () => undefined)
+    running.child.stdin?.end(input)
+    run = { code: 0, ...(await running) }
   } catch (error) {
     const failed = error as { stdout?: string; stderr?: string; code?: number }
-    run = { code: failed.code ?? 1, stdout: failed.stdout ?? '', stderr: failed.stderr ?? '' }
+    run = { code: failed.code ?? -1, stdout: failed.stdout ?? '', stderr: failed.stderr ?? '' }
   }
 
   expect(lines(path.join(s.log, 'forbidden'))).toEqual([])

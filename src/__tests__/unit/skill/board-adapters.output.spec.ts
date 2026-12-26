@@ -4,7 +4,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
-import { buildSandbox, manifestOf, removeSandbox, runOnSite, type Sandbox, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
+import { allowComments, allowMoves, buildSandbox, CLASSIC, manifestOf, removeSandbox, runOnSite, type Sandbox, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
 
 jest.setTimeout(120_000)
 
@@ -24,6 +24,11 @@ interface Ticket {
   column?: string
   /** The labels as they were typed in Jira, when not as the workflow writes them. */
   typed?: string[]
+  /** Its description and its comments, as Markdown. Every one of them is text that is a paragraph in Jira. */
+  body?: string
+  comments?: string[]
+  /** Its children, numbered from 21. */
+  children?: Partial<Ticket>[]
 }
 const TICKET: Ticket = { title: 'Sample ticket', status: 'In Progress', labels: ['complexity: medium', 'nature:internal', 'ui'], type: 'sf-story', parent: 'Sample epic' }
 /** Ticket 12 as both tools hold it, or no such ticket, or a tool that answers nothing. */
@@ -43,9 +48,17 @@ for arg in "$@"; do [ "$previous" = --jq ] && filter="$arg"; previous="$arg"; do
 case "$*" in
   "repo view"*) echo '{"nameWithOwner":"FakeOrg/FakeRepo"}' | jq -r "\${filter:-.}"; exit 0 ;;
   *issueType*) file=type ;;
-  *projectItems*) file=board ;;
+  *projectItems*) [[ "$*" =~ \\ n=([0-9]+) ]]; file="board-\${BASH_REMATCH[1]}" ;;
   *"/issues/12/parent"*) file=parent ;;
+  *"/issues/12/sub_issues"*) file=children ;;
+  "project item-list 42 "*) file=items ;;
   "issue view 12 --json labels"*) file=labels ;;
+  "issue view 12 --json title,body" | "issue view 12 --json number,title,body,state,"*) file=ticket ;;
+  "issue comment 12 --body-file "*) [ -f "${github}/labels" ] && grep -q '[^[:space:]]' "$5"; exit ;;
+  "project view 42"*) file=project ;;
+  "project field-list 42"*) file=fields ;;
+  "issue view 12 --json state"*) file=state ;;
+  "project item-edit"* | "issue edit 12 --"*) [ -f "${github}/labels" ]; exit ;;
   *) echo "unexpected: gh $*" >&2; exit 9 ;;
 esac
 [ -f "${github}/$file" ] || exit 1
@@ -53,6 +66,9 @@ jq -r "\${filter:-.}" "${github}/$file"
 `
   )
   chmodSync(path.join(github, 'bin/gh'), 0o755)
+  for (const dir of [github, sandbox.project]) {
+    for (const [name, text] of Object.entries({ 'note.md': 'A note.\n', 'blank.md': '\n \n', 'long.md': 'x'.repeat(65_537) })) writeFileSync(path.join(dir, name), text)
+  }
   writeFileSync(path.join(github, '.saasfoundry.json'), JSON.stringify({ workflow: { projectUrl: 'https://github.com/orgs/FakeOrg/projects/42' } }))
 })
 afterAll(async () => {
@@ -71,28 +87,42 @@ async function onGithub(world: World, args: string[]): Promise<Output> {
     if (body !== null) writeFileSync(path.join(github, file), JSON.stringify(body))
   }
   const ticket = typeof world === 'string' ? null : { ...TICKET, ...world }
-  const column = ticket?.column ?? ticket?.status
-  const field = column ? { name: column } : null
   const absent = { data: { repository: { issue: null } } }
+  const boardOf = ({ title, status, column }: Ticket): unknown => {
+    const name = column ?? status
+    const nodes = [{ id: 'x', project: { number: 42 }, fieldValueByName: name ? { name } : null }]
+    return { data: { repository: { issue: { title, state: status === 'Done' ? 'CLOSED' : 'OPEN', projectItems: { nodes } } } } }
+  }
   put('type', ticket ? { data: { repository: { issue: { issueType: { name: ticket.type } } } } } : world === 'absent' ? absent : null)
-  put(
-    'board',
-    ticket
-      ? {
-          data: {
-            repository: {
-              issue: { title: ticket.title, state: ticket.status === 'Done' ? 'CLOSED' : 'OPEN', projectItems: { nodes: [{ id: 'x', project: { number: 42 }, fieldValueByName: field }] } }
-            }
-          }
-        }
-      : world === 'absent'
-        ? absent
-        : null
-  )
+  put('board-12', ticket ? boardOf(ticket) : world === 'absent' ? absent : null)
+  const children = (ticket?.children ?? []).map((child, index) => ({ number: 21 + index, ticket: { ...TICKET, ...child } }))
+  for (const child of children) put(`board-${child.number}`, boardOf(child.ticket))
+  put('children', ticket ? [children.map(({ number }) => ({ number }))] : null)
+  const items = (ticket ? [{ number: 12, ticket }, ...children] : []).map(({ number, ticket: { title, status, column } }) => ({ status: column ?? status ?? undefined, content: { number, title } }))
+  put('items', world === 'down' ? null : { totalCount: items.length, items })
   put('labels', ticket ? { labels: ticket.labels.map((name) => ({ name })) } : null)
   put('parent', ticket?.parent ? { number: 4, title: ticket.parent } : null)
+  put(
+    'ticket',
+    ticket
+      ? {
+          number: 12,
+          title: ticket.title,
+          body: ticket.body ?? '',
+          state: ticket.status === 'Done' ? 'CLOSED' : 'OPEN',
+          stateReason: ticket.status === 'Done' ? 'COMPLETED' : '',
+          url: 'https://github.com/FakeOrg/FakeRepo/issues/12',
+          labels: ticket.labels.map((name) => ({ name })),
+          comments: (ticket.comments ?? []).map((body) => ({ body, authorAssociation: 'MEMBER' }))
+        }
+      : null
+  )
+  put('project', world === 'down' ? null : { id: 'PVT_x' })
+  put('fields', { fields: [{ name: 'Status', id: 'F_x', options: manifestOf('solo').workflow.statuses.map(({ name }) => ({ id: name, name })) }] })
+  // The automation of the board closed the ticket it moved to Done
+  put('state', ticket ? { state: args[2]?.toLowerCase() === 'done' ? 'CLOSED' : 'OPEN' } : null)
   try {
-    const env = { ...process.env, PATH: `${github}/bin:${process.env.PATH}`, NO_COLOR: '1' }
+    const env = { ...process.env, PATH: `${github}/bin:${process.env.PATH}`, NO_COLOR: '1', SF_CACHE_BUST: '1', SF_CACHE_DIR: path.join(github, 'cache') }
     return { code: 0, stdout: (await execFileP('/bin/bash', [GITHUB, ...args.map((arg) => arg.replace('PROJ-', ''))], { cwd: github, env })).stdout }
   } catch (error) {
     const failed = error as { code: number; stdout: string }
@@ -100,28 +130,36 @@ async function onGithub(world: World, args: string[]): Promise<Output> {
   }
 }
 
+const adf = (text: string): unknown => ({ version: 1, type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] })
+
 async function onJira(world: World, args: string[]): Promise<Output> {
   const manifest = manifestOf('solo')
   const site: Site = siteOf('team-managed', 'solo')
-  if (world === 'down') site.answers = { 'GET /rest/api/3/issue/': 500 }
+  if (world === 'down') site.answers = { 'GET /rest/api/3/issue/': 500, 'POST /rest/api/3/search/jql': 500 }
   if (typeof world !== 'string') {
-    const ticket = { ...TICKET, ...world }
     const jira = manifest.workflow.jira as NonNullable<typeof manifest.workflow.jira>
-    const status = ticket.status === null ? '10042' : jira.statuses[ticket.status].id
-    const issue: SiteIssue = {
+    // Two statuses the workflow does not map, the second one in the Done category
+    site.statuses.push({ id: '10043', name: 'Abandon', category: 'DONE' })
+    const issueOf = (ticket: Ticket): SiteIssue => ({
       summary: ticket.title,
-      status,
       type: jira.types[ticket.type]?.id ?? '10042',
+      status: ticket.column === 'Cancelled' ? '10043' : ticket.status === null ? '10042' : jira.statuses[ticket.status].id,
       labels: ticket.typed ?? ticket.labels.map((label) => label.replace(': ', ':')),
+      description: ticket.body === undefined ? null : adf(ticket.body),
+      comments: (ticket.comments ?? []).map((body, index) => ({ id: String(30001 + index), body: adf(body) })),
       properties: { 'sf.workflow': { status: ticket.status, at: '2026-12-26T10:00:00Z', by: 'workflow-cli' } }
-    }
+    })
+    const ticket = { ...TICKET, ...world }
+    const issue = issueOf(ticket)
     site.issues = { 'PROJ-12': issue }
+    ticket.children?.forEach((child, index) => (site.issues[`PROJ-${21 + index}`] = { ...issueOf({ ...TICKET, ...child }), parent: 'PROJ-12' }))
     if (ticket.parent !== null) {
       issue.parent = 'PROJ-4'
       site.issues['PROJ-4'] = { ...issue, summary: ticket.parent, parent: undefined }
     }
   }
-  return runOnSite(sandbox, site, manifest, args)
+  // The marker workflow-cli.sh sets for a move, which the GitHub adapter ignores
+  return runOnSite(sandbox, allowMoves(allowComments(site)), manifest, args, { ...CLASSIC, SF_WORKFLOW_ROUTED: 'update-status' })
 }
 
 const typeOf = (value: unknown): string => (value === null ? 'null' : Array.isArray(value) ? 'list' : typeof value)
@@ -141,6 +179,11 @@ function differences(before: Output, after: Output): string[] {
   if (before.code !== after.code) found.push(`exit ${before.code} is ${after.code}`)
   const [a, b] = [parsed(before.stdout), parsed(after.stdout)]
   if (before.stdout === '' && typeOf(b) === 'object') return [...found, `an object with error ${String((b as { error?: unknown }).error)}: only in Jira`]
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return [...found, `${a.length} in the list, ${b.length} in Jira`]
+    const pairs = a.map((entry, index) => differences({ code: 0, stdout: JSON.stringify(entry) }, { code: 0, stdout: JSON.stringify(b[index]) }))
+    return [...new Set([...found, ...pairs.flat()])]
+  }
   if (typeOf(a) !== 'object' || typeOf(b) !== 'object') {
     if (canonical(before.stdout) !== canonical(after.stdout)) found.push(`${JSON.stringify(before.stdout)} is ${JSON.stringify(after.stdout)}`)
     return found
@@ -158,6 +201,11 @@ function differences(before: Output, after: Output): string[] {
 /** Jira's ticket is a key, and Jira can say that a ticket was moved outside the workflow (section 2.3 of the plan). */
 const STATUS = ['ticket: number is string', 'record: only in Jira', 'drift: only in Jira']
 const text = (ticket: string, status: string): string => JSON.stringify(`Issue ${ticket}: Sample ticket\nState: OPEN\nStatus: ${status}\n`)
+/** The address of a Jira ticket would name the site. */
+const TICKET_JSON = ['number: number is string', 'url: string is null']
+const AUTHORS = `comments: ${JSON.stringify(['one', 'two'].map((body) => ({ body, authorAssociation: 'MEMBER' })))} is ${JSON.stringify(['one', 'two'].map((body) => ({ body, authorAssociation: null })))}`
+const row = (ticket: string, status: string): string => JSON.stringify(`${ticket} [${status}] Sample ticket\n`)
+const LISTED: World = { parent: null, children: [{ status: 'Done' }] }
 const NO_LABELS: World = { labels: [] }
 const PARKED: World = { status: null, column: 'Parked' }
 const TWO_LEVELS: World = { labels: ['complexity: low', 'ui', 'complexity: complex'] }
@@ -205,12 +253,63 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     ['get-parent PROJ-12', 'a ticket', {}, ['number: number is string']],
     ['get-parent PROJ-12', 'a ticket with no parent', { parent: null }, []],
     ['get-parent PROJ-12', 'no such ticket', 'absent', []],
-    ['get-parent PROJ-12', 'a failed read', 'down', []]
+    ['get-parent PROJ-12', 'a failed read', 'down', []],
+    ['get-ticket PROJ-12', 'a ticket', { body: 'What it is about.' }, []],
+    ['get-ticket PROJ-12', 'a ticket with no description', {}, []],
+    ['get-ticket PROJ-12', 'no such ticket', 'absent', []],
+    ['get-ticket PROJ-12', 'a failed read', 'down', []],
+    ['get-ticket PROJ-12 --json', 'a ticket with no comment', { body: 'What it is about.' }, TICKET_JSON],
+    // Jira does not say whether an author is a member, and an account is not printed: every reader then takes the comment for one of nobody
+    ['get-ticket PROJ-12 --json', 'a ticket with comments', { comments: ['one', 'two'] }, [...TICKET_JSON, AUTHORS]],
+    ['get-ticket PROJ-12 --json', 'a closed ticket', { status: 'Done' }, TICKET_JSON],
+    ['get-ticket PROJ-12 --json', 'a ticket on no column', { status: null }, [...TICKET_JSON, 'boardStatus: null is string']],
+    ['get-ticket PROJ-12 --json', 'a ticket on a column the workflow does not declare', PARKED, [...TICKET_JSON, 'boardStatus: "Parked" is "not mapped: 10042"']],
+    ['get-ticket PROJ-12 --json', 'no such ticket', 'absent', []],
+    ['get-ticket PROJ-12 --json', 'a failed read', 'down', []],
+    ['comment PROJ-12 note.md', 'a ticket', {}, []],
+    ['comment PROJ-12 note.md', 'no such ticket', 'absent', []],
+    ['comment PROJ-12 note.md', 'a failed read', 'down', []],
+    ['comment PROJ-12 missing.md', 'a file that is not there', {}, []],
+    // GitHub says no after the call, Jira before it: exit 2 is "nothing was sent"
+    ['comment PROJ-12 blank.md', 'an empty text', {}, ['exit 1 is 2']],
+    ['comment PROJ-12 long.md', 'a text too long for both', {}, []],
+    ['comment PROJ-12', 'no text', {}, []],
+    ['list-incomplete-children PROJ-12', 'a ticket with no child', {}, []],
+    ['list-incomplete-children PROJ-12', 'open and finished children', { children: [{}, { status: 'Done' }, { status: 'Backlog' }] }, ['number: number is string']],
+    ['list-incomplete-children PROJ-12', 'finished children only', { children: [{ status: 'Done' }, { status: 'Done' }] }, []],
+    ['list-incomplete-children PROJ-12', 'a child on no column', { children: [{ status: null }] }, ['number: number is string']],
+    ['list-incomplete-children PROJ-12', 'a child on a column the workflow does not declare', { children: [PARKED] }, ['number: number is string', 'status: string is null']],
+    // DS-BRD-008: in Jira a child is finished when its status is in the Done category, whatever the status
+    ['list-incomplete-children PROJ-12', 'a child given up', { children: [{ status: null, column: 'Cancelled' }] }, ['1 in the list, 0 in Jira']],
+    ['list-incomplete-children PROJ-12', 'no such ticket', 'absent', []],
+    ['list-incomplete-children PROJ-12', 'a failed read', 'down', []],
+    ['list', 'two tickets', LISTED, []],
+    ['list', 'a ticket on no column', { ...LISTED, status: null, children: [] }, [`${row('#12', 'no status')} is ${row('PROJ-12', 'not mapped: 10042')}`]],
+    ['list', 'no ticket', 'absent', []],
+    ['list', 'a failed read', 'down', []],
+    ['list done', 'a status in another case', LISTED, []],
+    // A status that does not exist is a mistake of the reader, not an empty column
+    ['list Parked', 'a status the workflow does not declare', LISTED, ['exit 0 is 1']],
+    ['update-status PROJ-12 AI_Testing', 'a ticket', {}, []],
+    ['update-status PROJ-12 In_Progress', 'a ticket that is there', {}, []],
+    ['update-status PROJ-12 Done', 'a ticket', {}, []],
+    // Jira gives the name as the workflow writes it, GitHub as it was typed
+    ['update-status PROJ-12 done', 'a ticket, typed in another case', {}, [`"✓ Ticket #12 → done\\n" is "✓ Ticket PROJ-12 → Done\\n"`]],
+    ['update-status PROJ-12 Parked', 'a status that is not one', {}, []],
+    ['update-status PROJ-12 Done', 'no such ticket', 'absent', []],
+    ['update-status PROJ-12 Done', 'a failed read', 'down', []],
+    ['set-complexity PROJ-12 medium', 'a ticket that has it', {}, []],
+    ['set-complexity PROJ-12 low', 'a ticket', {}, []],
+    ['set-complexity PROJ-12 low', 'a ticket with two levels', TWO_LEVELS, []],
+    ['set-complexity PROJ-12 high', 'a level that does not exist', {}, []],
+    ['set-complexity PROJ-12 low', 'no such ticket', 'absent', []],
+    ['set-complexity PROJ-12 low', 'a failed read', 'down', []]
   ])('%s, for %s', async (command, _name, world, expected) => {
-    const args = command.split(' ')
+    const args = command.split(' ').map((arg) => arg.replace('_', ' '))
     const before = await onGithub(world, args)
     // A stub of GitHub that broke would agree with a Jira that fails
-    if (typeof world !== 'string' && world.parent !== null) expect(before).toMatchObject({ code: 0 })
+    const refused = /(missing|blank|long)\.md$|^comment PROJ-12$|^update-status .*Parked$|high$/.test(command)
+    if (typeof world !== 'string' && (args[0] !== 'get-parent' || world.parent !== null) && !refused) expect(before).toMatchObject({ code: 0 })
     expect(differences(before, await onJira(world, args)).sort()).toEqual([...expected].sort())
   })
 })
