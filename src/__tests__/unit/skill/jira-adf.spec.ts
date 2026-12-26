@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import Ajv from 'ajv'
@@ -224,6 +225,20 @@ describe('hostile text', () => {
     60_000
   )
 
+  /** How many times longer four times the size takes; each is the best of three runs. */
+  function growth(run: (size: number) => void, size: number): number {
+    const time = (of: number): number => {
+      const runs = [0, 1, 2].map(() => {
+        const started = process.hrtime.bigint()
+        run(of)
+        return Number(process.hrtime.bigint() - started) / 1e6
+      })
+      return Math.min(...runs)
+    }
+    const small = time(size)
+    return time(4 * size) / small
+  }
+
   // The bound above only stops what never ends; this one sees a filter that has become quadratic.
   it.each<[string, (size: number) => string]>([
     ['lines of every mark', (size) => '- **a** `b` [c](https://example.com/d) x_y_z ``` [ ** (e)\n'.repeat(size / 50)],
@@ -235,17 +250,22 @@ describe('hostile text', () => {
   ])(
     'takes about four times the time for four times the text, not sixteen: %s',
     (_name, textOfSize) => {
-      const time = (size: number): number => {
-        const text = textOfSize(size)
-        const runs = [0, 1, 2].map(() => {
-          const started = process.hrtime.bigint()
-          trip(text)
-          return Number(process.hrtime.bigint() - started) / 1e6
-        })
-        return Math.min(...runs)
-      }
-      const small = time(7_500)
-      expect(time(30_000) / small).toBeLessThan(9)
+      expect(growth((size) => trip(textOfSize(size)), 7_500)).toBeLessThan(9)
+    },
+    120_000
+  )
+
+  const cell = (attrs: object): object => ({ type: 'tableCell', attrs, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'a' }] }] })
+  const row = (count: number, attrs: object = {}): object => ({ type: 'tableRow', content: Array.from({ length: count }, () => cell(attrs)) })
+  it.each<[string, (size: number) => object[]]>([
+    ['cells merged over 100 columns and 100 rows', (size) => [row(size, { colspan: 100, rowspan: 100 }), ...Array.from({ length: size }, () => row(1))]],
+    ['empty rows under a wide one', (size) => [row(size), ...Array.from({ length: size }, () => row(0))]]
+  ])(
+    'reads a table in a time that follows its size: %s',
+    (_name, rowsOfSize) => {
+      const read = (size: number): string => toMarkdown({ type: 'doc', content: [{ type: 'table', content: rowsOfSize(size) }] })
+      expect(letters(read(300)).replace(/[^a]/g, '')).toHaveLength(JSON.stringify(rowsOfSize(300)).split('"text":"a"').length - 1)
+      expect(growth(read, 400)).toBeLessThan(9)
     },
     120_000
   )
@@ -281,8 +301,17 @@ describe('hostile text', () => {
 })
 
 describe('text read from a file, as the adapter does', () => {
+  let dir: string
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'sf-jira-adf-'))
+  })
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
   const read = (bytes: Buffer): Trip => {
-    const result = spawnSync('jq', ['-n', '-c', '-L', LIB, '--rawfile', 'text', '/dev/stdin', `include "adf"; $text | ${TRIP}`], { input: bytes, encoding: 'utf8' })
+    // A file, not /dev/stdin: Linux cannot open the socket Node gives for it.
+    const file = path.join(dir, 'text.md')
+    writeFileSync(file, bytes)
+    const result = spawnSync('jq', ['-n', '-c', '-L', LIB, '--rawfile', 'text', file, `include "adf"; $text | ${TRIP}`], { encoding: 'utf8' })
     expect(result.stderr).toBe('')
     return JSON.parse(result.stdout) as Trip
   }
