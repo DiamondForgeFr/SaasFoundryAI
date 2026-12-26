@@ -50,8 +50,8 @@ const FULL_RUN_FILTER = "|*'npm'*'test'*|*'npm'*' tst'*|*'npm'*' it'*|*'npm'*' c
  */
 const LINE_REWRITE_FILTER = "|*[Gg][Ii][Tt]*'push'*"
 
-/** The pairs of the spike decision rule (#1530, #1531), which come last in the filter: the workflow script, then `decide` or `revive`. v1.5.0 and the releases before it had none. */
-const SPIKE_DECISION_FILTER = "|*'workflow-cli'*'decide'*|*'workflow-cli'*'revive'*"
+/** The pairs of the spike decision rule (#1530, #1531, #1588), which come last in the filter: the workflow script, then `decide`, `revive` or `convert`. v1.5.0 and the releases before it had none. */
+const SPIKE_DECISION_FILTER = "|*'workflow-cli'*'decide'*|*'workflow-cli'*'revive'*|*'workflow-cli'*'convert'*"
 
 /** The pair the branch of #1473 first wrote, in lower case only: a line of an unreleased build, which a refresh replaces where it stands. */
 const LINE_REWRITE_PAIR_FILTER = "|*'git'*'push'*"
@@ -449,6 +449,11 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'bash .agents/skills/sf-workflow/workflow-cli.sh decide 12 go --finish',
       '.claude/skills/sf-workflow/workflow-cli.sh "de"cide 12 park --finish',
       '.claude/skills/sf-workflow/workflow-cli.sh spike revive 12 --reason "Yes" --from 3-abc'
+    ],
+    'spike-conversion': [
+      '.claude/skills/sf-workflow/workflow-cli.sh spike convert 12 --reason "Nothing to build"',
+      '.claude/skills/sf-workflow/workflow-cli.sh spike "con"vert 12 --reason-file r.md',
+      'bash .agents/skills/sf-workflow/workflow-cli.sh spike convert PROJ-12 --reason-file r.md'
     ],
     'line-create': [
       'sf workflow line create --milestone 1.8.0',

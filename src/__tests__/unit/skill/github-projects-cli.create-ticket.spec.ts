@@ -303,7 +303,8 @@ describe('workflow-cli.sh create-ticket spike', () => {
     const result = await run(['spike', 'Offline mode'], { FAKE_ASSIGN_FAILS: '1' })
 
     expect(result.code).toBe(1)
-    expect(result.stderr).toContain('assign-type 12 sf-spike')
+    // #1588: the type command does not give this type by hand, the conversion does
+    expect(result.stderr).toContain('workflow-cli.sh spike convert 12 --reason "')
   })
 
   // A spike retyped later has no SRS page: the ticket keeps the trace of why, as an exempt bug does
