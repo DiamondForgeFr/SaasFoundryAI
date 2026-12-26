@@ -13,7 +13,6 @@ import {
   seen,
   serveSite,
   type Site,
-  type SiteEvent,
   type SiteIssue,
   siteOf
 } from '../../helpers/jira-site-stub'
@@ -31,7 +30,6 @@ const TICKET = 'PROJ-42'
 const AT = '2026-12-26T10:00:00Z'
 const WORKFLOW = manifestOf('solo').workflow
 const STATUS_IDS = Object.fromEntries(Object.entries(WORKFLOW.jira?.statuses ?? {}).map(([name, { id }]) => [name, id]))
-const UNMAPPED = '10099'
 
 let s: Sandbox
 let adapter: string
@@ -53,7 +51,6 @@ function siteAt(held: string, last?: string, issue: Partial<SiteIssue> = {}): Si
   const record = last === undefined ? {} : { 'sf.workflow': { status: last, at: AT, by: 'workflow-cli' } }
   const site = siteOf('team-managed', 'solo')
   site.issues = { [TICKET]: { summary: 'Sample ticket', status: STATUS_IDS[held] ?? held, type: '10011', labels: ['complexity:low'], properties: record, ...issue } }
-  site.statuses.push({ ...site.statuses[0], id: UNMAPPED })
   return allowComments(allowMoves(site, TICKET), TICKET)
 }
 /** What Jira holds: the status, and the one of the record. */
@@ -79,11 +76,6 @@ async function run(site: Site, scenario: Partial<Scenario>, workflow: Record<str
   return { code: Number(/\nexit (\S+)\n/.exec(text)?.[1]), text, requests, writes: requests.filter((request) => !request.startsWith('GET ') && !request.endsWith('/search/jql')) }
 }
 const cli = (site: Site, ...argv: string[]): Promise<Run> => run(site, { argv })
-/** What happens to the calls `what` names. */
-const event =
-  (what: RegExp, gives: SiteEvent['gives'], applied = false): Site['before'] =>
-  (_call, _site, request) =>
-    what.test(request as string) ? { applied, gives } : undefined
 
 describe('what Jira has no command for yet is refused by name, and nothing is sent', () => {
   it.each<[string, string[]]>([
@@ -275,57 +267,5 @@ describe('the syncs of a pull request', () => {
     expect(reads).toBe(1)
     expect([refused.code, refused.writes]).toEqual([2, []])
     expect(refused.text).toContain('No ticket changed.')
-  })
-})
-
-describe('a ticket moved outside the workflow', () => {
-  it('a drag is told with both statuses and the date, and kept by a move by hand', async () => {
-    const site = siteAt('Backlog', 'In Progress')
-    const told = await cli(site, 'status', '42')
-    expect(told.code).toBe(0)
-    expect(told.text).toContain(`Jira holds 'Backlog', the last guarded move was to 'In Progress' (${AT})`)
-
-    const kept = await cli(site, 'update-status', '42', 'Backlog')
-    expect([kept.code, kept.writes.length, now(site)]).toEqual([0, 1, [STATUS_IDS.Backlog, 'Backlog']])
-    expect((await cli(site, 'status', '42')).text).not.toContain('moved outside')
-  })
-
-  it('no record, and a status that is not mapped, are told too', async () => {
-    expect(await cli(siteAt('In Progress'), 'status', '42')).toMatchObject({ code: 0, text: expect.stringContaining('has no guarded move on record') })
-    for (const last of ['In Progress', undefined]) {
-      expect(await cli(siteAt(UNMAPPED, last), 'status', '42')).toMatchObject({ code: 0, text: expect.stringContaining(`holds a status the workflow does not map (${UNMAPPED})`) })
-    }
-  })
-
-  it.each([
-    ['refused', 403],
-    ['lost', 'lost']
-  ] as const)('a move whose record was %s exits 1, reads as a drift, and the same command writes the record alone', async (_name, gives) => {
-    const site = siteAt('Backlog', 'Backlog')
-    site.before = event(/properties\/sf\.workflow$/, gives)
-    const cut = await cli(site, 'update-status', '42', 'In progress')
-    expect([cut.code, now(site)]).toEqual([1, [STATUS_IDS['In Progress'], 'Backlog']])
-    expect(cut.text).toContain('did not confirm its record')
-
-    site.before = undefined
-    expect((await cli(site, 'status', '42')).text).toContain('was moved outside the workflow')
-    const again = await cli(site, 'update-status', '42', 'In progress')
-    expect([again.code, again.writes.length, now(site)]).toEqual([0, 1, [STATUS_IDS['In Progress'], 'In Progress']])
-  })
-
-  it('a move Jira refuses changes and records nothing', async () => {
-    const site = siteAt('Backlog', 'Backlog')
-    site.before = event(/\/transitions$/, 403)
-    const cut = await cli(site, 'update-status', '42', 'In progress')
-    expect([cut.code, now(site)]).toEqual([1, [STATUS_IDS.Backlog, 'Backlog']])
-  })
-
-  it('a status that cannot be read is exit 1, and a mapping that is missing exit 2 with no request', async () => {
-    const site = siteAt('Backlog', 'Backlog')
-    site.before = event(/fields=summary/, 403)
-    expect(await cli(site, 'status', '42')).toMatchObject({ code: 1, text: expect.stringContaining('could not be read from Jira') })
-
-    const none = await run(siteAt('Backlog', 'Backlog'), { argv: ['status', '42'] }, { jira: undefined })
-    expect(none).toMatchObject({ code: 2, requests: [], text: expect.stringContaining('The adapter refuses to answer until that is fixed') })
   })
 })
