@@ -182,7 +182,8 @@ JIRA_NORMAL_JQ='
     | if ($adf | units) > $limit then $adf | units | tostring else "ok\n" + ($adf | to_markdown) end
   end'
 
-# `normal-text`: no credentials, no manifest and no call. A caller that has to know its own text again later writes this one, and compares with it.
+# `normal-text`: no credentials, no manifest and no call. A caller writes its own text, never this one, which has lost links: to know its text
+# again later, it compares the normal form of both.
 jira_normal_text() {
   local _way _body
   [[ $# -eq 1 ]] || jira_die "usage: jira-cli.sh normal-text <file|->"

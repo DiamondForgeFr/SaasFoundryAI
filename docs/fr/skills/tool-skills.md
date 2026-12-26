@@ -321,8 +321,9 @@ Vous écrivez en Markdown, et l'adaptateur convertit vers le format de Jira (ADF
 forme. Un tableau est un bloc de code dans Jira, et se relit comme le tableau que vous avez écrit. Tout le reste demeure du texte : `@nom` ne notifie personne. Ce qu'une autre personne a écrit dans
 Jira se lit de la même façon : une mention donne `@someone`, un fichier donne `[attachment]`.
 
-Certains textes reviennent écrits autrement : `* un` devient `- un`, une tabulation quatre espaces, `[adresse](adresse)` l'adresse seule, un tableau dans un bloc de code sans langage le tableau seul.
-`normal-text` affiche cette forme, pour un programme qui doit reconnaître son propre texte plus tard. Elle ne demande aucun identifiant et n'appelle rien. Elle sort avec `2` quand le texte n'est pas
+Certains textes reviennent écrits autrement : `* un` devient `- un`, une tabulation quatre espaces, `[adresse](adresse)` l'adresse seule, un lien vers un ticket Jira sa clé, un tableau dans un bloc de
+code sans langage le tableau seul, un tableau indenté un tableau dans un bloc de code. `normal-text` affiche cette forme. Un programme qui doit reconnaître son propre texte plus tard écrit le texte
+tel quel, et compare la forme normale des deux : la forme normale elle-même a perdu des liens. La commande ne demande aucun identifiant et n'appelle rien. Elle sort avec `2` quand le texte n'est pas
 en UTF-8, ou dépasse 32 767 caractères une fois converti.
 
 `get-ticket --json` donne tous les commentaires, ou sort avec `1` sans rien afficher. C'est le cas quand une page est illisible, ou quand un commentaire est supprimé pendant la lecture : relancez la
