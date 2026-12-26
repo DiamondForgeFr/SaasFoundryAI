@@ -161,7 +161,7 @@ jira_move() {
   if [[ "$way" != held || "$drift" != none ]]; then
     jira_may_have_written "$1 is at '$name' in Jira, but Jira did not confirm its record: without it, the ticket reads as moved outside the workflow."
     JIRA_DIE_NOTE="The command below only writes the record."
-    JIRA_DIE_NEEDS="It is refused each time until Jira lets the account edit the ticket: that takes the Edit issues permission, and the scope write:jira-work for a scoped token. If the account has them, the status '$name' may forbid every edit (its property jira.issue.editable, in the Jira workflow). Stop and tell the developer."
+    JIRA_DIE_NEEDS="If Jira refuses it again, the account may not edit the ticket: that takes the Edit issues permission, and the scope write:jira-work for a scoped token. If the account has them, the status '$name' may forbid every edit (its property jira.issue.editable, in the Jira workflow), and the record is refused each time until that is fixed in Jira. Stop and tell the developer."
     jira_call PUT "/rest/api/3/issue/$1/properties/sf.workflow" "{\"status\":$json,\"at\":\"$at\",\"by\":\"workflow-cli\"}"
     # 201 for a new record, 200 for another one. A page, of a proxy or a sign-in, is not Jira's answer
     [[ "$JIRA_STATUS" == 20[01] && "${JIRA_BODY#"${JIRA_BODY%%[![:space:]]*}"}" != '<'* ]] || jira_die "HTTP $JIRA_STATUS came back without the answer of Jira to a record"

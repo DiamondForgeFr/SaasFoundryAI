@@ -328,8 +328,7 @@ _Transition issues_ and _Edit issues_ permissions, and the scope `write:jira-wor
 
 The adapter reads the ticket, sends one transition, reads the ticket again, and only then says that the move was made. It records the move in a property of the Jira issue, `sf.workflow`: the status,
 the date, and `workflow-cli`. A ticket whose status is not the recorded one was moved outside the workflow, by a drag on the board or an automation. A move by hand then goes on with a notice, since
-the guards ran on the status Jira holds; a move made by the sync of a pull request is refused. To accept the status a ticket has, run `update-status` to that same status: nothing moves, and the record
-is written.
+the guards ran; a move made by the sync of a pull request is refused. To accept the status a ticket has, run `update-status` to that same status: nothing moves, and the record is written.
 
 Anyone who can edit the issue can edit that property. It shows accidents and automations; it does not stop somebody who wants to forge it.
 

@@ -354,7 +354,7 @@ describe('jira-cli.sh update-status', () => {
         const result = await move(site)
         expect(result).toMatchObject({ code: 1, requests })
         expect(result.stderr).toContain("Error: PROJ-12 is at 'AI Testing' in Jira, but Jira did not confirm its record")
-        expect(result.stderr).toContain('refused each time until Jira lets the account edit the ticket: that takes the Edit issues permission')
+        expect(result.stderr).toContain('If Jira refuses it again, the account may not edit the ticket: that takes the Edit issues permission')
         expect(result.stderr).toContain('jira.issue.editable')
         expect(result.stderr).toContain('Stop and tell the developer.')
       }
