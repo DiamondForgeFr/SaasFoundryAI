@@ -188,7 +188,8 @@ names the `--finish` command. A decision that was already carried out exits `0`.
 or was cut short, a spike could not be read, a record is damaged. What it found is still printed, and stderr says what is missing. It exits `2` when the adapter lacks a command it needs.
 `workflow-cli.sh spike revive` exits `2` when it says no on purpose: the adapter lacks a command, the ticket is not a spike, it was decided `go`, its decision is not finished, `--from` names another
 revision than the current one, the revision is longer than a comment may be, or it runs in a delegated worktree. It exits `1` for a call that cannot be used, a spike with no decision, a read that
-failed, and a revival that is recorded and not carried out to its end: the same command finishes it. One already carried out exits `0`. `update-status` exits `2` on a spike whose decision stands.
+failed, and a revival that is recorded and not carried out to its end: the same command finishes it. One already carried out exits `0`. `update-status` exits `2` on a spike whose decision stands, and
+on one whose record cannot be read. An adapter that does not declare `get-ticket` lets that move through, with a warning.
 
 ## Rules for new CLIs
 
