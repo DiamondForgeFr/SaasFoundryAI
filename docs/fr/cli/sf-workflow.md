@@ -206,7 +206,7 @@ La commande change tout ceci ensemble, ou rien du tout :
 
 - `workflow.ticketKey` et `workflow.commitFormat.pattern` dans le manifeste, et dans les manifestes des applications d'un projet multirepo ;
 - la configuration commitlint que la CLI a générée. Avec des clés, elle refuse aussi un `#` dans l'en-tête d'un commit, sauf le `(#45)` que GitHub ajoute à un commit squashé ;
-- les phrases que la CLI a écrites dans `AGENTS.md` et `README.md` sur le format des commits ;
+- les phrases que la CLI a écrites dans `AGENTS.md` et `README.md` sur le format des commits, et la clé de projet dans la section workflow quand `workflow.tool` vaut `jira` ;
 - le garde-fou de branche, `.husky/workflow-branch-guard.mjs`, quand une version antérieure l'a généré.
 
 Un fichier généré que vous avez modifié est conservé, et la nouvelle version est posée à côté sous le nom `<fichier>.saasfoundry.new`. Un fichier que la CLI n'a pas généré, ou qu'elle atteint par un
