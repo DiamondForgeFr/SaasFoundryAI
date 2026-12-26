@@ -43,6 +43,7 @@ import { classifyProjectCapabilities, hasTechnicalStack } from '../project-capab
 import { recoverTechnicalStackTransition, TECHNICAL_TRANSITION_JOURNAL, TECHNICAL_TRANSITION_LOCK, TECHNICAL_TRANSITION_RECOVERY_LOCK } from '../scaffold/technical-stack.transaction'
 import { acquireManifestMutationLock } from '../scaffold/technical-stack.transaction'
 import { createManifestFileSafe, readManifestFileSafe, replaceManifestFileSafe } from '../manifest-file'
+import { parseManifestText } from '../manifest-text'
 import { detectLegacyAdoption, type LegacyAdoptionReport } from '../legacy-adoption/legacy-adoption'
 import { Answers, HarnessAgent, SaaSFoundryManifest, SrsToolConfig, isScaffoldManifest } from '../types'
 import { hasEnvKey, upsertEnvKey } from '../utils/env-file'
@@ -1445,7 +1446,7 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
 
   let manifestSnapshot = await readManifestFileSafe(manifestPath)
   const manifestBytes = manifestSnapshot.bytes
-  let manifest: SaaSFoundryManifest = JSON.parse(manifestBytes.toString('utf8'))
+  let manifest = parseManifestText(manifestBytes.toString('utf8'))
   validateManifestProjectName(manifest.projectName, { technicalStack: isScaffoldManifest(manifest) })
   // Capability decisions and technical adoption must see the current schema
   // even when the on-disk manifest predates the migration registry. Keep the

@@ -3,9 +3,9 @@ import { readFile, writeFile, readdir, mkdir, chmod } from 'fs/promises'
 import { homedir } from 'os'
 import { resolve } from 'path'
 import { fileExists } from '../utils'
-import { SaaSFoundryManifest } from '../types'
 import { promptAtlassianAccount, promptNotionCredentials, promptFigmaCredentials } from '../prompts/skills.prompts'
 import { mutateProjectManifestSafe } from '../manifest-file'
+import { parseManifestText } from '../manifest-text'
 
 const CREDENTIALS_DIR = resolve(homedir(), '.claude/credentials')
 
@@ -271,7 +271,7 @@ async function showCurrent() {
     process.exit(1)
   }
 
-  const manifest: SaaSFoundryManifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  const manifest = parseManifestText(await readFile(manifestPath, 'utf8'))
 
   if (!manifest.skillsAccounts || Object.keys(manifest.skillsAccounts).length === 0) {
     console.log(chalk.yellow('\nNo tool accounts configured for this project\n'))

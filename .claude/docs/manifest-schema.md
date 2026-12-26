@@ -211,8 +211,9 @@ needs no migration.
 `workflow.jira` says which Jira status stands for each status of `workflow.statuses`, and which Jira issue type for each type of `workflow.issueTypes`. Ids decide; `name` is there for the reader of
 the manifest, and no code compares it. The project key stays in `workflow.ticketKey.projectKey`. No command writes the block yet.
 
-A Jira project has no `workflow.projectUrl`: the site stays with the token, outside the repository. A manifest that still holds one is read, no command shows the URL or copies it, and `sf status`
-warns (`jira-site`) until the field is removed.
+A Jira project has no `workflow.projectUrl`: the site stays with the token, outside the repository. A manifest that still holds one is read, and no command shows the URL or copies it. `sf status`
+warns (`jira-site`) until the field is removed, and the `Project URL` line that an earlier version wrote in the workflow section of the instructions too. A manifest that is not valid JSON is reported
+as such.
 
 ```json
 "jira": {

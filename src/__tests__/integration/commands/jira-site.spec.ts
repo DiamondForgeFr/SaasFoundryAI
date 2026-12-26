@@ -14,13 +14,17 @@ jest.mock('../../../utils/board-adapter-contract', () => {
   return { ...actual, boardToolRefusal: jest.fn(actual.boardToolRefusal) }
 })
 
+import { buildPrefillFromOptions } from '../../../commands/new.options'
 import { statusCommand } from '../../../commands/status'
+import { updateCommand } from '../../../commands/update'
 import { workflowAfterUse, workflowCommand } from '../../../commands/workflow'
 import { collectReproContext, formatBugBody } from '../../../feedback/bug'
 import { projectMultirepoChildManifest } from '../../../installers/agent-topology'
 import { mergeHarnessUserFiles } from '../../../installers/harness.installer'
 import { injectWorkflowSection } from '../../../installers/workflow-skill.installer'
+import { mutateProjectManifestSafe } from '../../../manifest-file'
 import type { SaaSFoundryManifest, WorkflowConfig } from '../../../types'
+import { writeManifest } from '../../../utils'
 import { boardToolRefusal } from '../../../utils/board-adapter-contract'
 
 const mockedPrompt = inquirer.prompt as unknown as jest.Mock
@@ -36,6 +40,9 @@ const MAPPING = {
   subtaskType: { id: '10014' }
 }
 const KEY = { style: 'key', projectKey: 'PROJ' }
+// What the CLI says while `sf workflow use` refuses Jira, and what it says from the day it does not
+const LATER = 'Jira cannot be used yet: this CLI cannot set up a Jira project.'
+const USE = 'Run `sf workflow use solo`.'
 
 function manifestOf(workflow: Record<string, unknown>): SaaSFoundryManifest {
   return {
@@ -133,7 +140,7 @@ describe('the site of a Jira project (#1577)', () => {
       const { text } = await run(() => statusCommand({ ...options, network: false }))
       noSite(text)
       expect(text).toContain('no Jira mapping (workflow.jira is missing) and no Jira project key (workflow.ticketKey holds none)')
-      expect(text).toContain('Run `sf workflow use solo`.')
+      expect(text).toContain(LATER)
       expect(text).not.toContain('--project-url')
     })
 
@@ -190,6 +197,67 @@ describe('the site of a Jira project (#1577)', () => {
     })
   })
 
+  describe('a Project URL line left in the workflow section of the instructions', () => {
+    const SECTION = `# acme\n\n- **Project URL**: of another section\n\n## Workflow System\n\n- **Tool**: jira\n- **Project URL**: ${JIRA_URL}\n\n## Next\n\n- **Project URL**: of another section\n`
+    const siteCheck = async () => {
+      const { text } = await run(() => statusCommand({ json: true, network: false }))
+      noSite(text)
+      return (JSON.parse(text) as { preconditions: { name: string; status: string; details?: string; remediation?: string }[] }).preconditions.find(({ name }) => name === 'jira-site')
+    }
+
+    it('is warned about by file and line, at the root and in the apps, until it is removed, and no file is rewritten', async () => {
+      await save(jiraManifest({ projectUrl: undefined }))
+      await mkdir('apps/acme-api', { recursive: true })
+      await mkdir('apps/acme-web', { recursive: true })
+      await writeFile('AGENTS.md', SECTION)
+      await writeFile('apps/acme-api/AGENTS.md', SECTION.replace(/\n/g, '\r\n'))
+      await writeFile('apps/acme-web/CLAUDE.md', SECTION)
+
+      const check = await siteCheck()
+      expect(check?.status).toBe('warn')
+      expect(check?.remediation).toBe('Remove the `Project URL` line from `AGENTS.md` (line 8) and `apps/acme-api/AGENTS.md` (line 8) and `apps/acme-web/CLAUDE.md` (line 8).')
+      expect(check?.details).not.toContain('workflow.projectUrl')
+      expect(await readFile('AGENTS.md', 'utf8')).toBe(SECTION)
+      for (const options of [{}, { agentFriendly: true }]) noSite((await run(() => statusCommand({ ...options, network: false }))).text)
+
+      await save(jiraManifest())
+      expect((await siteCheck())?.remediation).toMatch(/^Remove `workflow.projectUrl` from .* Remove the `Project URL` line from `AGENTS.md`/)
+
+      await save(jiraManifest({ projectUrl: undefined }))
+      for (const file of ['AGENTS.md', 'apps/acme-api/AGENTS.md', 'apps/acme-web/CLAUDE.md']) await writeFile(file, SECTION.replace(`- **Project URL**: ${JIRA_URL}\n`, ''))
+      expect((await siteCheck())?.status).toBe('ok')
+    })
+
+    it('is not looked for in a GitHub Projects project', async () => {
+      await save(manifestOf({ tool: 'github-projects', projectUrl: GITHUB_URL }))
+      await writeFile('AGENTS.md', SECTION)
+      expect(await siteCheck()).toBeUndefined()
+    })
+  })
+
+  describe('a manifest that is not valid JSON', () => {
+    const BROKEN = `{ "projectName": "acme", "workflow": { "tool": "jira", "projectUrl": ${SITE}.atlassian.net } }`
+    const SAID = '.saasfoundry.json is not valid JSON.'
+
+    it.each([
+      ['sf status', () => statusCommand({ network: false })],
+      ['sf workflow show', () => workflowCommand('show')],
+      ['sf workflow validate', () => workflowCommand('validate')]
+    ])('%s says so, and quotes nothing of it', async (_name, command) => {
+      await writeFile('.saasfoundry.json', BROKEN)
+      const { text } = await run(command)
+      expect(text).toContain(SAID)
+      expect(text).not.toMatch(/your|Unexpected token/)
+    })
+
+    it('sf update, and what reads or writes the manifest, says so too', async () => {
+      await writeFile('.saasfoundry.json', BROKEN)
+      await expect(updateCommand({ dryRun: true, json: true })).rejects.toThrow(new Error(SAID))
+      await expect(mutateProjectManifestSafe(projectDir, () => undefined)).rejects.toThrow(new Error(SAID))
+      await expect(writeManifest(projectDir, {})).rejects.toThrow(new Error(SAID))
+    })
+  })
+
   describe('what a Jira project lacks is its mapping or its key, never a URL', () => {
     const NO_MAPPING = 'No Jira mapping (workflow.jira is missing)'
     const NO_KEY = 'No Jira project key (workflow.ticketKey holds none)'
@@ -204,7 +272,7 @@ describe('the site of a Jira project (#1577)', () => {
       const { text, code } = await run(() => workflowCommand('validate'))
       expect(code).toBe(expected.length > 0 ? 1 : 0)
       expect([NO_MAPPING, NO_KEY].filter((issue) => text.includes(issue))).toEqual(expected)
-      expect(text.split('Run `sf workflow use solo`.').length - 1).toBe(expected.length)
+      expect(text.split(LATER).length - 1).toBe(expected.length)
       expect(text).not.toMatch(/--project-url|board attached|projectUrl/)
     })
 
@@ -253,12 +321,28 @@ describe('the site of a Jira project (#1577)', () => {
       await save(jiraManifest({ projectUrl: undefined, jira: undefined }))
       const { text } = await run(() => workflowCommand('use', 'solo'))
       expect(text).toContain('⚠️  The Jira project is not set up: no Jira mapping (workflow.jira is missing).')
-      expect(text).toContain('Run `sf workflow use solo`.')
+      expect(text).toContain(USE)
+      expect(text).not.toContain(LATER)
+    })
+
+    it('names the command in sf workflow validate and in sf status too, and in the refusal of --create-board by sf new', async () => {
+      await installDeclaringAdapter()
+      await save(jiraManifest({ projectUrl: undefined, jira: undefined, ticketKey: undefined }))
+      const validate = await run(() => workflowCommand('validate'))
+      expect(validate.text.split(USE).length - 1).toBe(2)
+      const status = await run(() => statusCommand({ agentFriendly: true, network: false }))
+      expect(status.text).toContain(USE)
+      expect(validate.text + status.text).not.toContain(LATER)
+
+      expect(() => buildPrefillFromOptions({ workflow: 'solo', tracker: 'jira', createBoard: true })).toThrow(
+        '--create-board creates a GitHub Projects board, not a jira one. Run `sf workflow use <template>`.'
+      )
+      expect(() => buildPrefillFromOptions({ workflow: 'solo', tracker: 'notion', createBoard: true })).toThrow('not a notion one: pass --project-url <url> for an existing notion board.')
     })
 
     it.each([
       [['--project-url', JIRA_URL], '--project-url: a Jira project is not attached by its URL'],
-      [['--create-board'], '--create-board creates a GitHub Projects board, not a jira one: run `sf workflow use <template>`']
+      [['--create-board'], '--create-board creates a GitHub Projects board, not a jira one. Run `sf workflow use <template>`.']
     ])('refuses %j, writes nothing and does not repeat the URL', async (flags, message) => {
       await save(jiraManifest({ projectUrl: undefined }))
       const before = await readFile('.saasfoundry.json', 'utf8')

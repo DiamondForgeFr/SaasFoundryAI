@@ -1,5 +1,5 @@
 import type { WorkflowConfig } from '../../../types'
-import { assertBoardUrl, createBoardRefusal, isMissingBoard, missingBoardWarning } from '../../../utils/workflow-board'
+import { assertBoardUrl, createBoardRefusal, isMissingBoard, missingBoardWarning, missingJiraSetup } from '../../../utils/workflow-board'
 import { boardUrlOf, holdsJiraSite, withoutJiraSite } from '../../../workflow/jira-url'
 
 const JIRA_URL = 'https://your-domain.atlassian.net/browse/PROJ'
@@ -13,6 +13,8 @@ describe('the board of a workflow (#1577)', () => {
     expect(isMissingBoard({ tool: 'jira', projectUrl: JIRA_URL })).toBe(true)
     expect(isMissingBoard({ tool: 'jira', projectUrl: JIRA_URL, jira })).toBe(true)
     expect(isMissingBoard({ tool: 'jira', projectUrl: JIRA_URL, ticketKey })).toBe(true)
+    // A mapping that is there and does not hold is no missing one: `sf workflow validate` names its fault
+    expect(missingJiraSetup({ tool: 'jira', jira: null, ticketKey } as never)).toEqual({ mapping: false, projectKey: false })
   })
 
   it('is missing for the other tools without a URL, and never for none', () => {
@@ -32,7 +34,7 @@ describe('the board of a workflow (#1577)', () => {
       'No notion board attached: the workflow scripts refuse ticket commands until one is. Attach the board with `sf workflow use <template> --project-url <url>`.'
     )
     expect(missingBoardWarning({ tool: 'jira', projectUrl: JIRA_URL, ticketKey, template: 'SaaSFoundry Solo' })).toBe(
-      'The Jira project is not set up: no Jira mapping (workflow.jira is missing). Run `sf workflow use solo`.'
+      'The Jira project is not set up: no Jira mapping (workflow.jira is missing). Jira cannot be used yet: this CLI cannot set up a Jira project.'
     )
     expect(missingBoardWarning({ tool: 'jira', jira, ticketKey })).toBeUndefined()
   })
@@ -64,6 +66,38 @@ describe('the URL of a Jira manifest (#1577)', () => {
     expect(boardUrlOf(undefined)).toBeUndefined()
     expect([holdsJiraSite({ tool: 'jira', projectUrl: JIRA_URL }), holdsJiraSite({ tool: 'jira', projectUrl: '' }), holdsJiraSite({ tool: 'jira' })]).toEqual([true, false, false])
     expect([holdsJiraSite({ tool: 'github-projects', projectUrl: GITHUB_URL }), holdsJiraSite(undefined)]).toEqual([false, false])
+  })
+
+  it('is found in whatever shape it was written', () => {
+    for (const projectUrl of ['your-domain.atlassian.net', 'PROJ', { url: JIRA_URL }, 1]) expect(holdsJiraSite({ tool: 'jira', projectUrl } as never)).toBe(true)
+    expect(holdsJiraSite({ tool: 'jira', projectUrl: null } as never)).toBe(false)
+  })
+
+  it.each([
+    'https://your-domain.atlassian.net/browse/PROJ',
+    'HTTPS://Your-Domain.Atlassian.NET',
+    'your-domain.atlassian.net',
+    'your-domain.atlassian.net:443/browse/PROJ',
+    ' //your-domain.atlassian.net./x',
+    'https://someone:pw@your-domain.atlassian.net:8443?a=b'
+  ])('%s is a board of no tool, compared on its host', (projectUrl) => {
+    for (const tool of ['github-projects', 'notion', 'linear', 'none', 'Jira', undefined]) {
+      expect(boardUrlOf({ tool, projectUrl } as never)).toBeUndefined()
+      expect(withoutJiraSite({ tool, projectUrl } as never)).toEqual({ tool })
+    }
+  })
+
+  it.each([
+    GITHUB_URL,
+    'https://example.test/your-domain.atlassian.net',
+    'https://example.test/?at=me@your-domain.atlassian.net',
+    'https://notatlassian.net/x',
+    'https://atlassian.net.example.test/x',
+    ''
+  ])('%s is returned as it is', (projectUrl) => {
+    const workflow: WorkflowConfig = { tool: 'github-projects', projectUrl }
+    expect(boardUrlOf(workflow)).toBe(projectUrl)
+    expect(withoutJiraSite(workflow)).toBe(workflow)
   })
 
   it('is left out of a copy, and the block it was read from is not changed', () => {

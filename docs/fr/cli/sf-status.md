@@ -26,14 +26,14 @@ sf status [--json] [--agent-friendly | --claude-friendly] [--check-gh] [--no-net
 
 Ce que déclare le manifest et la présence des outils nécessaires autour de lui.
 
-| Nom         | Vérification                                                                                                                                |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `manifest`  | `.saasfoundry.json` existe à la racine du projet                                                                                            |
-| `workflow`  | `workflow.tool` est défini et différent de `none`, et son adaptateur déclare un contrat (voir ci-dessous)                                   |
-| `jira-site` | avec `workflow.tool: jira` seulement : `workflow.projectUrl` ne contient aucune URL. L'avertissement ne montre jamais celle qu'il a trouvée |
-| `srs`       | `tools.srs.enabled` est actif avec un `rootPage` configuré ; ignoré si le module SRS n'est pas installé                                     |
-| `git`       | Le projet est un dépôt Git et son arbre de travail est propre                                                                               |
-| `gh`        | Le CLI GitHub est présent dans `$PATH` ; contrôlé uniquement avec `--check-gh`                                                              |
+| Nom         | Vérification                                                                                                                                                                                                                      |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `manifest`  | `.saasfoundry.json` existe à la racine du projet                                                                                                                                                                                  |
+| `workflow`  | `workflow.tool` est défini et différent de `none`, et son adaptateur déclare un contrat (voir ci-dessous)                                                                                                                         |
+| `jira-site` | avec `workflow.tool: jira` seulement : aucune URL dans `workflow.projectUrl`, ni de ligne `Project URL` dans la section workflow des instructions (racine et applications). L'avertissement dit où il y en a une, jamais laquelle |
+| `srs`       | `tools.srs.enabled` est actif avec un `rootPage` configuré ; ignoré si le module SRS n'est pas installé                                                                                                                           |
+| `git`       | Le projet est un dépôt Git et son arbre de travail est propre                                                                                                                                                                     |
+| `gh`        | Le CLI GitHub est présent dans `$PATH` ; contrôlé uniquement avec `--check-gh`                                                                                                                                                    |
 
 La précondition `workflow` lit l'adaptateur de l'outil de workflow comme du texte, et ne l'exécute jamais (le rapport est produit à chaque ouverture de session). Elle est en `fail` quand l'adaptateur
 de l'outil, dans le projet comme dans ce CLI, n'a pas de commande `capabilities`, ce qui est aujourd'hui le cas de `jira`, `notion` et `linear` : les scripts du workflow refusent toute commande de

@@ -1,10 +1,19 @@
 import { WORKFLOW_PRESETS } from '../prompts/workflow.prompts'
 import type { WorkflowConfig } from '../types'
 import { readTicketKey } from '../workflow/ticket-key'
+import { boardToolRefusal } from './board-adapter-contract'
 
 const GITHUB_PROJECT_URL = /^https:\/\/github\.com\/(orgs|users)\/[^/\s]+\/projects\/\d+\/?$/
 
 type BoardFields = Pick<WorkflowConfig, 'tool' | 'projectUrl' | 'jira' | 'ticketKey'>
+
+/**
+ * The next step for a Jira project that is not set up (#1577), and the one place that decides it: `sf workflow use` refuses Jira while its adapter
+ * declares no contract, so the command is named only from the day it runs.
+ */
+export function jiraSetupStep(use = 'sf workflow use <template>'): string {
+  return boardToolRefusal('jira') ? 'Jira cannot be used yet: this CLI cannot set up a Jira project.' : `Run \`${use}\`.`
+}
 
 /**
  * Check a board URL passed as `--project-url` before it reaches the manifest:
@@ -14,7 +23,7 @@ type BoardFields = Pick<WorkflowConfig, 'tool' | 'projectUrl' | 'jira' | 'ticket
  */
 export function assertBoardUrl(tool: WorkflowConfig['tool'], url: string): string {
   if (tool === 'jira') {
-    throw new Error('--project-url: a Jira project is not attached by its URL, and the manifest holds no Jira site. Run `sf workflow use <template>` in the project.')
+    throw new Error('--project-url: a Jira project is not attached by its URL, and the manifest holds no Jira site. ' + jiraSetupStep())
   }
   const trimmed = url.trim()
   if (tool === 'github-projects' && !GITHUB_PROJECT_URL.test(trimmed)) {
@@ -26,7 +35,7 @@ export function assertBoardUrl(tool: WorkflowConfig['tool'], url: string): strin
 
 /** Why `--create-board` is refused for a tool other than GitHub Projects, with the way on for that tool. */
 export function createBoardRefusal(tool: string, attach = 'pass --project-url <url>.'): string {
-  return `--create-board creates a GitHub Projects board, not a ${tool} one: ${tool === 'jira' ? 'run `sf workflow use <template>` in the project.' : attach}`
+  return `--create-board creates a GitHub Projects board, not a ${tool} one${tool === 'jira' ? `. ${jiraSetupStep()}` : `: ${attach}`}`
 }
 
 /** The `sf workflow use` argument that re-applies the project's current template. */
@@ -38,7 +47,7 @@ export function templateArgument(workflow: Pick<WorkflowConfig, 'template'>): st
 /** The next step for a workflow whose tool needs a board and has none (#821). */
 export function boardRemediation(workflow: Pick<WorkflowConfig, 'tool' | 'template'>): string {
   const use = `sf workflow use ${templateArgument(workflow)}`
-  if (workflow.tool === 'jira') return `Run \`${use}\`.`
+  if (workflow.tool === 'jira') return jiraSetupStep(use)
   return workflow.tool === 'github-projects'
     ? `Attach a board with \`${use} --project-url <url>\`, or create one with \`${use} --create-board\`.`
     : `Attach the board with \`${use} --project-url <url>\`.`
