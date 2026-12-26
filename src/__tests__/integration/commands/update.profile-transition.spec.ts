@@ -126,7 +126,8 @@ describe('updateCommand profile transition', () => {
   }
 
   it('emits one versioned JSON preview and leaves a harness project byte-identical', async () => {
-    const before = Buffer.from(JSON.stringify(harnessManifest(), null, 2))
+    const workflow = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', issueTypes: [{ name: 'sf-epic' }] }
+    const before = Buffer.from(JSON.stringify({ ...harnessManifest(), workflow }, null, 2))
     await writeFile('.saasfoundry.json', before)
     const chunks: string[] = []
     jest.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
@@ -141,6 +142,8 @@ describe('updateCommand profile transition', () => {
     expect(report).toMatchObject({
       version: 1,
       mutated: false,
+      // #1533 — the transition commits migration 006 as well, so its preview says what follows on the board
+      spikeType: { addedToManifest: true, board: 'to-check', organisation: 'FakeOrg' },
       profileTransition: { status: 'ready', targetProfile: 'full', resultCapabilities: { effectiveProfile: 'full' }, plan: { version: 1, mutated: false, topology: 'monorepo' } }
     })
     expect(await readFile('.saasfoundry.json')).toEqual(before)
@@ -466,10 +469,16 @@ describe('updateCommand profile transition', () => {
     async () => {
       const legacy = harnessManifest()
       delete legacy.modules!.harness!.managed
+      legacy.workflow = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', issueTypes: [{ name: 'sf-epic' }] }
       await writeFile('.saasfoundry.json', JSON.stringify(legacy, null, 2))
-      jest.spyOn(console, 'log').mockImplementation(() => {})
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {})
 
       await updateCommand(technicalOptions)
+
+      // #1533 — migration 006 is committed here too, and no later update runs it: its board side is said now, with no call to GitHub in a scripted run.
+      const logged = log.mock.calls.map((call) => call.join(' ')).join('\n')
+      expect(logged).toContain('Added sf-spike to workflow.issueTypes')
+      expect(logged).toContain('ensure-issue-types')
 
       const manifest = JSON.parse(await readFile('.saasfoundry.json', 'utf8')) as SaaSFoundryManifest & { modules: Record<string, unknown> }
       expect(manifest.manifestVersion).toBe(targetManifestVersion())

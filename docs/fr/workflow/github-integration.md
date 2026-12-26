@@ -610,8 +610,10 @@ Un spike est une idée à explorer. Il se termine par la décision du développe
 - `next` sur un spike `In progress` nomme la décision au lieu d'un statut.
 - Sur un projet avec SRS, le ticket est commenté `srs-exempt: spike` : un spike retypé plus tard dit encore pourquoi il n'a pas de page SRS.
 
-Un projet généré avant `sf-spike` continue de fonctionner sans changement : un ticket typé `sf-spike` y demande un label de complexité comme les autres, et reste exclu du test et de la revue. Pour y
-ouvrir des spikes, ajoutez `{ "name": "sf-spike", "color": "YELLOW" }` à `workflow.issueTypes` dans `.saasfoundry.json`, puis lancez `github-projects-cli.sh ensure-issue-types`.
+`sf update` apporte le type à un projet généré avant lui : il ajoute l'entrée à `workflow.issueTypes` et propose de créer le type dans l'organisation (voir
+[Les spikes dans un projet existant](/fr/cli/sf-update#les-spikes-dans-un-projet-existant)). D'ici là, le projet continue de fonctionner sans changement : un ticket typé `sf-spike` y demande un label
+de complexité comme les autres, et reste exclu du test et de la revue. Un projet sans `issueTypes` ne reçoit pas l'entrée, puisque ses tickets n'ont pas de type : pour y ouvrir des spikes, déclarez
+les cinq types dans `.saasfoundry.json`, puis lancez `github-projects-cli.sh ensure-issue-types`.
 
 **Ce que tout adaptateur de board doit à un spike**, comme pour les quatre autres types :
 
