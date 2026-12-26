@@ -417,7 +417,7 @@ describe('jira-cli.sh get-issue-type', () => {
     const site = siteWith({ type: '10024', properties: {} })
     site.types.push({ ...(site.types.find(({ id }) => id === '10014') as Site['types'][number]), id: '10024' })
     const result = await run(site, ['get-issue-type', 'PROJ-12'])
-    expect(result).toMatchObject({ code: 1, stdout: '' })
+    expect(result).toMatchObject({ code: 2, stdout: '' })
     expect(result.stderr).toContain('does not map')
   })
 
@@ -434,9 +434,9 @@ describe('jira-cli.sh get-issue-type', () => {
     expect(await typeOf('10010', undefined, manifest)).toEqual({ name: 'sf-epic', id: '10010' })
   })
 
-  it('exits 1 for a type that is not mapped, and 2 without a mapping', async () => {
+  it('exits 2 for a type that is not mapped, and without a mapping', async () => {
     const result = await typeOf('10099')
-    expect(result).toMatchObject({ code: 1, stdout: '' })
+    expect(result).toMatchObject({ code: 2, stdout: '' })
     expect((result as { stderr: string }).stderr).toContain('does not map')
     const unmapped = { workflow: { ...manifestOf('solo').workflow, jira: undefined } }
     expect(await run(siteWith(), ['get-issue-type', 'PROJ-12'], unmapped)).toMatchObject({ code: 2, stdout: '', requests: [] })

@@ -576,7 +576,7 @@
     },
     "jiraMapping": {
       "type": "object",
-      "description": "Which Jira status and issue type stand for each logical one (#1577). Ids decide; a name is for the reader and no code compares it. Optional and additive, so it needs no migration. `sf workflow validate` reports what this schema cannot say: a status of workflow.statuses with no entry or an entry for none, two statuses on one id, sf-epic or subtaskType on the id of another type, and a block beside a tool other than jira.",
+      "description": "Which Jira status and issue type stand for each logical one (#1577). Ids decide; a name is for the reader and no code compares it. Optional and additive, so it needs no migration. `sf workflow validate` reports what this schema cannot say: a status of workflow.statuses with no entry or an entry for none, two statuses on one id, sf-epic, sf-spike or subtaskType on the id of another type, two spellings of one type (its case is ignored), and a block beside a tool other than jira.",
       "required": ["statuses", "types", "subtaskType"],
       "additionalProperties": false,
       "properties": {

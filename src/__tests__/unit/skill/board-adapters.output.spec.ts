@@ -111,7 +111,7 @@ async function onJira(world: World, args: string[]): Promise<Output> {
     const issue: SiteIssue = {
       summary: ticket.title,
       status,
-      type: jira.types[ticket.type].id,
+      type: jira.types[ticket.type]?.id ?? '10042',
       labels: ticket.typed ?? ticket.labels.map((label) => label.replace(': ', ':')),
       properties: { 'sf.workflow': { status: ticket.status, at: '2026-12-26T10:00:00Z', by: 'workflow-cli' } }
     }
@@ -198,6 +198,8 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     ['get-complexity PROJ-12', 'a failed read', 'down', ['exit 0 is 1', '"(none)\\n" is ""']],
     ['get-issue-type PROJ-12', 'a story', {}, ['id: only in Jira']],
     ['get-issue-type PROJ-12', 'an Epic', { type: 'sf-epic' }, ['id: only in Jira']],
+    // GitHub gives the name of any type. In Jira one that is not mapped has no logical name: a permanent refusal, so the guards stop on it
+    ['get-issue-type PROJ-12', 'a type the workflow does not declare', { type: 'Bug' }, ['exit 0 is 2', `${JSON.stringify('{"name":"Bug"}\n')} is ""`]],
     ['get-issue-type PROJ-12', 'no such ticket', 'absent', []],
     ['get-issue-type PROJ-12', 'a failed read', 'down', []],
     ['get-parent PROJ-12', 'a ticket', {}, ['number: number is string']],

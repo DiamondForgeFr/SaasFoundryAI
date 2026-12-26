@@ -183,7 +183,7 @@ jira_show_issue_type() {
   [[ "$declared" == "["*"]" ]] || jira_die "workflow.issueTypes of .saasfoundry.json cannot be read"
   jira_resolve_credentials
   jira_issue "$_ticket" issuetype sf "$JIRA_MAPPING as \$mapping | $declared as \$declared | $JIRA_TYPE_JQ"
-  [[ -n "$JIRA_ANSWER" ]] || jira_die "$_ticket has a Jira issue type that workflow.jira does not map. Run \`jira-cli.sh describe\` to see the types, then map it"
+  [[ -n "$JIRA_ANSWER" ]] || jira_die "$_ticket has a Jira issue type that workflow.jira does not map. Run \`jira-cli.sh describe\` to see the types, then map it" 2
   printf '%s\n' "$JIRA_ANSWER"
 }
 
