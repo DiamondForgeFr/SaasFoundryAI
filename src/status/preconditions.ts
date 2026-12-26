@@ -7,7 +7,7 @@ import { hookCliText } from '../harness/hook-cli'
 import { BOOTSTRAP_COMMAND } from '../installers/harness-provisioning'
 import { srsTicketGateOf, srsTicketGateSummary } from '../srs/ticket-gate'
 import { boardAdapterStanding, supportedBoardTools } from '../utils/board-adapter-contract'
-import { boardRemediation, missingBoardDetail } from '../utils/workflow-board'
+import { boardRemediation, JIRA_PROJECT_KEY_STEP, missingBoardDetail, missingJiraSetup } from '../utils/workflow-board'
 import { holdsJiraSite } from '../workflow/jira-url'
 import { appPaths, type StatusReport } from './collect'
 import { CODEX_INSTRUCTION_LIMIT, compareCliVersions, compareVersions, MIN_CLAUDE_CODE_VERSION } from './instruction-diagnostics'
@@ -146,7 +146,8 @@ function checkJiraSite(report: StatusReport): Precondition | undefined {
     status: 'warn',
     details: `the URL of a Jira project is still in ${found.join(' and in ')}, and the site belongs outside the repository, with the token`,
     remediation: [
-      ...(inManifest ? ['Remove `workflow.projectUrl` from `.saasfoundry.json`. The project key goes in `workflow.ticketKey`: `{"style":"key","projectKey":"PROJ"}`.'] : []),
+      // The URL is what named the project, so a manifest without a key needs one in its place
+      ...(inManifest ? ['Remove `workflow.projectUrl` from `.saasfoundry.json`.', ...(missingJiraSetup(workflow).projectKey ? [JIRA_PROJECT_KEY_STEP] : [])] : []),
       ...(lines.length > 0 ? [`Remove the \`Project URL\` line from ${lines.join(' and ')}.`] : [])
     ].join(' ')
   }

@@ -211,7 +211,6 @@ describe('the manifests of a multirepo', () => {
 
     expect(await run('PROJ')).toBe(0)
     expect(manifestOf(API).workflow).toMatchObject({ tool: 'jira', ticketKey: { projectKey: 'PROJ' }, commitFormat: { pattern: 'type(N): description' }, localCi: { requiredStatuses: ['api'] } })
-    expect(manifestOf(API).workflow?.projectUrl).toBe('https://github.com/orgs/x/projects/1')
     expect(manifestOf('apps/acme-web/.saasfoundry.json').workflow?.ticketKey).toEqual({ style: 'key', projectKey: 'PROJ' })
 
     process.chdir(at('apps/acme-api'))
@@ -222,6 +221,41 @@ describe('the manifests of a multirepo', () => {
   })
 })
 
+describe('the project key in the workflow section of the instructions', () => {
+  const section = (line: string, eol = '\n'): string =>
+    `# acme\n\n- **Tool**: jira\n- **Project Key**: OF_ANOTHER_SECTION\n\n## Workflow System\n\n- **Tool**: jira\n${line}- **Working Branch**: \`develop\`\n\n## Next\n\n- **Tool**: jira\n`.replace(
+      /\n/g,
+      eol
+    )
+
+  it.each(['\n', '\r\n'])('comes, changes and goes with the key, with its baseline (line ending %j)', async (eol) => {
+    const files = { 'commitlint.config.mjs': SHIPPED, 'AGENTS.md': section('', eol) }
+    lightProject({}, files)
+    for (const [arg, line] of [
+      ['PROJ', '- **Project Key**: PROJ\n'],
+      ['OTHER', '- **Project Key**: OTHER\n'],
+      ['--number', '']
+    ]) {
+      expect(await run(arg)).toBe(0)
+      expect(read('AGENTS.md')).toBe(section(line, eol))
+      expect(manifestOf().fileHashes?.['AGENTS.md']).toBe(hashFileContent(section(line, eol)))
+    }
+  })
+
+  it('keeps its baseline when the switch to another key was cut short, and stays absent for another tool', async () => {
+    lightProject({}, { 'commitlint.config.mjs': SHIPPED, 'AGENTS.md': section('') })
+    await run('PROJ')
+    write('AGENTS.md', section('- **Project Key**: OTHER\n'))
+    expect(await run('OTHER')).toBe(0)
+    expect(manifestOf().fileHashes?.['AGENTS.md']).toBe(hashFileContent(section('- **Project Key**: OTHER\n')))
+
+    const other = section('').replaceAll('jira', 'none')
+    lightProject({ tool: 'none' }, { 'commitlint.config.mjs': SHIPPED, 'AGENTS.md': other })
+    expect(await run('PROJ')).toBe(0)
+    expect(read('AGENTS.md')).toBe(other)
+  })
+})
+
 describe('the project URL of the apps', () => {
   const SITE = 'https://your-domain.atlassian.net/browse/PROJ'
   const BOARD = 'https://github.com/orgs/x/projects/1'
@@ -229,8 +263,8 @@ describe('the project URL of the apps', () => {
   const WEB = 'apps/acme-web/.saasfoundry.json'
 
   /** A root with a URL, and two apps still on GitHub Projects, one of them with its own. */
-  const behind = async (tool: string): Promise<void> => {
-    lightProject({ tool, projectUrl: SITE } as never, Object.fromEntries(COMMITLINT.multirepo.map((path) => [path, SHIPPED])), 'multirepo')
+  const behind = async (tool: string, rootUrl = SITE): Promise<void> => {
+    lightProject({ tool, projectUrl: rootUrl } as never, Object.fromEntries(COMMITLINT.multirepo.map((path) => [path, SHIPPED])), 'multirepo')
     await writeMultirepoAgentManifests({ ...manifestOf(), modules: { harness: { version: 5 } } } as SaaSFoundryManifest, 'acme')
     for (const [path, projectUrl] of [
       [API, undefined],
@@ -241,12 +275,14 @@ describe('the project URL of the apps', () => {
     }
   }
 
-  it('is never the Jira site of the root', async () => {
-    await behind('jira')
+  // With another tool too: an Atlassian site is no board of it (#1577)
+  it.each(['jira', 'none'])('is never the Jira site of the root (%s), and an app that follows its tool loses the board of the old one', async (tool) => {
+    await behind(tool)
     expect(await run('PROJ')).toBe(0)
-    for (const path of [API, WEB]) expect(manifestOf(path).workflow).toMatchObject({ tool: 'jira', ticketKey: { projectKey: 'PROJ' } })
-    expect(manifestOf(API).workflow).not.toHaveProperty('projectUrl')
-    expect(manifestOf(WEB).workflow?.projectUrl).toBe(BOARD)
+    for (const path of [API, WEB]) {
+      expect(manifestOf(path).workflow).toMatchObject({ tool, ticketKey: { projectKey: 'PROJ' } })
+      expect(manifestOf(path).workflow).not.toHaveProperty('projectUrl')
+    }
     expect(manifestOf().workflow?.projectUrl).toBe(SITE)
   })
 
@@ -254,16 +290,18 @@ describe('the project URL of the apps', () => {
     await behind('jira')
     const key = { style: 'key', projectKey: 'PROJ' } as const
     await applyTicketKey(project, key, { also: (manifest) => void (manifest.workflow!.projectUrl = `${SITE}-2`) })
-    expect(manifestOf(API).workflow).not.toHaveProperty('projectUrl')
-    expect(manifestOf(WEB).workflow?.projectUrl).toBe(BOARD)
+    for (const path of [API, WEB]) expect(manifestOf(path).workflow).not.toHaveProperty('projectUrl')
+    // An app written before #1577 holds the site: it goes with the root's
+    const child = manifestOf(WEB)
+    write(WEB, JSON.stringify({ ...child, workflow: { ...child.workflow, projectUrl: SITE } }))
     await applyTicketKey(project, key, { also: (manifest) => void delete manifest.workflow!.projectUrl })
     expect(manifestOf(WEB).workflow).not.toHaveProperty('projectUrl')
   })
 
   it('follows the root with another tool', async () => {
-    await behind('none')
+    await behind('none', 'https://example.test/board')
     expect(await run('PROJ')).toBe(0)
-    for (const path of [API, WEB]) expect(manifestOf(path).workflow).toMatchObject({ tool: 'none', projectUrl: SITE })
+    for (const path of [API, WEB]) expect(manifestOf(path).workflow).toMatchObject({ tool: 'none', projectUrl: 'https://example.test/board' })
   })
 })
 
@@ -794,7 +832,8 @@ describe('sf workflow use', () => {
     await writeMultirepoAgentManifests({ ...manifestOf(), modules: { harness: { version: 5 } } } as SaaSFoundryManifest, 'acme')
     await run('PROJ')
     await workflowCommand('show')
-    expect(printed()).toContain('Tickets: a ticket key such as PROJ-12')
+    expect(printed()).toContain('Project key: PROJ')
+    expect(printed()).not.toContain('Tickets:')
 
     // The prompt names the template: what it records is the numbered form, as with a name on the command line
     spies.push(jest.spyOn(inquirer, 'prompt').mockResolvedValue({ name: 'asked', description: '' } as never))
@@ -811,6 +850,18 @@ describe('sf workflow use', () => {
     expect(process.exitCode).toBe(2)
     expect(printed()).toContain('Run the command in the project root')
     expect(snapshot()).toEqual(before)
+  })
+
+  it.each([
+    ['jira', { style: 'key', projectKey: 'PROJ' }, ['Project key: PROJ']],
+    ['jira', { style: 'key', projectKey: 'proj' }, ['Tickets: workflow.ticketKey.projectKey is not a project key']],
+    ['none', { style: 'key', projectKey: 'PROJ' }, ['Tickets: a ticket key such as PROJ-12']],
+    ['none', undefined, []]
+  ])('shows the key once: %s %j', async (tool, ticketKey, lines) => {
+    lightProject({ tool, ticketKey } as never)
+    await workflowCommand('show')
+    const shown = printed().split('\n')
+    expect(shown.filter((line) => /^(?:Project key|Tickets):/.test(line))).toEqual(lines)
   })
 
   it('puts commitlint back in number style in the same write as the board', async () => {

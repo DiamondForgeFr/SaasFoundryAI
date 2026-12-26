@@ -43,6 +43,8 @@ const KEY = { style: 'key', projectKey: 'PROJ' }
 // What the CLI says while `sf workflow use` refuses Jira, and what it says from the day it does not
 const LATER = 'Jira cannot be used yet: this CLI cannot set up a Jira project.'
 const USE = 'Run `sf workflow use solo`.'
+// What it says of a missing key, whether Jira can be selected or not: the command runs today (#1575)
+const SET_KEY = 'Set the project key with `sf workflow set-ticket-key <KEY>`.'
 
 function manifestOf(workflow: Record<string, unknown>): SaaSFoundryManifest {
   return {
@@ -140,7 +142,7 @@ describe('the site of a Jira project (#1577)', () => {
       const { text } = await run(() => statusCommand({ ...options, network: false }))
       noSite(text)
       expect(text).toContain('no Jira mapping (workflow.jira is missing) and no Jira project key (workflow.ticketKey holds none)')
-      expect(text).toContain(LATER)
+      expect(text).toContain(`${SET_KEY} ${LATER}`)
       expect(text).not.toContain('--project-url')
     })
 
@@ -267,13 +269,25 @@ describe('the site of a Jira project (#1577)', () => {
       ['the key', { ticketKey: undefined }, [NO_KEY]],
       ['the key, with number style', { ticketKey: { style: 'number' } }, [NO_KEY]],
       ['both', { jira: undefined, ticketKey: undefined }, [NO_MAPPING, NO_KEY]]
-    ])('sf workflow validate: %s', async (_name, workflow, expected) => {
+    ])('sf workflow validate: %s', async (_name, workflow, expected: string[]) => {
       await save(jiraManifest({ projectUrl: undefined, ...workflow }))
       const { text, code } = await run(() => workflowCommand('validate'))
       expect(code).toBe(expected.length > 0 ? 1 : 0)
       expect([NO_MAPPING, NO_KEY].filter((issue) => text.includes(issue))).toEqual(expected)
-      expect(text.split(LATER).length - 1).toBe(expected.length)
+      expect(text.split(LATER).length - 1).toBe(expected.includes(NO_MAPPING) ? 1 : 0)
+      expect(text.split(SET_KEY).length - 1).toBe(expected.includes(NO_KEY) ? 1 : 0)
       expect(text).not.toMatch(/--project-url|board attached|projectUrl/)
+    })
+
+    // A remediation names no command that is refused: this one runs with the real refusal of Jira, mapping or not, URL or not
+    it.each([{}, { jira: undefined, projectUrl: undefined }])('the command named for a missing key runs on a Jira project (%j), and nothing is missing of the key after it', async (workflow) => {
+      await save(jiraManifest({ ...workflow, ticketKey: undefined }))
+      const set = await run(() => workflowCommand('set-ticket-key', 'PROJ'))
+      expect(set.code).toBe(0)
+      noSite(set.text)
+      const { text } = await run(() => workflowCommand('validate'))
+      expect(text).not.toContain(NO_KEY)
+      expect(text).not.toContain(SET_KEY)
     })
 
     it('a key that does not hold is reported once, with the remediation of the field', async () => {
@@ -329,9 +343,9 @@ describe('the site of a Jira project (#1577)', () => {
       await installDeclaringAdapter()
       await save(jiraManifest({ projectUrl: undefined, jira: undefined, ticketKey: undefined }))
       const validate = await run(() => workflowCommand('validate'))
-      expect(validate.text.split(USE).length - 1).toBe(2)
+      expect(validate.text.split(USE).length - 1).toBe(1)
       const status = await run(() => statusCommand({ agentFriendly: true, network: false }))
-      expect(status.text).toContain(USE)
+      expect(status.text).toContain(`${SET_KEY} ${USE}`)
       expect(validate.text + status.text).not.toContain(LATER)
 
       expect(() => buildPrefillFromOptions({ workflow: 'solo', tracker: 'jira', createBoard: true })).toThrow(

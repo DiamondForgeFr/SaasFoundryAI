@@ -166,8 +166,13 @@ describe('evaluatePreconditions', () => {
 
       expect(checks.find((p) => p.name === 'workflow')?.status).toBe('fail')
       expect(site?.status).toBe('warn')
-      expect(site?.remediation).toContain('Remove `workflow.projectUrl`')
+      expect(site?.remediation).toBe('Remove `workflow.projectUrl` from `.saasfoundry.json`. Set the project key with `sf workflow set-ticket-key <KEY>`.')
       expect(JSON.stringify(checks)).not.toContain('your-domain')
+    })
+
+    it('asks for no key where there is one', () => {
+      const site = siteOf({ tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ', ticketKey: { style: 'key', projectKey: 'PROJ' } })
+      expect(site?.remediation).toBe('Remove `workflow.projectUrl` from `.saasfoundry.json`.')
     })
 
     it('is ok without one, and is not listed for another tool or without a manifest', () => {

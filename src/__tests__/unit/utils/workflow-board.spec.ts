@@ -36,6 +36,9 @@ describe('the board of a workflow (#1577)', () => {
     expect(missingBoardWarning({ tool: 'jira', projectUrl: JIRA_URL, ticketKey, template: 'SaaSFoundry Solo' })).toBe(
       'The Jira project is not set up: no Jira mapping (workflow.jira is missing). Jira cannot be used yet: this CLI cannot set up a Jira project.'
     )
+    expect(missingBoardWarning({ tool: 'jira', jira })).toBe(
+      'The Jira project is not set up: no Jira project key (workflow.ticketKey holds none). Set the project key with `sf workflow set-ticket-key <KEY>`.'
+    )
     expect(missingBoardWarning({ tool: 'jira', jira, ticketKey })).toBeUndefined()
   })
 

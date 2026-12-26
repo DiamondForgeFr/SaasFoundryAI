@@ -74,7 +74,7 @@ describe('sf new and the board address', () => {
     expect(text + opened).not.toContain('your-domain')
     expect(text).not.toMatch(/Project Board|GitHub Project/)
     expect(text).toContain(
-      'The Jira project is not set up: no Jira mapping (workflow.jira is missing) and no Jira project key (workflow.ticketKey holds none). Jira cannot be used yet: this CLI cannot set up a Jira project.'
+      'The Jira project is not set up: no Jira mapping (workflow.jira is missing) and no Jira project key (workflow.ticketKey holds none). Set the project key with `sf workflow set-ticket-key <KEY>`. Jira cannot be used yet: this CLI cannot set up a Jira project.'
     )
   })
 

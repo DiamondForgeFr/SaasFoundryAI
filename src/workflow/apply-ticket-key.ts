@@ -16,6 +16,7 @@ import {
   holdsKeySentence,
   renderCommitlintConfig
 } from './commitlint-config'
+import { withoutJiraSite } from './jira-url'
 import { readTicketKey, type TicketKeyStyle } from './ticket-key'
 
 type ManifestWorkflow = NonNullable<SaaSFoundryManifest['workflow']>
@@ -266,6 +267,7 @@ interface PlannedApps {
 async function planApps({ root, manifest, next, byHand }: Plan, altered: (keyof ManifestWorkflow)[], rootHadNumbers: boolean): Promise<PlannedApps> {
   const planned: PlannedApps = { writes: [], keyed: false }
   if (manifest.structure !== 'multirepo') return planned
+  const shared = withoutJiraSite(manifest.workflow!)
   for (const app of ['api', 'web']) {
     const path = `apps/${manifest.projectName}-${app}/.saasfoundry.json`
     const own = await isOwnFile(root, path)
@@ -287,10 +289,8 @@ async function planApps({ root, manifest, next, byHand }: Plan, altered: (keyof 
     // A key needs the tool that holds it: an app whose copy of the tool is behind follows the root
     const follow = new Set(next.style === 'key' && child.workflow.tool !== manifest.workflow!.tool ? [...altered, 'tool' as const, 'projectUrl' as const] : altered)
     for (const key of follow) {
-      // The URL of a Jira site is never copied: the app keeps what it has, unless the caller took the field out of the root
-      if (key === 'projectUrl' && manifest.workflow!.tool === 'jira' && (manifest.workflow!.projectUrl !== undefined || !altered.includes(key))) continue
-      if (manifest.workflow![key] === undefined) delete child.workflow[key]
-      else Object.assign(child.workflow, { [key]: clone(manifest.workflow![key]) })
+      if (shared[key] === undefined) delete child.workflow[key]
+      else Object.assign(child.workflow, { [key]: clone(shared[key]) })
     }
     setTicketKey(child, next, rootHadNumbers && childHadNumbers, `${path}: `)
     if (isDeepStrictEqual(child, childBefore)) continue
@@ -409,8 +409,15 @@ async function planSentences({ root, manifest, next, byHand }: Plan, directories
   const pattern = manifest.workflow?.commitFormat?.pattern
   const other = next.style === 'key' ? 'number' : 'key'
   const earlier = pattern === undefined ? [] : [before.workflow?.commitFormat?.pattern, commitPatternInStyle(pattern, other)].filter((each) => each !== undefined && each !== pattern)
-  const inPattern = (text: string): string =>
-    text.replace(SECTION, (section) => earlier.reduce<string>((result, each) => result.split(`Pattern: \`${each}\``).join(`Pattern: \`${pattern}\``), section))
+  const inSection = (text: string): string =>
+    text.replace(SECTION, (section) =>
+      projectKeyLine(
+        earlier.reduce<string>((result, each) => result.split(`Pattern: \`${each}\``).join(`Pattern: \`${pattern}\``), section),
+        next
+      )
+    )
+  const styleBefore = readTicketKey(before)
+  const withKeyBefore = (text: string): string => (styleBefore.ok ? text.replace(SECTION, (section) => projectKeyLine(section, styleBefore.key)) : text)
 
   const writes: PlannedWrite[] = []
   for (const path of directories.flatMap((directory) => [...COMMIT_FORMAT_TEXTS, 'CLAUDE.md'].map((name) => (directory === '.' ? name : `${directory}/${name}`)))) {
@@ -419,7 +426,7 @@ async function planSentences({ root, manifest, next, byHand }: Plan, directories
     const baseline = manifest.fileHashes?.[path]
     const numbered = commitSentencesInStyle(text, 'number')
     const ours = next.style === 'key' || keyed || holdsKeySentence(text) || baseline === hashFileContent(numbered)
-    const written = inPattern(ours ? commitSentencesInStyle(text, next.style) : text)
+    const written = inSection(ours ? commitSentencesInStyle(text, next.style) : text)
     if (written !== text) {
       if (await isOwnFile(root, path)) writes.push({ path, before: text, after: written })
       // CLAUDE.md is often a link to the AGENTS.md beside it, which is written
@@ -428,9 +435,16 @@ async function planSentences({ root, manifest, next, byHand }: Plan, directories
     // An unedited file, or one a switch that was cut short left in this style with the baseline of the other
     const left = commitSentencesInStyle(written, other)
     const leftWithPattern = earlier.map((each) => left.replace(SECTION, (section) => section.split(`Pattern: \`${pattern}\``).join(`Pattern: \`${each}\``)))
-    if (baseline !== undefined && [text, left, ...leftWithPattern].some((each) => hashFileContent(each) === baseline)) manifest.fileHashes![path] = hashFileContent(written)
+    const unedited = [text, left, ...leftWithPattern].flatMap((each) => [each, withKeyBefore(each)])
+    if (baseline !== undefined && unedited.some((each) => hashFileContent(each) === baseline)) manifest.fileHashes![path] = hashFileContent(written)
   }
   return writes
+}
+
+/** The line of the workflow section that names a Jira project by its key (#1577), under the tool, where the installer writes it: it comes, changes and goes with the key. */
+function projectKeyLine(section: string, key: TicketKeyStyle): string {
+  const without = section.replace(/^(- \*\*Tool\*\*: jira\r?\n)- \*\*Project Key\*\*: [A-Z][A-Z0-9_]+\r?\n/m, '$1')
+  return key.style === 'number' ? without : without.replace(/^(- \*\*Tool\*\*: jira(\r?\n))/m, `$1- **Project Key**: ${key.projectKey}$2`)
 }
 
 /** A link to one of the files this command writes in the same folder. */
