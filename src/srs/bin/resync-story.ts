@@ -1,5 +1,4 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { isOwnTicket, ownTickets } from '../../builders/srs/ticket-refs'
@@ -13,7 +12,7 @@ import { freshStory } from '../story-body'
 import { ResyncResult, ResyncStory, runResync, selectStories, TicketIO, TicketRecord } from '../story-resync'
 import { SrsTree, SrsTreeFr } from '../tree/walk'
 import { locateFr, readSrsTree } from '../version-extension'
-import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 
 // `sf srs resync-story` (#1057): brings the Story spawned from an FR back in line with the FR page as it reads now, after the FR is
 // amended there (by `apply-update`, or by hand). Only a Story in the first status of the workflow has its body rewritten; any other
@@ -175,7 +174,7 @@ export async function runResyncStory(options: ResyncOptions, io: ResyncIO = defa
   const manifestPath = resolve(options.manifestPath)
   let manifest: ResyncManifest
   try {
-    manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as ResyncManifest
+    manifest = readManifestJson(manifestPath, 'resync-story')
   } catch (error) {
     io.stderr(`resync-story: could not read ${manifestPath} — ${messageOf(error)}\n`)
     return 2

@@ -15,14 +15,30 @@ jest.mock('../../../utils/board-adapter-contract', () => {
 })
 
 import { buildPrefillFromOptions } from '../../../commands/new.options'
+import { securityDeclareCommand, securityScanClearCommand, securityScanStatusCommand, securityStatusCommand } from '../../../commands/security'
+import { securityTicketCommand } from '../../../commands/security-ticket'
+import { securityUnblockListCommand, securityUnblockVerifyCommand } from '../../../commands/security-unblock'
 import { statusCommand } from '../../../commands/status'
 import { updateCommand } from '../../../commands/update'
 import { workflowAfterUse, workflowCommand } from '../../../commands/workflow'
 import { collectReproContext, formatBugBody } from '../../../feedback/bug'
+import { readProjectRouting } from '../../../harness/project-routing'
 import { projectMultirepoChildManifest } from '../../../installers/agent-topology'
 import { mergeHarnessUserFiles } from '../../../installers/harness.installer'
 import { injectWorkflowSection } from '../../../installers/workflow-skill.installer'
 import { mutateProjectManifestSafe } from '../../../manifest-file'
+import { parseArgs as applyArgs, runApplyUpdate } from '../../../srs/bin/apply-srs-update'
+import { runBrowseTree } from '../../../srs/bin/browse-tree'
+import { runDraftFromCodebase } from '../../../srs/bin/draft-from-codebase'
+import { runDraftFromNotionPages } from '../../../srs/bin/draft-from-notion-pages'
+import { parseArgs as evalArgs, runEvalSrs } from '../../../srs/bin/eval-srs'
+import { runListVersions } from '../../../srs/bin/list-versions'
+import { runNextIds } from '../../../srs/bin/next-ids'
+import { parseArgs as normalizeArgs, runNormalize } from '../../../srs/bin/normalize'
+import { parseArgs as resyncArgs, runResyncStory } from '../../../srs/bin/resync-story'
+import { parseArgs as spawnArgs, runSpawn } from '../../../srs/bin/spawn'
+import { parseArgs as validateArgs, runValidate } from '../../../srs/bin/validate'
+import { runWriteSrs } from '../../../srs/bin/write-srs'
 import type { SaaSFoundryManifest, WorkflowConfig } from '../../../types'
 import { writeManifest } from '../../../utils'
 import { boardToolRefusal } from '../../../utils/board-adapter-contract'
@@ -223,7 +239,7 @@ describe('the site of a Jira project (#1577)', () => {
       for (const options of [{}, { agentFriendly: true }]) noSite((await run(() => statusCommand({ ...options, network: false }))).text)
 
       await save(jiraManifest())
-      expect((await siteCheck())?.remediation).toMatch(/^Remove `workflow.projectUrl` from .* Remove the `Project URL` line from `AGENTS.md`/)
+      expect((await siteCheck())?.remediation).toMatch(/^Run `sf update`: it writes the project key and removes the URL\. Remove the `Project URL` line from `AGENTS.md`/)
 
       await save(jiraManifest({ projectUrl: undefined }))
       for (const file of ['AGENTS.md', 'apps/acme-api/AGENTS.md', 'apps/acme-web/CLAUDE.md']) await writeFile(file, SECTION.replace(`- **Project URL**: ${JIRA_URL}\n`, ''))
@@ -257,6 +273,51 @@ describe('the site of a Jira project (#1577)', () => {
       await expect(updateCommand({ dryRun: true, json: true })).rejects.toThrow(new Error(SAID))
       await expect(mutateProjectManifestSafe(projectDir, () => undefined)).rejects.toThrow(new Error(SAID))
       await expect(writeManifest(projectDir, {})).rejects.toThrow(new Error(SAID))
+      await expect(readProjectRouting(projectDir)).rejects.toThrow(new Error(`.saasfoundry.json cannot be read: ${SAID}`))
+    })
+
+    it.each<[string, () => Promise<void>]>([
+      ['status', () => securityStatusCommand()],
+      ['status --json', () => securityStatusCommand({ json: true })],
+      ['declare', () => securityDeclareCommand({ dryRun: true, json: true })],
+      ['scan status', () => securityScanStatusCommand()],
+      ['scan clear', () => securityScanClearCommand()],
+      ['ticket', () => securityTicketCommand({ pr: '1', check: 'scan' })],
+      ['ticket --json', () => securityTicketCommand({ pr: '1', check: 'scan', json: true })],
+      ['unblock list', () => securityUnblockListCommand({ ticket: '2', fix: '3' })],
+      ['unblock verify --json', () => securityUnblockVerifyCommand({ ticket: '2', fix: '3', json: true })]
+    ])('sf security %s says so too', async (_name, command) => {
+      await writeFile('.saasfoundry.json', BROKEN)
+      const { text, code } = await run(command)
+      expect(text).toContain(SAID)
+      expect(text).not.toMatch(/your|Unexpected token/)
+      expect(code).not.toBe(0)
+    })
+
+    const io = { stdout: (text: string) => void written.push(text), stderr: (text: string) => void written.push(text) }
+    const manifestPath = '.saasfoundry.json'
+    it.each<[string, () => Promise<number>]>([
+      ['apply-srs-update', () => runApplyUpdate({ ...applyArgs(['--patch', 'patch.json']), manifestPath }, io as never)],
+      ['browse-tree', () => runBrowseTree({ parentId: 'root', manifestPath })],
+      ['draft-from-codebase', () => runDraftFromCodebase({ scanPath: '.', manifestPath })],
+      ['draft-from-notion-pages', () => runDraftFromNotionPages({ pageIds: ['page'], manifestPath })],
+      ['eval', () => runEvalSrs({ ...evalArgs([]), manifestPath })],
+      ['list-versions', () => runListVersions({ manifestPath }, io)],
+      ['next-ids', () => runNextIds({ manifestPath, feature: 'page', json: false }, io)],
+      ['normalize', () => runNormalize({ ...normalizeArgs([]), manifestPath }, io as never)],
+      ['resync-story', () => runResyncStory({ ...resyncArgs(['--fr', 'FR-ABC-001']), manifestPath }, io as never)],
+      ['spawn', () => runSpawn({ ...spawnArgs(['--epic', 'page']), manifestPath })],
+      ['validate', () => runValidate({ ...validateArgs([]), manifestPath })],
+      ['write-srs', () => runWriteSrs({ specPath: 'spec.json', manifestPath, clearPendingIngestion: false })]
+    ])('the SRS script %s names the file, and quotes nothing of it', async (_name, script) => {
+      await writeFile('.saasfoundry.json', BROKEN)
+      await writeFile('spec.json', '[]')
+      await writeFile('patch.json', '{}')
+      written = []
+      spies.push(jest.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => written.push(String(chunk)) > 0) as never))
+      await script().catch((error: Error) => written.push(error.message))
+      expect(output()).toMatch(/failed to parse \S*\.saasfoundry\.json as JSON/)
+      expect(output()).not.toMatch(/your|Unexpected token/)
     })
   })
 
@@ -376,6 +437,29 @@ describe('the site of a Jira project (#1577)', () => {
     expect(text).toContain('which cannot be used yet')
     noSite(text)
     expect(await readFile('.saasfoundry.json', 'utf8')).toBe(before)
+  })
+
+  // The tool says nothing of the URL beside it: one of Jira can stay there after a change of tool
+  describe.each([JIRA_URL, 'https://someone@jira.your-domain.example/browse/PROJ'])('a GitHub Projects project whose URL is a Jira one (%s)', (projectUrl) => {
+    it.each<[string, () => Promise<void>]>([
+      ['sf status', () => statusCommand({ network: false })],
+      ['sf status --json', () => statusCommand({ json: true, network: false })],
+      ['sf status --agent-friendly', () => statusCommand({ agentFriendly: true, network: false })],
+      ['sf workflow show', () => workflowCommand('show')],
+      ['sf workflow validate', () => workflowCommand('validate')],
+      ['sf update --dry-run', () => updateCommand({ dryRun: true })],
+      ['sf update --dry-run --json', () => updateCommand({ dryRun: true, json: true })],
+      [
+        'a feedback report',
+        async () => void written.push(formatBugBody({ title: 't', description: 'd', source: 'cli', cliVersion: '1.6.0', includeRepro: true }, await collectReproContext('1.6.0', projectDir)))
+      ]
+    ])('%s does not show it', async (_name, command) => {
+      mockedPrompt.mockResolvedValue({ selectedModules: [] })
+      await writeFile('AGENTS.md', '# acme\n')
+      await save({ ...manifestOf({ tool: 'github-projects', projectUrl }), manifestVersion: 5, structure: 'cli' } as SaaSFoundryManifest)
+      noSite((await run(command)).text)
+      expect(await readFile('AGENTS.md', 'utf8')).not.toContain(SITE)
+    })
   })
 
   describe('a GitHub Projects project is as before', () => {

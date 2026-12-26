@@ -166,12 +166,17 @@ describe('evaluatePreconditions', () => {
 
       expect(checks.find((p) => p.name === 'workflow')?.status).toBe('fail')
       expect(site?.status).toBe('warn')
-      expect(site?.remediation).toBe('Remove `workflow.projectUrl` from `.saasfoundry.json`. Set the project key with `sf workflow set-ticket-key <KEY>`.')
+      expect(site?.remediation).toBe('Run `sf update`: it writes the project key and removes the URL.')
       expect(JSON.stringify(checks)).not.toContain('your-domain')
     })
 
+    it('says what to do by hand when the URL names no key that sf update can read', () => {
+      const site = siteOf({ tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/proj' })
+      expect(site?.remediation).toBe('Remove `workflow.projectUrl` from `.saasfoundry.json`. Set the project key with `sf workflow set-ticket-key <KEY>`.')
+    })
+
     it('asks for no key where there is one', () => {
-      const site = siteOf({ tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ', ticketKey: { style: 'key', projectKey: 'PROJ' } })
+      const site = siteOf({ tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/OTHER', ticketKey: { style: 'key', projectKey: 'PROJ' } })
       expect(site?.remediation).toBe('Remove `workflow.projectUrl` from `.saasfoundry.json`.')
     })
 

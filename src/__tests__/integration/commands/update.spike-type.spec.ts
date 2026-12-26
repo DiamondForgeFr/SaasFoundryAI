@@ -270,7 +270,7 @@ esac
   it.each([
     ['a personal account', { projectUrl: 'https://github.com/users/someone/projects/3' }, 'organisations only'],
     ['no board', { projectUrl: undefined }, 'workflow.projectUrl names no GitHub board: the board scripts read https://github.com/orgs/'],
-    ['a board on another host', { projectUrl: 'https://github.example.com/orgs/FakeOrg/projects/42' }, 'The board is on github.example.com, and the board scripts read github.com only'],
+    ['a board on another host', { projectUrl: 'https://github.example.com/orgs/FakeOrg/projects/42' }, 'The board of workflow.projectUrl is not on github.com'],
     ['another ticket tool', { tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ' }, 'creates no ticket type in jira']
   ])('declares the type and leaves the board alone with %s', async (_name, workflow, message) => {
     await project({ issueTypes: EARLIER, ...workflow })

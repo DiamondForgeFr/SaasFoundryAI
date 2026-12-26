@@ -1,10 +1,9 @@
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { SrsAdapter } from '../../builders/srs/types'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { SrsTreeFeature, walkSrsTree } from '../tree/walk'
-import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 
 // The shared subset does not carry rootPage; eval-srs widens it the same way.
 interface NormalizeManifest extends SrsManifestSubset {
@@ -81,16 +80,6 @@ export function parseArgs(argv: string[]): NormalizeOptions {
   return opts
 }
 
-function parseManifest(path: string): NormalizeManifest {
-  const raw = readFileSync(path, 'utf8')
-  try {
-    return JSON.parse(raw) as NormalizeManifest
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`normalize: failed to parse ${path} as JSON — ${message}`)
-  }
-}
-
 /**
  * Selects the features that need a version page.
  *
@@ -119,7 +108,7 @@ export async function runNormalize(options: NormalizeOptions, io: NormalizeIO): 
   const manifestPath = resolve(options.manifestPath)
   let manifest: NormalizeManifest
   try {
-    manifest = parseManifest(manifestPath)
+    manifest = readManifestJson(manifestPath, 'normalize')
   } catch (error) {
     io.stderr(`${error instanceof Error ? error.message : String(error)}\n`)
     return 2

@@ -7,6 +7,7 @@ import { deliveryPatterns } from '../lines/move'
 import type { GithubRepository } from '../lines/protection'
 import { readLines } from '../lines/resolve'
 import { readManifestFileSafe } from '../manifest-file'
+import { parseManifestText } from '../manifest-text'
 import { classifyBlocker } from '../security/blocker/classify'
 import { ghApiIn, readPullRequest, type GhApi } from '../security/blocker/forge'
 import { scriptBoard, type TicketBoard } from '../security/blocker/ticket/board'
@@ -78,7 +79,7 @@ export async function securityTicketCommand(options: SecurityTicketOptions = {},
     const check = options.check?.trim() ?? ''
     if (check === '' || check.length > 500) throw new Error('--check takes the name of a check, as the pull request shows it, for example --check "Dependency security / Dependency security".')
     if (!(await fileExists(MANIFEST_FILE))) throw new Error(`No ${MANIFEST_FILE} found in the current directory: run this from the root of a SaaSFoundryAI project.`)
-    const manifest = JSON.parse((await readManifestFileSafe(MANIFEST_FILE)).bytes.toString('utf8')) as SaaSFoundryManifest
+    const manifest = parseManifestText((await readManifestFileSafe(MANIFEST_FILE)).bytes.toString('utf8'))
 
     const repository = await (deps.repository ?? (() => readPushRepository(process.cwd())))()
     const gh = deps.gh ?? ghApiIn(process.cwd())

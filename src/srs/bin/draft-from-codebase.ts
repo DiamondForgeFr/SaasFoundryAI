@@ -1,10 +1,10 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { getSrsBackend, listSrsBackends, SrsConfigError, SrsManifestSubset } from '../index'
 import { ScannerFinding } from '../scanners/types'
 import { collectFindings } from './codebase-scan'
-import { rejectUnknownOption, runFromCommandLine } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine } from './args'
 
 interface CodebaseManifest extends SrsManifestSubset {
   structure?: 'monorepo' | 'multirepo'
@@ -18,16 +18,6 @@ export interface DraftFromCodebaseOptions {
 export interface DraftFromCodebaseOutput {
   source: 'codebase'
   findings: ScannerFinding[]
-}
-
-function parseManifest(path: string): CodebaseManifest {
-  const raw = readFileSync(path, 'utf8')
-  try {
-    return JSON.parse(raw) as CodebaseManifest
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`draft-from-codebase: failed to parse ${path} as JSON — ${message}`)
-  }
 }
 
 export async function runDraftFromCodebase(options: DraftFromCodebaseOptions): Promise<number> {
@@ -51,7 +41,7 @@ export async function runDraftFromCodebase(options: DraftFromCodebaseOptions): P
   const manifestPath = resolve(options.manifestPath)
   let manifest: CodebaseManifest
   try {
-    manifest = parseManifest(manifestPath)
+    manifest = readManifestJson(manifestPath, 'draft-from-codebase')
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
     return 2

@@ -8,7 +8,7 @@ import { formatHumanReport, formatJsonReport } from '../eval/report'
 import { buildReviewPacket } from '../eval/review-packet'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { collectFindings } from './codebase-scan'
-import { rejectUnknownOption, runFromCommandLine } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine } from './args'
 
 interface EvalManifest extends SrsManifestSubset {
   structure?: 'monorepo' | 'multirepo' | 'cli'
@@ -44,16 +44,6 @@ function defaultIo(): EvalSrsIO {
   }
 }
 
-function parseManifest(path: string): EvalManifest {
-  const raw = readFileSync(path, 'utf8')
-  try {
-    return JSON.parse(raw) as EvalManifest
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`eval: failed to parse ${path} as JSON — ${message}`)
-  }
-}
-
 export async function runEvalSrs(options: EvalSrsOptions, io: EvalSrsIO = defaultIo()): Promise<number> {
   const scanRoot = resolve(options.scanPath && options.scanPath.trim().length > 0 ? options.scanPath : process.cwd())
   if (!existsSync(scanRoot) || !statSync(scanRoot).isDirectory()) {
@@ -64,7 +54,7 @@ export async function runEvalSrs(options: EvalSrsOptions, io: EvalSrsIO = defaul
   const manifestPath = resolve(options.manifestPath)
   let manifest: EvalManifest
   try {
-    manifest = parseManifest(manifestPath)
+    manifest = readManifestJson(manifestPath, 'eval')
   } catch (error) {
     io.stderr(`${error instanceof Error ? error.message : String(error)}\n`)
     return 2

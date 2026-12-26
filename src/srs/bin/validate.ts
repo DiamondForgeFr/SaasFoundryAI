@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
-import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 import { checkSpec, normalizeCandidates } from './write-srs'
 
 export interface ValidateOptions {
@@ -79,7 +79,7 @@ export async function runValidate(options: ValidateOptions): Promise<number> {
   const manifestPath = resolve(options.manifestPath)
   let manifest: SrsManifestSubset
   try {
-    const parsed = readJson(manifestPath)
+    const parsed = readManifestJson<unknown>(manifestPath, 'validate')
     // A spec passed where the manifest goes used to read as "tools.srs.backend is not set" (#877)
     if (looksLikeSpec(parsed)) {
       process.stderr.write(`validate: ${options.manifestPath} is a DraftCandidate spec, not a manifest — check it with \`sf srs validate --spec ${options.manifestPath}\`.\n`)

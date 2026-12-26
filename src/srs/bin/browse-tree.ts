@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { PageRef } from '../../builders/srs/types'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
-import { rejectUnknownOption, runFromCommandLine } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine } from './args'
 
 export interface BrowseTreeOptions {
   parentId: string
@@ -15,16 +14,6 @@ export interface BrowseTreeOutput {
   children: PageRef[]
 }
 
-function parseManifest(path: string): SrsManifestSubset {
-  const raw = readFileSync(path, 'utf8')
-  try {
-    return JSON.parse(raw) as SrsManifestSubset
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`browse-tree: failed to parse ${path} as JSON — ${message}`)
-  }
-}
-
 export async function runBrowseTree(options: BrowseTreeOptions): Promise<number> {
   if (!options.parentId || options.parentId.trim().length === 0) {
     process.stderr.write('browse-tree: --parent <id> is required.\n')
@@ -34,7 +23,7 @@ export async function runBrowseTree(options: BrowseTreeOptions): Promise<number>
   const manifestPath = resolve(options.manifestPath)
   let manifest: SrsManifestSubset
   try {
-    manifest = parseManifest(manifestPath)
+    manifest = readManifestJson(manifestPath, 'browse-tree')
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
     return 2

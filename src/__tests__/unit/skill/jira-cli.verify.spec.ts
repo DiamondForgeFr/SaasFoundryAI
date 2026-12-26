@@ -159,7 +159,7 @@ const ROWS: Row[] = [
     'no project key',
     (_site, manifest) => delete manifest.workflow.ticketKey,
     { mapping: 'fail invalid', project: 'fail blocked', ...all(AFTER_PROJECT, 'fail blocked'), 'board-columns': 'warn blocked' },
-    ['holds no Jira project key']
+    ['holds no Jira project key\nRun `sf workflow set-ticket-key <KEY>`.']
   ],
   [
     'a key that is a path',

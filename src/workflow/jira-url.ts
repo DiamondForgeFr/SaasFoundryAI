@@ -18,14 +18,21 @@ type BoardFields = Pick<WorkflowConfig, 'tool' | 'projectUrl'>
 const HOST = /^\s*(?:(?:[a-z][a-z0-9+.-]*:)?\/\/)*(?:[^/?#@]*@)?([^/?#:\s]*)/i
 const hostOf = (url: string): string => HOST.exec(url)?.[1] ?? ''
 
+const isOnGitHub = (url: unknown): boolean => typeof url === 'string' && /(?:^|\.)github\.com$/i.test(hostOf(url))
+
 /** Whether a value is the address of an Atlassian site, compared on its host: a path or a query that names one is not. */
 function isAtlassianSite(value: unknown): boolean {
   return typeof value === 'string' && /(?:^|\.)atlassian\.net\.?$/i.test(hostOf(value))
 }
 
-/** The URL of the board, for a tool that has one. Jira has none, whatever the manifest holds, and an Atlassian site is no board of another tool. */
+/**
+ * The URL of the board, to show or to open, for a tool that has one. Jira has none, whatever the manifest holds, and an Atlassian site is no board of another
+ * tool. A Jira site can have any other host, so with GitHub Projects only a URL on github.com is a board.
+ */
 export function boardUrlOf(workflow: BoardFields | undefined): string | undefined {
-  return workflow?.tool === 'jira' || isAtlassianSite(workflow?.projectUrl) ? undefined : workflow?.projectUrl
+  const url = workflow?.projectUrl
+  if (workflow?.tool === 'jira' || isAtlassianSite(url)) return undefined
+  return workflow?.tool === 'github-projects' && url && !isOnGitHub(url) ? undefined : url
 }
 
 /** Whether a Jira manifest still holds the URL of its site, in whatever shape it was written. */
@@ -65,7 +72,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function jiraKeyFromUrl(url: string): string | undefined {
   // The one host that is known not to be a Jira site. A Jira site can have any other name.
-  if (!/^https?:\/\//i.test(url) || /(?:^|\.)github\.com$/i.test(hostOf(url))) return undefined
+  if (!/^https?:\/\//i.test(url) || isOnGitHub(url)) return undefined
   const [, ...path] = url
     .replace(/^(?:https?:\/\/)+/i, '')
     .replace(/[?#].*$/s, '')
@@ -73,6 +80,8 @@ export function jiraKeyFromUrl(url: string): string | undefined {
   const segments = path.filter((segment) => segment !== '')
   const keys = segments.flatMap((segment, index) => {
     const form = KEY_AFTER.get(segment)
+    // A project of Bitbucket, whose key need not be the one of Jira
+    if (segment === 'projects' && segments[index + 2] === 'repos') return ['']
     return form ? [form.exec(segments[index + 1] ?? '')?.[1] ?? ''] : []
   })
   const [key] = keys

@@ -495,6 +495,42 @@ describe('updateCommand profile transition', () => {
     FULL_TRANSITION_BUDGET_MS
   )
 
+  // #1577 — the transition commits migration 007 as well, and no later update runs it: what follows the key is brought to it at once
+  it(
+    'brings the files of a Jira project to the key read in its old URL',
+    async () => {
+      const manifest = harnessManifest()
+      manifest.workflow = {
+        tool: 'jira',
+        projectUrl: 'https://your-domain.atlassian.net/browse/ABC',
+        workingBranch: 'develop',
+        commitFormat: { pattern: 'type(#N): description', requireTicket: true, types: ['feat', 'fix'] }
+      }
+      const before = JSON.stringify(manifest, null, 2)
+      await writeFile('.saasfoundry.json', before)
+      const printed: string[] = []
+      jest.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => void printed.push(parts.join(' ')))
+      jest.spyOn(console, 'error').mockImplementation(() => {})
+      const written = jest.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => printed.push(String(chunk)) > 0) as typeof process.stdout.write)
+
+      await updateCommand({ ...technicalOptions, dryRun: true, json: true })
+      expect(JSON.parse(printed.join('')).ticketKey).toMatchObject({ projectKey: 'ABC', fromUrl: true, urlRemoved: true })
+      expect(await readFile('.saasfoundry.json', 'utf8')).toBe(before)
+      written.mockRestore()
+
+      await updateCommand(technicalOptions)
+      const after = JSON.parse(await readFile('.saasfoundry.json', 'utf8')) as SaaSFoundryManifest
+      expect(classifyProjectCapabilities(after).effectiveProfile).toBe('full')
+      expect(after.workflow).toMatchObject({ ticketKey: { style: 'key', projectKey: 'ABC' }, commitFormat: { pattern: 'type(N): description' } })
+      expect(after.workflow).not.toHaveProperty('projectUrl')
+      expect(await readFile('commitlint.config.mjs', 'utf8')).toContain('ABC')
+      // The stack is rendered with the key: the step finds the rest, and says what became of the URL
+      expect(printed.join('\n')).toContain('Removed workflow.projectUrl')
+      expect(printed.join('\n')).not.toMatch(/your-domain|atlassian\.net/)
+    },
+    FULL_TRANSITION_BUDGET_MS
+  )
+
   it(
     'keeps the placement of the CI a project recorded through the full-profile commit (#1415)',
     async () => {

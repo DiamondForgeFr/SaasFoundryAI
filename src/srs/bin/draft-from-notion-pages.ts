@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { RawContent } from '../../builders/srs/types'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
-import { rejectUnknownOption, runFromCommandLine } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine } from './args'
 
 export interface DraftFromNotionPagesOptions {
   pageIds: string[]
@@ -15,16 +14,6 @@ export interface DraftFromNotionPagesOutput {
   pages: RawContent[]
 }
 
-function parseManifest(path: string): SrsManifestSubset {
-  const raw = readFileSync(path, 'utf8')
-  try {
-    return JSON.parse(raw) as SrsManifestSubset
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`draft-from-notion-pages: failed to parse ${path} as JSON — ${message}`)
-  }
-}
-
 export async function runDraftFromNotionPages(options: DraftFromNotionPagesOptions): Promise<number> {
   if (!options.pageIds || options.pageIds.length === 0) {
     process.stderr.write('draft-from-notion-pages: --ids <id1,id2,...> is required (at least one page).\n')
@@ -34,7 +23,7 @@ export async function runDraftFromNotionPages(options: DraftFromNotionPagesOptio
   const manifestPath = resolve(options.manifestPath)
   let manifest: SrsManifestSubset
   try {
-    manifest = parseManifest(manifestPath)
+    manifest = readManifestJson(manifestPath, 'draft-from-notion-pages')
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
     return 2
