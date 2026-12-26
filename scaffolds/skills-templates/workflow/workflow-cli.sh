@@ -590,6 +590,11 @@ read_ticket_status() {
   IFS=$'\037' read -r TICKET_STATUS TICKET_DRIFT readable TICKET_STATUS_ID TICKET_RECORD_STATUS TICKET_RECORD_AT <<<"$facts"
   [[ -n "$readable" || "$WORKFLOW_TOOL" == github-projects ]] || TICKET_DRIFT=unread
   [[ "$TICKET_DRIFT" != unread ]] || return 1
+  # Whoever edits the ticket can write its record, which ends up in a guard and in a command to paste: only a status of the workflow is
+  # one, and anything else is no record
+  if [[ "$TICKET_RECORD_STATUS" == *[\"\`\$\\]* ]] || ! status_in_sequence "$TICKET_RECORD_STATUS"; then TICKET_RECORD_STATUS=""; fi
+  [[ "$TICKET_RECORD_AT" != *[!0-9TZ:.+-]* ]] || TICKET_RECORD_AT=""
+  if [[ "$TICKET_DRIFT" == moved && -n "$TICKET_STATUS" && -z "$TICKET_RECORD_STATUS" ]]; then TICKET_DRIFT=unrecorded; fi
   TICKET_FROM=$TICKET_STATUS
   [[ "$TICKET_DRIFT" != moved || -z "$TICKET_RECORD_STATUS" ]] || TICKET_FROM=$TICKET_RECORD_STATUS
 }
@@ -654,7 +659,12 @@ warn_drift() {
   if [[ -z "$TICKET_FROM" ]]; then
     echo "  Map that status in .saasfoundry.json, or take the ticket to a status of the workflow: ${TICKET_MOVE_COMMAND} ${ticket} <status>" >&2
   elif [[ "$TICKET_DRIFT" == unrecorded ]]; then
-    echo "  To keep it: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\". Its guards run, and the move is recorded." >&2
+    if adopts_past_testing "$TICKET_STATUS"; then
+      echo "  To keep it: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\", judged as a move from AI testing, since nothing says the ticket was tested." >&2
+      echo "  Otherwise record an earlier status first: $(adoption_command "$ticket" "$TICKET_STATUS")" >&2
+    else
+      echo "  To keep it: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\". Its guards run, and the move is recorded." >&2
+    fi
   else
     if [[ -z "$TICKET_STATUS" ]]; then
       echo "  To keep it: map that status in .saasfoundry.json first." >&2
@@ -670,9 +680,28 @@ drift_way_back() {
   echo "move it back to '${TICKET_FROM}' in $(board_name), or run ${TICKET_MOVE_COMMAND} $1 \"${TICKET_FROM}\""
 }
 
-# After the refusal of a guard that judged the move from the record: the status it names is not the one the board shows
+# adopts_past_testing <target>: whether a move there, on what read_ticket_status set, would take a ticket with no record past a Human
+# testing that no guard saw. Adopting one at an earlier status is free. A workflow without Human testing has nothing to skip here.
+adopts_past_testing() {
+  [[ "$TICKET_DRIFT" == unrecorded || ("$TICKET_DRIFT" == moved && -z "$TICKET_RECORD_STATUS") ]] || return 1
+  status_in_sequence "Human Testing" && { is_in_review_target "$1" || is_done_target "$1"; }
+}
+
+# The earlier status to record first. For Done it is one that a merged pull request leads on from: both testing statuses then need an open one
+adoption_command() {
+  local earlier="AI testing"
+  ! is_done_target "$2" || earlier="In progress"
+  echo "${TICKET_MOVE_COMMAND} $1 \"${earlier}\""
+}
+
+# After the refusal of a guard that judged the move <ticket> <target> from another status than the one the board shows
 explain_judged_from() {
   local held="a status the workflow does not map"
+  if adopts_past_testing "$2"; then
+    echo "  This move was judged as one from AI testing: no guarded move is on record, so nothing says the ticket was tested." >&2
+    echo "  Record an earlier status first, and follow the workflow from there: $(adoption_command "$1" "$2")" >&2
+    return 0
+  fi
   [[ "$TICKET_DRIFT" == moved && "$TICKET_FROM" != "$TICKET_STATUS" ]] || return 0
   [[ -z "$TICKET_STATUS" ]] || held="'${TICKET_STATUS}'"
   echo "  This move was judged from '${TICKET_FROM}', its last guarded status: the ticket was moved outside the workflow since, and $(board_name) holds ${held}." >&2
@@ -700,6 +729,8 @@ refuse_drifted_sync() {
         echo "  Then map that status in .saasfoundry.json, or take the ticket to the status it should have: ${TICKET_MOVE_COMMAND} ${ticket} <status>" >&2
       elif [[ "$TICKET_DRIFT" == moved ]]; then
         echo "  Then $(drift_way_back "$ticket"), and follow the workflow from there." >&2
+      elif adopts_past_testing "$TICKET_STATUS"; then
+        echo "  Then record an earlier status, and follow the workflow from there: $(adoption_command "$ticket" "$target")" >&2
       else
         echo "  Then record the status it is at, and follow the workflow from there: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\"" >&2
       fi
@@ -1135,6 +1166,8 @@ check_nature_guard() {
   [[ -n "$current_status" ]] || let_unread_through "$TICKET_STATUS_CODE" "$ticket" status || return 1
   local current_normalized
   current_normalized=$(echo "$current_status" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
+  # With no record nothing says that the ticket was tested (#1578): past the review, it needs what AI testing asks. An Epic is not tested
+  if adopts_past_testing "$target" && [[ "$(get_ticket_issue_type "$ticket" 2>/dev/null)" != "sf-epic" ]]; then current_normalized="ai testing"; fi
 
   # Only fire when coming from AI Testing — Human Testing → In Review and
   # In Review → Done are the standard routes and need no nature check.
@@ -5116,7 +5149,9 @@ sync_ticket_merge() {
   fi
   # Before "already Done" and "not In Review" (#1578): a ticket dragged there was not synchronized, it was moved past its guards
   read_ticket_status "$ticket" || true
-  refuse_drifted_sync "$ticket" "Done" in-review && return 2
+  local acts_on=in-review
+  ! adopts_past_testing "Done" || acts_on=none
+  refuse_drifted_sync "$ticket" "Done" "$acts_on" && return 2
   status=$TICKET_STATUS
   case "$(status_slug "$status")" in
     done) echo "Ticket ${TICKET_REF}${ticket} is already Done; nothing to synchronize."; return 0 ;;
@@ -5375,7 +5410,7 @@ sync_ticket_review() {
     if ! review_labels_permit "$labels"; then
       acts_on=()
     elif status_in_sequence "Human Testing" && ! grep -qx 'nature:internal' <<<"$labels"; then
-      acts_on=(human-testing)
+      if adopts_past_testing "In review"; then acts_on=(); else acts_on=(human-testing); fi
     fi
     refuse_drifted_sync "$ticket" "In review" ${acts_on[@]+"${acts_on[@]}"}
     return 2
@@ -5793,7 +5828,7 @@ case "$COMMAND" in
       exit 2
     fi
     if ! check_spike_guard "$TICKET" "$TARGET"; then
-      explain_judged_from "$TICKET"
+      explain_judged_from "$TICKET" "$TARGET"
       exit 2
     fi
     if ! check_complexity_guard "$TICKET" "$TARGET"; then
@@ -5803,7 +5838,7 @@ case "$COMMAND" in
       exit 2
     fi
     if ! check_nature_guard "$TICKET" "$TARGET"; then
-      explain_judged_from "$TICKET"
+      explain_judged_from "$TICKET" "$TARGET"
       exit 2
     fi
     if ! check_ui_mockup_guard "$TICKET" "$TARGET"; then
