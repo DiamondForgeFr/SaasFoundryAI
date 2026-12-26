@@ -12,6 +12,9 @@ Before asking the user anything about scope, backend, or module choices, **read 
 3. Only surface scope questions for things that are **not** resolvable from the manifest (e.g. genuine product decisions). If a precondition is `fail`, route the user to the relevant install/config
    CLI (`sf workflow`, `sf skill install`, etc.) instead of asking scope questions.
 
+This rule exists because AI sessions historically asked users to re-pick the SRS backend (notion/atlassian/local-markdown) and parent page even though both were already in the manifest — those answers
+must come from `.saasfoundry.json`, not from a fresh dialogue.
+
 ## 🌐 Output language
 
 Everything produced here — SRS pages, tickets and their comments, code comments, commit messages, docs — is written in the language declared in `.saasfoundry.json` → `language`, which is English on
@@ -56,7 +59,8 @@ shortcuts reintroduce exactly the cross-version drift the framework was built to
 - **Read the playbook first** — Before editing `src/types.ts`, `schemas/saasfoundry-manifest.schema.json`, any installer's deposited templates, or any file under `src/migrations/`, read
   `.claude/docs/migration-framework.md`. It covers the registry pattern, the file-naming convention, the conflict-aware writer, and worked examples for both manifest renames and module file splits.
 - **At the status transition** — Before moving a ticket whose diff touches one of those files out of AI Testing, verify that the change ships its numbered migration (`src/migrations/manifest/NNN-*.ts`
-  for a manifest shape change, a `ModuleMigration` on the installer's `migrations` array for a module file-set change) and read the playbook before approving the transition.
+  for a manifest shape change, a `ModuleMigration` on the installer's `migrations` array for a module file-set change) and read the playbook before approving the transition. Inline manifest
+  mutations and "let users fix it manually" shortcuts are refused.
 
 ### Harness evolutions — mirrored in SaaSFoundry itself
 
@@ -69,7 +73,7 @@ tried. Whatever the ticket changes among these, its commits also carry the repos
 - a `modules.harness` field → this repository's `.saasfoundry.json` (recorded with its own CLI command, never by hand).
 
 Regenerate with three separate calls (the guard hook refuses a chained line): `npm run build`, then `node bin/sf.js agents refresh --scope shared`, then `npx prettier --write .saasfoundry.json`, and
-commit the result with the change.
+commit the result with the change. A ticket that leaves this repository behind the harness it ships is not done.
 
 ### Reading before acting
 
@@ -143,6 +147,7 @@ scripts/              # Version management (tag-manager.sh)
 - Types: feat, fix, docs, style, refactor, perf, test, chore, ci, build, revert
 - Scope (ticket number) is required by commitlint
 - Max header length: 100 characters
+- Husky enforces commit format and local commit checks; heavy Docker validation runs explicitly during AI Testing
 - RC branches (`rc-*`) trigger automated version management
 
 ## Code Conventions
@@ -169,6 +174,7 @@ scripts/              # Version management (tag-manager.sh)
 - Dev database: `docker-compose.db.yml` (port 5435 by default — `sf new` moves to the next free port and records the choice in `.saasfoundry.json` → `ports`, see #584)
 - External network: `docker network create saasfoundry-network`
 - API health check: `GET /api/health`
+- Build tests: `Dockerfile.test` + `tests/docker/` — generates real projects and runs `npm install` + `tsc` + `nest build` + `vite build`
 
 ## Important Context
 
