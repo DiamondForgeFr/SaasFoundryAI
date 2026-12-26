@@ -23,7 +23,7 @@ jest.mock('../../../utils/workflow-board', () => {
 import { regenerateInTempDir } from '../../../commands/update'
 import { workflowCommand } from '../../../commands/workflow'
 import { projectMultirepoChildManifest } from '../../../installers/agent-topology'
-import type { SaaSFoundryManifest } from '../../../types'
+import { skillsTemplatesPath, type SaaSFoundryManifest } from '../../../types'
 import { hashFileContent } from '../../../utils'
 import { boardToolRefusal } from '../../../utils/board-adapter-contract'
 import { SHIPPED_COMMITLINT_CONFIG } from '../../../workflow/commitlint-config'
@@ -57,7 +57,7 @@ let out: string[]
 let err: string[]
 let questions: Question[]
 
-const at = (file: string): string => join(s.project, file)
+const at = (...parts: string[]): string => join(s.project, ...parts)
 const read = (file: string): string => readFileSync(at(file), 'utf8')
 const saved = (): SaaSFoundryManifest => JSON.parse(read('.saasfoundry.json'))
 const plain = (text: string): string => text.replace(/\u001b\[[0-9;]*m/g, '')
@@ -488,6 +488,17 @@ const template = (tool: string, name = `With ${tool}`): void => {
   writeFileSync(join(folder, `with-${tool}.json`), JSON.stringify({ name, tool, statuses: manifestOf('solo').workflow.statuses, workingBranch: 'develop', prTargetBranch: 'develop' }))
 }
 
+const contentsOf = (root: string): Record<string, string> =>
+  Object.fromEntries(
+    readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name))
+      .map((file): [string, string] => [relative(root, file), readFileSync(file, 'utf8')])
+      .sort()
+  )
+const SHIPPED_ADAPTER = contentsOf(join(skillsTemplatesPath, 'tools/jira'))
+const adapterIn = (folder = ''): Record<string, string> => contentsOf(at(folder, '.claude/skills/sf-tool-jira'))
+
 describe('what is written', () => {
   const args = (content: unknown = mapping('solo')): string[] => ['solo', '--project-key', 'PROJ', '--mapping', mappingFile(content)]
   const LIB = '.claude/skills/sf-tool-jira/lib/verify.sh'
@@ -514,9 +525,11 @@ describe('what is written', () => {
   it('completes an adapter that lost a part, and keeps a file that was edited, with a proposal beside it', async () => {
     projectWith()
     const shipped = read(LIB)
-    rmSync(at(LIB))
+    // Every part, whatever the adapter ships: a file added to it later is covered too
+    for (const file of Object.keys(SHIPPED_ADAPTER)) rmSync(at('.claude/skills/sf-tool-jira', file))
     expect((await use(siteOf('team-managed', 'solo'), args())).code).toBe(0)
     expect(read(LIB)).toBe(shipped)
+    expect(adapterIn()).toEqual(SHIPPED_ADAPTER)
 
     write(LIB, '# mine\n')
     expect((await use(siteOf('team-managed', 'solo'), args())).code).toBe(0)
@@ -576,7 +589,7 @@ describe('a generated multirepo project', () => {
     expect(said()).toContain('✅ Workflow template "with-jira" applied')
     for (const name of ['api', 'web']) {
       expect(appWorkflow(name)).toMatchObject({ tool: 'jira', jira: mapping('solo') })
-      expect(existsSync(at(app(name, '.claude/skills/sf-tool-jira/lib/verify.sh')))).toBe(true)
+      expect(adapterIn(app(name))).toEqual(SHIPPED_ADAPTER)
       expect(read(app(name, 'AGENTS.md'))).toContain('- **Tool**: jira\n- **Project Key**: PROJ\n')
       expect(read(app(name, 'AGENTS.md'))).not.toContain('- **Tool**: GitHub Projects')
       expect(read(app(name, '.claude/skills/sf-workflow/SKILL.md'))).toContain('Jira')
