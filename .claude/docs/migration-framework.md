@@ -60,6 +60,16 @@ See:
 
 The dispatcher logs `Manifest migrated: vX → vY` per run, with one line per applied migration. Idempotent — a second `sf update` is a no-op.
 
+### A new entry in a list the project owns
+
+`workflow.issueTypes` is read as a closed list, and no step of `sf update` merges defaults into it: a type the harness adds reaches an existing project through a migration only
+(`006-declare-spike-type`, #1533). Append the entry, keep every other one as written, leave alone a list that already names it, and leave an absent or empty list as it is. Take the entry from the
+constant the presets use (`SPIKE_ISSUE_TYPE`, `src/workflow/issue-types.ts`). Because a migration runs once, a project that removes the entry later keeps it out, which a reconciler run on every update
+could not tell.
+
+A migration stays pure: what has to happen outside the project (here, the type of the GitHub organisation) is a step of `sf update` that runs after the manifest is written, asks before it writes
+anything shared, calls nobody on a dry run or a scripted one, and never fails the update (`src/commands/update.issue-types.ts`).
+
 ---
 
 ## Module migrations
@@ -215,6 +225,7 @@ src/migrations/
 │   ├── 003-classify-harness-capability.ts
 │   ├── 004-ticket-scoped-branch-naming.ts
 │   ├── 005-declare-ci-placement.ts
+│   ├── 006-declare-spike-type.ts
 │   ├── index.ts            # exports `manifestMigrations` array
 │   ├── registry.ts         # `runManifestMigrations`, `targetManifestVersion`
 │   └── types.ts            # `ManifestMigration`

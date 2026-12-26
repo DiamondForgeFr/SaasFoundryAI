@@ -16,6 +16,7 @@ import { planTechnicalStackAdoption, technicalStackDryRunReport } from '../scaff
 import { applyTechnicalStackTransition } from '../scaffold/technical-stack.transaction'
 import type { Answers, ProjectPorts, SaaSFoundryManifest } from '../types'
 import { isProjectSlug, setDefaultDbCredentials } from '../utils'
+import { logSpikeTypeReport, type SpikeTypeReport } from './update.issue-types'
 import { buildTechnicalTransitionPrefillFromOptions, type ConflictStrategy, type UpdateCommandOptions, type UpdateDryRunReport, type UpdateTargetProfile } from './update.options'
 
 export interface ProfileTransitionDecision {
@@ -150,11 +151,15 @@ export interface HandleProfileTransitionOptions {
   cliVersion: string
   conflictStrategy: ConflictStrategy
   recoveryPending?: boolean
+  /** The board side of the pending sf-spike migration (#1533), for the preview of a transition that commits the migrated manifest. */
+  spikeType?: SpikeTypeReport
 }
 
 export interface HandleProfileTransitionResult {
   handled: boolean
   addHarness?: boolean
+  /** The transition wrote the project, its manifest included. */
+  applied?: boolean
   profileTransition?: UpdateDryRunReport['profileTransition']
 }
 
@@ -164,7 +169,7 @@ export interface HandleProfileTransitionResult {
  * harness projects use the recoverable additive technical transaction.
  */
 export async function handleProfileTransition(options: HandleProfileTransitionOptions): Promise<HandleProfileTransitionResult> {
-  const { opts, targetProfile, manifest, manifestPath, manifestBytes, cliVersion, conflictStrategy, recoveryPending = false } = options
+  const { opts, targetProfile, manifest, manifestPath, manifestBytes, cliVersion, conflictStrategy, recoveryPending = false, spikeType } = options
   const capabilities = classifyProjectCapabilities(manifest)
   const decision = decideProfileTransition(capabilities, targetProfile)
   const report = baseReport(manifest, cliVersion, conflictStrategy)
@@ -289,6 +294,7 @@ export async function handleProfileTransition(options: HandleProfileTransitionOp
   const ports = projectPorts(resolved)
   if (config.dbCredentials) config.dbCredentials = setDefaultDbCredentials({ ...config.dbCredentials, port: String(ports.db) })
 
+  let applied = false
   await withTemporaryTechnicalStack({ config, ports }, async (candidate) => {
     const preliminary = buildTechnicalTransitionManifest({ current: manifest, config, ports, cliVersion })
     await finalizeTechnicalAdoptionCandidate({ candidate, projectRoot: '.', manifest: preliminary, cliVersion })
@@ -317,9 +323,11 @@ export async function handleProfileTransition(options: HandleProfileTransitionOp
     }
 
     if (opts.dryRun) {
+      if (spikeType) report.spikeType = spikeType
       if (opts.json) emitJson(report)
       else {
         console.log(chalk.green(`  Ready: ${plan.summary.add} file(s) would be added; ${plan.summary.compatible} compatible file(s) would be kept.`))
+        if (spikeType) logSpikeTypeReport(spikeType)
       }
       return
     }
@@ -333,8 +341,9 @@ export async function handleProfileTransition(options: HandleProfileTransitionOp
       nextManifest: nextManifestBytes,
       manifestPath
     })
+    applied = true
     console.log(chalk.green(`  Technical stack adopted: ${result.created.length} file(s) created; profile is now full.`))
   })
 
-  return { handled: true }
+  return { handled: true, applied }
 }

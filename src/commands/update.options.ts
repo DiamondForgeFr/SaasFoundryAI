@@ -6,14 +6,15 @@ import { AdvancedSkillCredentials } from '../prompts/skills.prompts'
 import type { ProjectCapabilities } from '../project-capabilities'
 import type { TechnicalStackDryRunReport } from '../scaffold/technical-stack.planner'
 import type { Answers, DbCredentials, S3Credentials } from '../types'
+import type { SpikeTypeReport } from './update.issue-types'
 import { parseWorkflowFlag } from './workflow-flag'
 
 export type ConflictStrategy = 'keep' | 'replace' | 'save-new'
 /**
- * What an update rewrites in a file it keeps: the CLI version a manifest follows, its file baselines, its language block, and the scan
+ * What an update rewrites in a file it keeps: the CLI version a manifest follows, its file baselines, its language block, its issue types, and the scan
  * declaration (`security` of a manifest, `ci.security` of `.molten/project.json`).
  */
-export type ManifestWriteChange = 'version' | 'fileHashes' | 'language' | 'security' | 'ci.security'
+export type ManifestWriteChange = 'version' | 'fileHashes' | 'language' | 'workflow.issueTypes' | 'security' | 'ci.security'
 export type UpdateTargetProfile = 'full'
 
 export interface UpdateCommandOptions {
@@ -125,6 +126,12 @@ export interface UpdateDryRunReport {
       }
   /** Module migrations the real update would run, with what each would change (#938). */
   moduleMigrations?: PendingModuleMigrations[]
+  /**
+   * The `sf-spike` type a project generated before it receives (#1533): whether the manifest gets the entry, and what the real update does on the
+   * board. The dry run does not call GitHub, so it cannot say which types the organisation lacks. Absent when the migration has already run, and when
+   * the project declares no issue type or uses no ticket tool.
+   */
+  spikeType?: SpikeTypeReport
   /**
    * One dependency scan per project (#1387): the scans the project already has besides the harness's, the developer's recorded choice, whether the
    * real update would ask (interactively, once) and whether the harness may install its own. Absent when the project has no other scan and no choice.
