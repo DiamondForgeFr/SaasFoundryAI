@@ -44,7 +44,7 @@ const bytesOf = (path: string): Promise<Buffer | undefined> =>
   })
 
 /** The folder is there, and no link in its path leads a write elsewhere. */
-async function isRealFolder(root: string, folder: string): Promise<boolean> {
+export async function isRealFolder(root: string, folder: string): Promise<boolean> {
   const real = await realpath(join(root, folder)).catch(() => undefined)
   return real !== undefined && real === join(await realpath(root), folder)
 }

@@ -673,6 +673,11 @@ warn_drift() {
   local ticket=$1
   [[ "$TICKET_DRIFT" == moved || "$TICKET_DRIFT" == unrecorded ]] || return 0
   printf '%b⚠ %s%b\n' "$ERR_YELLOW" "$(describe_drift "$ticket")" "$ERR_NC" >&2
+  # Closed on the board, as explain_spike_decision says to where there is no decision command: no command of the workflow would record it
+  if is_done_target "$TICKET_STATUS" && ! spike_has_decision && ticket_is_spike "$ticket"; then
+    echo "  It is a spike, closed in $(board_name) itself: it stays there, and nothing is left to do." >&2
+    return 0
+  fi
   # A drafting ticket never goes to testing nor to review: read only where one of them would be the advice
   if { is_srs_blocked_target "$TICKET_STATUS" || is_srs_blocked_target "$TICKET_FROM"; } && [[ -n "$(get_ticket_srs_label "$ticket" 2>/dev/null)" ]]; then
     echo "  $(drafting_way "$ticket")" >&2

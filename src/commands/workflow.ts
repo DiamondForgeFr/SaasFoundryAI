@@ -35,7 +35,7 @@ import {
   NO_JIRA_PROJECT_KEY,
   templateArgument
 } from '../utils/workflow-board'
-import { refreshToolFiles, tracesOfJira } from '../installers/workflow-tool-files'
+import { isRealFolder, refreshToolFiles, tracesOfJira } from '../installers/workflow-tool-files'
 import { claudeSettingsRoots, logHarnessSettings, syncHarnessSettings } from '../harness/harness-settings'
 import { REVIEW_LISTENER_PATH } from '../installers/harness.migrations'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
@@ -412,9 +412,9 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
 
   // The commands of the Jira board that only read are allowed like those of the GitHub one. The merge adds, and takes nothing away
   if (appliedManifest.workflow?.tool === 'jira') {
-    // An app that is a link belongs to another checkout, and is not touched
+    // An app reached through a link belongs to another checkout, and is not touched
     for (const root of await claudeSettingsRoots(process.cwd(), appliedManifest)) {
-      if (!(await fs.lstat(path.join(process.cwd(), root))).isSymbolicLink()) logHarnessSettings([await syncHarnessSettings(process.cwd(), root, { tool: 'jira' })])
+      if (await isRealFolder(process.cwd(), root)) logHarnessSettings([await syncHarnessSettings(process.cwd(), root, { tool: 'jira' })])
     }
     await warnOfReviewListeners(process.cwd(), appliedManifest)
   }

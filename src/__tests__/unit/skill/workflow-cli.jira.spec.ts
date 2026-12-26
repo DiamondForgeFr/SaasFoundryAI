@@ -272,6 +272,17 @@ describe('a spike made by hand in Jira, which has no spike decision yet', () => 
     expect([back.code, now(site)]).toEqual([0, [STATUS_IDS.Backlog, 'Backlog']])
   })
 
+  it.each([
+    ['status', 'Backlog'],
+    ['next', 'Backlog'],
+    ['status', undefined]
+  ])('stays closed once Jira closed it, as the messages say to: %s, last guarded %s, advises no command', async (command, last) => {
+    const told = await spike(siteAt('Done', last, SPIKE), command, '42')
+    expect([told.code, told.writes]).toEqual([0, []])
+    expect(told.text).toContain('It is a spike, closed in Jira itself: it stays there, and nothing is left to do.')
+    expect(told.text).not.toMatch(/To keep it|To go back|Otherwise record|If the board offers|update-status/)
+  })
+
   it('follows the ordinary guards once Jira gives it another type: the other way out', async () => {
     const site = siteAt('In Progress', 'In Progress', { ...SPIKE, type: '10011' })
     const unlabelled = await spike(site, 'update-status', '42', 'AI testing')

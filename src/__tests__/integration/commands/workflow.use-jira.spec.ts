@@ -659,6 +659,16 @@ describe('a generated multirepo project', () => {
     expect(contentsOf(elsewhere)).toEqual(before)
   })
 
+  it('touches no app when the folder that holds them is the link', async () => {
+    const elsewhere = join(s.dir, 'apps-elsewhere')
+    renameSync(at('apps'), elsewhere)
+    symlinkSync(elsewhere, at('apps'))
+    const before = contentsOf(elsewhere)
+    expect((await use(siteOf('team-managed', 'solo'), toJira())).code).toBe(0)
+    for (const name of ['api', 'web']) expect(said()).toContain(`apps/acme-${name} does not follow yet: it is reached through a link.`)
+    expect(contentsOf(elsewhere)).toEqual(before)
+  })
+
   it('takes along the copy of the skill each app of a monorepo holds, there and back', async () => {
     await generated('monorepo')
     const folders = ['apps/api', 'apps/web']
