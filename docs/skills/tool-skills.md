@@ -276,6 +276,31 @@ It needs more access than `whoami`:
 - a scoped token also needs `read:workflow:jira` (in beta at Atlassian), and `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` and `read:project:jira` for the board columns. Its
   write scope cannot be read without writing, so `verify` always warns about it.
 
+### Reading and writing the text of a ticket
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12          # title and description, as Markdown
+.claude/skills/sf-tool-jira/jira-cli.sh get-ticket PROJ-12 --json   # the state, labels, status and every comment too
+.claude/skills/sf-tool-jira/jira-cli.sh comment PROJ-12 report.md   # or - to read the text on stdin
+```
+
+You write Markdown, and the adapter converts it to the format of Jira (ADF) and back. Headings, lists, code, bold and `http`, `https` or `mailto` links keep their formatting. A table becomes a block
+of code. Everything else stays text: `@name` notifies nobody. What somebody else wrote in Jira is read the same way: a mention gives `@someone`, a file gives `[attachment]`.
+
+`get-ticket --json` gives every comment, or exits `1` and prints nothing. That is the case when a page cannot be read, or when a comment is deleted while it reads: run it again. It never tells who
+wrote a comment (`authorAssociation` is `null`), nor the address of the ticket.
+
+`comment` needs the _Add comments_ permission, and the scope `write:jira-work` for a scoped token. It sends one comment, never a mention, and these cases differ from GitHub:
+
+| What happens                                                 | What the command does                                                                                                   |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| The text passes 32,767 characters once converted             | Sends the whole text as one block of code, which costs less, and says so                                                |
+| It is still too long                                         | Exits `2` and sends nothing: shorten it, or link to a page that holds the detail                                        |
+| It is empty, holds a NUL or is not UTF-8                     | Exits `2` and sends nothing                                                                                             |
+| The project is a service desk, or of a kind it does not know | Exits `2` and sends nothing, since customers could read the comment: write it in Jira yourself, as an internal note     |
+| Jira refuses it                                              | Exits `1`, and says that nothing was recorded and why                                                                   |
+| Jira's answer is lost (network, timeout, 409, 5xx, a signal) | Exits `1`, and says that it does not know. It never sends the comment again: read the ticket before you run the command |
+
 ### Coming from the first Jira script
 
 The earlier `jira-cli.sh` read its secrets from `~/.claude/credentials/jira/` and from `.claude/skills/sf-tool-jira/.env`. Neither is read any more: once `whoami` answers with the new source, delete

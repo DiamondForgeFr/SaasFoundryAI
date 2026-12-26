@@ -61,6 +61,8 @@ jira_header() {
 # One request, no retry. The sentinel keeps the trailing blank lines a command substitution would drop.
 jira_send() {
   local url="$1" method="$2" body="$3" response code line blank=$'\r\n\r\n'
+  # The status of an earlier try is never the one of this request
+  JIRA_STATUS='' JIRA_BODY=''
   jira_curl_config "$method" "$url" "$body"
   response="$(
     printf '%s' "$_jira_config" | curl -q -K - 2>/dev/null
@@ -109,6 +111,13 @@ jira_only_reads() {
   return 1
 }
 
+# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). A comment never is: the first one may have been
+# recorded, and the second would be there twice.
+jira_may_resend() {
+  jira_only_reads "$1" "$2" && return 0
+  [[ "$2" != */comment ]] && jira_header Retry-After >/dev/null
+}
+
 jira_request() {
   local method="$1" path="$2" body="${3:-}" base url delay retries=0 waited=0
   # A path that does not start with / could change the host of the URL.
@@ -120,14 +129,15 @@ jira_request() {
   fi
   url="$base$path"
   if [[ -n "$body" ]]; then
-    body="$(printf '%s' "$body" | jq -c . 2>/dev/null)" || jira_die "the request body is not JSON"
+    # Nothing, with exit 0, is no body either: a write is never sent without the one it was given
+    body="$(printf '%s' "$body" | jq -c . 2>/dev/null)" && [[ -n "$body" ]] || jira_die "the request body is not JSON"
   fi
 
   while :; do
     jira_send "$url" "$method" "$body"
     [[ "$JIRA_STATUS" == 429 || "$JIRA_STATUS" == 503 ]] || return 0
-    # A 429 was not processed. A 503 may have been: a write is sent again only when Jira asks for it (DS-BRD-010).
-    if [[ "$JIRA_STATUS" == 503 ]] && ! jira_only_reads "$method" "$path" && ! jira_header Retry-After >/dev/null; then
+    # A 429 was not processed. A 503 may have been.
+    if [[ "$JIRA_STATUS" == 503 ]] && ! jira_may_resend "$method" "$path"; then
       jira_die "Jira is unavailable (HTTP 503): the $method was not sent again, since it may have been applied. Check in Jira before retrying."
     fi
     [[ "$retries" -lt "$JIRA_MAX_RETRIES" ]] || break

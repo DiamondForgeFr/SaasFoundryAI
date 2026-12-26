@@ -12,17 +12,18 @@ export -n ATLASSIAN_SITE ATLASSIAN_EMAIL ATLASSIAN_API_TOKEN ATLASSIAN_CLOUD_ID 
 # Colors, only on a terminal and never when NO_COLOR is set (https://no-color.org, #1346): a tool that runs this
 # script and reads its messages gets plain text. stdout and stderr are checked apart, since messages go to both:
 # RED and the others colour what goes to stdout, ERR_RED and the others what goes to stderr.
-RED='' NC=''
+RED='' GREEN='' NC=''
 if [[ -z "${NO_COLOR:-}" && -t 1 ]]; then
-  RED='\033[0;31m' NC='\033[0m'
+  RED='\033[0;31m' GREEN='\033[0;32m' NC='\033[0m'
 fi
 ERR_RED='' ERR_NC=''
 if [[ -z "${NO_COLOR:-}" && -t 2 ]]; then
   ERR_RED='\033[0;31m' ERR_NC='\033[0m'
 fi
 
-# A second line for the message, and what stdout must hold, when a command stops: set by the command, never by the environment.
-JIRA_DIE_NOTE='' JIRA_DIE_JSON=''
+# What a command that stops says beside its message, set by the command and never by the environment: a second line, what stdout must hold, and for a write
+# what became of it (it takes the `Error:` line, and the message comes after it as the cause).
+JIRA_DIE_NOTE='' JIRA_DIE_JSON='' JIRA_DIE_OUTCOME='' JIRA_STATUS=''
 
 jira_end() {
   [[ -z "$JIRA_DIE_JSON" ]] || printf '%s\n' "$JIRA_DIE_JSON"
@@ -31,7 +32,8 @@ jira_end() {
 
 # jira_die <message> [exit code, 1 without one]. The message goes through %s: nothing in it is read as an escape.
 jira_die() {
-  printf '%b%s%b\n' "$ERR_RED" "Error: $1" "$ERR_NC" >&2
+  printf '%b%s%b\n' "$ERR_RED" "Error: ${JIRA_DIE_OUTCOME:-$1}" "$ERR_NC" >&2
+  [[ -z "$JIRA_DIE_OUTCOME" ]] || printf 'Cause: %s\n' "$1" >&2
   [[ -z "$JIRA_DIE_NOTE" ]] || printf '%s\n' "$JIRA_DIE_NOTE" >&2
   jira_end "${2:-1}"
 }
@@ -50,6 +52,9 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/verify.sh" || jira_die "lib/verify.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/board.sh
 . "$JIRA_LIB_DIR/board.sh" || jira_die "lib/board.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/text.sh
+. "$JIRA_LIB_DIR/text.sh" || jira_die "lib/text.sh is missing next to jira-cli.sh: run sf update"
+[[ -f "$JIRA_LIB_DIR/adf.jq" ]] || jira_die "lib/adf.jq is missing next to jira-cli.sh: run sf update"
 
 # The manifest every command reads. Set here, so nothing in the environment can point it elsewhere; only --manifest does.
 JIRA_MANIFEST=.saasfoundry.json
@@ -73,6 +78,10 @@ Reads of one ticket, by its key (PROJ-12). They write nothing, and exit 1 when J
   get-complexity <ticket>    bug, low, medium, complex or (none)
   get-issue-type <ticket>    {"name","id"}: the type of the workflow, and the id of the Jira one
   get-parent <ticket>        {"number","title"}; exits 1 with nothing on stdout when there is none
+  get-ticket <ticket> [--json]   title and description, as Markdown; with --json the state, labels, status and every comment too, or exit 1
+
+Its text. Markdown in, and a comment is never sent twice:
+  comment <ticket> <file|->  add a comment. Exits 2 with nothing sent when the text cannot be one, or when customers could read it
 
 Credentials, first source that holds a token (never a mix of two):
   1. environment: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN, ATLASSIAN_CLOUD_ID (scoped token)
@@ -159,6 +168,8 @@ case "$COMMAND" in
   get-complexity) jira_show_complexity "$@" ;;
   get-issue-type) jira_show_issue_type "$@" ;;
   get-parent) jira_show_parent "$@" ;;
+  get-ticket) jira_show_ticket "$@" ;;
+  comment) jira_comment "$@" ;;
   help | --help | -h)
     show_help
     ;;
@@ -178,7 +189,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: whoami, verify, describe, status, get-labels, get-complexity, get-issue-type, get-parent, help"
+    echo "Available commands: whoami, verify, describe, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, help"
     exit 1
     ;;
 esac

@@ -15,13 +15,16 @@ JIRA_FACT_JQ="$JIRA_NAME_JQ"'
   def shape($expected): if type == $expected then . else error("shape") end;
   def id: if is_id then . else error("shape") end;'
 
+# What every filter may use beside the above, for a command that sets it: `include "adf";` in lib/text.sh. jq wants it first.
+JIRA_FACT_INCLUDE=''
+
 jira_fact() {
   local filter="$1" data=''
   shift
   # Never in a subshell: a refusal of jira_request has to end the script
   jira_request "$@"
   if [[ "$JIRA_STATUS" == 2?? ]]; then
-    data="$(printf '%s' "$JIRA_BODY" | jq -c --arg project "$JIRA_PROJECT_ID" "$JIRA_FACT_JQ $filter" 2>/dev/null)" || data=''
+    data="$(printf '%s' "$JIRA_BODY" | jq -c -L "$JIRA_LIB_DIR" --arg project "$JIRA_PROJECT_ID" "$JIRA_FACT_INCLUDE $JIRA_FACT_JQ $filter" 2>/dev/null)" || data=''
     [[ "$data" != *$'\n'* ]] || data=''
   fi
   JIRA_BODY=''
