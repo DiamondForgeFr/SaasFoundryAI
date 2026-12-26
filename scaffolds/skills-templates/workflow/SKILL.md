@@ -104,4 +104,4 @@ Several tickets in one PR, a stacked PR, a release ticket or the review listener
 
 ## Where this sits in a new project
 
-This skill carries phases 5 to 7 (create the tickets, base setup, features) of the zero-to-project flow that `tool-saasfoundry` maps ("The zero-to-project flow"). On a resumed session, run `tool-saasfoundry`'s `scripts/recap.sh` before assuming a phase.
+This skill carries phases 5 to 7 (create the tickets, base setup, features) of the zero-to-project flow that `tool-saasfoundry` maps ("The zero-to-project flow"). On a resumed session, run `tool-saasfoundry`'s `scripts/recap.sh` before assuming a phase: it reads the manifest and the board, never the chat history.

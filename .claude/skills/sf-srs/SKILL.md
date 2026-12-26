@@ -163,6 +163,6 @@ An `update-fr` patch is refused or stops midway, or the user wants the reminders
 ## Where this sits in the zero-to-project flow
 
 This skill carries phase 4, _write the SRS_, of the flow a user walks when they arrive with a POC and no project. `tool-saasfoundry` holds the map under "The zero-to-project flow". Phase 4 starts from
-a manifest that declares the backend and from the intake record of the challenge phase, and ends when pages exist under the SRS root page.
+a manifest that declares the backend and from the intake record of the challenge phase, and ends when pages exist under the SRS root page. It never runs before phase 3, which creates the manifest.
 
-On a resumed session, run `tool-saasfoundry`'s `scripts/recap.sh` before assuming a phase.
+On a resumed session, run `tool-saasfoundry`'s `scripts/recap.sh` before assuming anything: it reads the phase from the manifest and the board, never from chat history.

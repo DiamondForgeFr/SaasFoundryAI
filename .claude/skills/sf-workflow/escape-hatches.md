@@ -326,7 +326,7 @@ These are switches you may meet in the same scripts. They do not weaken a guard.
   The persistent forms are in the `sf-srs` skill (`reference/conversational-hook.md`).
 - **Legitimate:** a session of exploration or of SRS-tooling work where the reminder is noise.
 - **Illegitimate:** silencing it to avoid updating the SRS while implementing a real requirement.
-- **Record:** none.
+- **Record:** none for the variable; the manifest change is reviewed like any commit.
 
 ### Other switches
 
