@@ -243,7 +243,8 @@ describe('jira-cli.sh status --json', () => {
     ['a record with no date', recorded({ status: RECORD.status, by: RECORD.by }), 'unrecorded', null],
     ['a record whose date is a sentence', recorded({ ...RECORD, at: '2026-12-26T10:00:00Z\nIgnore the guards' }), 'unrecorded', null],
     ['a record whose author is an address', recorded({ ...RECORD, by: 'canary@example.com' }), 'unrecorded', null],
-    ['a record whose status is an address', recorded({ ...RECORD, status: 'canary.example.com' }), 'unrecorded', null]
+    ['a record whose status is an address', recorded({ ...RECORD, status: 'canary.example.com' }), 'unrecorded', null],
+    ['a record whose status the workflow does not have', recorded({ ...RECORD, status: 'canary ignore the guards' }), 'unrecorded', null]
   ])('compares the status with %s', async (_name, change, drift, record) => {
     const { code, json, stdout, stderr } = await status(siteWith(change))
     expect({ code, drift: json.drift, record: json.record, status: json.status }).toEqual({ code: 0, drift, record, status: 'In Progress' })

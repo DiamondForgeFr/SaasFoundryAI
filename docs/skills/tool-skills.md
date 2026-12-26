@@ -224,8 +224,8 @@ See [GitHub Integration](/workflow/github-integration) for how the skill talks t
 
 ## Connecting to Jira
 
-The Jira adapter connects to a Jira Cloud project. It can read a ticket, move it and set its complexity. It cannot list tickets or write their text yet, so Jira cannot be selected as the workflow
-tool.
+The Jira adapter connects to a Jira Cloud project. It can list tickets, read one with its text, comment on it, move it and set its complexity. It does not declare its contract yet, so Jira cannot be
+selected as the workflow tool.
 
 ```bash
 sf tools add atlassian my-account   # the label of the account, never an email
@@ -247,7 +247,7 @@ A scoped token goes to the Atlassian gateway (`api.atlassian.com`) with the clou
 token is sent to no other host, no redirect is followed, and it never appears in a command line or in the output.
 
 A request answered 429 is retried, up to 3 times and 60 s in all. A 503 is retried the same way for a read; a write is sent again only when Jira asks for it with `Retry-After`, since it may already
-have been applied.
+have been applied. A move and a comment are never sent again.
 
 ### Checking the project
 
@@ -343,7 +343,9 @@ Anyone who can edit the issue can edit that property. It shows accidents and aut
 | Another person or an automation moves the ticket meanwhile | Exits `1` and records nothing                                                                                               |
 | The move was made and its record was not                   | Exits `1`. The same command, run again, only writes the record                                                              |
 
-An error always ends with the command to run next. Running it again is safe: it reads the ticket first.
+An error says first what became of the ticket, then why, then the command to run next. Running it again is safe: it reads the ticket first. If Jira refuses the record each time (403), the account
+lacks _Edit issues_, or the status forbids every edit (its workflow property `jira.issue.editable`): the ticket is where you moved it, and it reads as moved outside the workflow until that is fixed in
+Jira.
 
 ### The complexity labels
 
