@@ -11,14 +11,18 @@ import { hasWorkflowSection, injectWorkflowSection, installWorkflowSkill, isShip
 
 /**
  * The files of a project that follow its workflow tool, when `sf workflow use` moves it to Jira or away from it (#1577): the adapter at the root, and in each
- * app of a multirepo project, which is a checkout of its own, the adapter, the workflow skill and the workflow section of the instructions.
+ * app of a multirepo project, which is a checkout of its own, the adapter, the workflow skill and the workflow section of the instructions. The apps of a
+ * monorepo hold a copy of the skill and of the adapter too. Its script runs only in the project root, but the skill is the one an agent reads when it works in
+ * the app, with the tool and the statuses it names: it follows as well.
  *
  * A file is replaced only when it is known to be the CLI's: its bytes have the hash recorded in a manifest, or a status document ships as it is. Any other one
  * is kept, with the new version beside it under `.saasfoundry.new`.
  */
 export interface ToolFilesResult {
-  /** Paths from the project root. */
+  /** The files whose content changed, as paths from the project root. */
   written: string[]
+  /** The files that are as the CLI writes them, changed by this run or not: their hash is the one to record. */
+  ours: string[]
   /** Kept as they are, each with a proposal to merge. */
   kept: string[]
   /** Edited status documents the new preset has not: where each one is now. */
@@ -68,7 +72,10 @@ async function place(source: string, files: string[], root: string, folder: stri
     const found = await lstat(target).catch(() => undefined)
     if (found !== undefined && !found.isFile()) throw new Error(`${path} is not a regular file`)
     const [current, next] = [await bytesOf(target), await readFile(join(source, file))]
-    if (current?.equals(next)) continue
+    if (current?.equals(next)) {
+      result.ours.push(path)
+      continue
+    }
     const ours = current === undefined || baselines[path] === hashFileContent(current) || (await isStatusDocOfOurs(file, current))
     await mkdir(dirname(target), { recursive: true })
     if (!ours) {
@@ -79,6 +86,7 @@ async function place(source: string, files: string[], root: string, folder: stri
     await copyFile(join(source, file), target)
     await chmod(target, (await stat(join(source, file))).mode)
     result.written.push(path)
+    result.ours.push(path)
   }
 }
 
@@ -95,7 +103,7 @@ async function placeAdapter(root: string, tool: AdapterTool, baselines: Hashes, 
 }
 
 /** One app: rendered in a folder of its own first, so that nothing of the app is replaced before it is compared. */
-async function refreshApp(root: string, app: string, workflow: WorkflowConfig & { tool: AdapterTool }, baselines: Hashes, result: ToolFilesResult): Promise<void> {
+async function refreshApp(root: string, app: string, ownRepository: boolean, workflow: WorkflowConfig & { tool: AdapterTool }, baselines: Hashes, result: ToolFilesResult): Promise<void> {
   const folder = join(root, app)
   const own: Hashes = Object.fromEntries(
     Object.entries(baselines)
@@ -110,11 +118,13 @@ async function refreshApp(root: string, app: string, workflow: WorkflowConfig & 
     const skills = files.filter((file) => file.startsWith('.claude/'))
     const docs = new Set(files.filter((file) => file.startsWith(`${WORKFLOW_SKILL_DIR}/statuses/`)).map((file) => posix.basename(file)))
     await assertInside(root, `${app}/${WORKFLOW_SKILL_DIR}/statuses`)
+    await place(staging, skills, root, app, baselines, result)
+    // Only once the new documents are there: an app that stops above keeps those it had
     const retired = await retireStatusDocs(resolve(skillsTemplatesPath, 'workflow'), join(folder, WORKFLOW_SKILL_DIR, 'statuses'), docs, own)
     result.setAside.push(...retired.kept.map(({ keptAs }) => posix.join(app, keptAs)))
-    await place(staging, skills, root, app, baselines, result)
-    // The review listener of GitHub belongs to the project once it is there
-    for (const file of files.filter((name) => !skills.includes(name))) if ((await bytesOf(join(folder, file))) === undefined) await place(staging, [file], root, app, baselines, result)
+    // The review listener of GitHub belongs to the project once it is there. GitHub reads it at the top of a repository only
+    for (const file of files.filter((name) => ownRepository && !skills.includes(name)))
+      if ((await bytesOf(join(folder, file))) === undefined) await place(staging, [file], root, app, baselines, result)
   } finally {
     await rm(staging, { recursive: true, force: true })
   }
@@ -125,8 +135,9 @@ async function refreshApp(root: string, app: string, workflow: WorkflowConfig & 
     const before = await readFile(join(folder, instructions))
     await injectWorkflowSection({ targetPath: folder, workflow, projectUrl: workflow.projectUrl })
     const path = posix.join(app, instructions)
+    if (!before.equals(await readFile(join(folder, instructions)))) result.written.push(path)
     // Only the generated section changed. The file is recorded as ours again only when it was before
-    if (baselines[path] === hashFileContent(before)) result.written.push(path)
+    if (baselines[path] === hashFileContent(before)) result.ours.push(path)
   }
 }
 
@@ -140,7 +151,7 @@ async function record(root: string, folder: string, result: ToolFilesResult, pre
       .map(areaOf)
   )
   const hashes: Hashes = { ...previous }
-  for (const written of result.written.filter((file) => file.startsWith(prefix))) {
+  for (const written of result.ours.filter((file) => file.startsWith(prefix))) {
     const path = written.slice(prefix.length)
     if (areas.has(areaOf(path)) || path in hashes) hashes[path] = hashFileContent(await readFile(join(root, written)))
   }
@@ -163,51 +174,56 @@ async function manifestIn(folder: string): Promise<SaaSFoundryManifest> {
   return manifest
 }
 
+const appsOf = (manifest: SaaSFoundryManifest): string[] => ['api', 'web'].map((name) => (manifest.structure === 'multirepo' ? `apps/${manifest.projectName}-${name}` : `apps/${name}`))
+
+/**
+ * What still shows that the project was on Jira, once its root has left it (#1577): the manifest of a multirepo app, or an adapter, which nothing removes. An
+ * unfinished return is finished on the next run thanks to it, and a project that never was on Jira has none.
+ */
+export async function tracesOfJira(root: string, manifest: SaaSFoundryManifest): Promise<{ manifests: boolean; files: boolean }> {
+  const apps = appsOf(manifest)
+  const children = manifest.structure === 'multirepo' ? await Promise.all(apps.map((app) => readManifest(join(root, app)))) : []
+  const adapters = await Promise.all(['.', ...apps].map((folder) => stat(join(root, folder, '.claude/skills/sf-tool-jira')).catch(() => undefined)))
+  return { manifests: children.some((child) => child?.workflow?.tool === 'jira'), files: adapters.some((found) => found !== undefined) }
+}
+
 /** Brings the tool files of the project to the workflow it was just given. `applied` is the manifest of the root as written. */
 export async function refreshToolFiles(root: string, applied: SaaSFoundryManifest): Promise<ToolFilesResult> {
-  const result: ToolFilesResult = { written: [], kept: [], setAside: [], unfinished: [], failed: false }
+  const result: ToolFilesResult = { written: [], ours: [], kept: [], setAside: [], unfinished: [], failed: false }
   const workflow = applied.workflow!
-  const tool = workflow.tool
-  if (tool !== 'jira' && tool !== 'github-projects') return result
+  // No tool has no file, but an app still has to follow
+  const tool = workflow.tool === 'jira' || workflow.tool === 'github-projects' ? workflow.tool : undefined
+  const ownRepository = applied.structure === 'multirepo'
   const baselines = (await manifestIn(root)).fileHashes ?? {}
 
   try {
-    await placeAdapter(root, tool, baselines, result)
+    if (tool) await placeAdapter(root, tool, baselines, result)
   } catch (error) {
     result.failed = true
     result.unfinished.push({ path: 'The project root', why: messageOf(error) })
   }
 
-  for (const name of applied.structure === 'multirepo' ? ['api', 'web'] : []) {
-    const app = `apps/${applied.projectName}-${name}`
+  for (const app of appsOf(applied)) {
     const stop = (why: string): void => void result.unfinished.push({ path: app, why })
+    const kept = result.kept.length
     try {
-      if ((await stat(join(root, app)).catch(() => undefined)) === undefined) {
-        stop('it is not here')
-        continue
+      if (ownRepository) {
+        const why = await whyNotFollowing(root, app, workflow.tool)
+        if (why !== undefined) {
+          stop(why)
+          continue
+        }
+        if (!tool) continue
+        const child = await manifestIn(join(root, app))
+        const ofApp = Object.fromEntries(Object.entries(child.fileHashes ?? {}).map(([path, hash]) => [`${app}/${path}`, hash]))
+        // The files are rendered from the root: its template says which status documents go with its statuses
+        await refreshApp(root, app, ownRepository, { ...child.workflow, template: workflow.template, tool }, { ...ofApp, ...baselines }, result)
+        await record(root, app, result, child.fileHashes)
+      } else {
+        // An app of a monorepo is a folder of the project: with no copy of the skill, it has nothing to follow
+        if (!tool || (await lstat(join(root, app, WORKFLOW_SKILL_DIR)).catch(() => undefined)) === undefined) continue
+        await refreshApp(root, app, ownRepository, { ...workflow, tool }, baselines, result)
       }
-      if (!(await isRealFolder(root, app))) {
-        stop('it is reached through a link')
-        continue
-      }
-      if ((await bytesOf(join(root, app, '.saasfoundry.json'))) === undefined) {
-        stop('it has no .saasfoundry.json')
-        continue
-      }
-      const child = await manifestIn(join(root, app))
-      if (child.workflow?.tool !== tool) {
-        stop('its .saasfoundry.json does not follow the root')
-        continue
-      }
-      if (!(await isRealFolder(root, `${app}/${WORKFLOW_SKILL_DIR}`))) {
-        stop('it holds no workflow skill')
-        continue
-      }
-      const ofApp = Object.fromEntries(Object.entries(child.fileHashes ?? {}).map(([path, hash]) => [`${app}/${path}`, hash]))
-      const kept = result.kept.length
-      // The files are rendered from the root: its template says which status documents go with its statuses
-      await refreshApp(root, app, { ...child.workflow, template: workflow.template, tool }, { ...ofApp, ...baselines }, result)
-      await record(root, app, result, child.fileHashes)
       if (result.kept.length > kept) stop('it holds edited files, which were kept')
     } catch (error) {
       result.failed = true
@@ -216,4 +232,14 @@ export async function refreshToolFiles(root: string, applied: SaaSFoundryManifes
   }
   await record(root, '.', result, (await manifestIn(root)).fileHashes)
   return result
+}
+
+/** Why nothing can be done in an app of a multirepo project, or `undefined`. None of these is a failure: the app is not a part of this checkout, or not ready. */
+async function whyNotFollowing(root: string, app: string, tool: string): Promise<string | undefined> {
+  if ((await stat(join(root, app)).catch(() => undefined)) === undefined) return 'it is not here'
+  if (!(await isRealFolder(root, app))) return 'it is reached through a link'
+  if ((await bytesOf(join(root, app, '.saasfoundry.json'))) === undefined) return 'it has no .saasfoundry.json'
+  if ((await manifestIn(join(root, app))).workflow?.tool !== tool) return 'its .saasfoundry.json does not follow the root'
+  if (tool !== 'none' && !(await isRealFolder(root, `${app}/${WORKFLOW_SKILL_DIR}`))) return 'it holds no workflow skill'
+  return undefined
 }

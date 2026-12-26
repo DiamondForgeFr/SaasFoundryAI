@@ -100,8 +100,8 @@ describe('the two readers', () => {
     ])
   })
 
-  // They turn the direction of what is around them: a name could show another status than its own
-  it.each(['\u202a', '\u202e', '\u2066', '\u2069'])('refuses a name that holds %j, and prints none of it', (character) => {
+  // They turn the direction of what is around them, or show nothing: a name could read as another one
+  it.each(['\u202a', '\u202e', '\u2066', '\u2069', '\u200b', '\u200e', '\u200f', '\u2060', '\ufeff'])('refuses a name that holds %j, and prints none of it', (character) => {
     const manifest = manifestOf({ set: { 'jira.statuses.Done.name': `Do${character}ne` } })
     const read = readJiraMapping(manifest)
     expect(!read.ok && read.faults.map(({ code }) => code)).toEqual(['name'])
@@ -111,7 +111,7 @@ describe('the two readers', () => {
     expect(schemaTakes(manifest.workflow.jira)).toBe(false)
   })
 
-  it.each(['\u2029', '\u202f', '\u2065', '\u206a'])('takes the characters beside them, %j', (character) => {
+  it.each(['\u2029', '\u202f', '\u2065', '\u206a', '\u200a', '\u200c', '\u200d', '\u2010'])('takes the characters beside them, and the joiners real languages need, %j', (character) => {
     const manifest = manifestOf({ set: { 'jira.statuses.Done.name': `Do${character}ne` } })
     expect([readJiraMapping(manifest).ok, shell(write(manifest), '').status, schemaTakes(manifest.workflow.jira)]).toEqual([true, 0, true])
   })

@@ -20,8 +20,10 @@ JIRA_ALWAYS_SENT='{"all":["project","issuetype","summary","description"],"subtas
 # What the manifest may hold, for every jq program of the adapter
 JIRA_NAME_JQ='
   def is_label: type == "string" and length >= 1 and length <= 255
-    # No control character, those that turn the direction of a text (U+202A to U+202E, U+2066 to U+2069) included
-    and (explode | all(.[]; . >= 32 and (. < 127 or . > 159) and (. < 8234 or . > 8238) and (. < 8294 or . > 8297)))
+    # No control character. U+202A to U+202E, U+2066 to U+2069, U+200E and U+200F turn the direction of a text, U+200B, U+2060 and U+FEFF show nothing
+    # and count as such. U+200C and U+200D do not: real languages need them
+    and (explode | all(.[]; . >= 32 and (. < 127 or . > 159) and (. < 8234 or . > 8238) and (. < 8294 or . > 8297)
+      and . != 8203 and . != 8206 and . != 8207 and . != 8288 and . != 65279))
     and (test("://|@|[^ .]\\.[A-Za-z]{2,}(?![A-Za-z0-9])|[Aa][Tt][Aa][Tt][Tt]") | not);
   # A text of the manifest in a message. A run of more than 32 characters with no space reads like a secret, whoever issued it.
   def is_shown: is_label and (test("[^ ]{33}") | not);

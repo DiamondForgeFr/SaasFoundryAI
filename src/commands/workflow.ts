@@ -35,7 +35,7 @@ import {
   NO_JIRA_PROJECT_KEY,
   templateArgument
 } from '../utils/workflow-board'
-import { refreshToolFiles } from '../installers/workflow-tool-files'
+import { refreshToolFiles, tracesOfJira } from '../installers/workflow-tool-files'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
@@ -363,7 +363,9 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     jiraSetup?.assertVerified(current)
   }
   let appliedManifest: SaaSFoundryManifest
-  const leavesJira = manifest.workflow?.tool === 'jira' && appliedTemplate.tool !== 'jira'
+  // The root leaves Jira once, and an app that could not follow then does on a later run
+  const traces = appliedTemplate.tool === 'jira' ? undefined : await tracesOfJira(process.cwd(), manifest)
+  const leavesJira = traces !== undefined && (manifest.workflow?.tool === 'jira' || traces.manifests)
   // The tickets become GitHub issues, or Jira keys (#1575, #1577): commitlint and the files that show a commit follow in the same write. A project that leaves
   // Jira for no tool keeps its key, and goes the same way: the apps of a multirepo project follow
   const declared = readTicketKey(manifest)
@@ -372,7 +374,7 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     (appliedTemplate.tool === 'github-projects' && (leavesJira || !hasNumberTickets(manifest.workflow)) ? { style: 'number' as const } : leavesJira && declared.ok ? declared.key : undefined)
   if (key !== undefined) {
     try {
-      const change = await applyTicketKey(process.cwd(), key, { also: applyTemplate })
+      const change = await applyTicketKey(process.cwd(), key, { also: applyTemplate, appsLeaveJira: leavesJira })
       reportTicketKeyChange(change)
       appliedManifest = change.manifest
     } catch (error) {
@@ -403,7 +405,7 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     }
   }
 
-  const followed = jiraSetup === undefined && !leavesJira ? true : await followTool(process.cwd(), appliedManifest, templateName)
+  const followed = jiraSetup === undefined && !leavesJira && !traces?.files ? true : await followTool(process.cwd(), appliedManifest, templateName)
 
   // Align the GitHub Project board with the new status set (best-effort).
   if (appliedManifest.workflow?.tool === 'github-projects' && appliedManifest.workflow.projectUrl && appliedManifest.workflow.statuses?.length) {
