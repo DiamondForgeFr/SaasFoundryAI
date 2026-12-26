@@ -217,11 +217,11 @@ Si une exécution est interrompue, ou si le champ a été posé à la main, rela
 
 `sf workflow use` avec un modèle GitHub Projects ramène un projet à clés aux numéros d'issue, dans les mêmes fichiers. Tout autre modèle garde la clé.
 
-| Code de sortie | Signification                                                                                                                                                                                                               |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`            | Le projet est comme demandé (changé maintenant, ou déjà). La commande nomme chaque fichier qui vous reste à changer                                                                                                         |
-| `2`            | Refus, et rien n'a été écrit : une valeur qui n'est pas une clé de projet, des clés avec GitHub Projects, pas de workflow, un manifeste illisible, un `.saasfoundry.new` qui est un lien, ou une application d'un multirepo |
-| `1`            | Une étape a échoué et chaque fichier a été remis comme il était. Si l'un n'a pas pu l'être, ou si le contrôle final du manifeste a échoué, le message le dit                                                                |
+| Code de sortie | Signification                                                                                                                                                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0`            | Le projet est comme demandé (changé maintenant, ou déjà). La commande nomme chaque fichier qui vous reste à changer                                                                                                                                    |
+| `2`            | Refus, et rien n'a été écrit : une valeur qui n'est pas une clé de projet, des clés avec GitHub Projects, pas de workflow, un manifeste illisible, un `.saasfoundry.new` qui est un lien ou que quelqu'un a modifié, ou une application d'un multirepo |
+| `1`            | Une étape a échoué et chaque fichier a été remis comme il était. Si l'un n'a pas pu l'être, ou si le contrôle final du manifeste a échoué, le message le dit                                                                                           |
 
 ### Trouver les lignes (`line list`)
 

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -211,7 +211,7 @@ describe('the manifests of a multirepo', () => {
 
     expect(await run('PROJ')).toBe(0)
     expect(manifestOf(API).workflow).toMatchObject({ tool: 'jira', ticketKey: { projectKey: 'PROJ' }, commitFormat: { pattern: 'type(N): description' }, localCi: { requiredStatuses: ['api'] } })
-    expect(manifestOf(API).workflow).not.toHaveProperty('projectUrl')
+    expect(manifestOf(API).workflow?.projectUrl).toBe('https://github.com/orgs/x/projects/1')
     expect(manifestOf('apps/acme-web/.saasfoundry.json').workflow?.ticketKey).toEqual({ style: 'key', projectKey: 'PROJ' })
 
     process.chdir(at('apps/acme-api'))
@@ -219,6 +219,51 @@ describe('the manifests of a multirepo', () => {
     expect(await run('OTHER')).toBe(2)
     expect(printed()).toContain('Run the command in the project root')
     expect(snapshot()).toEqual(before)
+  })
+})
+
+describe('the project URL of the apps', () => {
+  const SITE = 'https://your-domain.atlassian.net/browse/PROJ'
+  const BOARD = 'https://github.com/orgs/x/projects/1'
+  const API = 'apps/acme-api/.saasfoundry.json'
+  const WEB = 'apps/acme-web/.saasfoundry.json'
+
+  /** A root with a URL, and two apps still on GitHub Projects, one of them with its own. */
+  const behind = async (tool: string): Promise<void> => {
+    lightProject({ tool, projectUrl: SITE } as never, Object.fromEntries(COMMITLINT.multirepo.map((path) => [path, SHIPPED])), 'multirepo')
+    await writeMultirepoAgentManifests({ ...manifestOf(), modules: { harness: { version: 5 } } } as SaaSFoundryManifest, 'acme')
+    for (const [path, projectUrl] of [
+      [API, undefined],
+      [WEB, BOARD]
+    ] as const) {
+      const child = manifestOf(path)
+      write(path, JSON.stringify({ ...child, workflow: { ...child.workflow, tool: 'github-projects', projectUrl } }))
+    }
+  }
+
+  it('is never the Jira site of the root', async () => {
+    await behind('jira')
+    expect(await run('PROJ')).toBe(0)
+    for (const path of [API, WEB]) expect(manifestOf(path).workflow).toMatchObject({ tool: 'jira', ticketKey: { projectKey: 'PROJ' } })
+    expect(manifestOf(API).workflow).not.toHaveProperty('projectUrl')
+    expect(manifestOf(WEB).workflow?.projectUrl).toBe(BOARD)
+    expect(manifestOf().workflow?.projectUrl).toBe(SITE)
+  })
+
+  it('is not copied when the caller changes it, and goes when the caller takes it out', async () => {
+    await behind('jira')
+    const key = { style: 'key', projectKey: 'PROJ' } as const
+    await applyTicketKey(project, key, { also: (manifest) => void (manifest.workflow!.projectUrl = `${SITE}-2`) })
+    expect(manifestOf(API).workflow).not.toHaveProperty('projectUrl')
+    expect(manifestOf(WEB).workflow?.projectUrl).toBe(BOARD)
+    await applyTicketKey(project, key, { also: (manifest) => void delete manifest.workflow!.projectUrl })
+    expect(manifestOf(WEB).workflow).not.toHaveProperty('projectUrl')
+  })
+
+  it('follows the root with another tool', async () => {
+    await behind('none')
+    expect(await run('PROJ')).toBe(0)
+    for (const path of [API, WEB]) expect(manifestOf(path).workflow).toMatchObject({ tool: 'none', projectUrl: SITE })
   })
 })
 
@@ -304,7 +349,7 @@ describe('everything or nothing', () => {
     // One edited file, whose sidecar must go, and one whose earlier sidecar must stay as it was
     write('apps/api/commitlint.config.mjs', `${SHIPPED}// ours\n`)
     write('apps/web/commitlint.config.js', `${SHIPPED}// ours\n`)
-    write('apps/web/commitlint.config.js.saasfoundry.new', 'an earlier proposal\n')
+    write('apps/web/commitlint.config.js.saasfoundry.new', KEYED.split('PROJ').join('OLD'))
     const manifest = manifestOf()
     write('.saasfoundry.json', JSON.stringify({ ...manifest, fileHashes: { ...manifest.fileHashes, 'apps/web/commitlint.config.js': hashFileContent(SHIPPED) } }))
     const before = snapshot()
@@ -370,6 +415,36 @@ describe('everything or nothing', () => {
     await run('PROJ')
     expect(statSync(at('commitlint.config.mjs')).ino).not.toBe(inode)
     expect(Object.keys(snapshot())).toEqual(names)
+  })
+
+  it('leaves no temporary file when a file cannot be replaced', async () => {
+    lightProject()
+    const before = snapshot()
+    const fs = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const rename = fs.rename
+    const refused = jest.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (String(to).endsWith('commitlint.config.mjs')) throw new Error('the disk is full')
+      await rename(from, to)
+    })
+    spies.push(refused)
+    expect(await run('PROJ')).toBe(1)
+    expect(refused).toHaveBeenCalled()
+    expect(snapshot()).toEqual(before)
+  })
+
+  it.each(['PROJ', '--number'])('removes the temporary files of a killed run, and nothing else, with %s', async (asked) => {
+    lightProject({}, { 'commitlint.config.mjs': SHIPPED, [GUARD_PATH]: GUARD })
+    const id = '.sf-ticket-key-0f8fad5b-d9cb-469f-a165-70867728950e.tmp'
+    const ours = [`commitlint.config.mjs${id}`, `commitlint.config.mjs.saasfoundry.new${id}`, `${GUARD_PATH}${id}`, `AGENTS.md${id}`]
+    const theirs = [`other.mjs${id}`, `src/commitlint.config.mjs${id}`, 'commitlint.config.mjs.0f8fad5b-d9cb-469f-a165-70867728950e.tmp', 'README.md.sf-ticket-key-1.tmp', `${id}`]
+    for (const path of [...ours, ...theirs]) write(path, 'half a fi')
+    const outside = join(root, 'outside.txt')
+    writeFileSync(outside, 'theirs')
+    symlinkSync(outside, at(`README.md${id}`))
+    expect(await run(asked)).toBe(0)
+    expect(ours.filter((path) => existsSync(at(path)))).toEqual([])
+    expect(theirs.filter((path) => !existsSync(at(path)))).toEqual([])
+    expect(lstatSync(at(`README.md${id}`)).isSymbolicLink()).toBe(true)
   })
 
   it('writes what the caller adds in the same write, before the tool is checked', async () => {
@@ -481,6 +556,36 @@ describe('a manifest and files that disagree', () => {
     expect(printed()).toContain('Nothing to change')
     expect(printed()).not.toContain('⚠️')
     expect(snapshot()).toEqual(before)
+  })
+
+  it('leaves a number project whose commitlint also takes a key of its own', async () => {
+    const both = SHIPPED.replace('/^#\\d+$/.test(scope)', '/^#\\d+$/.test(scope) || /^ABC-[1-9][0-9]*$/.test(scope)')
+    expect(both).not.toBe(SHIPPED)
+    // The baseline of an earlier release, so that a proposal would not equal it
+    lightProject({}, { 'commitlint.config.mjs': '// earlier\n' })
+    write('commitlint.config.mjs', both)
+    write('apps/api/commitlint.config.mjs', both)
+    write('AGENTS.md', 'Ours: `<type>(<ticket>): <description>`.\n')
+    const before = snapshot()
+    expect(await run('--number')).toBe(0)
+    expect(printed()).toContain('Nothing to change')
+    expect(printed()).not.toContain('⚠️')
+    expect(snapshot()).toEqual(before)
+  })
+
+  it('refuses to write over a proposal someone changed, and never removes one', async () => {
+    lightProject({}, { 'commitlint.config.mjs': SHIPPED, 'README.md': README })
+    const proposal = 'commitlint.config.mjs.saasfoundry.new'
+    write('commitlint.config.mjs', `${SHIPPED}// ours\n`)
+    write(proposal, `${SHIPPED}// half merged\n`)
+    const before = snapshot()
+    expect(await run('PROJ')).toBe(2)
+    expect(printed()).toContain(`${proposal} holds a text this command did not write`)
+    expect(snapshot()).toEqual(before)
+
+    write('commitlint.config.mjs', KEYED)
+    expect(await run('PROJ')).toBe(0)
+    expect(read(proposal)).toBe(`${SHIPPED}// half merged\n`)
   })
 
   it('goes back without a proposal equal to what was edited from, and takes its own away', async () => {
