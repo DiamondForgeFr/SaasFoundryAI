@@ -187,9 +187,10 @@ route_to_tool() {
   adapter_permits "$tool" "${1:-}" || return $?
 
   # A move comes from here or not at all (#1578): an adapter that records the guarded moves refuses one without this marker, or it
-  # would record a move no guard saw. Set for that command alone, whoever sends it; the GitHub adapter ignores it.
-  if [[ "${1:-}" == update-status ]]; then
-    SF_WORKFLOW_ROUTED=update-status "$tool_cli" "$@"
+  # would record a move no guard saw. So does a closing, which is a move to Done where a board has no other way to close (#1579). Set for
+  # those commands alone, whoever sends them; the GitHub adapter ignores it.
+  if [[ "${1:-}" == update-status || "${1:-}" == close-ticket ]]; then
+    SF_WORKFLOW_ROUTED=$1 "$tool_cli" "$@"
     return $?
   fi
 
@@ -421,15 +422,22 @@ print_contract_refusal() {
 }
 
 # The refusal of an optional capability the adapter does not declare, on stderr (the caller exits 2): "this tool cannot".
-# $1 the tool, $2 what is refused in words, $3 the command that is not declared.
+# $1 the tool, $2 what is refused in words, then the commands that are not declared.
 refuse_undeclared() {
-  local tool=$1 what=$2 command=$3
+  local tool=$1 what=$2
+  shift 2
   echo -e "${ERR_RED}The '${tool}' adapter does not implement ${what} yet.${ERR_NC}" >&2
   if [[ "$tool" == none ]]; then
     echo "No ticket tool is configured (workflow.tool: none): there is no adapter to ask." >&2
   else
-    echo "Its capabilities (\`capabilities --json\`) do not declare '${command}'. Nothing was sent to it." >&2
+    echo "Its capabilities (\`capabilities --json\`) do not declare $(quoted_commands "$@"). Nothing was sent to it." >&2
   fi
+}
+# 'a', 'b'
+quoted_commands() {
+  local list
+  list=$(printf "'%s', " "$@")
+  printf '%s' "${list%, }"
 }
 
 # The gate of route_to_tool: returns 0 when the adapter declares the command, else prints why and returns 2. A refusal here is
@@ -1486,10 +1494,28 @@ project_declares_spikes() {
   jq -e 'any(.workflow.issueTypes[]?; (.name | ascii_downcase) == "sf-spike")' .saasfoundry.json >/dev/null 2>&1
 }
 
-# A board whose adapter creates no ticket (Jira today) has no decision command, so a spike it holds could never leave In progress (#1578): it
-# does not enter, and one that is there goes back to an earlier status. `require_spike_commands` asks for the same command.
+# What the life of a spike asks of an adapter, from its creation to each of its ends (#1579). It is one list, for the entry and for every way
+# out: a board that lacks one of them (Jira today) could hold a spike that never leaves In progress (#1578). So there every spike command is
+# refused, a spike does not enter In progress, and one that is there goes back to an earlier status.
+SPIKE_LIFE_COMMANDS=(get-ticket comment get-issue-type update-status create-ticket close-ticket find-tickets list-incomplete-children)
+
+# The commands among $@ the adapter does not declare, one on each line
+undeclared_commands() {
+  local command
+  for command in "$@"; do
+    adapter_declares "$WORKFLOW_TOOL" "$command" || echo "$command"
+  done
+}
+
+# The contract is read in this shell first, or each $(...) would read it again
 spike_has_decision() {
-  adapter_declares "$WORKFLOW_TOOL" create-ticket
+  load_adapter_contract "$WORKFLOW_TOOL"
+  [[ -z "$(undeclared_commands "${SPIKE_LIFE_COMMANDS[@]}")" ]]
+}
+
+# The GitHub adapter of this release declares every command asked of it: one that lacks some was not refreshed with this script
+explain_old_adapter() {
+  [[ "$WORKFLOW_TOOL" != github-projects ]] || echo "  This copy of the adapter is older than this script: refresh it with \`sf update\`, then run this again."
 }
 
 check_spike_guard() {
@@ -1500,7 +1526,12 @@ check_spike_guard() {
   [[ "$issue_type" == "sf-spike" ]] || return 0
 
   if ! spike_has_decision; then
-    [[ "$normalized" == "in progress" ]] || is_epic_barred_target "$target" || is_done_target "$target" || return 0
+    if [[ "$normalized" != "in progress" ]] && ! is_epic_barred_target "$target" && ! is_done_target "$target"; then
+      # An older copy of the GitHub adapter may hold a decision a whole one recorded, and that one still stands
+      [[ "$WORKFLOW_TOOL" == github-projects ]] || return 0
+      check_spike_revival_guard "$ticket" "$normalized"
+      return
+    fi
     echo "Error: spike ${TICKET_REF}${ticket} cannot enter '${target}'." >&2
     explain_spike_decision "$ticket" >&2
     explain_spike_mistype "$ticket" >&2
@@ -1530,10 +1561,16 @@ check_spike_guard() {
 
 # The decision of a spike: told by the refusal of a move and by `next`
 explain_spike_decision() {
-  local first
+  local first name missing=()
   if ! spike_has_decision; then
     first=$(manifest_statuses | head -n 1)
-    echo "  The '${WORKFLOW_TOOL}' adapter has no spike decision yet (its capabilities do not declare 'create-ticket'), and without one a spike would stay"
+    while IFS= read -r name; do missing+=("$name"); done < <(undeclared_commands "${SPIKE_LIFE_COMMANDS[@]}")
+    echo "  The '${WORKFLOW_TOOL}' adapter has no spike decision yet (its capabilities do not declare $(quoted_commands "${missing[@]}")), and without one a spike would stay"
+    if [[ "$WORKFLOW_TOOL" == github-projects ]]; then
+      echo "  In progress: it is not taken there."
+      explain_old_adapter
+      return 0
+    fi
     echo "  In progress: it is not taken there. Meanwhile, in $(board_name) itself:"
     echo "    - explore it from '${first:-Backlog}', with its notes in comments. If it is In progress or further, take it back: ${TICKET_MOVE_COMMAND} $1 \"${first:-Backlog}\""
     echo "    - once the developer has decided, write the decision in a comment and close the ticket there"
@@ -1688,20 +1725,35 @@ render_spike_record() {
   done
 }
 
-# require_spike_commands <what> <command...>: an adapter that lacks one of them is refused by name, before anything is written
+# require_spike_commands <what> <command...>: an adapter that lacks some of them is refused, with their names, before anything is sent to it
 require_spike_commands() {
-  local what=$1 command
+  local what=$1 name missing=()
   shift
   require_adapter_contract
-  for command in "$@"; do
-    adapter_declares "$WORKFLOW_TOOL" "$command" && continue
-    refuse_undeclared "$WORKFLOW_TOOL" "$what" "$command"
-    exit 2
-  done
+  while IFS= read -r name; do missing+=("$name"); done < <(undeclared_commands "$@")
+  [[ ${#missing[@]} -gt 0 ]] || return 0
+  refuse_undeclared "$WORKFLOW_TOOL" "$what" "${missing[@]}"
+  explain_old_adapter >&2
+  exit 2
 }
 
-require_spike_record_commands() {
-  require_spike_commands "the brainstorm record of a spike" "$@"
+# as_held <file>: the text as a ticket gives it back (#1579). A tool that keeps texts in a format of its own, and gives some back written another
+# way, declares `normal-text`; any other keeps a text as it is, and so does one with no contract, taken elsewhere to have every command. What is
+# posted is always the text itself, never this form, which may have lost a link: this one only tells whether what was read back is that text.
+# Returns the code of the tool, 2 for a text longer than a ticket takes.
+as_held() {
+  if adapter_declares "$WORKFLOW_TOOL" normal-text && [[ "$ADAPTER_CONTRACT_STATE" == declared ]]; then
+    route_to_tool "$WORKFLOW_TOOL" normal-text "$1" </dev/null
+  else
+    cat "$1"
+  fi
+}
+
+# Whether $SPIKE_TMP/again.md says what the Decision section that was read does ($SPIKE_TMP/decided.md). Exits when that cannot be told: taken
+# for "no", it would record the same thing twice.
+is_recorded_decision() {
+  as_held "$SPIKE_TMP/again.md" >"$SPIKE_TMP/again-held.md" || decide_refuse "$?" "What is recorded could not be compared with what you give."
+  [[ "$(cat "$SPIKE_TMP/again-held.md")" == "$(cat "$SPIKE_TMP/decided.md")" ]]
 }
 
 make_spike_tmp() {
@@ -1795,6 +1847,18 @@ check_spike_damage() {
   return 2
 }
 
+# Posts $SPIKE_TMP/next.md on ticket $1. How it will be read back is asked first ($SPIKE_TMP/next-held.md), so a text too long for the tool is
+# refused before it is sent. Returns the code of the tool: 2 when it took nothing.
+send_spike_text() {
+  local code=0
+  as_held "$SPIKE_TMP/next.md" >"$SPIKE_TMP/next-held.md" || code=$?
+  if [[ "$code" -ne 0 ]]; then
+    [[ "$code" -eq 2 ]] || echo "  How the tool would give the text back is not known, so nothing was sent." >&2
+    return "$code"
+  fi
+  route_to_tool "$WORKFLOW_TOOL" comment "$1" "$SPIKE_TMP/next.md" </dev/null >/dev/null
+}
+
 # Was $SPIKE_TMP/next.md recorded? Only the text read back proves it: another session may have posted while this post was lost. The
 # tool has no compare-and-swap, so another revision may also stand next to this one: nothing is lost, but the current one then lacks
 # what the other says. $2 is the number of the revision, $3 how many there were before.
@@ -1804,11 +1868,11 @@ confirm_spike_post() {
     echo "  Revision ${revision} was posted, but could not be checked." >&2
     return 1
   fi
-  if ! jq -e --rawfile posted "$SPIKE_TMP/next.md" 'def text: until((endswith("\n") or endswith(" ")) | not; .[:-1]); ($posted | text) as $posted | any(.revisions[]; (.body | text) == $posted)' <<<"$SPIKE_RECORDS" >/dev/null; then
+  if ! jq -e --rawfile posted "$SPIKE_TMP/next-held.md" 'def text: until((endswith("\n") or endswith(" ")) | not; .[:-1]); ($posted | text) as $posted | any(.revisions[]; (.body | text) == $posted)' <<<"$SPIKE_RECORDS" >/dev/null; then
     echo -e "${ERR_RED}✗ Revision ${revision} was posted on ${TICKET_REF}${ticket}, but is not read back as one: the post was lost or changed by the tool, or its account is not an owner, a member or a collaborator of the repository. Read the ticket before you try again.${ERR_NC}" >&2
     return 1
   fi
-  if [[ "$(count_spike_revisions)" -ne $((before + 1)) || "$(cat "$SPIKE_TMP/next.md")" != "$(cat "$SPIKE_TMP/current.md")" ]]; then
+  if [[ "$(count_spike_revisions)" -ne $((before + 1)) || "$(cat "$SPIKE_TMP/next-held.md")" != "$(cat "$SPIKE_TMP/current.md")" ]]; then
     echo -e "${ERR_RED}✗ Another revision of ${TICKET_REF}${ticket} was written at the same time as this one. Both are on the ticket: read them and record one that holds both: workflow-cli.sh spike show ${ticket}${ERR_NC}" >&2
     return 1
   fi
@@ -1819,7 +1883,7 @@ confirm_spike_post() {
 post_empty_spike_record() {
   local ticket=$1
   render_spike_record 1 "" "" "" "" >"$SPIKE_TMP/next.md"
-  route_to_tool "$WORKFLOW_TOOL" comment "$ticket" "$SPIKE_TMP/next.md" </dev/null >/dev/null || return 1
+  send_spike_text "$ticket" || return 1
   confirm_spike_post "$ticket" 1 0 || return 1
   echo -e "${GREEN}✓ Empty brainstorm record posted on ${TICKET_REF}${ticket}${NC}"
 }
@@ -1847,7 +1911,7 @@ is_created_ticket() {
 # that an interruption does not hide the number.
 create_spike() {
   local status ticket="" said=1
-  require_spike_record_commands get-ticket comment get-issue-type
+  require_spike_commands "spikes" "${SPIKE_LIFE_COMMANDS[@]}"
   make_spike_tmp
   if SF_WORKFLOW_ROUTED=create-ticket SF_TICKET_SRS_EXEMPT="$TICKET_SRS_EXEMPT_KIND" SF_TICKET_MILESTONE="" route_to_tool "$WORKFLOW_TOOL" create-ticket "$@" | tee "$SPIKE_TMP/created.txt"; then
     status=${PIPESTATUS[0]}
@@ -1892,7 +1956,12 @@ spike_show() {
     [[ $# -eq 2 && "$1" == --revision && "$2" =~ ^[0-9]{1,6}$ ]] || spike_usage
     revision=$((10#$2))
   fi
-  require_spike_record_commands get-ticket create-ticket
+  # Reading asks for get-ticket alone. But a board that takes no spike has no record to show, while an older copy of the GitHub adapter has some
+  if [[ "$WORKFLOW_TOOL" == github-projects ]]; then
+    require_spike_commands "the brainstorm record of a spike" get-ticket
+  else
+    require_spike_commands "the brainstorm record of a spike" "${SPIKE_LIFE_COMMANDS[@]}"
+  fi
   make_spike_tmp
   read_spike_records "$ticket" || return $?
   # An intact revision asked for by its number is shown; which one is current cannot be said
@@ -1987,7 +2056,7 @@ post_spike_revision() {
   revision=$(next_spike_revision)
   before=$(count_spike_revisions)
   render_spike_record "$revision" "${SPIKE_TOKEN%%-*}" "$update" "$updated" "$SPIKE_TMP/current.md" >"$SPIKE_TMP/next.md"
-  route_to_tool "$WORKFLOW_TOOL" comment "$ticket" "$SPIKE_TMP/next.md" </dev/null >/dev/null || posted=$?
+  send_spike_text "$ticket" || posted=$?
   if [[ "$posted" -eq 2 ]]; then
     # Exit 2 is the adapter saying no before it sent anything: a text longer than a comment may be
     echo "  Revision ${revision} was not recorded, and ${TICKET_REF}${ticket} is unchanged. Shorten a section, or link to a page that holds the detail, then record again with the same token." >&2
@@ -2016,9 +2085,9 @@ spike_record() {
     esac
   done
   if [[ "$empty" -eq 1 ]]; then [[ -z "$from$file" ]] || spike_usage; else [[ -n "$from" && -n "$file" ]] || spike_usage; fi
-  # `create-ticket` is not sent here: a tool that cannot create a spike keeps no record of one, and is refused before anything is posted
-  # to a ticket whose comments it may not be able to read back as a record (#1578)
-  require_spike_record_commands get-ticket comment get-issue-type create-ticket
+  # Most of them are not sent here: a tool that takes no spike keeps no record of one, and is refused before anything is posted to a ticket
+  # whose comments it may not be able to read back as a record (#1578)
+  require_spike_commands "the brainstorm record of a spike" "${SPIKE_LIFE_COMMANDS[@]}"
   make_spike_tmp
 
   [[ "$empty" -eq 1 ]] || take_spike_text "$file" --body-file update "$SPIKE_TMP/update.md" || return 1
@@ -2057,15 +2126,21 @@ spike_record() {
   fi
 
   require_spike_sections "$ticket" || return 1
-  if [[ $'\n'"$updated"$'\n' == *$'\nDecision\n'* && "$(spike_section "$SPIKE_TMP/update.md" Decision)" != "$(spike_section "$SPIKE_TMP/current.md" Decision)" ]]; then
+  # Both are compared with the current revision as the tool gives texts back; one it cannot take is refused here, with nothing sent
+  render_spike_record 0 "" "$SPIKE_TMP/update.md" "$updated" "$SPIKE_TMP/current.md" >"$SPIKE_TMP/next.md"
+  as_held "$SPIKE_TMP/next.md" >"$SPIKE_TMP/next-held.md" && as_held "$SPIKE_TMP/update.md" >"$SPIKE_TMP/update-held.md" || {
+    type=$?
+    echo "  Nothing was recorded. If it is too long, shorten a section, or link to a page that holds the detail." >&2
+    return "$type"
+  }
+  if [[ $'\n'"$updated"$'\n' == *$'\nDecision\n'* && "$(spike_section "$SPIKE_TMP/update-held.md" Decision)" != "$(spike_section "$SPIKE_TMP/current.md" Decision)" ]]; then
     echo -e "${ERR_RED}✗ An update of the brainstorm does not change its Decision section: the decision is the developer's, and has its own command (decide). Nothing was recorded.${ERR_NC}" >&2
     echo "  Leave \"### Decision\" out of the file: it is kept as it is." >&2
     return 2
   fi
 
   # The third line is the only one that names the revision
-  render_spike_record 0 "" "$SPIKE_TMP/update.md" "$updated" "$SPIKE_TMP/current.md" >"$SPIKE_TMP/next.md"
-  if [[ "$(sed 3d "$SPIKE_TMP/next.md")" == "$(sed 3d "$SPIKE_TMP/current.md")" ]]; then
+  if [[ "$(sed 3d "$SPIKE_TMP/next-held.md")" == "$(sed 3d "$SPIKE_TMP/current.md")" ]]; then
     echo "The update says what revision ${SPIKE_TOKEN%%-*} of ${TICKET_REF}${ticket} already says: nothing to record."
     return 0
   fi
@@ -2458,9 +2533,7 @@ decide_command() {
   case "$DECIDE_WORD" in go | answered | park | drop) ;; *) decide_usage ;; esac
   shift 2
   load_config
-  require_spike_commands "the decision of a spike" get-ticket comment get-issue-type update-status create-ticket
-  [[ "$DECIDE_WORD" != go ]] || require_spike_commands "the decision go" create-ticket find-tickets
-  [[ "$DECIDE_WORD" == park ]] || require_spike_commands "the closing of a spike" close-ticket list-incomplete-children
+  require_spike_commands "the decision of a spike" "${SPIKE_LIFE_COMMANDS[@]}"
   # An adapter that predates the contract is taken to have every command, and lacks the closing with a reason
   if [[ "$ADAPTER_CONTRACT_STATE" == legacy ]]; then decide_refuse 2 "This adapter is older than this command." "Refresh it with: sf update"; fi
   make_spike_tmp
@@ -2546,8 +2619,9 @@ decide_command() {
         "Then ask the developer again, and record the answer as a new decision, with the token it gives: workflow-cli.sh decide ${DECIDE_TICKET} <go|answered|park|drop> … --from <token>"
     fi
     resumed=1
-  elif [[ "$recorded" == "$DECIDE_WORD" && "$changed" -eq 0 ]] && [[ "$(render_decision "$date" "$revision" "$created")" == "$(cat "$SPIKE_TMP/decided.md")" ]]; then
-    resumed=1
+  elif [[ "$recorded" == "$DECIDE_WORD" && "$changed" -eq 0 ]]; then
+    render_decision "$date" "$revision" "$created" >"$SPIKE_TMP/again.md"
+    if is_recorded_decision; then resumed=1; fi
   fi
 
   if [[ "$DECIDE_WORD" == go && -z "$created" ]]; then check_decide_creation; fi
@@ -2697,7 +2771,7 @@ spike_revive() {
   local from="" recorded="" date="" revision="" created="" named="" state="" board="" current="" changed=0 revived finished=1 status
   DECIDE_TICKET=$(decide_ticket_arg "$1") || spike_usage
   shift
-  require_spike_commands "the revival of a spike" get-ticket comment get-issue-type update-status create-ticket
+  require_spike_commands "the revival of a spike" "${SPIKE_LIFE_COMMANDS[@]}"
   make_spike_tmp
   while [[ $# -gt 0 ]]; do
     [[ $# -ge 2 && -n "$2" ]] || spike_usage
@@ -2721,7 +2795,8 @@ spike_revive() {
   load_decided_spike
   if [[ -z "$recorded" ]]; then
     revived=$(decide_field Revived)
-    [[ -n "$revived" && "$(render_revival "$revived" "$revision")" == "$(cat "$SPIKE_TMP/decided.md")" ]] ||
+    render_revival "$revived" "$revision" >"$SPIKE_TMP/again.md"
+    [[ -n "$revived" ]] && is_recorded_decision ||
       decide_refuse 1 "$(decide_ref "$DECIDE_TICKET") has no decision to take back." "If it is not In progress, put it back to work with: workflow-cli.sh update-status ${DECIDE_TICKET} \"In progress\""
     # A spike dragged there after its revival still gets its guarded move (#1578)
     if [[ "$state" == OPEN ]] && decided_spike_is_at "in progress"; then
@@ -3041,13 +3116,13 @@ convert_quote() {
         | group_by(.part) | map(map(.line) | join("\n")) end'
 }
 
-# Is the text of file $1 a comment of the ticket as it was last read, by an author to trust?
+# Is the text of file $1, as the tool gives it back, a comment of the ticket as it was last read, by an author to trust?
 convert_posted() {
   jq -e --rawfile posted "$1" 'def text: gsub("\r"; "") | until((endswith("\n") or endswith(" ")) | not; .[:-1]);
     ($posted | text) as $posted | any(.comments[]; ((.authorAssociation // "") | ascii_upcase | IN("OWNER", "MEMBER", "COLLABORATOR")) and (.body | text) == $posted)' "$SPIKE_TMP/ticket.json" >/dev/null
 }
 
-# The date of the last conversion the record holds, when it says what this one would say ($SPIKE_TMP/block.md): the previous type, the reason and
+# The date of the last conversion the record holds, when it says what this one would say ($SPIKE_TMP/block-held.md): the previous type, the reason and
 # the description. What was written under it since does not count. Nothing when no conversion does; returns 1 when that could not be told.
 convert_recorded() {
   jq -c '[.revisions[].body | { body: . } + capture("(?:\\A|\n)### Problem[ \t]*\n\\s*- Converted on: (?<on>[0-9]{4}-[0-9]{2}-[0-9]{2})\n")] | last // empty' <<<"$SPIKE_RECORDS" >"$SPIKE_TMP/last.json" || return 1
@@ -3055,7 +3130,7 @@ convert_recorded() {
   jq -r '.body' "$SPIKE_TMP/last.json" | spike_clean >"$SPIKE_TMP/last.md" || return 1
   spike_section "$SPIKE_TMP/last.md" Problem >"$SPIKE_TMP/problem.md"
   # A quoted text holds no bare blank line, so what follows one was added under it
-  jq -r --rawfile problem "$SPIKE_TMP/problem.md" --rawfile block "$SPIKE_TMP/block.md" '
+  jq -r --rawfile problem "$SPIKE_TMP/problem.md" --rawfile block "$SPIKE_TMP/block-held.md" '
     .on as $on | ($block | rtrimstr("\n") | sub("<date>"; $on)) as $block | select(($problem | rtrimstr("\n")) == $block or ($problem | startswith($block + "\n\n"))) | $on' "$SPIKE_TMP/last.json"
 }
 
@@ -3063,7 +3138,7 @@ convert_recorded() {
 # it again without end. $1 is the exit code.
 refuse_convert_untrusted() {
   local at
-  at=$(jq -r --rawfile block "$SPIKE_TMP/block.md" --slurpfile texts "$SPIKE_TMP/texts.json" '
+  at=$(jq -r --rawfile block "$SPIKE_TMP/block-held.md" --slurpfile texts "$SPIKE_TMP/texts-held.json" '
     ($block | rtrimstr("\n")) as $block
     | [.comments | to_entries[] | select((.value.authorAssociation // "") | ascii_upcase | IN("OWNER", "MEMBER", "COLLABORATOR") | not)
       | (.value.body | gsub("\r"; "")) as $body
@@ -3087,10 +3162,11 @@ convert_read_records() {
 }
 
 # What the conversion from the type $1 has to say, in $SPIKE_TMP: parts.json, the quoted description; texts.json, the comments that hold its parts
-# after the first; block.md, the text that opens the Problem section, its date left as <date>. A digest of the description tells its parts from
-# those of another version of it.
+# after the first, and part-<n>.md, each of them; block.md, the text that opens the Problem section, its date left as <date>. A digest of the
+# description tells its parts from those of another version of it. Beside them, what the tool gives back for each (as_held), which is what the
+# comments of the ticket are compared with: texts-held.json, part-<n>-held.md, block-held.md. Returns 2 when one is too long.
 render_convert_texts() {
-  local digest
+  local digest part parts
   jq -j '.body' "$SPIKE_TMP/ticket.json" | spike_clean >"$SPIKE_TMP/body.md" && convert_quote "$SPIKE_TMP/body.md" >"$SPIKE_TMP/parts.json" &&
     convert_quote "$SPIKE_TMP/reason.md" >"$SPIKE_TMP/why.json" && digest=$(git hash-object --stdin <"$SPIKE_TMP/body.md") && [[ -n "$digest" ]] || return 1
   jq -c --arg digest "${digest:0:8}" 'length as $of | [to_entries[1:][] | "## Original description \($digest), part \(.key + 1) of \($of)\n\n\(.value)"]' "$SPIKE_TMP/parts.json" >"$SPIKE_TMP/texts.json" &&
@@ -3098,7 +3174,18 @@ render_convert_texts() {
       "- Converted on: <date>\n- Previous type: \($type)\n\n#### Why it became a spike\n\n\($why[0] | join("\n"))\n\n#### Original description\n\n"
       + if length == 0 then "The ticket had no description."
         elif length == 1 then .[0]
-        else "It goes on in the comments of this ticket titled \"Original description \($digest), part 2 of \(length)\" and after.\n\n" + .[0] end' "$SPIKE_TMP/parts.json" >"$SPIKE_TMP/block.md"
+        else "It goes on in the comments of this ticket titled \"Original description \($digest), part 2 of \(length)\" and after.\n\n" + .[0] end' "$SPIKE_TMP/parts.json" >"$SPIKE_TMP/block.md" || return 1
+  parts=$(jq 'length + 1' "$SPIKE_TMP/texts.json") && echo '[]' >"$SPIKE_TMP/texts-held.json" || return 1
+  for ((part = 2; part <= parts; part++)); do
+    jq -r --argjson n "$part" '.[$n - 2]' "$SPIKE_TMP/texts.json" >"$SPIKE_TMP/part-$part.md" || return 1
+    as_held "$SPIKE_TMP/part-$part.md" >"$SPIKE_TMP/part-$part-held.md" || return $?
+    jq -c --rawfile held "$SPIKE_TMP/part-$part-held.md" '. + [$held | rtrimstr("\n")]' "$SPIKE_TMP/texts-held.json" >"$SPIKE_TMP/texts-next.json" &&
+      mv "$SPIKE_TMP/texts-next.json" "$SPIKE_TMP/texts-held.json" || return 1
+  done
+  # A tool may read <date> as a mark of its own: a date stands there while it is asked
+  sed 's/^- Converted on: <date>$/- Converted on: 2000-01-01/' "$SPIKE_TMP/block.md" >"$SPIKE_TMP/dated.md" || return 1
+  as_held "$SPIKE_TMP/dated.md" >"$SPIKE_TMP/dated-held.md" || return $?
+  sed 's/^- Converted on: 2000-01-01$/- Converted on: <date>/' "$SPIKE_TMP/dated-held.md" >"$SPIKE_TMP/block-held.md"
 }
 
 # The Problem section of the conversion, for an update of the record
@@ -3122,8 +3209,7 @@ post_convert_record() {
   ref=$(decide_ref "$CONVERT_TICKET")
   parts=$(jq 'length + 1' "$SPIKE_TMP/texts.json")
   for ((part = 2; part <= parts; part++)); do
-    jq -r --argjson n "$part" '.[$n - 2]' "$SPIKE_TMP/texts.json" >"$SPIKE_TMP/part-$part.md"
-    ! convert_posted "$SPIKE_TMP/part-$part.md" || continue
+    ! convert_posted "$SPIKE_TMP/part-$part-held.md" || continue
     route_to_tool "$WORKFLOW_TOOL" comment "$CONVERT_TICKET" "$SPIKE_TMP/part-$part.md" </dev/null >/dev/null || posted=$?
     # Exit 2 is the adapter saying no before it sent anything: a text longer than a comment may be. The same command would hear it again.
     [[ "$posted" -ne 2 ]] || convert_too_long "Shorten the description of ${ref}, or move its detail to a page and link to it, then run the command again."
@@ -3132,14 +3218,14 @@ post_convert_record() {
   if [[ "$parts" -gt 1 ]]; then
     convert_read_records || convert_unfinished "${ref} could not be read back, so it is not a spike yet."
     for ((part = 2; part <= parts; part++)); do
-      convert_posted "$SPIKE_TMP/part-$part.md" || convert_unfinished "Part ${part} of the description is not read back as it was posted, so ${ref} is not a spike yet."
+      convert_posted "$SPIKE_TMP/part-$part-held.md" || convert_unfinished "Part ${part} of the description is not read back as it was posted, so ${ref} is not a spike yet."
     done
   fi
 
   if [[ -z "$SPIKE_TOKEN" ]]; then
     render_convert_problem >"$SPIKE_TMP/update.md"
     render_spike_record 1 "" "$SPIKE_TMP/update.md" Problem "" >"$SPIKE_TMP/next.md"
-    route_to_tool "$WORKFLOW_TOOL" comment "$CONVERT_TICKET" "$SPIKE_TMP/next.md" </dev/null >/dev/null || posted=$?
+    send_spike_text "$CONVERT_TICKET" || posted=$?
     [[ "$posted" -ne 2 ]] || convert_too_long "Shorten the reason, or the description of ${ref}, then run the command again."
     [[ "$posted" -ne 0 ]] || confirm_spike_post "$CONVERT_TICKET" 1 0 || posted=1
   else
@@ -3164,7 +3250,7 @@ spike_convert() {
   CONVERT_TICKET=$(decide_ticket_arg "$1") || spike_usage
   ref=$(decide_ref "$CONVERT_TICKET")
   shift
-  require_spike_commands "the conversion of a ticket into a spike" get-ticket comment get-issue-type list-children assign-type
+  require_spike_commands "the conversion of a ticket into a spike" "${SPIKE_LIFE_COMMANDS[@]}" list-children assign-type
   # An adapter that predates the contract is taken to have every command, and lacks the list of children
   if [[ "$ADAPTER_CONTRACT_STATE" == legacy ]]; then decide_refuse 2 "This adapter is older than this command." "Refresh it with: sf update"; fi
   project_declares_spikes || decide_refuse 2 "This project does not declare sf-spike in workflow.issueTypes, so it has no spike." "Add { \"name\": \"sf-spike\", \"color\": \"YELLOW\" } to that list, then create the type (ensure-issue-types of the board script)."
@@ -3196,7 +3282,10 @@ spike_convert() {
   check_convert_ticket
   check_convert_code
 
-  render_convert_texts "$type" || decide_refuse 1 "The description of ${ref} could not be read."
+  render_convert_texts "$type" || {
+    [[ $? -ne 2 ]] || convert_too_long "Shorten the reason, or the description of ${ref}, then run the command again."
+    decide_refuse 1 "The description of ${ref} could not be read."
+  }
   recorded=$(convert_recorded) || decide_refuse 1 "The brainstorm record of ${ref} could not be read."
   if [[ -n "$recorded" ]]; then
     echo "This conversion of ${ref} was recorded on ${recorded}, with the same reason and description: only the type was missing." >&2
@@ -6294,10 +6383,11 @@ case "$COMMAND" in
     # Before any guard (#1503): an adapter that declares no usable contract cannot be read through, and one that lacks a command a
     # guard reads would let that guard pass, since a failed read does. Each is refused here, naming the command, for the moves whose
     # guards read it: the labels (SRS, complexity, nature and UI guards) and the status (nature guard) for every move, the type of
-    # the ticket for the moves the Epic guard watches (on a project with spikes, every move but the one to In progress), the children for Done. The reads that fail closed (the parent of a bundled
-    # ticket, its type) refuse by themselves, saying why.
+    # the ticket for the moves the Epic guard watches (on a project with spikes, for every move: one that is not known to be a spike would
+    # enter In progress, and not come back), the children for Done. The reads that fail closed (the parent of a bundled ticket, its type)
+    # refuse by themselves, saying why.
     UPDATE_STATUS_READS=("${WF_EVERY_MOVE_COMMANDS[@]}")
-    if is_epic_barred_target "$TARGET" || { project_declares_spikes && [[ "$(echo "$TARGET" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')" != "in progress" ]]; }; then
+    if is_epic_barred_target "$TARGET" || project_declares_spikes; then
       UPDATE_STATUS_READS+=(get-issue-type)
     fi
     is_done_target "$TARGET" && UPDATE_STATUS_READS+=(list-incomplete-children)

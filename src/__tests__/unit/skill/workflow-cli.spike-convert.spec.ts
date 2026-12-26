@@ -5,7 +5,7 @@ import path from 'path'
 
 import { execFileSync } from '../../helpers/bounded-child'
 import { installCreationScripts } from '../../helpers/creation-scripts'
-import { installKeyStyleAdapter, SPIKE_GH } from '../../helpers/spike-board'
+import { CHANGES_TEXTS, installKeyStyleAdapter, SPIKE_GH } from '../../helpers/spike-board'
 
 // FR-SPIKE-007 (#1588): `spike convert` turns a ticket with no code into a spike. The real scripts run on the `gh` of the other spike specs, which keeps
 // the tickets in files, and on a real git repository whose origin is a bare one next to it.
@@ -588,6 +588,59 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
       writeFileSync(path.join(dir, 'type-12'), 'sf-story')
       expect((await run(['spike', 'convert', id, '--reason', 'Another reason'])).stderr).toContain('only the type was missing')
       expect(records()).toHaveLength(5)
+    })
+
+    // #1579: such a board gives `* one` back as `- one`, and the second run has to know its own comments again
+    describe('on a board that gives texts back written another way', () => {
+      const LINK = '[https://example.com/a](https://example.com/a)'
+      const again = (args: string[] = [REASON], env: NodeJS.ProcessEnv = {}): Promise<Run> => run(['spike', 'convert', id, '--reason', ...args], env)
+      beforeEach(() => wrapBoard(CHANGES_TEXTS))
+
+      it.each([
+        ['a short description', `+ one\n* see ${LINK}`, 1],
+        ['a long one, in several comments', `+ one, see ${LINK}\n${LONG.replaceAll(/^word/gm, '+ word')}`, 2]
+      ])('posts %s as it was written, once, and finishes', async (_name, body, atLeast) => {
+        save({ ...issue(), body })
+        const why = `* because of ${LINK}`
+        const cut = await again([why], { FAKE_FAIL: '*updateIssueIssueType*' })
+        expect([cut.code, type()]).toEqual([1, 'sf-story'])
+        const posted = bodies()
+        expect(posted.length).toBeGreaterThanOrEqual(atLeast)
+        expect(records()[0]).toContain(`\n> ${why}\n`)
+        expect(posted.join('\n')).toContain('> + one')
+
+        const done = await again([why])
+        expect([done.code, done.stderr, type()]).toEqual([0, expect.stringContaining('only the type was missing'), 'sf-spike'])
+        expect(bodies()).toEqual(posted)
+      })
+
+      it('posts no part of a long description twice when it was cut before the record', async () => {
+        wrapBoard(`if [ "$1" = comment ] && [ -n "$FAKE_CUT_RECORD" ] && grep -q '^## Brainstorm$' "$3"; then exit 1; fi\n${CHANGES_TEXTS}`)
+        save({ ...issue(), body: LONG.replaceAll(/^word/gm, '+ word') })
+        expect((await convert({ FAKE_CUT_RECORD: '1' })).code).toBe(1)
+        const parts = bodies()
+        expect([parts.length > 0, records()]).toEqual([true, []])
+        expect((await convert()).code).toBe(0)
+        expect([bodies().length, bodies().slice(0, -1), type()]).toEqual([parts.length + 1, parts, 'sf-spike'])
+      })
+
+      it('finds the comment an account that does not count left', async () => {
+        save({ ...issue(), body: `+ one\n* see ${LINK}` })
+        writeFileSync(path.join(dir, 'bin/gh'), SPIKE_GH.replace('authorAssociation: "OWNER"}]\'', 'authorAssociation: "CONTRIBUTOR"}]\''))
+        expect((await convert()).stderr).toContain('comment 1 holds this conversion')
+        const second = await convert()
+        expect([second.code, second.stderr, issue().comments.length]).toEqual([2, expect.stringContaining('Delete that comment'), 1])
+      })
+
+      it.each([
+        ['is too long for it', '2', 2, 'Shorten the reason, or the description'],
+        ['could not be compared', '1', 1, 'could not be read']
+      ])('sends nothing when the text %s', async (_name, code, exit, why) => {
+        const before = issue()
+        const res = await convert({ FAKE_NORMAL: code })
+        expect([res.code, res.stderr]).toEqual([exit, expect.stringContaining(why)])
+        expectUntouched(before)
+      })
     })
 
     it('titles the parts of two versions of a long description apart', async () => {

@@ -234,7 +234,7 @@ describe('a spike made by hand in Jira, which has no spike decision yet', () => 
     const refused = await spike(siteAt('Backlog', 'Backlog', SPIKE), 'update-status', '42', 'In progress')
 
     expect([refused.code, refused.writes]).toEqual([2, []])
-    expect(refused.text).toContain("The 'jira' adapter has no spike decision yet (its capabilities do not declare 'create-ticket')")
+    expect(refused.text).toContain("The 'jira' adapter has no spike decision yet (its capabilities do not declare 'create-ticket', 'close-ticket', 'find-tickets')")
     expect(refused.text).toContain('write the decision in a comment and close the ticket there')
     expect(refused.text).not.toContain('workflow-cli.sh decide')
   })

@@ -280,8 +280,9 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       expect(adapterCalls(sandbox)).toEqual([])
     })
 
-    // On a project with spikes, the spike guard reads the type for every move but the one to In progress (#1528)
-    it.each(['Backlog', 'Ready', 'Done'])('refuses the move to %s on a project with spikes when get-issue-type is missing', async (target) => {
+    // On a project with spikes, the spike guard reads the type for every move (#1528), the one to In progress included: a spike nobody knows for one
+    // would enter it, and every way back is refused (#1579)
+    it.each(['Backlog', 'Ready', 'In progress', 'Done'])('refuses the move to %s on a project with spikes when get-issue-type is missing', async (target) => {
       sandbox = await buildSandbox({ capabilities: coreContract({ without: ['get-issue-type'] }), issueTypes: ['sf-task', 'sf-spike'] })
 
       const res = await runCli(['update-status', '42', target], sandbox, { FAKE_LABELS: 'complexity: low' })

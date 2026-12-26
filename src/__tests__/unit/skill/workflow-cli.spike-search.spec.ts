@@ -601,11 +601,13 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
       expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
     })
 
-    it('lets it through, with a warning, when the adapter has no command to read the record', async () => {
+    // Until #1579 it went through with a warning, and the decision it took back could not be recorded again
+    it('does not reopen one when the adapter has no command to read the record, and names it', async () => {
       await drop()
       wrapBoard('if [ "$1" = capabilities ]; then "$real" capabilities | jq -c \'.optional |= map_values(. - ["get-ticket"])\'; exit; fi')
       const res = await run(['update-status', id, 'In progress'])
-      expect([res.code, res.stderr]).toEqual([0, expect.stringContaining("does not declare 'get-ticket'. The move is made.")])
+      expect([res.code, res.stderr]).toEqual([2, expect.stringContaining("do not declare 'get-ticket')")])
+      expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
     })
 
     const loseSection = (name: string): void => {

@@ -679,21 +679,21 @@ exit "\${FAKE_LATE_EXIT:-0}"
     }
 
     it.each(['get-ticket', 'comment', 'get-issue-type'])('creates no spike and records nothing on an adapter that does not declare %s, naming it', async (command) => {
-      const log = useAdapter(declaredContract({ keep: ['ticket'], without: [command] }))
+      const log = useAdapter(declaredContract({ keep: ['ticket', 'close', 'find-or-create'], without: [command] }))
       for (const args of [
         ['create-ticket', 'spike', 'Offline mode'],
         ['spike', 'record', '12', '--empty']
       ]) {
         const res = await run(args)
         expect(res.code).toBe(2)
-        expect(res.stderr).toContain("The 'jira' adapter does not implement the brainstorm record of a spike yet")
+        expect(res.stderr).toContain(`The 'jira' adapter does not implement ${args[0] === 'spike' ? 'the brainstorm record of a spike' : 'spikes'} yet`)
         expect(res.stderr).toContain(`do not declare '${command}'`)
       }
       expect(existsSync(log)).toBe(false)
     })
 
     it('fails when the adapter creates a spike and does not say its number', async () => {
-      const log = useAdapter(declaredContract({ keep: ['ticket'] }))
+      const log = useAdapter(declaredContract({ keep: ['ticket', 'close', 'find-or-create'] }))
       const res = await run(['create-ticket', 'spike', 'Offline mode'])
       expect(res.code).toBe(1)
       expect(res.stderr).toContain('The number of the new spike could not be read')
@@ -720,7 +720,7 @@ exit "\${FAKE_LATE_EXIT:-0}"
       writeFileSync(
         path.join(skill, 'jira-cli.sh'),
         `#!/bin/bash
-${stubDeclares(declaredContract({ keep: ['ticket'] }))}here=${dir}
+${stubDeclares(declaredContract({ keep: ['ticket', 'close', 'find-or-create'] }))}here=${dir}
 printf '%s\\n' "$*" >> "$here/board.log"
 [ "$1" = create-ticket ] || [ "$2" = '${id}' ] || exit 1
 case "$1" in
@@ -805,7 +805,10 @@ esac
     writeFileSync(path.join(dir, '.saasfoundry.json'), JSON.stringify(manifest))
     const skill = path.join(dir, '.claude/skills/sf-tool-jira')
     mkdirSync(skill, { recursive: true })
-    writeFileSync(path.join(skill, 'jira-cli.sh'), `#!/bin/bash\n${stubDeclares(declaredContract({ keep: ['ticket'] }))}printf '%s\\n' "$1" >> '${dir}/board.log'\nprintf '%s\\n' "$FAKE_CREATED"\n`)
+    writeFileSync(
+      path.join(skill, 'jira-cli.sh'),
+      `#!/bin/bash\n${stubDeclares(declaredContract({ keep: ['ticket', 'close', 'find-or-create'] }))}printf '%s\\n' "$1" >> '${dir}/board.log'\nprintf '%s\\n' "$FAKE_CREATED"\n`
+    )
     chmodSync(path.join(skill, 'jira-cli.sh'), 0o755)
     for (const [args, created] of [
       [['create-ticket', 'spike', 'Idea'], line],
