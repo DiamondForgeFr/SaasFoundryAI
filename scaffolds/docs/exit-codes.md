@@ -114,7 +114,8 @@ first, never repeats a move that was made, and only writes the record when nothi
 
 `sf workflow use` on a Jira project exits `0` when the workflow is applied. It exits `2`, and writes nothing, when the key or the mapping is missing, refused or not confirmed, when `describe` exits
 `2`, when a check of `verify` fails, or when the manifest changed meanwhile. It exits `1`, and writes nothing, when the adapter could not run to its end, or for an option the tool does not take. Once
-the mapping is written, a file kept because it was edited or an app that is not here is named and leaves the exit at `0`; an adapter or an app that could not be written makes it `1`.
+the mapping is written, a file kept because it was edited or an app that is not here is named and leaves the exit at `0`; an adapter or an app that could not be written makes it `1`. An app folder
+that is itself a link leaves `0`, since it belongs to another checkout, as an absent one does; a link inside an app makes it `1`, since that app was to be written and was not.
 
 ## The queue of full runs (`sf ci queue run`, #1330)
 

@@ -181,7 +181,8 @@ On a workflow whose tool is Jira, `sf workflow use <template>` also maps the wor
    missing file is put back. A file you edited is kept, with the new version beside it in `<file>.saasfoundry.new`. The command names every file it kept and every app it could not finish, for example
    one that is not cloned here: settle it, then run the command again in the project root.
 
-Leaving Jira for GitHub Projects updates the same files. The Jira adapter stays in `.claude/skills/sf-tool-jira`, and you can delete it.
+In a monorepo, the copy of the skill and of the adapter that each app holds follows too. Leaving Jira for GitHub Projects updates the same files, and a run that could not finish is finished by the
+next one. The Jira adapter stays in `.claude/skills/sf-tool-jira`, and you can delete it.
 
 | Option                | Effect                                                                                                                       |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -192,8 +193,9 @@ Without a terminal, the command asks nothing. It uses `--mapping`, or the mappin
 choices for each empty id and the command to run on stderr, and writes nothing. A coding agent shows them to the developer, who confirms every id.
 
 The command exits `0` when the workflow is applied, `2` when something is missing, refused or not confirmed or when a check fails, and `1` when Jira could not be checked (no credentials, a refused
-token, no network) or when the options are wrong. It also exits `1` when step 5 failed: the mapping is written by then, and the output names what is left. `--project-url` and `--create-board` are
-refused for Jira, and the two options above for any other tool.
+token, no network) or when the options are wrong. It also exits `1` when step 5 failed: the mapping is written by then, and the output names what is left. An app folder that is itself a link leaves
+`0`, as an absent one does, since it belongs to another checkout; a link inside an app is a failure. `--project-url` and `--create-board` are refused for Jira, and the two options above for any other
+tool.
 
 The command never asks for the Jira site, the email or the token, and writes none of them. The adapter reads them from the environment, the OS keychain, the entry of `sf tools add atlassian` or an
 ignored `.env`: see [Connecting to Jira](/skills/tool-skills#connecting-to-jira).

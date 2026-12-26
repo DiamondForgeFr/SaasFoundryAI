@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, chmodSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, relative } from 'path'
 
@@ -552,12 +552,14 @@ describe('a generated multirepo project', () => {
   const script = (name: string) => spawnSync('/bin/bash', [SCRIPT, 'status', 'PROJ-1'], { cwd: at(app(name)), encoding: 'utf8', env: process.env })
   const toJira = (): string[] => ['with-jira', '--project-key', 'PROJ', '--mapping', mappingFile(mapping('solo'))]
 
-  beforeEach(async () => {
+  beforeEach(() => generated('multirepo'))
+
+  async function generated(structure: 'multirepo' | 'monorepo'): Promise<void> {
     const { statuses, issueTypes } = manifestOf('solo').workflow
     const manifest = {
       version: '1.6.0',
       generatedAt: '2026-12-01T00:00:00.000Z',
-      structure: 'multirepo',
+      structure,
       projectName: 'acme',
       mainBranch: 'main',
       modules: { harness: { version: 5, managed: true }, email: { provider: 'none', version: 1 }, s3Setup: 'manual', dbSetup: 'manual', includeAnalytics: false, advancedSkills: [] },
@@ -577,9 +579,136 @@ describe('a generated multirepo project', () => {
     rmSync(tempDir, { recursive: true, force: true })
     process.chdir(s.project)
     write('.saasfoundry.json', `${JSON.stringify({ ...manifest, fileHashes: hashes }, null, 2)}\n`)
-    for (const name of ['api', 'web'] as const) write(app(name, '.saasfoundry.json'), JSON.stringify(projectMultirepoChildManifest(manifest, name), null, 2))
+    if (structure === 'multirepo') for (const name of ['api', 'web'] as const) write(app(name, '.saasfoundry.json'), JSON.stringify(projectMultirepoChildManifest(manifest, name), null, 2))
     template('jira', 'SaaSFoundry Solo')
     template('github-projects', 'SaaSFoundry AI Workflow')
+  }
+
+  const toGitHub = ['with-github-projects']
+  const followsGitHub = (name: string): void => {
+    expect(appWorkflow(name)).toMatchObject({ tool: 'github-projects', template: 'SaaSFoundry AI Workflow' })
+    expect(appWorkflow(name)).not.toHaveProperty('jira')
+    expect(appWorkflow(name)).not.toHaveProperty('ticketKey')
+    expect(appWorkflow(name).commitFormat.pattern).toBe('type(#N): description')
+    expect(read(app(name, 'AGENTS.md'))).toContain('- **Tool**: GitHub Projects')
+    expect(read(app(name, 'AGENTS.md'))).not.toMatch(/Tool\*\*: jira|PROJ/)
+    expect(read(app(name, '.claude/skills/sf-workflow/SKILL.md'))).not.toContain('Jira')
+    expect(docsOf(app(name))).toEqual(SHIPPED_DOCS)
+  }
+  const docsOf = (folder: string): string[] => readdirSync(at(folder, '.claude/skills/sf-workflow/statuses')).sort()
+  const SHIPPED_DOCS = readdirSync(join(skillsTemplatesPath, 'workflow/statuses')).sort()
+
+  it('finishes on the rerun a return to GitHub that an absent app and a leftover proposal stopped', async () => {
+    write(app('api', '.claude/skills/sf-workflow/SKILL.md'), '# mine\n')
+    expect((await use(siteOf('team-managed', 'solo'), toJira())).code).toBe(0)
+    const before = docsOf(app('api'))
+    const away = join(s.dir, 'web-away')
+    renameSync(at(app('web')), away)
+    expect((await use(siteOf('team-managed', 'solo'), toGitHub)).code).toBe(1)
+    expect(said()).toContain('apps/acme-web does not follow yet: it is not here.')
+    expect(said()).toContain('SKILL.md.saasfoundry.new is there already, with other content')
+    // What stopped before the new documents were written took none of the old ones away
+    expect(docsOf(app('api'))).toEqual(before)
+
+    renameSync(away, at(app('web')))
+    expect(appWorkflow('web').tool).toBe('jira')
+    rmSync(at(app('api', '.claude/skills/sf-workflow/SKILL.md')))
+    rmSync(at(app('api', '.claude/skills/sf-workflow/SKILL.md.saasfoundry.new')))
+    expect((await use(siteOf('team-managed', 'solo'), toGitHub)).code).toBe(0)
+    expect(said()).toContain('✅ Workflow template')
+    followsGitHub('api')
+    followsGitHub('web')
+  })
+
+  it('finishes an app whose manifest has left Jira already, and whose files have not', async () => {
+    expect((await use(siteOf('team-managed', 'solo'), toJira())).code).toBe(0)
+    const proposal = at(app('api', '.claude/skills/sf-workflow/SKILL.md.saasfoundry.new'))
+    writeFileSync(proposal, '# half merged\n')
+    expect((await use(siteOf('team-managed', 'solo'), toGitHub)).code).toBe(1)
+    expect([appWorkflow('api').tool, appWorkflow('web').tool]).toEqual(['github-projects', 'github-projects'])
+    expect(read(app('api', 'AGENTS.md'))).toContain('- **Tool**: jira')
+    rmSync(proposal)
+    expect((await use(siteOf('team-managed', 'solo'), toGitHub)).code).toBe(0)
+    followsGitHub('api')
+    followsGitHub('web')
+  })
+
+  it('finishes on the rerun a move to no tool, and names the app that was absent', async () => {
+    expect((await use(siteOf('team-managed', 'solo'), toJira())).code).toBe(0)
+    template('none')
+    const away = join(s.dir, 'web-away')
+    renameSync(at(app('web')), away)
+    expect((await use(siteOf('team-managed', 'solo'), ['with-none'])).code).toBe(0)
+    expect(said()).toContain('apps/acme-web does not follow yet: it is not here.')
+    renameSync(away, at(app('web')))
+    expect((await use(siteOf('team-managed', 'solo'), ['with-none'])).code).toBe(0)
+    expect(appWorkflow('web').tool).toBe('none')
+    expect(appWorkflow('web')).not.toHaveProperty('jira')
+  })
+
+  it('leaves the apps of a project that never was on Jira as they are', async () => {
+    write(app('api', SCRIPT), '# mine\n')
+    rmSync(at(app('web')), { recursive: true })
+    const apps = () => Object.fromEntries(Object.entries(everything()).filter(([file]) => file.startsWith('project/apps/')))
+    const before = apps()
+    expect((await use(siteOf('team-managed', 'solo'), toGitHub)).code).toBe(0)
+    expect(apps()).toEqual(before)
+    expect(said()).toContain('✅ Workflow template')
+    expect(said()).not.toContain('does not follow yet')
+  })
+
+  it('records the hash of a proposal the developer took, and counts only what it writes', async () => {
+    const skill = app('api', '.claude/skills/sf-workflow/SKILL.md')
+    write(skill, '# mine\n')
+    expect((await use(siteOf('team-managed', 'solo'), toJira())).code).toBe(0)
+    renameSync(at(`${skill}.saasfoundry.new`), at(skill))
+    expect((await use(siteOf('team-managed', 'solo'), toJira())).code).toBe(0)
+    expect(saved().fileHashes?.[skill]).toBe(hashFileContent(readFileSync(at(skill))))
+    expect(said()).not.toMatch(/\d+ file\(s\) of the jira adapter/)
+  })
+
+  it('says that nothing was changed when an app cannot be written', async () => {
+    const before = contentsOf(s.project)
+    chmodSync(at(app('web')), 0o555)
+    try {
+      await expect(use(siteOf('team-managed', 'solo'), toJira())).rejects.toThrow(/EACCES[\s\S]*\nNothing was changed: make that folder writable/)
+    } finally {
+      chmodSync(at(app('web')), 0o755)
+    }
+    expect(contentsOf(s.project)).toEqual(before)
+  })
+
+  it('exits 0 on an app that is a link, which it names and does not touch', async () => {
+    const elsewhere = join(s.dir, 'web-elsewhere')
+    renameSync(at(app('web')), elsewhere)
+    symlinkSync(elsewhere, at('apps/acme-web'))
+    const before = contentsOf(elsewhere)
+    expect((await use(siteOf('team-managed', 'solo'), toJira())).code).toBe(0)
+    expect(said()).toContain('apps/acme-web does not follow yet: it is reached through a link.')
+    expect(contentsOf(elsewhere)).toEqual(before)
+  })
+
+  it('takes along the copy of the skill each app of a monorepo holds, there and back', async () => {
+    await generated('monorepo')
+    const folders = ['apps/api', 'apps/web']
+    const shipped = folders.map((folder) => contentsOf(at(folder)))
+    expect(shipped[0]).toHaveProperty(['.claude/skills/sf-workflow/SKILL.md'])
+    expect((await use(siteOf('team-managed', 'solo'), toJira())).code).toBe(0)
+    for (const folder of folders) {
+      expect(read(`${folder}/.claude/skills/sf-workflow/SKILL.md`)).toContain('Jira')
+      expect(docsOf(folder)).toEqual(readdirSync(join(skillsTemplatesPath, 'workflow/statuses-solo')).sort())
+      expect(adapterIn(folder)).toEqual(SHIPPED_ADAPTER)
+    }
+    expect((await use(siteOf('team-managed', 'solo'), toGitHub)).code).toBe(0)
+    folders.forEach((folder, index) => {
+      const kept = Object.entries(contentsOf(at(folder))).filter(([file]) => !file.startsWith('.claude/skills/sf-tool-jira/'))
+      expect(Object.fromEntries(kept)).toEqual(shipped[index])
+    })
+    const { fileHashes = {} } = saved()
+    const wrong = Object.keys(fileHashes).filter(
+      (file) => file.startsWith('apps/') && file.includes('/.claude/') && (!existsSync(at(file)) || hashFileContent(readFileSync(at(file))) !== fileHashes[file])
+    )
+    expect(wrong).toEqual([])
   })
 
   it('goes to Jira whole: the adapter, the skill, the instructions and the hashes of each app follow, and it comes back whole', async () => {

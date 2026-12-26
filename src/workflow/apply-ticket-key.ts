@@ -58,6 +58,8 @@ export interface ApplyTicketKeyOptions {
   formerUrl?: string
   /** Plans and checks the change, and writes nothing: `written` names what a run would write. */
   dryRun?: boolean
+  /** Brings a multirepo app that is still on Jira to the tool of a root that is not (`sf workflow use`). Otherwise it keeps a tool of its own. */
+  appsLeaveJira?: boolean
 }
 
 /** Ends the manifest mutation without a write. */
@@ -88,6 +90,7 @@ interface Plan {
   sidecars: string[]
   byHand: string[]
   dropped: TicketKeyChange['dropped']
+  appsLeaveJira: boolean
   /** The `workflow.projectUrl` each folder had, the one of the root for all of them. */
   urls: { root: (string | undefined)[]; apps: Map<string, string | undefined> }
 }
@@ -157,7 +160,7 @@ async function replaceFile(path: string, content: string | Buffer): Promise<void
  */
 export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, options: ApplyTicketKeyOptions = {}): Promise<TicketKeyChange> {
   const root = resolve(projectRoot)
-  const { also, dryRun = false, formerUrl, mutate = (step) => mutateProjectManifestSafe(root, step) } = options
+  const { also, appsLeaveJira = false, dryRun = false, formerUrl, mutate = (step) => mutateProjectManifestSafe(root, step) } = options
   const manifestPath = join(root, '.saasfoundry.json')
   const journal = new WriteJournal()
   const change: Omit<TicketKeyChange, 'manifest'> = { key: next, switched: false, written: [], sidecars: [], byHand: [], dropped: [] }
@@ -179,7 +182,7 @@ export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, 
 
       // Everything is read and checked before the first write
       const urls = { root: [formerUrl, before.workflow?.projectUrl], apps: new Map() }
-      const plan: Plan = { root, manifest, next, switched: change.switched, writes: [], sidecars: change.sidecars, byHand: change.byHand, dropped: change.dropped, urls }
+      const plan: Plan = { root, manifest, next, switched: change.switched, writes: [], sidecars: change.sidecars, byHand: change.byHand, dropped: change.dropped, urls, appsLeaveJira }
       const directories = ['.', ...(await appDirectories(root))]
       const apps = await planApps(plan, altered, hadNumbers, before.workflow)
       const generated = await planGeneratedFiles(plan)
@@ -222,6 +225,8 @@ export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, 
       }
       const lost = await journal.undo()
       if (lost.length > 0) throw new Error(`${messageOf(error)}\nThese files could not be put back as they were, restore them with git: ${lost.join(', ')}`)
+      if (['EACCES', 'EPERM', 'EROFS'].includes((error as NodeJS.ErrnoException).code ?? ''))
+        throw new Error(`${messageOf(error)}\nNothing was changed: make that folder writable, then run the command again.`)
       throw error
     }
   }
@@ -283,7 +288,12 @@ interface PlannedApps {
 }
 
 /** The manifests of the multirepo apps, with what changed in the workflow of the root. Those that change nothing are left out. */
-async function planApps({ root, manifest, next, byHand, dropped, urls }: Plan, altered: (keyof ManifestWorkflow)[], rootHadNumbers: boolean, rootBefore?: ManifestWorkflow): Promise<PlannedApps> {
+async function planApps(
+  { root, manifest, next, byHand, dropped, urls, appsLeaveJira }: Plan,
+  altered: (keyof ManifestWorkflow)[],
+  rootHadNumbers: boolean,
+  rootBefore?: ManifestWorkflow
+): Promise<PlannedApps> {
   const planned: PlannedApps = { writes: [], keyed: false }
   if (manifest.structure !== 'multirepo') return planned
   const shared = withoutJiraSite(manifest.workflow!)
@@ -309,9 +319,11 @@ async function planApps({ root, manifest, next, byHand, dropped, urls }: Plan, a
     // A key needs a tool that can hold it: an app whose own tool refuses keys follows the root, and so does every app of a root on Jira
     const refusesKeys = !readTicketKey({ workflow: { ...child.workflow, ticketKey: next } }).ok
     const followsTool = next.style === 'key' && child.workflow.tool !== shared.tool && (refusesKeys || shared.tool === 'jira')
-    // An app that is behind a root on Jira gets the whole mapping, and the names it maps, not only what changed in the root (#1577)
-    const mapped = shared.tool === 'jira' && shared.jira !== undefined ? (['jira', 'statuses', 'issueTypes', 'template'] as const) : []
-    for (const key of new Set([...altered, ...mapped, ...(followsTool ? (['tool', 'projectUrl'] as const) : [])])) {
+    // An app that is behind a root on Jira gets the whole mapping, and the names it maps, not only what changed in the root (#1577). One still on Jira when
+    // the root has left it, maybe on an earlier run, comes back the same way: the root has no mapping, so it loses its own
+    const returns = appsLeaveJira && child.workflow.tool === 'jira' && shared.tool !== 'jira'
+    const mapped = returns || (shared.tool === 'jira' && shared.jira !== undefined) ? (['jira', 'statuses', 'issueTypes', 'template'] as const) : []
+    for (const key of new Set([...altered, ...mapped, ...(followsTool || returns ? (['tool', 'projectUrl'] as const) : [])])) {
       if (shared[key] === undefined) delete child.workflow[key]
       else Object.assign(child.workflow, { [key]: clone(shared[key]) })
     }

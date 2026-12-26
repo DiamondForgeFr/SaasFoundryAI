@@ -185,7 +185,8 @@ Pour un workflow dont l'outil est Jira, `sf workflow use <modèle>` associe auss
    instructions. Un fichier manquant est remis. Un fichier que vous avez modifié est gardé, avec la nouvelle version à côté, dans `<fichier>.saasfoundry.new`. La commande nomme chaque fichier gardé et
    chaque application qu'elle n'a pas pu terminer, par exemple une application qui n'est pas clonée ici : réglez ce point, puis relancez la commande à la racine du projet.
 
-Quitter Jira pour GitHub Projects met à jour les mêmes fichiers. L'adaptateur Jira reste dans `.claude/skills/sf-tool-jira`, et vous pouvez le supprimer.
+Dans un monorepo, la copie du skill et de l'adaptateur que contient chaque application suit aussi. Quitter Jira pour GitHub Projects met à jour les mêmes fichiers, et une exécution qui n'a pas pu
+finir est terminée par la suivante. L'adaptateur Jira reste dans `.claude/skills/sf-tool-jira`, et vous pouvez le supprimer.
 
 | Option                | Effet                                                                                                                                  |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -197,7 +198,8 @@ proposer, sur stderr les choix pour chaque identifiant vide et la commande à la
 
 La commande sort en `0` quand le workflow est appliqué, en `2` quand quelque chose manque, est refusé ou n'est pas confirmé, ou quand un contrôle échoue, et en `1` quand Jira n'a pas pu être contrôlé
 (pas d'identifiants, jeton refusé, pas de réseau) ou quand les options sont fausses. Elle sort aussi en `1` quand l'étape 5 a échoué : la correspondance est alors déjà écrite, et la sortie nomme ce
-qui reste à faire. `--project-url` et `--create-board` sont refusées pour Jira, et les deux options ci-dessus pour tout autre outil.
+qui reste à faire. Un dossier d'application qui est lui-même un lien laisse `0`, comme une application absente, car il appartient à un autre dépôt local ; un lien à l'intérieur d'une application est
+un échec. `--project-url` et `--create-board` sont refusées pour Jira, et les deux options ci-dessus pour tout autre outil.
 
 La commande ne demande jamais le site Jira, l'e-mail ni le jeton, et n'en écrit aucun. L'adaptateur les lit dans l'environnement, le trousseau du système, l'entrée de `sf tools add atlassian` ou un
 `.env` ignoré par Git : voir [Se connecter à Jira](/fr/skills/tool-skills#se-connecter-a-jira).
