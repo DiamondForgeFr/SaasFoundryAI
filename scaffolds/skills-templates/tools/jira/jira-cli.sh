@@ -64,6 +64,8 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 # shellcheck source=lib/text.sh
 . "$JIRA_LIB_DIR/text.sh" || jira_die "lib/text.sh is missing next to jira-cli.sh: run sf update"
 [[ -f "$JIRA_LIB_DIR/adf.jq" ]] || jira_die "lib/adf.jq is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/search.sh
+. "$JIRA_LIB_DIR/search.sh" || jira_die "lib/search.sh is missing next to jira-cli.sh: run sf update"
 
 # The manifest every command reads. Set here, so nothing in the environment can point it elsewhere; only --manifest does.
 JIRA_MANIFEST=.saasfoundry.json
@@ -91,6 +93,10 @@ Reads of one ticket, by its key (PROJ-12). They write nothing, and exit 1 when J
 
 Its text. Markdown in, and a comment is never sent twice:
   comment <ticket> <file|->  add a comment. Exits 2 with nothing sent when the text cannot be one, or when customers could read it
+
+Reads of several tickets. They write nothing, and exit 1 with nothing on stdout when one page was not read whole:
+  list-incomplete-children <ticket>   [{"number","title","status"}]: the children outside the Done category; status is null when the workflow does not map it
+  list [status]                       KEY [status] title, one line each. Jira's search can be some seconds late
 
 Credentials, first source that holds a token (never a mix of two):
   1. environment: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN, ATLASSIAN_CLOUD_ID (scoped token)
@@ -179,6 +185,8 @@ case "$COMMAND" in
   get-parent) jira_show_parent "$@" ;;
   get-ticket) jira_show_ticket "$@" ;;
   comment) jira_comment "$@" ;;
+  list-incomplete-children) jira_show_open_children "$@" ;;
+  list) jira_list "$@" ;;
   help | --help | -h)
     show_help
     ;;
@@ -186,19 +194,18 @@ case "$COMMAND" in
     show_help
     exit 1
     ;;
-  create-subtask | update-status | transition | list)
+  create-subtask | update-status | transition)
     # The commands of the first sketch. `sf tools add` could not set them up, and workflow-cli.sh refuses the Jira
     # adapter since #1503: a removed command says so instead of "unknown".
     case "$COMMAND" in
       create-subtask) replacement='`workflow-cli.sh create-subtask`, once Jira has its board commands' ;;
       update-status | transition) replacement='`workflow-cli.sh update-status`, once Jira has its board commands' ;;
-      list) replacement="Jira's own interface: no command lists tickets yet" ;;
     esac
     jira_die "\`$COMMAND\` was removed from jira-cli.sh. Use $replacement."
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: whoami, verify, describe, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, help"
+    echo "Available commands: whoami, verify, describe, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, list-incomplete-children, list, help"
     exit 1
     ;;
 esac

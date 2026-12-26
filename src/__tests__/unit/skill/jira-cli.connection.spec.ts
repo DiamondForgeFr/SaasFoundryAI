@@ -613,8 +613,7 @@ describe('what the adapter starts', () => {
   it.each([
     ['create-subtask', 'workflow-cli.sh create-subtask'],
     ['update-status', 'workflow-cli.sh update-status'],
-    ['transition', 'workflow-cli.sh update-status'],
-    ['list', "Jira's own interface"]
+    ['transition', 'workflow-cli.sh update-status']
   ])('says `%s` was removed and what replaces it, with no request', async (command, replacement) => {
     const s = await build()
 
