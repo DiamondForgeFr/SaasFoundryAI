@@ -340,8 +340,8 @@ faut les permissions _Transition issues_ et _Edit issues_, et la portée `write:
 
 L'adaptateur lit le ticket, envoie une seule transition, relit le ticket, et dit seulement alors que le déplacement est fait. Il l'enregistre dans une propriété du ticket Jira, `sf.workflow` : le
 statut, la date et `workflow-cli`. Un ticket dont le statut n'est pas celui enregistré a été déplacé hors du workflow, à la main sur le tableau ou par une automatisation. Un déplacement manuel
-continue alors avec un avis, puisque les garde-fous ont lu le statut que porte Jira ; celui que fait la synchronisation d'une pull request est refusé. Pour accepter le statut d'un ticket, lancez
-`update-status` vers ce même statut : rien ne bouge, et l'enregistrement est écrit.
+continue alors avec un avis, puisque les garde-fous ont été exécutés ; celui que fait la synchronisation d'une pull request est refusé. Pour accepter le statut d'un ticket, lancez `update-status` vers
+ce même statut : rien ne bouge, et l'enregistrement est écrit.
 
 Toute personne qui peut modifier le ticket peut modifier cette propriété. Elle révèle les accidents et les automatisations ; elle n'arrête pas quelqu'un qui veut la falsifier.
 
