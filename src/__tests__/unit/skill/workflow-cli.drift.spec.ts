@@ -52,6 +52,13 @@ const guarded = (status: string): string => answer({ status, drift: null, record
 const dragged = (status: string, record = 'In progress'): string => answer({ status, drift: 'moved', record })
 const UNREAD = answer({ status: '', drift: 'unread', rest: { title: '', state: '', error: 'unreadable' } })
 const UNMAPPED = answer({ status: '', drift: 'moved', record: 'In progress', rest: { statusId: '10042' } })
+const UNMAPPED_UNRECORDED = answer({ status: '', drift: 'moved', rest: { statusId: '10042' } })
+const unrecorded = (status: string): string => answer({ status, drift: 'unrecorded' })
+
+/** The statuses the commands of a message lead to, in order. */
+const advised = (text: string): string[] => [...text.matchAll(/workflow-cli\.sh update-status \S+ "([^"]+)"/g)].map((match) => match[1])
+
+const SPIKES = { workflow: { issueTypes: [{ name: 'sf-spike' }] } }
 
 const world = new NumberStyleWorld()
 afterAll(() => world.cleanup())
@@ -91,7 +98,8 @@ describe.each([
 
       expect(result.code).toBe('0')
       expect(result.text).toContain(`⚠ ${ref} was moved outside the workflow: Jira holds 'In review', the last guarded move was to 'In progress' (${AT}). No guard saw it.`)
-      expect(result.text).toContain(`workflow-cli.sh update-status ${id} "In review", whose guards then run`)
+      expect(result.text).toContain(`To keep it: .claude/skills/sf-workflow/workflow-cli.sh update-status ${id} "In review", whose guards then run from 'In progress'.`)
+      expect(result.text).toContain(`To go back: move it back to 'In progress' in Jira, or run .claude/skills/sf-workflow/workflow-cli.sh update-status ${id} "In progress"`)
       expect(result.text).toContain(command === 'status' ? `Ticket ${ref} is currently in status: In review` : 'Current status: In review\nNext: Done')
       expect(result.tool).toEqual([`tool status ${id} --json`])
     })
@@ -109,9 +117,16 @@ describe.each([
 
       expect(result.code).toBe('0')
       expect(result.text).toContain('Jira holds a status the workflow does not map (10042)')
-      expect(result.text).toContain(`update-status ${id} <status>`)
+      expect(result.text).toContain('To keep it: map that status in .saasfoundry.json first.')
+      expect(advised(result.text)).toEqual(['In progress'])
       expect(result.text).toContain('(not mapped: 10042)')
       expect(result.text).not.toContain('Unknown status')
+    })
+
+    it('asks for a status when it is not mapped and nothing is on record', async () => {
+      const result = await run({ argv: ['status', '42'] }, UNMAPPED_UNRECORDED)
+
+      expect(result.text).toContain(`Map that status in .saasfoundry.json, or take the ticket to a status of the workflow: .claude/skills/sf-workflow/workflow-cli.sh update-status ${id} <status>`)
     })
 
     it.each([
@@ -165,26 +180,54 @@ describe.each([
       expect(moves(done)).toEqual([`tool update-status ${id} Done routed=update-status sync=1`])
     })
 
+    // The target of the sync is the advice only for a ticket whose last guarded status (or whose status, with no record) is one it acts on.
     it.each([
-      ['dragged to where the sync acts', dragged('AI testing'), dragged('In review'), 'was moved outside the workflow'],
-      ['dragged to Done, which is not "already Done"', dragged('Done'), dragged('Done'), 'was moved outside the workflow'],
-      ['dragged back, which is not "not In Review"', dragged('Backlog', 'AI testing'), dragged('In progress', 'In review'), 'was moved outside the workflow'],
-      ['with no guarded move on record', answer({ status: 'AI testing', drift: 'unrecorded' }), answer({ status: 'In review', drift: 'unrecorded' }), 'has no guarded move on record'],
-      ['at a status that is not mapped', UNMAPPED, UNMAPPED, 'holds a status the workflow does not map (10042)']
-    ])('refuses a ticket %s, with the way out, and moves nothing', async (_name, before, after, said) => {
-      for (const [scenario, json, target] of [
-        [ready(), before, 'In review'],
-        [mergedOne(), after, 'Done']
-      ] as const) {
-        const result = await run(scenario, json, { LABELS: 'complexity: low' })
+      ['review', 'dragged on, from the status it acts on', dragged('Done', 'AI testing'), 'In review'],
+      ['review', 'dragged back, from the status it acts on', dragged('Backlog', 'AI testing'), 'In review'],
+      ['review', 'dragged to the status it acts on', dragged('AI testing', 'Backlog'), 'Backlog'],
+      ['review', 'dragged before that status', dragged('In progress', 'Backlog'), 'Backlog'],
+      ['review', 'with no record, at the status it acts on', unrecorded('AI testing'), 'In review'],
+      ['review', 'with no record, before that status', unrecorded('In progress'), 'In progress'],
+      ['review', 'at a status that is not mapped', UNMAPPED, 'In progress'],
+      ['merge', 'dragged to Done, which is not "already Done"', dragged('Done', 'In review'), 'Done'],
+      ['merge', 'dragged back, which is not "not In Review"', dragged('In progress', 'In review'), 'Done'],
+      ['merge', 'dragged to the status it acts on', dragged('In review', 'In progress'), 'In progress'],
+      ['merge', 'dragged before that status', dragged('In progress', 'Backlog'), 'Backlog'],
+      ['merge', 'with no record, at the status it acts on', unrecorded('In review'), 'Done'],
+      ['merge', 'with no record, before that status', unrecorded('In progress'), 'In progress'],
+      ['merge', 'at a status that is not mapped', UNMAPPED, 'In progress'],
+      ['merge', 'not mapped and with no record', UNMAPPED_UNRECORDED, null]
+    ])('%s: refuses a ticket %s, with the way out, and moves nothing', async (sync, _name, json, target) => {
+      const result = await run(sync === 'review' ? ready() : mergedOne(), json, { LABELS: 'complexity: low' })
 
-        expect(result.code).toBe('2')
-        expect(result.text).toMatch(new RegExp(`^Error: ${ref}.*No ticket changed\\.$`, 'm'))
-        expect(result.text).toContain(said)
-        expect(result.text).toContain(`make the move yourself, and its guards run: .claude/skills/sf-workflow/workflow-cli.sh update-status ${id} "${target}"`)
-        expect(result.text).not.toMatch(/already|not In Review/)
-        expect(moves(result)).toEqual([])
-      }
+      expect(result.code).toBe('2')
+      expect(result.text).toMatch(new RegExp(`^Error: ${ref}.*No ticket changed\\.$`, 'm'))
+      expect(result.text).toMatch(/was moved outside the workflow|has no guarded move on record|holds a status the workflow does not map \(10042\)/)
+      expect(advised(result.text)).toEqual(target === null ? [] : [target])
+      expect(result.text).not.toMatch(/already|not In Review/)
+      expect(moves(result)).toEqual([])
+    })
+
+    it.each([
+      ['srs:drafting', 'solo', 'AI testing', 'AI testing'],
+      ['complexity: low\nnature:bundled-pr', 'solo', 'AI testing', 'AI testing'],
+      ['', 'solo', 'AI testing', 'AI testing'],
+      ['complexity: low', 'team', 'AI testing', 'AI testing'],
+      ['complexity: low\nnature:internal', 'team', 'AI testing', 'In review'],
+      ['complexity: low', 'team', 'Human testing', 'In review']
+    ] as const)('reads the labels %j before the review sync names a status (%s, from %s)', async (labels, statuses, record, target) => {
+      const result = await run({ ...ready(), statuses }, dragged('In progress', record), { LABELS: labels })
+
+      expect(result.code).toBe('2')
+      expect(advised(result.text)).toEqual([target])
+    })
+
+    it('gives no advice when the labels cannot be read', async () => {
+      const result = await run(ready(), dragged('AI testing'), { FAIL: 'get-labels', FAIL_CODE: '1' })
+
+      expect(result.code).toBe('2')
+      expect(result.text).toContain('Error: unable to verify ticket labels; no ticket changed.')
+      expect(advised(result.text)).toEqual([])
     })
 
     it.each([
@@ -250,16 +293,155 @@ describe.each([
       const closed = await run({ argv: ['transition-drafting', '42', 'done'] }, guarded('In progress'), { LABELS: 'srs:drafting' })
       expect(moves(closed)).toEqual([`tool update-status ${id} Done routed=update-status`])
 
-      const reviewed = await run({ argv: ['transition-drafting', '42', 'human-review'] }, dragged('In progress', 'Backlog'), { LABELS: 'srs:drafting' })
+      const reviewed = await run({ argv: ['transition-drafting', '42', 'human-review'] }, dragged('Backlog', 'In progress'), { LABELS: 'srs:drafting' })
       expect(reviewed.code).toBe('0')
       expect(reviewed.text).toContain(`⚠ ${ref} was moved outside the workflow`)
     })
   })
 
-  describe('a read the adapter refuses', () => {
-    const spikes = { workflow: { issueTypes: [{ name: 'sf-spike' }] } }
+  describe('a guard that depends on where the ticket comes from', () => {
+    const open = [{ number: 100, headRefName: 'feature/42-work', body: 'Resolves #42' }]
+    const done = [{ ...open[0], state: 'MERGED' as const, mergedAt: '2026-01-02T00:00:00Z', mergeCommit: { oid: 'c'.repeat(40) } }]
+    const spike = { TYPE_42: 'sf-spike', LABELS: '' }
+
+    // What `status` advises, each command then run to its end on the ticket as it is: dragged from the first status to the second.
+    it.each([
+      ['team', 'AI testing', 'In review', { prs: open }, {}, 'cannot skip Human Testing', null],
+      ['team', 'AI testing', 'Done', { prs: done }, {}, "cannot skip 'In Review'", null],
+      ['team', 'Backlog', 'In progress', {}, {}, null, null],
+      ['team', 'In progress', 'Backlog', SPIKES, spike, "cannot enter 'Backlog'", null],
+      ['solo', 'AI testing', 'In review', { prs: open }, {}, null, null],
+      ['solo', 'AI testing', 'Done', { prs: done }, {}, "cannot skip 'In Review'", null],
+      ['solo', 'In review', 'Done', { prs: done }, {}, null, 'has no open PR'],
+      ['solo', 'In progress', 'Backlog', SPIKES, spike, "cannot enter 'Backlog'", null],
+      ['solo', 'Backlog', 'In progress', SPIKES, spike, null, null]
+    ] as const)('%s, %s dragged to %s: each advised command ends as it would have without the drag', async (statuses, from, held, rest, env, keepRefused, backRefused) => {
+      const scenario = { statuses, ...rest, prs: 'prs' in rest ? [...rest.prs] : [] }
+      const warned = await run({ ...scenario, argv: ['status', '42'] }, dragged(held, from), env)
+      expect(advised(warned.text)).toEqual([held, from])
+      expect(warned.text).toContain(`move it back to '${from}' in Jira`)
+
+      for (const [target, refused] of [
+        [held, keepRefused],
+        [from, backRefused]
+      ] as const) {
+        const result = await run({ ...scenario, argv: ['update-status', '42', target] }, dragged(held, from), env)
+        const unmoved = await run({ ...scenario, argv: ['update-status', '42', target] }, guarded(from), env)
+
+        expect(result.code).toBe(refused === null ? '0' : '2')
+        expect(unmoved.code).toBe(result.code)
+        expect(moves(result)).toHaveLength(refused === null ? 1 : 0)
+        if (refused !== null) expect(result.text).toContain(refused)
+        if (target === held && refused !== null)
+          expect(result.text).toContain(`This move was judged from '${from}', its last guarded status: the ticket was moved outside the workflow since, and Jira holds '${held}'.`)
+      }
+    })
+
+    it('judges a ticket at a status that is not mapped from its record too', async () => {
+      const result = await run({ argv: ['update-status', '42', 'Done'], prs: done }, answer({ status: '', drift: 'moved', record: 'AI testing', rest: { statusId: '10042' } }))
+
+      expect(result.code).toBe('2')
+      expect(result.text).toContain('and Jira holds a status the workflow does not map.')
+    })
 
     it.each([
+      ['a ticket', 'Backlog', {}, {}],
+      ['a spike', 'Backlog', SPIKES, spike]
+    ])('lets %s made by hand be adopted where it is, with no record', async (_name, held, rest, env) => {
+      const warned = await run({ argv: ['status', '42'], ...rest }, unrecorded(held), env)
+      expect(advised(warned.text)).toEqual([held])
+
+      const adopted = await run({ argv: ['update-status', '42', held], ...rest }, unrecorded(held), env)
+      expect(adopted.code).toBe('0')
+      expect(moves(adopted)).toHaveLength(1)
+    })
+
+    it('judges a ticket with no record from the status it is at', async () => {
+      const result = await run({ statuses: 'team', argv: ['update-status', '42', 'In review'], prs: open }, unrecorded('AI testing'))
+
+      expect(result.code).toBe('2')
+      expect(result.text).toContain('cannot skip Human Testing')
+      expect(result.text).not.toContain('This move was judged from')
+    })
+
+    it.each([['human-review'], ['done']])('refuses the drafting phase %s of a ticket dragged into In progress', async (phase) => {
+      const result = await run({ argv: ['transition-drafting', '42', phase] }, dragged('In progress', 'Backlog'), { LABELS: 'srs:drafting' })
+
+      expect(result.code).toBe('2')
+      expect(result.text).toContain('(current: Backlog)')
+      expect(advised(result.text)).toEqual(['In progress', 'Backlog'])
+      expect(moves(result)).toEqual([])
+    })
+  })
+
+  describe('an answer that is no readable object', () => {
+    const two = `${guarded('In progress')}\n${guarded('In progress')}`
+
+    it.each([
+      ['two objects', two, '0'],
+      ['an array', `[${guarded('AI testing')}]`, '0'],
+      ['a line before the object', `Warning: slow\n${guarded('AI testing')}`, '0'],
+      ['nothing, exit 1', '', '1'],
+      ['nothing, exit 2', '', '2'],
+      ['nothing, killed', '', '137'],
+      ['an error without the key', answer({ status: '', rest: { error: 'unreadable' } }), '1']
+    ])('is a failed read everywhere: %s', async (_name, json, code) => {
+      const env = { FAIL_CODE: code, ...(code === '0' ? {} : { FAIL: 'status' }) }
+
+      const move = await run({ statuses: 'team', argv: ['update-status', '42', 'In review'], prs: [{ number: 100, headRefName: 'feature/42-work', body: 'Resolves #42' }] }, json, env)
+      expect(move.code).toBe('2')
+      expect(move.text).toContain(`Error: the status of ${ref} could not be read from Jira`)
+      expect(moves(move)).toEqual([])
+
+      for (const command of ['status', 'next']) {
+        const shown = await run({ argv: [command, '42'] }, json, env)
+        expect(shown.code).toBe(code === '2' ? '2' : '1')
+        expect(shown.text).toContain(`Error: the status of ${ref} could not be read from Jira`)
+      }
+    })
+
+    it('is read when it has the line of an adapter without --json', async () => {
+      const result = await run({ argv: ['next', '42'] }, 'Status: In review')
+
+      expect(result.code).toBe('0')
+      expect(result.text).toContain('Current status: In review')
+    })
+
+    it('gives its reason in transition-drafting', async () => {
+      const result = await run({ argv: ['transition-drafting', '42', 'human-review'] }, UNREAD, { LABELS: 'srs:drafting', FAIL: 'status', FAIL_CODE: '1' })
+
+      expect(result.code).toBe('2')
+      expect(result.text).toContain('  Error: the mapping of the project does not hold')
+    })
+  })
+
+  describe('the rollup of a parent', () => {
+    const rolled = (json: string, env: Record<string, string>): Promise<Run> => run({ argv: ['update-status', '42', 'In progress'] }, json, { PARENT: '{"number":7}', TYPE_7: 'sf-epic', ...env })
+
+    it('says that the status of the parent could not be read', async () => {
+      const result = await rolled(guarded('Backlog'), { STATUS_JSON_7: UNREAD })
+
+      expect(result.code).toBe('0')
+      expect(result.text).toContain('status could not be read for rollup')
+      expect(moves(result)).toHaveLength(1)
+    })
+
+    it.each([
+      ['2', true],
+      ['1', false]
+    ])('warns when the adapter refuses to name the parent, exit %s: %s', async (code, warned) => {
+      const result = await rolled(guarded('Backlog'), { FAIL: 'get-parent', FAIL_CODE: code })
+
+      expect(result.code).toBe('0')
+      expect(result.text.includes('adapter refused to name its parent, so none was rolled up')).toBe(warned)
+    })
+  })
+
+  describe('a read the adapter refuses', () => {
+    const spikes = SPIKES
+
+    it.each([
+      // What the Jira adapter answers for a type the project does not map (#1578, slice B)
       ['the type, for the Epic guard', 'In review', 'get-issue-type', {}],
       ['the type, for the spike guard', 'Backlog', 'get-issue-type', spikes],
       ['the labels, for the SRS guard', 'In review', 'get-labels', {}],
@@ -297,8 +479,21 @@ describe.each([
       const type = await run({ argv: ['update-status', '42', 'Backlog'], ...spikes }, guarded('In progress'), { LABELS: 'complexity: low', FAIL: 'get-issue-type', FAIL_CODE: '1' })
       expect(type.code).toBe('0')
 
-      const status = await run({ argv: ['update-status', '42', 'In progress'] }, answer({ status: '', rest: { error: 'unreadable' } }), { LABELS: 'complexity: low', FAIL: 'status', FAIL_CODE: '1' })
-      expect(status.code).toBe('0')
+      const labels = await run({ argv: ['base-branch', '42'] }, guarded('In progress'), { FAIL: 'get-labels', FAIL_CODE: '1' })
+      expect(labels.code).toBe('0')
+      expect(labels.text).toContain('its labels could not be read')
+    })
+
+    it.each([
+      ['bootstrap', ['bootstrap', '42'], 'get-issue-type', { git: [['symbolic-ref', 'HEAD', 'refs/heads/main']] }],
+      ['base-branch', ['base-branch', '42'], 'get-labels', {}],
+      ['create-pr', ['create-pr', '42', '--draft'], 'get-labels', {}]
+    ])('stops the command %s', async (_name, argv, command, rest) => {
+      const result = await run({ argv, ...rest }, guarded('In progress'), { FAIL: command }, githubContract())
+
+      expect(result.code).toBe('2')
+      expect(result.text).toContain(`refused to answer '${command}'`)
+      expect(result.text).not.toContain('gh pr create')
     })
 
     it('does not take a command the adapter does not declare for a refusal', async () => {

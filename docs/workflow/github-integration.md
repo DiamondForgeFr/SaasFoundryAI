@@ -578,9 +578,14 @@ The exit codes are in `.claude/docs/exit-codes.md` (the "Board adapters" section
 On some boards anyone can drag a ticket, or an automation can move it, and no guard sees it. An adapter that keeps the last guarded move beside the ticket reports the difference (`drift` in
 `status --json`), and the workflow scripts act on it. No adapter that you can select today does: the GitHub Projects adapter does not report it, and nothing changes for a project that uses it.
 
-- `workflow-cli.sh status` and `next` warn, with both statuses and the date of the last guarded move. To keep the status, run `workflow-cli.sh update-status <ticket> "<that status>"`: its guards then
-  run, and the move is recorded.
-- The sync of a pull request, which nobody watches, refuses with exit `2` and changes no ticket, even when the ticket is already in Done. It names the command to run by hand.
+- `workflow-cli.sh status` and `next` warn, with both statuses and the date of the last guarded move, and name two ways out. To keep the status, run
+  `workflow-cli.sh update-status <ticket> "<that status>"`. To go back, move the ticket back on the board, or run the same command with its last guarded status.
+- A guard that depends on where the ticket comes from judges the move from the last guarded status, not from the one the board shows. A ticket dragged from AI testing to In review still needs what
+  that move needs, and a spike dragged out of In progress still needs its decision.
+- A ticket that has no guarded move on record, for example one made by hand on the board, is judged from the status it is at, so that you can adopt it. Its first `update-status` records that status,
+  and no guard saw how the ticket got there: check its work before you adopt it at a late status.
+- The sync of a pull request, which nobody watches, refuses with exit `2` and changes no ticket, even when the ticket is already in Done. It names the command to run by hand: its own move when the
+  ticket was ready for it, else the status to take the ticket back to.
 - A status that could not be read is a failure, never an empty status.
 
 The record detects accidents and automations. Whoever can edit the ticket can edit the record, so it is no protection against a person who wants to forge a move.

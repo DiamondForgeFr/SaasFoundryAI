@@ -592,10 +592,14 @@ Sur certains boards, n'importe qui peut faire glisser un ticket, ou une automati
 ticket signale l'écart (`drift` dans `status --json`), et les scripts du workflow en tiennent compte. Aucun adaptateur que l'on peut choisir aujourd'hui ne le fait : celui de GitHub Projects ne le
 signale pas, et rien ne change pour un projet qui l'utilise.
 
-- `workflow-cli.sh status` et `next` avertissent, avec les deux statuts et la date du dernier passage gardé. Pour garder le statut, lancez `workflow-cli.sh update-status <ticket> "<ce statut>"` : ses
-  gardes s'exécutent alors, et le passage est enregistré.
+- `workflow-cli.sh status` et `next` avertissent, avec les deux statuts et la date du dernier passage gardé, et donnent deux issues. Pour garder le statut, lancez
+  `workflow-cli.sh update-status <ticket> "<ce statut>"`. Pour revenir en arrière, remettez le ticket à sa place sur le board, ou lancez la même commande avec son dernier statut gardé.
+- Une garde qui dépend de l'endroit d'où vient le ticket juge le passage depuis le dernier statut gardé, et non depuis celui que le board affiche. Un ticket glissé d'AI testing à In review a toujours
+  besoin de ce que ce passage demande, et un spike sorti d'In progress a toujours besoin de sa décision.
+- Un ticket sans passage gardé enregistré, par exemple créé à la main sur le board, est jugé depuis le statut où il se trouve, pour que vous puissiez l'adopter. Son premier `update-status` enregistre
+  ce statut, et aucune garde n'a vu comment le ticket y est arrivé : vérifiez son travail avant de l'adopter à un statut avancé.
 - La synchronisation d'une pull request, que personne ne surveille, refuse avec le code `2` et ne change aucun ticket, même quand le ticket est déjà dans Done. Elle donne la commande à lancer à la
-  main.
+  main : son propre passage quand le ticket y était prêt, sinon le statut auquel ramener le ticket.
 - Un statut qui n'a pas pu être lu est un échec, jamais un statut vide.
 
 L'enregistrement détecte les accidents et les automatisations. Qui peut modifier le ticket peut modifier l'enregistrement : il ne protège pas contre une personne qui veut falsifier un passage.

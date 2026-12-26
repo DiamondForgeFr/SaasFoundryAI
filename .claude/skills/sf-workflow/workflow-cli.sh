@@ -525,20 +525,22 @@ explain_unread() {
 # "unrecorded": no guarded move is on record. "unread": the read failed. An adapter that does not give the key (the GitHub one) knows
 # nothing of it, and everything here is as it was for it.
 #
-# A person is warned and goes on, since the guards of `update-status` run on the status the board holds. A sync, which nobody watches,
-# refuses: `refuse_drifted_sync`.
+# A person is warned and goes on. A guard that depends on where the ticket comes from reads TICKET_FROM, the last guarded status of a
+# moved ticket: judged from the status the board holds, dragging a ticket would be a way round that guard. A sync, which nobody
+# watches, refuses: `refuse_drifted_sync`.
 
 # read_ticket_status <ticket>: the one reader. Run it in this shell, never in $(...). It sets:
 #   TICKET_STATUS         the status, empty when there is none, or none the workflow maps
-#   TICKET_DRIFT          none | moved | unrecorded | unread, and empty for an adapter that does not give the key
-#   TICKET_STATUS_OBJECT  yes when the adapter answered a readable JSON object, without an error
+#   TICKET_DRIFT          none | moved | unrecorded | unread, and empty for a readable answer without the key
+#   TICKET_FROM           the status a move is judged from: the record of a moved ticket that has one, else TICKET_STATUS
 #   TICKET_STATUS_CODE, TICKET_STATUS_WHY          the exit code of the adapter, and what it said on stderr
 #   TICKET_STATUS_ID, TICKET_RECORD_STATUS, TICKET_RECORD_AT      what a drift is told with
-# Returns 1 when the status is "unread", or the tool unknown. An unread status of an adapter without `drift` is an empty one, as ever.
-TICKET_STATUS="" TICKET_DRIFT="" TICKET_STATUS_OBJECT="" TICKET_STATUS_CODE=0 TICKET_STATUS_WHY="" TICKET_STATUS_ID="" TICKET_RECORD_STATUS="" TICKET_RECORD_AT=""
+# Returns 1 when the status is "unread", or the tool unknown. An answer that is no readable object is "unread" too, unless it has the
+# `Status:` line of an adapter without --json; for the GitHub adapter alone it stays an empty status, as ever.
+TICKET_STATUS="" TICKET_DRIFT="" TICKET_FROM="" TICKET_STATUS_CODE=0 TICKET_STATUS_WHY="" TICKET_STATUS_ID="" TICKET_RECORD_STATUS="" TICKET_RECORD_AT=""
 read_ticket_status() {
-  local ticket=$1 answer payload facts mark=$'\036'
-  TICKET_STATUS="" TICKET_DRIFT="" TICKET_STATUS_OBJECT="" TICKET_STATUS_CODE=0 TICKET_STATUS_WHY="" TICKET_STATUS_ID="" TICKET_RECORD_STATUS="" TICKET_RECORD_AT=""
+  local ticket=$1 answer payload facts readable="" mark=$'\036'
+  TICKET_STATUS="" TICKET_DRIFT="" TICKET_FROM="" TICKET_STATUS_CODE=0 TICKET_STATUS_WHY="" TICKET_STATUS_ID="" TICKET_RECORD_STATUS="" TICKET_RECORD_AT=""
 
   load_config
 
@@ -563,7 +565,10 @@ read_ticket_status() {
   if [[ -z "$payload" ]] || ! jq -e . <<<"$payload" >/dev/null 2>&1; then
     # Legacy fallback — tool CLI has no --json yet
     TICKET_STATUS=$(route_to_tool "$WORKFLOW_TOOL" status "$ticket" 2>&1 | grep "^Status:" | awk -F': ' '{print $2}')
-    return 0
+    [[ -n "$TICKET_STATUS" || "$WORKFLOW_TOOL" == github-projects ]] || TICKET_DRIFT=unread
+    TICKET_FROM=$TICKET_STATUS
+    [[ "$TICKET_DRIFT" != unread ]]
+    return $?
   fi
   # A drift this script does not know, or one beside a status that is missing, is "unread": never "none"
   facts=$(jq -rs '
@@ -582,8 +587,11 @@ read_ticket_status() {
         (if $readable then "yes" else "" end),
         (.statusId | text), ($record.status | text), ($record.at | text) ]
     | join("\u001f")' <<<"$payload" 2>/dev/null) || facts=""
-  IFS=$'\037' read -r TICKET_STATUS TICKET_DRIFT TICKET_STATUS_OBJECT TICKET_STATUS_ID TICKET_RECORD_STATUS TICKET_RECORD_AT <<<"$facts"
-  [[ "$TICKET_DRIFT" != unread ]]
+  IFS=$'\037' read -r TICKET_STATUS TICKET_DRIFT readable TICKET_STATUS_ID TICKET_RECORD_STATUS TICKET_RECORD_AT <<<"$facts"
+  [[ -n "$readable" || "$WORKFLOW_TOOL" == github-projects ]] || TICKET_DRIFT=unread
+  [[ "$TICKET_DRIFT" != unread ]] || return 1
+  TICKET_FROM=$TICKET_STATUS
+  [[ "$TICKET_DRIFT" != moved || -z "$TICKET_RECORD_STATUS" ]] || TICKET_FROM=$TICKET_RECORD_STATUS
 }
 
 # The same, printed, for the callers that need the status alone. Returns 1 where read_ticket_status does.
@@ -643,27 +651,60 @@ warn_drift() {
   local ticket=$1
   [[ "$TICKET_DRIFT" == moved || "$TICKET_DRIFT" == unrecorded ]] || return 0
   printf '%b⚠ %s%b\n' "$ERR_YELLOW" "$(describe_drift "$ticket")" "$ERR_NC" >&2
-  if [[ -z "$TICKET_STATUS" ]]; then
+  if [[ -z "$TICKET_FROM" ]]; then
     echo "  Map that status in .saasfoundry.json, or take the ticket to a status of the workflow: ${TICKET_MOVE_COMMAND} ${ticket} <status>" >&2
+  elif [[ "$TICKET_DRIFT" == unrecorded ]]; then
+    echo "  To keep it: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\". Its guards run, and the move is recorded." >&2
   else
-    echo "  To keep it: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\", whose guards then run. Otherwise give the status it should have." >&2
+    if [[ -z "$TICKET_STATUS" ]]; then
+      echo "  To keep it: map that status in .saasfoundry.json first." >&2
+    else
+      echo "  To keep it: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\", whose guards then run from '${TICKET_FROM}'." >&2
+    fi
+    echo "  To go back: $(drift_way_back "$ticket")" >&2
   fi
 }
 
-# refuse_drifted_sync <ticket> <target>: returns 0, with the refusal printed, when a sync must not act on what read_ticket_status set.
-# A tool that gives `drift` is refused unless it says "none". Any other tool but the GitHub one, which is read as it always was, is
-# refused when it answered no readable object: an unread status is not "without a status".
+# The board clears the drift by itself when the ticket is back where the record says, so this way is open even where a guard refuses the command
+drift_way_back() {
+  echo "move it back to '${TICKET_FROM}' in $(board_name), or run ${TICKET_MOVE_COMMAND} $1 \"${TICKET_FROM}\""
+}
+
+# After the refusal of a guard that judged the move from the record: the status it names is not the one the board shows
+explain_judged_from() {
+  local held="a status the workflow does not map"
+  [[ "$TICKET_DRIFT" == moved && "$TICKET_FROM" != "$TICKET_STATUS" ]] || return 0
+  [[ -z "$TICKET_STATUS" ]] || held="'${TICKET_STATUS}'"
+  echo "  This move was judged from '${TICKET_FROM}', its last guarded status: the ticket was moved outside the workflow since, and $(board_name) holds ${held}." >&2
+  echo "  To go back: $(drift_way_back "$1")" >&2
+}
+
+# refuse_drifted_sync <ticket> <target> <slug>...: returns 0, with the refusal printed, when a sync must not act on what
+# read_ticket_status set. The slugs are the statuses the sync acts on. Its target is the advice only for a ticket that a guard judges
+# from one of them: from any other, that command would skip what comes before the target.
 refuse_drifted_sync() {
-  local ticket=$1 target=$2
+  local ticket=$1 target=$2 slug
+  shift 2
   case "$TICKET_DRIFT" in
-    none) return 1 ;;
+    none | "") return 1 ;;
     moved | unrecorded)
       # The first line starts with "Error:", which the summary of several tickets quotes
       printf '%bError: %s No ticket changed.%b\n' "$ERR_RED" "$(describe_drift "$ticket")" "$ERR_NC" >&2
-      echo "  A sync acts only on a status the workflow put there. Check who moved the ticket, then make the move yourself, and its guards run: ${TICKET_MOVE_COMMAND} ${ticket} \"${target}\"" >&2
+      echo "  A sync acts only on a status the workflow put there. Check who moved the ticket." >&2
+      for slug in "$@"; do
+        [[ "$(status_slug "$TICKET_FROM")" == "$slug" ]] || continue
+        echo "  Then make the move yourself, and its guards run: ${TICKET_MOVE_COMMAND} ${ticket} \"${target}\"" >&2
+        return 0
+      done
+      if [[ -z "$TICKET_FROM" ]]; then
+        echo "  Then map that status in .saasfoundry.json, or take the ticket to the status it should have: ${TICKET_MOVE_COMMAND} ${ticket} <status>" >&2
+      elif [[ "$TICKET_DRIFT" == moved ]]; then
+        echo "  Then $(drift_way_back "$ticket"), and follow the workflow from there." >&2
+      else
+        echo "  Then record the status it is at, and follow the workflow from there: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\"" >&2
+      fi
       return 0
       ;;
-    "") [[ "$WORKFLOW_TOOL" != github-projects && -z "$TICKET_STATUS_OBJECT" ]] || return 1 ;;
   esac
   explain_unread_status "$ticket"
   echo "  No ticket changed." >&2
@@ -1090,7 +1131,7 @@ check_nature_guard() {
     echo "  No status transition was made." >&2
     return 1
   fi
-  current_status=$TICKET_STATUS
+  current_status=$TICKET_FROM
   [[ -n "$current_status" ]] || let_unread_through "$TICKET_STATUS_CODE" "$ticket" status || return 1
   local current_normalized
   current_normalized=$(echo "$current_status" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
@@ -1272,10 +1313,11 @@ check_incomplete_children_guard() {
   return 1
 }
 
+# Fails as get_ticket_issue_type does: 2 for a refusal of the adapter
 get_native_parent_number() {
   local ticket=$1 parent
-  parent=$(route_to_tool "$WORKFLOW_TOOL" get-parent "$ticket" 2>/dev/null) || return 1
-  printf '%s' "$parent" | jq -er "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'if type == "object" and (.number | ticket_id) then .number else error("Expected parent issue") end'
+  parent=$(route_to_tool "$WORKFLOW_TOOL" get-parent "$ticket" 2>/dev/null) || return $?
+  printf '%s' "$parent" | jq -er "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'if type == "object" and (.number | ticket_id) then .number else error("Expected parent issue") end' || return 1
 }
 
 # Returns the exit code of the adapter when it failed, so that a caller tells a refusal (2) from a failed read; 1 for an answer that is no type
@@ -1339,9 +1381,9 @@ check_spike_guard() {
   if ! is_epic_barred_target "$target" && ! is_done_target "$target"; then
     status=elsewhere
     if [[ "$normalized" != "in progress" ]]; then
-      # A status that cannot be read, or an empty one, is not "somewhere else than In progress"
-      status=$(get_current_status "$ticket" 2>/dev/null) || status=""
-      status=$(echo "$status" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
+      # A status that cannot be read, or an empty one, is not "somewhere else than In progress". A spike dragged out of it still owes its decision
+      read_ticket_status "$ticket" 2>/dev/null || true
+      status=$(echo "$TICKET_FROM" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
     fi
     if [[ -n "$status" && "$status" != "in progress" ]]; then
       check_spike_revival_guard "$ticket" "$normalized"
@@ -2187,8 +2229,11 @@ complete_decided_ticket() {
   if [[ "$found" == off* ]]; then
     decide_step add-to-project "$ticket" || DECIDE_MISSING="its place on the board"
   fi
-  if [[ "$(jq -r '(.workflow.issueTypes // []) | length' .saasfoundry.json 2>/dev/null)" != 0 ]] && ! get_ticket_issue_type "$ticket" >/dev/null 2>&1; then
-    decide_step assign-type "$ticket" "$type" || DECIDE_MISSING="${DECIDE_MISSING:+${DECIDE_MISSING}, }its type ${type}"
+  if [[ "$(jq -r '(.workflow.issueTypes // []) | length' .saasfoundry.json 2>/dev/null)" != 0 ]]; then
+    # A type the adapter refuses to give (exit 2) is not a missing one: writing over it could undo a choice
+    get_ticket_issue_type "$ticket" >/dev/null 2>&1 || {
+      [[ $? -ne 2 ]] && decide_step assign-type "$ticket" "$type"
+    } || DECIDE_MISSING="${DECIDE_MISSING:+${DECIDE_MISSING}, }its type ${type}"
   fi
   if [[ -n "$level" && "$found" == *none ]]; then
     decide_step set-complexity "$ticket" "$level" || DECIDE_MISSING="${DECIDE_MISSING:+${DECIDE_MISSING}, }its complexity ${level}"
@@ -3312,7 +3357,10 @@ base_branch_of_ticket() {
   fi
 
   # What the ticket says of itself: its labels, and its milestone when the tool has milestones
-  labels=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || unread="its labels"
+  labels=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || {
+    let_unread_through "$?" "$ticket" get-labels || return 2
+    unread="its labels"
+  }
   if adapter_declares "$WORKFLOW_TOOL" milestone; then
     milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || {
       unread="${unread:+${unread} and }its milestone"
@@ -4086,7 +4134,11 @@ rollup_parent_status() {
     echo "Notice: child ${TICKET_REF}${child} moved; the '${WORKFLOW_TOOL}' adapter does not declare 'get-parent', so no parent was looked for to roll up." >&2
     return 0
   fi
-  parent=$(get_native_parent_number "$child") || return 0
+  # A failure is what a ticket without a parent gives, and stays silent; a refusal of the adapter would leave every rollup undone
+  parent=$(get_native_parent_number "$child") || {
+    [[ $? -ne 2 ]] || echo "Warning: child ${TICKET_REF}${child} moved, but the '${WORKFLOW_TOOL}' adapter refused to name its parent, so none was rolled up." >&2
+    return 0
+  }
   parent_type=$(get_ticket_issue_type "$parent") || {
     echo "Warning: child ${TICKET_REF}${child} moved, but parent ${TICKET_REF}${parent} type could not be verified for rollup." >&2
     return 0
@@ -5064,7 +5116,7 @@ sync_ticket_merge() {
   fi
   # Before "already Done" and "not In Review" (#1578): a ticket dragged there was not synchronized, it was moved past its guards
   read_ticket_status "$ticket" || true
-  refuse_drifted_sync "$ticket" "Done" && return 2
+  refuse_drifted_sync "$ticket" "Done" in-review && return 2
   status=$TICKET_STATUS
   case "$(status_slug "$status")" in
     done) echo "Ticket ${TICKET_REF}${ticket} is already Done; nothing to synchronize."; return 0 ;;
@@ -5302,6 +5354,11 @@ sync_pr_tickets() {
   return 0
 }
 
+# Whether these labels let a ticket enter the code review lifecycle
+review_labels_permit() {
+  ! grep -Eq '^srs:|^nature:bundled-pr$' <<<"$1" && grep -Eq '^complexity: (bug|low|medium|complex)$' <<<"$1"
+}
+
 # The ready-for-review sync of one ticket: its board status and labels decide, then the guarded
 # update-status moves it to In review.
 sync_ticket_review() {
@@ -5309,6 +5366,20 @@ sync_ticket_review() {
   export GH_REPO
   refuse_line_resolved_ticket "$ticket" && return 2
   read_ticket_status "$ticket" || true
+  if [[ "$TICKET_DRIFT" == moved || "$TICKET_DRIFT" == unrecorded ]]; then
+    # The labels before the advice (#1578): `In review` is named only for a ticket this sync would take there
+    local -a acts_on=(human-testing ai-testing)
+    labels=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket") || {
+      echo "Error: unable to verify ticket labels; no ticket changed." >&2; return 2;
+    }
+    if ! review_labels_permit "$labels"; then
+      acts_on=()
+    elif status_in_sequence "Human Testing" && ! grep -qx 'nature:internal' <<<"$labels"; then
+      acts_on=(human-testing)
+    fi
+    refuse_drifted_sync "$ticket" "In review" ${acts_on[@]+"${acts_on[@]}"}
+    return 2
+  fi
   refuse_drifted_sync "$ticket" "In review" && return 2
   status=$TICKET_STATUS
   case "$(status_slug "$status")" in
@@ -5330,7 +5401,7 @@ sync_ticket_review() {
   labels=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket") || {
     echo "Error: unable to verify ticket labels; no ticket changed." >&2; return 2;
   }
-  if echo "$labels" | grep -Eq '^srs:|^nature:bundled-pr$' || ! echo "$labels" | grep -Eq '^complexity: (bug|low|medium|complex)$'; then
+  if ! review_labels_permit "$labels"; then
     echo "Error: ticket labels do not permit the code review lifecycle." >&2
     return 2
   fi
@@ -5722,6 +5793,7 @@ case "$COMMAND" in
       exit 2
     fi
     if ! check_spike_guard "$TICKET" "$TARGET"; then
+      explain_judged_from "$TICKET"
       exit 2
     fi
     if ! check_complexity_guard "$TICKET" "$TARGET"; then
@@ -5731,6 +5803,7 @@ case "$COMMAND" in
       exit 2
     fi
     if ! check_nature_guard "$TICKET" "$TARGET"; then
+      explain_judged_from "$TICKET"
       exit 2
     fi
     if ! check_ui_mockup_guard "$TICKET" "$TARGET"; then
@@ -6073,10 +6146,10 @@ case "$COMMAND" in
     #     but rejects Backlog / Ready / … so we flag operator mistakes instead
     #     of silently short-circuiting the drafting arc.
     read_ticket_status "$TICKET" 2>/dev/null || true
-    BOARD_STATUS=$TICKET_STATUS
+    # A ticket somebody dragged is where its record says, as for the guards of update-status
+    BOARD_STATUS=$TICKET_FROM
     [[ "$TICKET_DRIFT" != unread ]] || explain_unread_status "$TICKET"
-    # `done` moves the ticket, and the adapter then says the same
-    [[ "$PHASE" == done && -n "$BOARD_STATUS" ]] || warn_drift "$TICKET"
+    warn_drift "$TICKET"
     BOARD_STATUS_NORMALIZED=$(echo "$BOARD_STATUS" | tr '[:upper:]' '[:lower:]')
     case "$PHASE" in
       done)

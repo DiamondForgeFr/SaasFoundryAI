@@ -81,14 +81,20 @@ the GitHub Projects adapter does not give:
 
 The adapter judges the drift, and prints the object even when it fails. `workflow-cli.sh` reads it in one place (`read_ticket_status`) and takes a value it does not know for `"unread"`:
 
-| Path                                                   | `moved`, `unrecorded`                                             | `unread`                                |
-| ------------------------------------------------------ | ----------------------------------------------------------------- | --------------------------------------- |
-| `status`, `next`                                       | A warning on stderr with the way to keep the status, exit `0`     | Exit `1`, or `2` when the adapter did   |
-| `update-status` by hand                                | The adapter warns: every guard ran, on the status the board holds | Exit `2`, no move                       |
-| The rollup of a parent                                 | The adapter warns                                                 | A warning, the parent stays where it is |
-| The sync of a pull request, ready for review or merged | Exit `2`, no ticket changed, before "already Done"                | Exit `2`, no ticket changed             |
+| Path                                                   | `moved`, `unrecorded`                                                                          | `unread`                                |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `status`, `next`                                       | A warning on stderr with the way to keep the status, and the way back when there is a record   | Exit `1`, or `2` when the adapter did   |
+| `update-status` by hand                                | The guards run, from the status below, then the adapter warns                                  | Exit `2`, no move                       |
+| `transition-drafting`                                  | A warning, and the phase is judged from the status below                                       | Exit `2`, with the reason               |
+| The rollup of a parent                                 | The adapter warns                                                                              | A warning, the parent stays where it is |
+| The sync of a pull request, ready for review or merged | Exit `2`, no ticket changed, before "already Done". It names the command to run, or the status | Exit `2`, no ticket changed             |
 
-An adapter that gives no `drift` is read as before. One exception: a sync refuses (exit `2`) a status that no readable object answered, unless the adapter is the GitHub Projects one.
+A guard that depends on where the ticket comes from (nature, spike) judges a `moved` ticket **from its record**, not from the status the board holds: dragging a ticket out of AI testing or In progress
+would otherwise be a way round it. A ticket with no record (`unrecorded`) is judged from the status it is at, so that one made by hand can be adopted. The first `update-status` then records a status
+that no guard saw being reached: adopting a ticket at `In review` vouches for its testing.
+
+An answer that is no readable object is `"unread"` as well, unless it has the `Status:` line of an adapter without `--json`. For the GitHub Projects adapter alone it stays an empty status. A readable
+object without `drift` is read as before.
 
 Two variables go to the adapter with `update-status`, set by `workflow-cli.sh` for that call. The guard hook refuses an agent that sets either.
 
