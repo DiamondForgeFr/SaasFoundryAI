@@ -136,7 +136,7 @@ describe('every read of a ticket', () => {
     it('exits 2 when the manifest names no project, and sends nothing', async () => {
       const result = await run(siteWith(), [command, 'PROJ-12'], { workflow: { tool: 'jira' } })
       expect(result).toMatchObject({ code: 2, stdout: '', requests: [] })
-      expect(result.stderr).toContain('holds no Jira project key')
+      expect(result.stderr).toContain('holds no Jira project key. Run `sf workflow set-ticket-key <KEY>`.')
     })
   })
 
