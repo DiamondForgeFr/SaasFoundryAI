@@ -2582,7 +2582,7 @@ check_convert_code() {
     # feature/12-offline, issue-12, gh12/offline; then feature/offline-12
     branch_part="(^|/)((issue|ticket|gh)[-_]?)?#?${ticket}([-_/]|\$)|[-_]#?${ticket}\$"
     # The merge of such a branch may be all that is left of it
-    mention="(#|GH-|/issues/)${ticket}([^0-9]|\$)|^Merge .*(['/]((issue|ticket|gh)[-_]?)?#?${ticket}([-_/']|\$)|[-_]#?${ticket}('|\$))"
+    mention="(#|/issues/|(^|[^[:alnum:]])GH-)${ticket}([^0-9]|\$)|^Merge .*(['/]((issue|ticket|gh)[-_]?)?#?${ticket}([-_/']|\$)|[-_]#?${ticket}('|\$))"
   fi
 
   code_host_is_github || decide_refuse 2 "Whether ${ref} has a pull request cannot be read: the code of this project is not on GitHub."
@@ -2614,9 +2614,10 @@ check_convert_code() {
   payload=$(pr_list_complete all number,title,state,headRefName,body,closingIssuesReferences) || status=$?
   [[ "$status" -ne 3 ]] || decide_refuse 1 "The pull requests of ${ref} could not be read: the repository has ${CONVERT_PR_LIMIT} or more, as many as one read takes."
   [[ "$status" -eq 0 ]] && found=$(printf '%s' "$payload" | jq -ers --arg t "$ticket" --arg patterns "$patterns" --arg part "$branch_part" --arg mention "$mention" "${TICKET_JQ_DEFS}${CLOSING_LINES_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}"'
-    # `Resolves #12`, `Refs: #11, #12`, `Part of https://github.com/o/r/issues/12`, wherever it stands in the text
-    ("\\[?(?:https?://\\S+/(?:issues|browse)/|(?:[\\w.-]+/[\\w.-]+)?" + ticket_ref + ")") as $named
-    | ("(?i)(?:^|[^[:alnum:]_])(?:" + closing_verb + "|part\\s+of|refs?|references?)\\s*:?\\s+(?:" + $named + ticket_re + "\\s*(?:,|&|and\\s)\\s*(?:and\\s+)?)*" + $named + $t + "(?![0-9])") as $delivers
+    # `Resolves #12`, `Refs: #11, #12`, `Part of https://github.com/o/r/issues/12`, wherever it stands in the text, or a bullet list under it.
+    # A URL ends at a comma: were it to run over a list of them, the read would fail on the time it takes.
+    ("(?:[-*]\\s+)?\\[?(?:https?://[^\\s,]+/(?:issues|browse)/|(?:[\\w.-]+/[\\w.-]+)?" + ticket_ref + ")") as $named
+    | ("(?i)(?:^|[^[:alnum:]_])(?:" + closing_verb + "|part\\s+of|refs?|references?)\\s*:?\\s+(?:" + $named + ticket_re + "(?:\\s*(?:,|&|and\\s)\\s*(?:and\\s+)?|\\s+(?=[-*]\\s)))*" + $named + $t + "(?![0-9])") as $delivers
     | ([$patterns | split("\n")[] | select(. != "")] + [$part]) as $branches
     | if length != 1 or (.[0] | type) != "array" or any(.[0][]; (.number | type) != "number" or (.headRefName | type) != "string" or (.closingIssuesReferences | type) != "array") then error("not a list") else .[0] end
     | [.[] | select((.headRefName as $head | any($branches[]; . as $p | $head | test($p; "i")))

@@ -305,6 +305,8 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
 
   describe('what refuses it (AC-2, AC-3)', () => {
     const label = (name: string) => (): void => save({ ...issue(), labels: [{ name }] })
+    // No space after the commas: a pattern whose URL runs over them never ends on such a list
+    const otherUrls = Array.from({ length: 40 }, (_, n) => ticketUrl.replace(/12$/, String(200 + n))).join(',')
     const refusals: Case[] = [
       ['a branch on origin', () => push(`feature/${id}-offline`, 'chore: x'), 'has a branch: feature/'],
       ['a branch with no description', () => push(`wip/${id}`, 'chore: x'), 'has a branch: wip/'],
@@ -334,6 +336,16 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
         },
         'is named by a commit: '
       ],
+      [
+        'a commit found only on another remote',
+        () => {
+          git(dir, 'checkout', '-q', '--detach')
+          git(dir, 'commit', '-q', '--allow-empty', '-m', `feat(${ref}12): offline`)
+          git(dir, 'update-ref', 'refs/remotes/fork/other', 'HEAD')
+          git(dir, 'checkout', '-q', 'develop')
+        },
+        'is named by a commit: '
+      ],
       // The other ways code names a ticket: a merge, a URL, a scope, a list, a prefix
       ...[
         `Merge branch 'feature/${id}-offline' into develop`,
@@ -341,6 +353,7 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
         `Merge branch 'feature/offline-${id}'`,
         `fix: offline\n\nCloses ${ticketUrl}`,
         `feat(api): offline (${ref}12)`,
+        `fix: offline, see ${style === 'number' ? 'gh-12' : 'proj-12'}`,
         `feat(${ref}11, ${ref}12): offline`
       ].map((message): Case => [`a commit elsewhere, ${JSON.stringify(message)}`, () => push('chore/other', message), 'is named by a commit: ']),
       ...[
@@ -349,7 +362,10 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
         `Refs ${ref}12`,
         `Resolves ${ref}11, ${ref}12`,
         `Closes: ${ref}11, ${ticketUrl} and ${ref}13`,
-        `Fixes [${ref}12](${ticketUrl})`
+        `Fixes [${ref}12](${ticketUrl})`,
+        `Resolves:\n- ${ref}11\n- ${ref}12`,
+        `Refs:\r\n\r\n* ${ticketUrl}\r\n* ${ref}13`,
+        `Refs ${otherUrls},${ticketUrl}`
       ].map((body): Case => [`a merged pull request, ${JSON.stringify(body)}`, () => pull({ body, state: 'MERGED' }), 'has a pull request: #7 (merged)']),
       ...(style === 'number'
         ? ['feature/issue-12-offline', 'gh-12-offline', 'feature/GH12', 'ticket_12', 'feature/offline-12']
@@ -388,7 +404,14 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
       push(`feature/${prefix}112-offline`, `feat(${ref}112): not ours\n\nCloses ${ticketUrl}0 and ${ticketUrl.replace(/12$/, '512')}`)
       push('rc-1.12.0', `chore(${ref}120): release 12`)
       push(`feature/${prefix}412-x`, `Merge branch 'feature/${prefix}112-12x' into rc-1.12.0`)
-      pull({ number: 12, title: `feat(${ref}112): x`, headRefName: `feature/${prefix}121-x`, body: `Resolves ${ref}112\nSee ${ref}12` })
+      push('chore/other', 'chore: a high-12 score')
+      pull({ number: 12, title: `feat(${ref}112): x, high-12`, headRefName: `feature/${prefix}121-x`, body: `Resolves ${ref}112\nSee ${ref}12` })
+      const res = await convert()
+      expect([res.code, res.stderr]).toEqual([0, ''])
+    })
+
+    it('reads a long list of other tickets, by URL and by bullet', async () => {
+      pull({ body: `Refs ${otherUrls}\n\nResolves:\n- ${ref}11\n- ${ref}112\n\n- See ${ref}12` })
       const res = await convert()
       expect([res.code, res.stderr]).toEqual([0, ''])
     })
