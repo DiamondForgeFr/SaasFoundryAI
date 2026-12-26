@@ -224,7 +224,7 @@ See [GitHub Integration](/workflow/github-integration) for how the skill talks t
 
 ## Connecting to Jira
 
-The Jira adapter connects to a Jira Cloud project. It has no board command yet, so Jira cannot be selected as the workflow tool.
+The Jira adapter connects to a Jira Cloud project. It can read a ticket and cannot move one yet, so Jira cannot be selected as the workflow tool.
 
 ```bash
 sf tools add atlassian my-account   # the label of the account, never an email
@@ -276,8 +276,8 @@ It needs more access than `whoami`:
 ### Coming from the first Jira script
 
 The earlier `jira-cli.sh` read its secrets from `~/.claude/credentials/jira/` and from `.claude/skills/sf-tool-jira/.env`. Neither is read any more: once `whoami` answers with the new source, delete
-both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`), and `workflow-cli.sh` refuses the Jira adapter since #1503. They are removed;
-each one now says what replaces it.
+both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`), and `workflow-cli.sh` refuses the Jira adapter since #1503. `status` was
+rewritten; the others are removed, and each one now says what replaces it.
 
 ## Upgrading tool skills
 

@@ -1,6 +1,8 @@
 import { execFile } from 'child_process'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'fs'
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, realpath, rm } from 'fs/promises'
+import { createServer, type Server } from 'http'
+import { AddressInfo } from 'net'
 import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
@@ -9,8 +11,9 @@ import { execFileSync } from './bounded-child'
 import { hermeticPath } from './hermetic-path'
 
 /**
- * A Jira Cloud project for the specs of the Jira adapter (#1577). `curl` is a stub that answers by method and path from a site object, and refuses what is
- * neither a GET nor the read-only POST of `workflows/preview`, so `verify` cannot write unseen. Nothing leaves the machine.
+ * A Jira Cloud project for the specs of the Jira adapter (#1577, #1578). `curl` is a stub that answers the reads of the project from files. What has no file,
+ * the issues first, goes through the real curl to a server of this process, which answers from the site object: a write a spec allows changes that object,
+ * and the next read sees it. A write that is not in `writes` fails the run, so none is made unseen. Nothing leaves the machine.
  *
  * The shapes are the ones read on a real sandbox for a team-managed project (no `archived`, no `conditions` key, empty `links` on a GLOBAL transition, no
  * `fixVersions` on the screens while Releases is off), and Atlassian's OpenAPI document for a company-managed one, which was not read live.
@@ -53,7 +56,27 @@ export interface SiteField {
   required: boolean
   hasDefaultValue: boolean
 }
+export interface SiteIssue {
+  summary: string
+  /** The ids of its status and of its type. */
+  status: string
+  type: string
+  labels: string[]
+  /** The key of another issue of the site. */
+  parent?: string
+  project?: string
+  properties: Record<string, unknown>
+  /** The fields Jira fails to load. */
+  failing?: string[]
+}
+export type SiteAnswer = number | { body: unknown }
 export interface Site {
+  /** By key. */
+  issues: Record<string, SiteIssue>
+  /** Old key to new key, for an issue moved between projects: Jira answers both. */
+  moved: Record<string, string>
+  /** The writes a spec allows, by `<METHOD> <path>`: each changes the site, and gives the answer. */
+  writes: Record<string, (body: unknown, site: Site) => SiteAnswer>
   kind: Kind
   archived?: boolean
   versions: { id: string; archived: boolean }[]
@@ -68,7 +91,7 @@ export interface Site {
   releases: string
   boards: { id: number; columns: string[][] }[]
   /** Answers to give instead, by the start of `<METHOD> <path>`: a status, or a 200 with this body. */
-  answers: Record<string, number | { body: unknown }>
+  answers: Record<string, SiteAnswer>
   /** The most fields one page of a create screen holds, whatever is asked. */
   pageSize: number
 }
@@ -165,6 +188,9 @@ export function siteOf(kind: Kind, preset: Preset): Site {
       ? statuses.map(({ id }) => ({ type: 'GLOBAL', to: id }))
       : targets.map((to) => ({ type: 'DIRECTED', to: idOf(to), from: MOVES[preset].filter(([, target]) => target === to).map(([from]) => idOf(from)) }))
   return {
+    issues: {},
+    moved: {},
+    writes: {},
     kind,
     ...(kind === 'company-managed' ? { archived: false } : {}),
     versions: [{ id: '1', archived: false }],
@@ -284,12 +310,71 @@ function previewAnswer(site: Site, asked = site.types.map(({ id }) => id)): unkn
   }
 }
 
+/** One issue as `GET /issue/{key}` gives it: the fields asked for, one that fails left out, and no `parent` when there is none. */
+function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAnswer {
+  const key = site.moved[asked.toUpperCase()] ?? asked.toUpperCase()
+  const issue = site.issues[key]
+  if (!issue) return 404
+  const failing = issue.failing ?? []
+  const names = (query.get('fields') ?? '').split(',')
+  if (query.get('failFast') === 'true' && failing.some((name) => names.includes(name))) return 500
+  const statusOf = (id: string): unknown => {
+    const { name, category } = site.statuses.find((status) => status.id === id) ?? { name: 'Statut factice', category: 'IN_PROGRESS' }
+    const categoryKey = { TODO: 'new', IN_PROGRESS: 'indeterminate', DONE: 'done' }[category] ?? 'undefined'
+    return { self: PERSONAL.self, id, name, description: '', statusCategory: { self: PERSONAL.self, id: 4, key: categoryKey, name: 'Categorie factice' } }
+  }
+  const projectKey = issue.project ?? key.split('-')[0]
+  const parent = issue.parent === undefined ? undefined : site.issues[issue.parent]
+  const values: Record<string, unknown> = {
+    project: { self: PERSONAL.self, id: PROJECT_ID, key: projectKey, name: 'Projet factice', projectTypeKey: 'software', simplified: site.kind === 'team-managed' },
+    summary: issue.summary,
+    status: statusOf(issue.status),
+    labels: issue.labels,
+    issuetype: { self: PERSONAL.self, id: issue.type, name: 'Type factice', subtask: site.types.find(({ id }) => id === issue.type)?.level === -1 },
+    ...(parent ? { parent: { id: '1', key: issue.parent, self: PERSONAL.self, fields: { summary: parent.summary, status: statusOf(parent.status) } } } : {}),
+    assignee: PERSONAL
+  }
+  const only = (from: Record<string, unknown>, wanted: string[]): unknown => Object.fromEntries(Object.entries(from).filter(([name]) => wanted.includes(name)))
+  const properties = query.get('properties')
+  return {
+    body: {
+      ...PERSONAL,
+      id: '10500',
+      key,
+      fields: only(
+        values,
+        names.filter((name) => !failing.includes(name))
+      ),
+      ...(properties === null ? {} : { properties: only(issue.properties, properties.split(',')) })
+    }
+  }
+}
+
 export interface Sandbox {
   dir: string
   project: string
   cli: string
   log: string
   bin: string
+  server: Server
+  /** The site the server answers from: the one of the current run. Shared by the copies of a sandbox. */
+  served: { site?: Site }
+}
+
+const insteadOf = (site: Site, request: string): SiteAnswer | undefined => Object.entries(site.answers).find(([start]) => request.startsWith(start))?.[1]
+
+function answerRequest(site: Site, method: string, at: string, body: string, refuse: (request: string) => void): SiteAnswer {
+  const request = `${method} ${at}`
+  if (method !== 'GET' && !site.writes[request]) {
+    refuse(request)
+    return 405
+  }
+  const instead = insteadOf(site, request)
+  if (instead !== undefined) return instead
+  if (method !== 'GET') return site.writes[request](body === '' ? undefined : (JSON.parse(body) as unknown), site)
+  const url = new URL(at, 'http://localhost')
+  const key = /^\/rest\/api\/3\/issue\/([^/]+)$/.exec(url.pathname)?.[1]
+  return key === undefined ? 404 : issueAnswer(site, key, url.searchParams)
 }
 
 const stub = (file: string, lines: string[]): void => {
@@ -302,8 +387,19 @@ const fileOf = (request: string): string => request.replace(/[^A-Za-z0-9.-]/g, '
 export async function buildSandbox(): Promise<Sandbox> {
   const dir = await realpath(mkdtempSync(path.join(tmpdir(), 'sf-jira-site-')))
   const skill = path.join(dir, 'project/.claude/skills/sf-tool-jira')
-  const s: Sandbox = { dir, project: path.join(dir, 'project'), cli: path.join(skill, 'jira-cli.sh'), log: path.join(dir, 'log'), bin: path.join(dir, 'bin') }
-  for (const folder of [s.log, s.bin, path.join(dir, 'home'), path.join(dir, 'site'), path.dirname(skill)]) await mkdir(folder, { recursive: true })
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = []
+    request.on('data', (chunk: Buffer) => chunks.push(chunk))
+    request.on('end', () => {
+      const refuse = (refused: string): void => appendFileSync(path.join(s.log, 'forbidden'), `${refused}\n`)
+      const given = answerRequest(s.served.site as Site, request.method as string, request.url as string, Buffer.concat(chunks).toString('utf8'), refuse)
+      response.writeHead(typeof given === 'number' ? given : 200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(typeof given === 'number' ? PERSONAL : given.body))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const s: Sandbox = { dir, project: path.join(dir, 'project'), cli: path.join(skill, 'jira-cli.sh'), log: path.join(dir, 'log'), bin: path.join(dir, 'bin'), server, served: {} }
+  for (const folder of [s.log, s.bin, path.join(dir, 'home'), path.join(dir, 'tmp'), path.join(dir, 'site'), path.dirname(skill)]) await mkdir(folder, { recursive: true })
   execFileSync('/bin/cp', ['-R', ADAPTER, skill])
   // Every command the adapter may start records its arguments: `ps` would show them.
   for (const name of ['jq', 'git', 'stat', 'tr', 'sed', 'dirname']) stub(path.join(s.bin, name), [`printf '%s\\n' "${name} $*" >> "${s.log}/argv"`, `exec "${realTool(name)}" "$@"`])
@@ -311,21 +407,23 @@ export async function buildSandbox(): Promise<Sandbox> {
   for (const name of ['security', 'secret-tool']) stub(path.join(s.bin, name), ['exit 44'])
   stub(path.join(s.bin, 'curl'), [
     `printf '%s\\n' "curl $*" >> "${s.log}/argv"`,
-    `while IFS= read -r line; do case "$line" in 'url = "'*) url="\${line#*\\"}"; url="\${url%\\"}" ;; 'request = "'*) method="\${line#*\\"}"; method="\${method%\\"}" ;; 'data-raw = '*) data="\${line#*= }" ;; esac; done`,
+    `while IFS= read -r line; do case "$line" in 'url = '* | 'proto = '*) ;; *) config="$config$line"$'\\n' ;; esac; case "$line" in 'url = "'*) url="\${line#*\\"}"; url="\${url%\\"}" ;; 'request = "'*) method="\${line#*\\"}"; method="\${method%\\"}" ;; 'data-raw = '*) data="\${line#*= }" ;; esac; done`,
     `case "$url" in https://${SITE}/*) at="\${url#https://${SITE}}" ;; https://api.atlassian.com/ex/jira/${CLOUD}/*) at="\${url#https://api.atlassian.com/ex/jira/${CLOUD}}" ;; *) echo "$url" >> "${s.log}/forbidden"; exit 6 ;; esac`,
     `printf '%s %s\\n' "$method" "$at" >> "${s.log}/requests"`,
     `[ -z "$data" ] || printf '%s\\n' "$data" >> "${s.log}/bodies"`,
-    // AC-3: a GET, or the one POST that only reads
-    `case "$method $at" in "GET "* | "POST /rest/api/3/workflows/preview") ;; *) echo "$method $at" >> "${s.log}/forbidden" ;; esac`,
+    // A file is a GET, or the one POST that only reads (publish). Everything else goes to the server, which refuses a write the spec did not allow (AC-3).
     `name="$method $at"; name="\${name//[^A-Za-z0-9.-]/_}"`,
     `if [ "$method" = POST ]; then call="$(grep -c "^POST " "${s.log}/requests")"; [ ! -f "${dir}/site/$name.$call" ] || name="$name.$call"; fi`,
-    `[ -f "${dir}/site/$name" ] || name=not-found`,
-    `cat "${dir}/site/$name"`
+    `if [ -f "${dir}/site/$name" ]; then exec cat "${dir}/site/$name"; fi`,
+    `printf 'url = "http://127.0.0.1:${(server.address() as AddressInfo).port}%s"\\n%s' "$at" "$config" | "${realTool('curl')}" -q -K -`
   ])
   return s
 }
 
-export const removeSandbox = (s: Sandbox): Promise<void> => rm(s.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+export async function removeSandbox(s: Sandbox): Promise<void> {
+  await new Promise((resolve) => s.server.close(resolve))
+  await rm(s.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+}
 
 async function publish(s: Sandbox, site: Site): Promise<void> {
   const folder = path.join(s.dir, 'site')
@@ -333,9 +431,9 @@ async function publish(s: Sandbox, site: Site): Promise<void> {
   await mkdir(folder)
   for (const name of readdirSync(s.log)) await rm(path.join(s.log, name), { recursive: true, force: true })
   const http = (status: number, body: unknown): string => [`HTTP/2 ${status} `, 'content-type: application/json', '', typeof body === 'string' ? body : JSON.stringify(body)].join('\r\n')
-  writeFileSync(path.join(folder, 'not-found'), http(404, PERSONAL))
+  s.served.site = site
   const answer = (request: string, body: unknown): void => {
-    const instead = Object.entries(site.answers).find(([start]) => request.startsWith(start))?.[1]
+    const instead = insteadOf(site, request)
     writeFileSync(path.join(folder, fileOf(request)), typeof instead === 'number' ? http(instead, PERSONAL) : http(200, instead ? instead.body : body))
   }
 
@@ -376,13 +474,25 @@ export interface Run {
 }
 const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [])
 
-/** Runs one command of the adapter on the site, under `bash -x`, and checks what holds for every run: no write, no private value, no French name. */
+/** Every file the adapter could leave behind. */
+const filesOf = (s: Sandbox): string[] =>
+  ['project', 'home', 'tmp'].flatMap((folder) => (readdirSync(path.join(s.dir, folder), { recursive: true }) as string[]).map((file) => `${folder}/${file}`)).sort()
+
+/**
+ * Runs one command of the adapter on the site, under `bash -x`, and checks what holds for every run: no write the site does not allow, no private value, no
+ * French name, no title in an argument, no file left.
+ */
 export async function runOnSite(s: Sandbox, site: Site, manifest: unknown, args: string[], env: Record<string, string> = CLASSIC): Promise<Run> {
   await publish(s, site)
   writeFileSync(path.join(s.project, '.saasfoundry.json'), typeof manifest === 'string' ? manifest : JSON.stringify(manifest))
   const clean: NodeJS.ProcessEnv = { ...process.env }
   for (const key of Object.keys(clean)) if (key.startsWith('ATLASSIAN_') || key.startsWith('JIRA_') || /_proxy$/i.test(key)) delete clean[key]
-  const options = { cwd: s.project, env: { ...clean, HOME: path.join(s.dir, 'home'), PATH: `${s.bin}:${hermeticPath('/usr/bin:/bin')}`, NO_COLOR: '1', ...env }, timeout: 60_000 }
+  const files = filesOf(s)
+  const options = {
+    cwd: s.project,
+    env: { ...clean, HOME: path.join(s.dir, 'home'), TMPDIR: path.join(s.dir, 'tmp'), PATH: `${s.bin}:${hermeticPath('/usr/bin:/bin')}`, NO_COLOR: '1', ...env },
+    timeout: 60_000
+  }
   let run: { code: number; stdout: string; stderr: string }
   try {
     run = { code: 0, ...(await execFileP('/bin/bash', ['-x', s.cli, ...args], options)) }
@@ -398,7 +508,9 @@ export async function runOnSite(s: Sandbox, site: Site, manifest: unknown, args:
     const stdout = args[0] === 'describe' && value === 'Type français' ? '' : run.stdout
     for (const [place, text] of Object.entries({ stdout, stderr: run.stderr, argv })) expect([place, value, text.includes(value)]).toEqual([place, value, false])
   }
-  // A body is on stdin, never an argument: no reference and no field of an answer is in one
+  // A body is on stdin, never an argument: no reference, no field of an answer and no title is in one
   expect(argv).not.toMatch(/ref-100|havePermission":|statusReference":/)
+  for (const { summary } of Object.values(site.issues)) expect(argv).not.toContain(summary)
+  expect(filesOf(s)).toEqual(files)
   return { ...run, requests: lines(path.join(s.log, 'requests')), bodies: lines(path.join(s.log, 'bodies')) }
 }

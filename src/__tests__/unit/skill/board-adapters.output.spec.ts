@@ -1,0 +1,186 @@
+import { execFile } from 'child_process'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import path from 'path'
+import { promisify } from 'util'
+
+import { buildSandbox, manifestOf, removeSandbox, runOnSite, type Sandbox, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
+
+jest.setTimeout(120_000)
+
+// FR-BRD-004, AC-1 (#1578) — the guards of workflow-cli.sh read a board through the output of its adapter. The same ticket is put in both tools, each row runs
+// github-projects-cli.sh and jira-cli.sh on it, and every difference has to be one the row names. A command added to jira-cli.sh gets its rows here.
+const execFileP = promisify(execFile)
+const GITHUB = path.resolve(__dirname, '../../../../scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh')
+
+interface Ticket {
+  title: string
+  /** The logical status, null for one the board has and the workflow does not. */
+  status: string | null
+  labels: string[]
+  type: string
+  parent: string | null
+}
+const TICKET: Ticket = { title: 'Sample ticket', status: 'In Progress', labels: ['complexity: medium', 'nature:internal', 'ui'], type: 'sf-story', parent: 'Sample epic' }
+/** Ticket 12 as both tools hold it, or no such ticket, or a tool that answers nothing. */
+type World = Partial<Ticket> | 'absent' | 'down'
+
+let sandbox: Sandbox
+let github: string
+beforeAll(async () => {
+  sandbox = await buildSandbox()
+  github = mkdtempSync(path.join(tmpdir(), 'sf-board-output-'))
+  mkdirSync(path.join(github, 'bin'))
+  // Answers by what it is asked, and applies `--jq` as gh does
+  writeFileSync(
+    path.join(github, 'bin/gh'),
+    `#!/bin/bash
+for arg in "$@"; do [ "$previous" = --jq ] && filter="$arg"; previous="$arg"; done
+case "$*" in
+  "repo view"*) echo '{"nameWithOwner":"FakeOrg/FakeRepo"}' | jq -r "\${filter:-.}"; exit 0 ;;
+  *issueType*) file=type ;;
+  *projectItems*) file=board ;;
+  *"/issues/12/parent"*) file=parent ;;
+  "issue view 12 --json labels"*) file=labels ;;
+  *) echo "unexpected: gh $*" >&2; exit 9 ;;
+esac
+[ -f "${github}/$file" ] || exit 1
+jq -r "\${filter:-.}" "${github}/$file"
+`
+  )
+  chmodSync(path.join(github, 'bin/gh'), 0o755)
+  writeFileSync(path.join(github, '.saasfoundry.json'), JSON.stringify({ workflow: { projectUrl: 'https://github.com/orgs/FakeOrg/projects/42' } }))
+})
+afterAll(async () => {
+  rmSync(github, { recursive: true, force: true })
+  await removeSandbox(sandbox)
+})
+
+interface Output {
+  code: number
+  stdout: string
+}
+
+async function onGithub(world: World, args: string[]): Promise<Output> {
+  const put = (file: string, body: unknown): void => {
+    rmSync(path.join(github, file), { force: true })
+    if (body !== null) writeFileSync(path.join(github, file), JSON.stringify(body))
+  }
+  const ticket = typeof world === 'string' ? null : { ...TICKET, ...world }
+  const field = ticket?.status ? { name: ticket.status } : null
+  const absent = { data: { repository: { issue: null } } }
+  put('type', ticket ? { data: { repository: { issue: { issueType: { name: ticket.type } } } } } : world === 'absent' ? absent : null)
+  put(
+    'board',
+    ticket
+      ? { data: { repository: { issue: { title: ticket.title, state: 'OPEN', projectItems: { nodes: [{ id: 'x', project: { number: 42 }, fieldValueByName: field }] } } } } }
+      : world === 'absent'
+        ? absent
+        : null
+  )
+  put('labels', ticket ? { labels: ticket.labels.map((name) => ({ name })) } : null)
+  put('parent', ticket?.parent ? { number: 4, title: ticket.parent } : null)
+  try {
+    const env = { ...process.env, PATH: `${github}/bin:${process.env.PATH}`, NO_COLOR: '1' }
+    return { code: 0, stdout: (await execFileP('/bin/bash', [GITHUB, ...args.map((arg) => arg.replace('PROJ-', ''))], { cwd: github, env })).stdout }
+  } catch (error) {
+    const failed = error as { code: number; stdout: string }
+    return { code: failed.code, stdout: failed.stdout }
+  }
+}
+
+async function onJira(world: World, args: string[]): Promise<Output> {
+  const manifest = manifestOf('solo')
+  const site: Site = siteOf('team-managed', 'solo')
+  if (world === 'down') site.answers = { 'GET /rest/api/3/issue/': 500 }
+  if (typeof world !== 'string') {
+    const ticket = { ...TICKET, ...world }
+    const jira = manifest.workflow.jira as NonNullable<typeof manifest.workflow.jira>
+    const status = ticket.status === null ? '10042' : jira.statuses[ticket.status].id
+    const issue: SiteIssue = {
+      summary: ticket.title,
+      status,
+      type: jira.types[ticket.type].id,
+      labels: ticket.labels.map((label) => label.replace(': ', ':')),
+      properties: { 'sf.workflow': { status: ticket.status, at: '2026-12-26T10:00:00Z', by: 'workflow-cli' } }
+    }
+    site.issues = { 'PROJ-12': issue }
+    if (ticket.parent !== null) {
+      issue.parent = 'PROJ-4'
+      site.issues['PROJ-4'] = { ...issue, summary: ticket.parent, parent: undefined }
+    }
+  }
+  return runOnSite(sandbox, site, manifest, args)
+}
+
+const typeOf = (value: unknown): string => (value === null ? 'null' : Array.isArray(value) ? 'list' : typeof value)
+/** A text with the ticket of both tools written the same way. */
+const canonical = (value: unknown): unknown => (typeof value === 'string' ? value.replace(/#(?=\d)/g, 'PROJ-') : value)
+const parsed = (text: string): unknown => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+/** What a reader of the output could notice, one line each. */
+function differences(before: Output, after: Output): string[] {
+  const found: string[] = []
+  if (before.code !== after.code) found.push(`exit ${before.code} is ${after.code}`)
+  const [a, b] = [parsed(before.stdout), parsed(after.stdout)]
+  if (before.stdout === '' && typeOf(b) === 'object') return [...found, `an object with error ${String((b as { error?: unknown }).error)}: only in Jira`]
+  if (typeOf(a) !== 'object' || typeOf(b) !== 'object') {
+    if (canonical(before.stdout) !== canonical(after.stdout)) found.push(`${JSON.stringify(before.stdout)} is ${JSON.stringify(after.stdout)}`)
+    return found
+  }
+  const [from, to] = [a, b] as Record<string, unknown>[]
+  for (const key of [...new Set([...Object.keys(from), ...Object.keys(to)])]) {
+    if (!(key in from)) found.push(`${key}: only in Jira`)
+    else if (!(key in to)) found.push(`${key}: only in GitHub`)
+    else if (typeOf(from[key]) !== typeOf(to[key])) found.push(`${key}: ${typeOf(from[key])} is ${typeOf(to[key])}`)
+    else if (JSON.stringify(from[key]) !== JSON.stringify(to[key])) found.push(`${key}: ${JSON.stringify(from[key])} is ${JSON.stringify(to[key])}`)
+  }
+  return found
+}
+
+/** Jira's ticket is a key, and Jira can say that a ticket was moved outside the workflow (section 2.3 of the plan). */
+const STATUS = ['ticket: number is string', 'record: only in Jira', 'drift: only in Jira']
+const NO_LABELS: World = { labels: [] }
+
+describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
+  it.each<[string, string, World, string[]]>([
+    ['status PROJ-12 --json', 'a ticket', {}, STATUS],
+    ['status PROJ-12 --json', 'a ticket with no label', NO_LABELS, STATUS],
+    ['status PROJ-12 --json', 'a ticket whose status is not one of the workflow', { status: null }, [...STATUS, 'statusId: only in Jira']],
+    ['status PROJ-12 --json', 'no such ticket', 'absent', STATUS],
+    // Without an object, workflow-cli.sh runs the command a second time
+    ['status PROJ-12 --json', 'a failed read', 'down', ['an object with error unreadable: only in Jira']],
+    ['status PROJ-12', 'a ticket', {}, []],
+    ['status PROJ-12', 'no such ticket', 'absent', []],
+    ['status PROJ-12', 'a failed read', 'down', []],
+    ['get-labels PROJ-12', 'a ticket', {}, []],
+    ['get-labels PROJ-12', 'a ticket with no label', NO_LABELS, []],
+    ['get-labels PROJ-12', 'no such ticket', 'absent', []],
+    ['get-labels PROJ-12', 'a failed read', 'down', []],
+    ['get-complexity PROJ-12', 'a ticket', {}, []],
+    ['get-complexity PROJ-12', 'a ticket with no label', NO_LABELS, []],
+    // D9: a failure is not "(none)"
+    ['get-complexity PROJ-12', 'no such ticket', 'absent', ['exit 0 is 1', '"(none)\\n" is ""']],
+    ['get-complexity PROJ-12', 'a failed read', 'down', ['exit 0 is 1', '"(none)\\n" is ""']],
+    ['get-issue-type PROJ-12', 'a story', {}, ['id: only in Jira']],
+    ['get-issue-type PROJ-12', 'an Epic', { type: 'sf-epic' }, ['id: only in Jira']],
+    ['get-issue-type PROJ-12', 'no such ticket', 'absent', []],
+    ['get-issue-type PROJ-12', 'a failed read', 'down', []],
+    ['get-parent PROJ-12', 'a ticket', {}, ['number: number is string']],
+    ['get-parent PROJ-12', 'a ticket with no parent', { parent: null }, []],
+    ['get-parent PROJ-12', 'no such ticket', 'absent', []],
+    ['get-parent PROJ-12', 'a failed read', 'down', []]
+  ])('%s, for %s', async (command, _name, world, expected) => {
+    const args = command.split(' ')
+    const before = await onGithub(world, args)
+    // A stub of GitHub that broke would agree with a Jira that fails
+    if (typeof world !== 'string' && world.parent !== null) expect(before).toMatchObject({ code: 0 })
+    expect(differences(before, await onJira(world, args)).sort()).toEqual([...expected].sort())
+  })
+})

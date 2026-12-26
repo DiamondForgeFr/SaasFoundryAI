@@ -21,10 +21,19 @@ if [[ -z "${NO_COLOR:-}" && -t 2 ]]; then
   ERR_RED='\033[0;31m' ERR_NC='\033[0m'
 fi
 
-# The message goes through %s: nothing in it is read as an escape.
+# A second line for the message, and what stdout must hold, when a command stops: set by the command, never by the environment.
+JIRA_DIE_NOTE='' JIRA_DIE_JSON=''
+
+jira_end() {
+  [[ -z "$JIRA_DIE_JSON" ]] || printf '%s\n' "$JIRA_DIE_JSON"
+  exit "$1"
+}
+
+# jira_die <message> [exit code, 1 without one]. The message goes through %s: nothing in it is read as an escape.
 jira_die() {
   printf '%b%s%b\n' "$ERR_RED" "Error: $1" "$ERR_NC" >&2
-  exit 1
+  [[ -z "$JIRA_DIE_NOTE" ]] || printf '%s\n' "$JIRA_DIE_NOTE" >&2
+  jira_end "${2:-1}"
 }
 
 # CDPATH would make `cd` print the folder, or enter another one, when the script is called by a relative path.
@@ -39,6 +48,8 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/project.sh" || jira_die "lib/project.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/verify.sh
 . "$JIRA_LIB_DIR/verify.sh" || jira_die "lib/verify.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/board.sh
+. "$JIRA_LIB_DIR/board.sh" || jira_die "lib/board.sh is missing next to jira-cli.sh: run sf update"
 
 # The manifest every command reads. Set here, so nothing in the environment can point it elsewhere; only --manifest does.
 JIRA_MANIFEST=.saasfoundry.json
@@ -56,13 +67,20 @@ Commands:
   describe The issue types and workflows of the project, as JSON (--json is accepted; --manifest <file> as above)
   help     This text
 
+Reads of one ticket, by its key (PROJ-12). They write nothing, and exit 1 when Jira gave no whole answer:
+  status <ticket> [--json]   title, state, status of the workflow, labels; whether it was moved outside the workflow (--json)
+  get-labels <ticket>        one label per line
+  get-complexity <ticket>    bug, low, medium, complex or (none)
+  get-issue-type <ticket>    {"name","id"}: the type of the workflow, and the id of the Jira one
+  get-parent <ticket>        {"number","title"}; exits 1 with nothing on stdout when there is none
+
 Credentials, first source that holds a token (never a mix of two):
   1. environment: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN, ATLASSIAN_CLOUD_ID (scoped token)
   2. OS keychain: service saasfoundry-jira, account = skillsAccounts.jira of .saasfoundry.json
   3. the entry `sf tools add atlassian <account>` writes, mode 0600
   4. a .env at the project root, only when Git ignores it
 
-Board commands are not available yet: Jira cannot be selected as the workflow tool.
+No command moves a ticket yet: Jira cannot be selected as the workflow tool.
 HELP
 }
 
@@ -136,6 +154,11 @@ case "$COMMAND" in
     jira_read_options "$@"
     jira_describe
     ;;
+  status) jira_show_status "$@" ;;
+  get-labels) jira_show_labels "$@" ;;
+  get-complexity) jira_show_complexity "$@" ;;
+  get-issue-type) jira_show_issue_type "$@" ;;
+  get-parent) jira_show_parent "$@" ;;
   help | --help | -h)
     show_help
     ;;
@@ -143,20 +166,19 @@ case "$COMMAND" in
     show_help
     exit 1
     ;;
-  create-subtask | update-status | transition | status | list)
+  create-subtask | update-status | transition | list)
     # The commands of the first sketch. `sf tools add` could not set them up, and workflow-cli.sh refuses the Jira
     # adapter since #1503: a removed command says so instead of "unknown".
     case "$COMMAND" in
       create-subtask) replacement='`workflow-cli.sh create-subtask`, once Jira has its board commands' ;;
       update-status | transition) replacement='`workflow-cli.sh update-status`, once Jira has its board commands' ;;
-      status) replacement='`workflow-cli.sh status`, once Jira has its board commands' ;;
       list) replacement="Jira's own interface: no command lists tickets yet" ;;
     esac
     jira_die "\`$COMMAND\` was removed from jira-cli.sh. Use $replacement."
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: whoami, verify, describe, help"
+    echo "Available commands: whoami, verify, describe, status, get-labels, get-complexity, get-issue-type, get-parent, help"
     exit 1
     ;;
 esac
