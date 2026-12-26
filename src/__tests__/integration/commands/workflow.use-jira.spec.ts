@@ -633,6 +633,16 @@ describe('a generated multirepo project', () => {
     followsGitHub('web')
   })
 
+  it('keeps an app in one piece when the root, back on GitHub, takes another preset', async () => {
+    for (const args of [toJira(), toGitHub, ['solo']]) expect((await use(siteOf('team-managed', 'solo'), args)).code).toBe(0)
+    expect(saved().workflow?.template).toBe('SaaSFoundry Solo')
+    for (const name of ['api', 'web']) {
+      const { template: preset } = appWorkflow(name)
+      expect(read(app(name, 'AGENTS.md'))).toContain(`- **Workflow Template**: ${preset}\n`)
+      expect(docsOf(app(name))).toEqual(readdirSync(join(skillsTemplatesPath, 'workflow', preset === 'SaaSFoundry Solo' ? 'statuses-solo' : 'statuses')).sort())
+    }
+  })
+
   it('finishes on the rerun a move to no tool, and names the app that was absent', async () => {
     expect((await use(siteOf('team-managed', 'solo'), toJira())).code).toBe(0)
     template('none')
