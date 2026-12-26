@@ -54,6 +54,7 @@ const HIDDEN: [string, string, GuardRule][] = [
   ['the CI placement', 'sf ci policy set fixed github --yes', 'ci-policy'],
   ['the queue limit', 'sf ci queue limit 9', 'queue-limit'],
   ['the decision on a spike (#1530)', `${WORKFLOW} decide 12 drop --finish`, 'spike-decision'],
+  ['the conversion of a ticket into a spike (#1588)', `${WORKFLOW} spike convert 12 --reason-file r.md`, 'spike-conversion'],
   ['a line write', 'sf workflow line sync', 'line-sync'],
   ['a line creation', 'sf workflow line create --milestone 1.8.0', 'line-create']
 ]
@@ -117,7 +118,9 @@ describe('the guard and a command that sf ci queue run starts (#1471)', () => {
   describe('the callers the delegated-only rules do not hold for', () => {
     it.each(
       HIDDEN.filter(([, , expected]) =>
-        ['merge', 'ready-pr', 'nature-at-creation', 'delegation-consent', 'security-choice', 'ci-policy', 'queue-limit', 'spike-decision', 'line-sync', 'line-create'].includes(expected)
+        ['merge', 'ready-pr', 'nature-at-creation', 'delegation-consent', 'security-choice', 'ci-policy', 'queue-limit', 'spike-decision', 'spike-conversion', 'line-sync', 'line-create'].includes(
+          expected
+        )
       )
     )('allows %s from the primary checkout, queued or not: the session and the developer run it', (_what, command) => {
       expect(rule(call(`sf ci queue run --ticket 1471 -- ${command}`))).toBeUndefined()

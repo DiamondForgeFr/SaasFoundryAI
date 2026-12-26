@@ -491,6 +491,13 @@ describe('evaluateToolCall', () => {
       // #1531: taking the decision back is the developer's too
       ['spike-decision', 'a revival', `${WORKFLOW} spike revive 12 --reason "Yes" --from 3-abc`],
       ['spike-decision', 'a revival through bash, quoted', `bash ${WORKFLOW} spike 're'vive 12 --reason-file r.md --from 3-abc`],
+      // #1588: a ticket becomes a spike on the developer's request
+      ['spike-conversion', 'a conversion', `${WORKFLOW} spike convert 12 --reason "Nothing to build"`],
+      ['spike-conversion', 'a conversion through bash, quoted', `bash ${WORKFLOW} 'spike' con"ver"t 12 --reason-file r.md`],
+      ['spike-conversion', 'a conversion behind env and timeout', `env A=1 timeout 60 ${WORKFLOW} spike convert 12 --reason-file r.md`],
+      ['spike-conversion', 'a conversion in ANSI-C quotes', `${WORKFLOW} spike $'c\\x6fnvert' 12 --reason-file r.md`],
+      ['spike-conversion', 'a conversion by the copy of another host', `.agents/skills/sf-workflow/workflow-cli.sh spike convert PROJ-12 --reason-file r.md`],
+      ['spike-conversion', 'a conversion in a script handed to a shell', `bash -c '${WORKFLOW} spike convert 12 --reason-file r.md'`],
       // R9 (#1437): a line is created by the developer's session, never by a delegated agent
       ['line-create', 'a milestone line', 'sf workflow line create --milestone 1.8.0'],
       ['line-create', 'a stream', 'sf workflow line create --stream skylode --label stream:skylode'],
@@ -564,6 +571,8 @@ describe('evaluateToolCall', () => {
       ['the consent status', 'sf agents delegation status'],
       ['the record of a spike', `${WORKFLOW} spike record 12 --from 2-abc --body-file decide.md`],
       ['a search of spikes', `${WORKFLOW} spike search revive decide`],
+      ['a search of spikes for the word of the conversion', `${WORKFLOW} spike search convert`],
+      ['a spike whose title holds the words', `${WORKFLOW} create-ticket spike "spike convert"`],
       ['a ticket whose title is the word of the decision', `${WORKFLOW} create-ticket task decide --complexity low`],
       ['a search for the command', `grep -n "decide" ${WORKFLOW}`],
       ['reading the declared scan', 'sf security status'],

@@ -39,7 +39,7 @@ case "$1 $2" in
     [ "$(jq -r .state "$here/issue-$3.json")" = CLOSED ] || edit "$3" '.state = "CLOSED" | .stateReason = ($r | ascii_upcase | gsub(" "; "_"))' --arg r "$5" ;;
   "issue reopen") edit "$3" '.state = "OPEN" | .stateReason = "REOPENED"' ;;
   "issue edit") [ "$4" != --add-label ] || edit "$3" '.labels += [{name: $l}]' --arg l "$5" ;;
-  "pr list") case "$all" in *"--state \${FAKE_PR_STATE:-none}"*) echo '[{"number":7,"title":"t","headRefName":"feature/12-offline","headRefOid":"0","headRepository":{"name":"FakeRepo"},"headRepositoryOwner":{"login":"FakeOrg"},"isCrossRepository":false,"baseRefName":"develop","body":"Resolves #12","mergedAt":"2026-01-01T00:00:00Z","mergeCommit":{"oid":"0"},"closingIssuesReferences":[]}]' ;; *) echo '[]' ;; esac ;;
+  "pr list") if [ -f "$here/prs.json" ]; then cat "$here/prs.json"; exit 0; fi; case "$all" in *"--state \${FAKE_PR_STATE:-none}"*) echo '[{"number":7,"title":"t","headRefName":"feature/12-offline","headRefOid":"0","headRepository":{"name":"FakeRepo"},"headRepositoryOwner":{"login":"FakeOrg"},"isCrossRepository":false,"baseRefName":"develop","body":"Resolves #12","mergedAt":"2026-01-01T00:00:00Z","mergeCommit":{"oid":"0"},"closingIssuesReferences":[]}]' ;; *) echo '[]' ;; esac ;;
   "api graphql")
     n=$(grep -oE '(n|number)=[0-9]+' <<<"$all" | head -n 1 | cut -d= -f2)
     case "$all" in
@@ -50,7 +50,7 @@ case "$1 $2" in
         printf '{"data":{"updateIssueIssueType":{"issue":{"number":%s,"issueType":{"name":"%s"}}}}}' "$n" "$type" ;;
       *"issueType{name}"*)
         type=$(cat "$here/type-$n" 2>/dev/null)
-        [ "$n" != 12 ] || type=\${FAKE_TYPE:-sf-spike}
+        [ "$n" != 12 ] || type=\${FAKE_TYPE:-\${type:-sf-spike}}
         jq -nc --arg t "$type" '{data: {repository: {issue: {issueType: (if $t == "" then null else {name: $t} end)}}}}' ;;
       *) status=$(cat "$here/status-$n" 2>/dev/null)
          jq -c --arg n "$n" --arg s "$status" '{data: {repository: {issue: {title, state, projectItems: {nodes: (if $s == "" then [] else [{id: "PVTI_\\($n)", project: {number: 42}, fieldValueByName: {name: $s}}] end)}}}}}' "$here/issue-$n.json" ;;
@@ -82,7 +82,7 @@ out=$("$(dirname "$0")/../sf-tool-github-projects/github-projects-cli.sh" "\${ar
 status=$?
 case "$1" in
   create-ticket) sed -E 's/#([0-9]+)/PROJ-\\1/g; s/"ticket": ?"([0-9]+)"/"ticket":"PROJ-\\1"/' <<<"$out" ;;
-  get-ticket | find-tickets | get-parent | list-incomplete-children) jq -c 'walk(if type == "object" and has("number") then .number |= "PROJ-\\(.)" else . end)' <<<"$out" ;;
+  get-ticket | find-tickets | get-parent | list-incomplete-children | list-children) jq -c 'walk(if type == "object" and has("number") then .number |= "PROJ-\\(.)" else . end)' <<<"$out" ;;
   *) [ -z "$out" ] || sed -E 's/#([0-9]+)/PROJ-\\1/g' <<<"$out" ;;
 esac
 sed -E 's/#([0-9]+)/PROJ-\\1/g' "$err" >&2
