@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process'
+import { execFileSync } from '../../helpers/bounded-child'
 
 import chalk from 'chalk'
 import { mkdtemp, realpath, rm, writeFile } from 'fs/promises'
