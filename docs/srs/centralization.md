@@ -48,6 +48,9 @@ is planned for teams that deliberately want specifications reviewed and versione
 
 ## The flow from idea to durable requirement
 
+A new idea [opens a spike first](/workflow/github-integration#an-idea-opens-a-spike-first): its SRS is drafted once you decide to go. The flow below is for a requirement of a feature the SRS already
+holds.
+
 ```text
 Your message
     │

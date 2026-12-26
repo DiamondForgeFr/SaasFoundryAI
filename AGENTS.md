@@ -12,9 +12,6 @@ Before asking the user anything about scope, backend, or module choices, **read 
 3. Only surface scope questions for things that are **not** resolvable from the manifest (e.g. genuine product decisions). If a precondition is `fail`, route the user to the relevant install/config
    CLI (`sf workflow`, `sf skill install`, etc.) instead of asking scope questions.
 
-This rule exists because AI sessions historically asked users to re-pick the SRS backend (notion/atlassian/local-markdown) and parent page even though both were already in the manifest — those answers
-must come from `.saasfoundry.json`, not from a fresh dialogue.
-
 ## 🌐 Output language
 
 Everything produced here — SRS pages, tickets and their comments, code comments, commit messages, docs — is written in the language declared in `.saasfoundry.json` → `language`, which is English on
@@ -59,8 +56,7 @@ shortcuts reintroduce exactly the cross-version drift the framework was built to
 - **Read the playbook first** — Before editing `src/types.ts`, `schemas/saasfoundry-manifest.schema.json`, any installer's deposited templates, or any file under `src/migrations/`, read
   `.claude/docs/migration-framework.md`. It covers the registry pattern, the file-naming convention, the conflict-aware writer, and worked examples for both manifest renames and module file splits.
 - **At the status transition** — Before moving a ticket whose diff touches one of those files out of AI Testing, verify that the change ships its numbered migration (`src/migrations/manifest/NNN-*.ts`
-  for a manifest shape change, a `ModuleMigration` on the installer's `migrations` array for a module file-set change) and read the playbook before approving the transition. Inline manifest
-  mutations and "let users fix it manually" shortcuts are refused.
+  for a manifest shape change, a `ModuleMigration` on the installer's `migrations` array for a module file-set change) and read the playbook before approving the transition.
 
 ### Harness evolutions — mirrored in SaaSFoundry itself
 
@@ -73,7 +69,7 @@ tried. Whatever the ticket changes among these, its commits also carry the repos
 - a `modules.harness` field → this repository's `.saasfoundry.json` (recorded with its own CLI command, never by hand).
 
 Regenerate with three separate calls (the guard hook refuses a chained line): `npm run build`, then `node bin/sf.js agents refresh --scope shared`, then `npx prettier --write .saasfoundry.json`, and
-commit the result with the change. A ticket that leaves this repository behind the harness it ships is not done.
+commit the result with the change.
 
 ### Reading before acting
 
@@ -147,7 +143,6 @@ scripts/              # Version management (tag-manager.sh)
 - Types: feat, fix, docs, style, refactor, perf, test, chore, ci, build, revert
 - Scope (ticket number) is required by commitlint
 - Max header length: 100 characters
-- Husky enforces commit format and local commit checks; heavy Docker validation runs explicitly during AI Testing
 - RC branches (`rc-*`) trigger automated version management
 
 ## Code Conventions
@@ -174,7 +169,6 @@ scripts/              # Version management (tag-manager.sh)
 - Dev database: `docker-compose.db.yml` (port 5435 by default — `sf new` moves to the next free port and records the choice in `.saasfoundry.json` → `ports`, see #584)
 - External network: `docker network create saasfoundry-network`
 - API health check: `GET /api/health`
-- Build tests: `Dockerfile.test` + `tests/docker/` — generates real projects and runs `npm install` + `tsc` + `nest build` + `vite build`
 
 ## Important Context
 
@@ -220,6 +214,18 @@ The report of `sf status --agent-friendly --no-network` states facts. Act on the
 - For the CI (where it runs, a lent machine), follow `sf ci guide`, step by step.
 - Write every artefact in the `output language` the report gives: SRS pages, tickets and their comments,
   code comments, commit messages. The language of the conversation is not the signal.
+
+## An idea opens a spike first
+
+An idea is something new the project may gain (a feature, a process change, a module) that no
+ticket or SRS page holds yet, even when it is worded as a request. Before you draft, plan or code
+it, search the spikes: offer to revive a match, else open a spike, and record the brainstorm there
+(`reference/spikes.md` of the workflow skill). Never draft an SRS for an idea that has no spike or
+drafting ticket.
+
+Not an idea: a bug, or upkeep that changes no behaviour, gets its ticket directly; a question gets
+an answer; a detail of the ticket in hand stays on it; a change the developer asks for in a
+feature of the SRS goes to its pages. When you cannot tell, ask.
 
 ## Ticket first, and an unreachable tool
 
@@ -294,7 +300,7 @@ this clone's override.
   file, about 20 lines or fewer: a typo, a configuration value, a documentation line), in a
   worktree of its own. It keeps talking with the developer and never switches to coding a ticket
   mid-delivery; a request arriving meanwhile becomes a ticket of its own, handed to its own
-  agent.
+  agent (a spike stays in the session).
 - `declined`, or the current agent cannot delegate or run in the background: the session
   delivers the tickets one after the other, and says so. A host with no worktree support
   (`worktrees: none` in `sf agents catalog --json`) delegates sub-tasks only, and builds each

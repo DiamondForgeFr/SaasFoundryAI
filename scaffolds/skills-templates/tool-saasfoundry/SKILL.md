@@ -132,7 +132,7 @@ This surface changes nothing. A follow-up such as "add X" or "upgrade Z" is a ne
 
 Inside a project (a `.saasfoundry.json` exists), a request to add, build, implement, set up, integrate or plug in a feature gets a catalogue check before any custom code: an opinionated module ships
 faster and stays maintained upstream. Nouns that map to modules: email, transactional mail, file upload, object storage, S3, analytics, usage tracking, telemetry, and every `sf-skill-*` integration.
-The guardrail informs and never blocks.
+The guardrail informs and never blocks. An idea still opens a spike first (project instructions): the result of the check is one of the options it records.
 
 1. Run `scripts/check-catalogue.sh "<user intent>"` (it wraps `sf modules match <intent> --json`) and read the `tier` of its result.
 2. Act on the tier:
