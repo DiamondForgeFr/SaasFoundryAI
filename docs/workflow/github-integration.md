@@ -684,20 +684,24 @@ script itself in a delegated worktree.
   Reason: Costs more than it brings
 ```
 
-- A word is plain text, in any case and any order. Nothing in it is an expression or an option.
+- A word is plain text, in any case and any order. Nothing in it is an expression or an option. Accents must match as they were typed: `cafe` does not find `café`, nor does the same letter that
+  another program stored in two characters.
 - Every revision is searched. When only an earlier one matches, the result says which. As in `spike show`, a revision whose author is not trusted does not count.
 - **A search that did not read everything exits 1** and says what is missing: the list failed or was cut short, a spike could not be read, a record is damaged. "No spike matches" is said, with exit 0,
   only once every spike was read.
 - **What it costs.** A brainstorm is in the comments of a ticket, which no search of titles or texts reaches. The adapter lists the tickets of the type `sf-spike` (one call for 100 of them), then each
   spike is read (two calls on GitHub). The other tickets of the project cost nothing: 30 spikes among 600 tickets are about 65 calls.
+- **How long it takes.** Count about one second for each spike, an estimate that depends on the network: half a minute for 30 spikes, about five minutes for 300. A line on stderr says every 25 spikes
+  that it goes on. A search that a time limit cuts off never says that no spike matches.
 
 **Revive** is yours, as the decision was: a delegated agent is refused in the same two places. The agent runs it on your word.
 
 - The revival is a new revision, which says what changed and has no decision, so the next `decide` is a new one. The earlier revisions stay as they are, the decision included.
 - Run the same command again after an interruption: it finds its own revision, posts no second one, and does the rest. The spike is announced as reopened only once it is read back open and In
   progress.
-- A spike decided `go` is not revived: the refusal names the ticket that carries on. A decision that is not finished is finished first.
-- `update-status` does not reopen a dropped or answered spike, nor start a parked one: it names this command. Otherwise the record would still say `drop`.
+- A spike decided `go` is not revived: the refusal names the ticket that carries on. A decision that is not finished is finished first, and so is that of a spike moved or reopened by hand.
+- `update-status` does not reopen a dropped or answered spike, nor start a parked one: it names this command. Otherwise the record would still say `drop`. A spike whose record cannot be read is not
+  moved either: run the command again.
 - `--reason-file <file|->` reads the reason from a file or from stdin.
 
 ## Other board tools

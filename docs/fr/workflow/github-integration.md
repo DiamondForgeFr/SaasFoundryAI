@@ -705,12 +705,15 @@ installé, et par le script lui-même dans un worktree délégué.
   Reason: Costs more than it brings
 ```
 
-- Un mot est du texte simple, sans tenir compte de la casse ni de l'ordre. Rien n'y est une expression ni une option.
+- Un mot est du texte simple, sans tenir compte de la casse ni de l'ordre. Rien n'y est une expression ni une option. Les accents doivent être ceux qui ont été saisis : `cafe` ne trouve pas `café`, et
+  la même lettre enregistrée en deux caractères par un autre programme non plus.
 - Toutes les révisions sont lues. Quand seule une ancienne correspond, le résultat dit laquelle. Comme pour `spike show`, une révision dont l'auteur n'est pas de confiance ne compte pas.
 - **Une recherche qui n'a pas tout lu sort avec le code 1** et dit ce qui manque : la liste a échoué ou a été coupée, un spike n'a pas pu être lu, une fiche est abîmée. « No spike matches » n'est dit,
   avec le code 0, qu'une fois tous les spikes lus.
 - **Ce qu'elle coûte.** Un brainstorm est dans les commentaires d'un ticket, qu'aucune recherche de titre ou de texte n'atteint. L'adaptateur liste les tickets du type `sf-spike` (un appel pour 100),
   puis chaque spike est lu (deux appels sur GitHub). Les autres tickets du projet ne coûtent rien : 30 spikes parmi 600 tickets font environ 65 appels.
+- **Le temps qu'elle prend.** Comptez environ une seconde par spike, une estimation qui dépend du réseau : une demi-minute pour 30 spikes, environ cinq minutes pour 300. Une ligne sur la sortie
+  d'erreur dit tous les 25 spikes qu'elle continue. Une recherche coupée par une limite de temps ne dit jamais qu'aucun spike ne correspond.
 
 **La reprise** vous appartient, comme la décision : un agent délégué est refusé aux deux mêmes endroits. L'agent la lance sur votre parole.
 
@@ -718,8 +721,9 @@ installé, et par le script lui-même dans un worktree délégué.
   comprise.
 - Après une interruption, relancez la même commande : elle retrouve sa propre révision, n'en poste pas une seconde et fait le reste. Le spike n'est annoncé rouvert qu'une fois relu ouvert et In
   progress.
-- Un spike décidé `go` n'est pas repris : le refus nomme le ticket qui prend la suite. Une décision inachevée est d'abord terminée.
-- `update-status` ne rouvre pas un spike abandonné (`drop`) ou répondu (`answered`), et ne démarre pas un spike mis de côté : il nomme cette commande. Sinon la fiche dirait encore `drop`.
+- Un spike décidé `go` n'est pas repris : le refus nomme le ticket qui prend la suite. Une décision inachevée est d'abord terminée, comme celle d'un spike déplacé ou rouvert à la main.
+- `update-status` ne rouvre pas un spike abandonné (`drop`) ou répondu (`answered`), et ne démarre pas un spike mis de côté : il nomme cette commande. Sinon la fiche dirait encore `drop`. Un spike
+  dont la fiche ne peut pas être lue ne bouge pas non plus : relancez la commande.
 - `--reason-file <fichier|->` lit la raison dans un fichier ou sur l'entrée standard.
 
 ## Autres outils
