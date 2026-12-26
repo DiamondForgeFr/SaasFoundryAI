@@ -1,6 +1,6 @@
-import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { execFileSync } from '../../helpers/bounded-child'
 import { GENERATED_INSTRUCTIONS, IDEA_FIRST_INSTRUCTIONS } from '../../../harness/agent-instructions'
 
 // FR-SPIKE-005 (#1532): an idea opens a spike first. The rule is said once, in the generated instructions; the workflow skill says how it
