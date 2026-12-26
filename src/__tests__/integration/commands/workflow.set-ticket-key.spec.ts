@@ -336,13 +336,25 @@ describe('the project URL of the apps', () => {
 
   it('goes with its tool when the root is on Jira, and the output repeats no Jira site', async () => {
     await behind('jira')
-    onLinear(SITE)
+    onLinear(`${SITE}-OF-THE-APP`)
     expect(await run('PROJ')).toBe(0)
     expect(manifestOf(WEB).workflow).toMatchObject({ tool: 'jira', ticketKey: { projectKey: 'PROJ' } })
     expect(manifestOf(WEB).workflow).not.toHaveProperty('projectUrl')
     expect(printed()).toContain(`${WEB} follows the root: its own workflow.tool, "linear", is not kept.`)
     expect(printed()).toContain(`${WEB} follows the root: its own workflow.projectUrl is not kept.`)
     expect(printed()).not.toContain('your-domain')
+  })
+
+  it('is a loss only for an app that had its own, when the caller changes the tool of the root', async () => {
+    await behind('none', 'https://example.test/board')
+    await run('PROJ')
+    onLinear('https://example.test/linear')
+    const change = await applyTicketKey(project, { style: 'number' }, { also: (manifest) => void Object.assign(manifest.workflow!, { tool: 'github-projects', projectUrl: BOARD }) })
+    for (const path of [API, WEB]) expect(manifestOf(path).workflow).toMatchObject({ tool: 'github-projects', projectUrl: BOARD })
+    expect(change.dropped).toEqual([
+      { path: WEB, field: 'tool', value: 'linear' },
+      { path: WEB, field: 'projectUrl', value: 'https://example.test/linear' }
+    ])
   })
 
   it('is not copied when the caller changes it, and goes when the caller takes it out', async () => {
