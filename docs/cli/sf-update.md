@@ -59,16 +59,20 @@ A dry run does not become an authorization token for a normal update. Review it,
 
 The preview lists every file the real update writes, under the section that writes it:
 
-| Report section          | Files                                                                                                                                                                             |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `templateUpdate`        | The generated application files of a scaffolded project.                                                                                                                          |
-| `harnessRefresh`        | The harness deposits: `.claude/skills/sf-*` and `.claude/docs/`.                                                                                                                  |
-| `agentInstructions`     | The generated region of `AGENTS.md`, the host rules (`.claude/rules/`), the shared skill copies (`.agents/skills/`), the tier agents of every declared host, `.codex/hooks.json`. |
-| `harnessSettings`       | `.claude/settings.json`.                                                                                                                                                          |
-| `codexInstructionLimit` | `.codex/config.toml`.                                                                                                                                                             |
-| `manifestWrites`        | `.saasfoundry.json`, with the parts rewritten (`version`, `fileHashes`, `language`, `security`), and `.molten/project.json` when its `ci.security` would be written.              |
+| Report section          | Files                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `templateUpdate`        | The generated application files of a scaffolded project.                                                                                                                                    |
+| `harnessRefresh`        | The harness deposits: `.claude/skills/sf-*` and `.claude/docs/`.                                                                                                                            |
+| `agentInstructions`     | The generated region of `AGENTS.md`, the host rules (`.claude/rules/`), the shared skill copies (`.agents/skills/`), the tier agents of every declared host, `.codex/hooks.json`.           |
+| `harnessSettings`       | `.claude/settings.json`.                                                                                                                                                                    |
+| `codexInstructionLimit` | `.codex/config.toml`.                                                                                                                                                                       |
+| `manifestWrites`        | `.saasfoundry.json`, with the parts rewritten (`version`, `fileHashes`, `language`, `workflow.issueTypes`, `security`), and `.molten/project.json` when its `ci.security` would be written. |
 
-A dry-run report also carries `dependencyScan` (the scans the project already has and whether a real run would ask: see [A project that already has a scan](#a-project-that-already-has-a-scan)).
+A dry-run report also carries `dependencyScan` (the scans the project already has and whether a real run would ask: see [A project that already has a scan](#a-project-that-already-has-a-scan)), and
+`spikeType` when the update brings the `sf-spike` type: `addedToManifest`, and `board`, which is `to-check` (a real interactive run reads the types of `organisation` and asks before it creates one),
+`apps` (the root of a multirepo project: `sf update` has to run in each path of `apps`), `no-board`, `unsupported-host`, `no-organisation`, `unreadable-list` or `other-tool` (see
+[Spikes in an existing project](#spikes-in-an-existing-project)). A Jira project gets `ticketKey` when the update has something to do or to say about its project key (see
+[The project key of a Jira project](#the-project-key-of-a-jira-project)).
 
 `agentInstructions` is rendered from the project as the template or harness refresh would leave it: a skill file the refresh adds also shows its shared copy under `.agents/skills/`. Each list
 (`update`, `add`, `conflict`, `remove`) holds project-relative paths, so the files of each host read under their directory. The human-readable preview counts them per host, and the real update closes
@@ -195,6 +199,55 @@ Updates can involve three distinct mechanisms:
 1. **Manifest migrations** bring older manifest schemas to the current version.
 2. **Module migrations** run each installed module's ordered migration chain and advance its module version only after success.
 3. **Template refresh** applies the file comparison above; it is not itself a production database migration.
+
+### Spikes in an existing project
+
+A project generated before the [`sf-spike` type](/workflow/github-integration#spikes-the-sf-spike-type) receives it from `sf update`, in two steps.
+
+**In the manifest.** Migration 006 (`declare-spike-type`) adds `sf-spike` at the end of `workflow.issueTypes`. Every other entry stays as it is and where it is: a type of your own, a renamed or
+recoloured one. A type you removed is not put back. A list that already names `sf-spike` is left alone, and so is a project with no `issueTypes` or an empty list, whose tickets have no type. The
+migration runs once: if you remove `sf-spike` afterwards, no later update adds it again.
+
+**On the board.** A GitHub issue type belongs to the organisation, so creating one changes every repository of it. `sf update` never does it without your answer:
+
+| Case                                                               | What `sf update` does                                                                                                                              |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| In a terminal                                                      | Reads the types of the organisation, names those your manifest declares and it lacks, and asks before it creates them. The default answer is No.   |
+| `--non-interactive`, or no terminal                                | Does not call GitHub, and prints the command to run.                                                                                               |
+| `--dry-run`                                                        | Does not call GitHub. Says what the real run would do; with `--json`, under `spikeType`.                                                           |
+| The board belongs to a personal account                            | Creates nothing: GitHub has issue types in organisations only, so `create-ticket spike` refuses there.                                             |
+| No board, a board on another GitHub host, or another tool          | Creates nothing, and says why or what is left to do.                                                                                               |
+| The root of a multirepo project                                    | Does not look at the board: tickets are opened from the apps. Names each app where `sf update` has to run; its own update asks.                    |
+| An entry of the list is not an object with a name                  | Does not look at the board, and says so: the workflow scripts refuse such a list.                                                                  |
+| A workflow script you edited does not know spikes yet              | Does not look at the board: a type created then would serve nothing here. Names each `.saasfoundry.new` proposal to merge first, then the command. |
+| No network, or no right on the organisation                        | Prints the reason and the command. The rest of the update is not affected, and its exit code does not change.                                      |
+| The update fails before that, or you press Ctrl-C at that question | Prints the command before it ends, since no later update comes back to it. On Ctrl-C it also names the `--add-modules` it did not add.             |
+
+The question covers every declared type the organisation lacks, `sf-spike` or another. The command it prints does the same work later, and needs the `admin:org` scope:
+
+```bash
+.claude/skills/sf-tool-github-projects/github-projects-cli.sh ensure-issue-types
+```
+
+A project without the GitHub board skill gets a `gh api` command instead, which creates `sf-spike` alone. In a multirepo project each app has its own manifest: run `sf update` in each app too.
+
+### The project key of a Jira project
+
+An older manifest names its Jira project by a URL, `https://your-domain.atlassian.net/browse/ABC`. A Jira project is now named by its key, and the address of the site stays outside the repository.
+Migration 007 (`jira-project-key`) reads the key in `workflow.projectUrl`, writes it in `workflow.ticketKey` and removes the URL. In the same run, commitlint, the generated instructions and the apps
+of a multirepo project follow the key, as with [`sf workflow set-ticket-key`](/cli/sf-workflow#ticket-keys): commits and branches are then written with `ABC-12`, no longer with `#12`.
+
+A key is never guessed, and no output shows the URL:
+
+| Case                                                    | What `sf update` does                                                                                                            |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `workflow.ticketKey` already has the same key           | Removes the URL.                                                                                                                 |
+| The URL names no key, such as a dashboard               | Keeps the URL. Says to run `sf workflow set-ticket-key <KEY>`, then to remove `workflow.projectUrl`.                             |
+| `workflow.ticketKey` has another key, or issue numbers  | Keeps both, and says the same.                                                                                                   |
+| An app of a multirepo project names another key or tool | Brings no file to the key, names the app and gives the command that makes the whole project follow the root.                     |
+| You edited a file that follows the key                  | Keeps your file, with the new version in `<file>.saasfoundry.new`.                                                               |
+| The run was cut short after the manifest                | The next `sf update` finishes it.                                                                                                |
+| `--dry-run`                                             | Writes nothing. Says which files would follow; with `--json`, under `ticketKey` (`written`, `sidecars`, `byHand`, `urlKept`, …). |
 
 ### CLAUDE.md moves to AGENTS.md (harness v4)
 

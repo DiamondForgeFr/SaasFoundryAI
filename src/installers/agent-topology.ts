@@ -1,3 +1,4 @@
+import { existsSync } from 'fs'
 import { cp, lstat, mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { dirname, join, posix } from 'path'
@@ -15,6 +16,7 @@ import { CODEX_HOOKS_PATH } from '../harness/delegation-hooks'
 import type { SaaSFoundryManifest } from '../types'
 import { withoutJiraSite } from '../workflow/jira-url'
 import { readManifestFileSafe, replaceManifestFileSafe } from '../manifest-file'
+import { parseManifestText } from '../manifest-text'
 
 export function projectMultirepoChildManifest(manifest: SaaSFoundryManifest, app: 'api' | 'web'): SaaSFoundryManifest {
   const harness = manifest.modules?.harness
@@ -67,7 +69,9 @@ export interface SelectedAgentInstructionsSummary {
   manifests: string[]
 }
 
-const agentTargets = (manifest: SaaSFoundryManifest, projectName: string): string[] => (manifest.structure === 'multirepo' ? [`apps/${projectName}-api`, `apps/${projectName}-web`] : ['.'])
+/** The app checkouts of a multirepo project may not all be there: one that is missing takes its instructions from its own update. */
+const agentTargets = (manifest: SaaSFoundryManifest, projectName: string): string[] =>
+  manifest.structure === 'multirepo' ? [`apps/${projectName}-api`, `apps/${projectName}-web`].filter((path) => existsSync(path)) : ['.']
 
 const atRoot = (targetPath: string, path: string): string => (targetPath === '.' ? path : posix.join(targetPath, path))
 
@@ -85,7 +89,7 @@ export async function installSelectedAgentInstructions(
   for (const targetPath of agentTargets(manifest, projectName)) {
     const targetManifestPath = targetPath === '.' ? '.saasfoundry.json' : `${targetPath}/.saasfoundry.json`
     const childSnapshot = targetPath === '.' ? undefined : await readManifestFileSafe(targetManifestPath)
-    const targetManifest = childSnapshot ? (JSON.parse(childSnapshot.bytes.toString('utf8')) as SaaSFoundryManifest) : manifest
+    const targetManifest = childSnapshot ? parseManifestText(childSnapshot.bytes.toString('utf8')) : manifest
     const targetAgents = childSnapshot ? resolveHarnessAgents(targetManifest.modules?.harness?.agents ?? agents) : declaredAgents
     const report = await install({ targetPath, agents: targetAgents, manifest: targetManifest })
     for (const warning of report.warnings) console.warn(warning)
@@ -172,7 +176,7 @@ export async function previewSelectedAgentInstructions(
   for (const targetPath of agentTargets(manifest, projectName)) {
     const targetManifestPath = targetPath === '.' ? '.saasfoundry.json' : `${targetPath}/.saasfoundry.json`
     const childSnapshot = targetPath === '.' ? undefined : await readManifestFileSafe(targetManifestPath)
-    const targetManifest = childSnapshot ? (JSON.parse(childSnapshot.bytes.toString('utf8')) as SaaSFoundryManifest) : manifest
+    const targetManifest = childSnapshot ? parseManifestText(childSnapshot.bytes.toString('utf8')) : manifest
     const targetAgents = childSnapshot ? resolveHarnessAgents(targetManifest.modules?.harness?.agents ?? agents) : declaredAgents
     let staging: string | undefined
     try {

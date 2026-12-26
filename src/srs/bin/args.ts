@@ -1,3 +1,18 @@
+import { readFileSync } from 'node:fs'
+
+/**
+ * The manifest an SRS bin runs with. The message of the parser quotes a fragment of the file, which may be the address of a Jira site or a secret pasted by
+ * mistake (#1577): the error names the file, and nothing of what it holds.
+ */
+export function readManifestJson<T>(path: string, label: string): T {
+  const raw = readFileSync(path, 'utf8')
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    throw new Error(`${label}: failed to parse ${path} as JSON`)
+  }
+}
+
 /**
  * A command line an SRS bin cannot run: missing or unknown options. It exits 2, the shared
  * "bad input" code, before anything is read from or written to the backend.

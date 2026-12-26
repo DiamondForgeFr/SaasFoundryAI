@@ -9,7 +9,7 @@ import { applyUpdateEpic, UpdateEpicPatch, validateUpdateEpicPatch } from '../up
 import { applyUpdateFr, UpdateFrPatch, validateUpdateFrPatch } from '../update-fr'
 import { locatePage, PageLocation, placeFrInExistingVersion, placeItemInFeature, readSrsTree, RequirementItem } from '../version-extension'
 import { readTicketKey, TicketKeyStyle } from '../../workflow/ticket-key'
-import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 
 // The conversational eval hook (SUB-10 / #170) lives inside SKILL.md as
 // Claude-side heuristics — it has no message parser. When Claude decides an
@@ -196,7 +196,7 @@ export async function runApplyUpdate(options: ApplyOptions, io: ApplyIO = defaul
   let patch: SrsUpdatePatch
   let ticketKey: TicketKeyStyle
   try {
-    manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as ApplyManifest
+    manifest = readManifestJson(manifestPath, 'apply-srs-update')
     const style = readTicketKey(manifest)
     if (!style.ok) throw new Error(`✗ apply-srs-update: ${style.issue}. ${style.remediation}`)
     ticketKey = style.key

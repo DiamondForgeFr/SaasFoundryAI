@@ -15,14 +15,30 @@ jest.mock('../../../utils/board-adapter-contract', () => {
 })
 
 import { buildPrefillFromOptions } from '../../../commands/new.options'
+import { securityDeclareCommand, securityScanClearCommand, securityScanStatusCommand, securityStatusCommand } from '../../../commands/security'
+import { securityTicketCommand } from '../../../commands/security-ticket'
+import { securityUnblockListCommand, securityUnblockVerifyCommand } from '../../../commands/security-unblock'
 import { statusCommand } from '../../../commands/status'
 import { updateCommand } from '../../../commands/update'
 import { workflowAfterUse, workflowCommand } from '../../../commands/workflow'
 import { collectReproContext, formatBugBody } from '../../../feedback/bug'
+import { readProjectRouting } from '../../../harness/project-routing'
 import { projectMultirepoChildManifest } from '../../../installers/agent-topology'
 import { mergeHarnessUserFiles } from '../../../installers/harness.installer'
 import { injectWorkflowSection } from '../../../installers/workflow-skill.installer'
 import { mutateProjectManifestSafe } from '../../../manifest-file'
+import { parseArgs as applyArgs, runApplyUpdate } from '../../../srs/bin/apply-srs-update'
+import { runBrowseTree } from '../../../srs/bin/browse-tree'
+import { runDraftFromCodebase } from '../../../srs/bin/draft-from-codebase'
+import { runDraftFromNotionPages } from '../../../srs/bin/draft-from-notion-pages'
+import { parseArgs as evalArgs, runEvalSrs } from '../../../srs/bin/eval-srs'
+import { runListVersions } from '../../../srs/bin/list-versions'
+import { runNextIds } from '../../../srs/bin/next-ids'
+import { parseArgs as normalizeArgs, runNormalize } from '../../../srs/bin/normalize'
+import { parseArgs as resyncArgs, runResyncStory } from '../../../srs/bin/resync-story'
+import { parseArgs as spawnArgs, runSpawn } from '../../../srs/bin/spawn'
+import { parseArgs as validateArgs, runValidate } from '../../../srs/bin/validate'
+import { runWriteSrs } from '../../../srs/bin/write-srs'
 import type { SaaSFoundryManifest, WorkflowConfig } from '../../../types'
 import { writeManifest } from '../../../utils'
 import { boardToolRefusal } from '../../../utils/board-adapter-contract'
@@ -43,6 +59,8 @@ const KEY = { style: 'key', projectKey: 'PROJ' }
 // What the CLI says while `sf workflow use` refuses Jira, and what it says from the day it does not
 const LATER = 'Jira cannot be used yet: this CLI cannot set up a Jira project.'
 const USE = 'Run `sf workflow use solo`.'
+// What it says of a missing key, whether Jira can be selected or not: the command runs today (#1575)
+const SET_KEY = 'Set the project key with `sf workflow set-ticket-key <KEY>`.'
 
 function manifestOf(workflow: Record<string, unknown>): SaaSFoundryManifest {
   return {
@@ -140,7 +158,7 @@ describe('the site of a Jira project (#1577)', () => {
       const { text } = await run(() => statusCommand({ ...options, network: false }))
       noSite(text)
       expect(text).toContain('no Jira mapping (workflow.jira is missing) and no Jira project key (workflow.ticketKey holds none)')
-      expect(text).toContain(LATER)
+      expect(text).toContain(`${SET_KEY} ${LATER}`)
       expect(text).not.toContain('--project-url')
     })
 
@@ -221,7 +239,7 @@ describe('the site of a Jira project (#1577)', () => {
       for (const options of [{}, { agentFriendly: true }]) noSite((await run(() => statusCommand({ ...options, network: false }))).text)
 
       await save(jiraManifest())
-      expect((await siteCheck())?.remediation).toMatch(/^Remove `workflow.projectUrl` from .* Remove the `Project URL` line from `AGENTS.md`/)
+      expect((await siteCheck())?.remediation).toMatch(/^Run `sf update`: it writes the project key and removes the URL\. Remove the `Project URL` line from `AGENTS.md`/)
 
       await save(jiraManifest({ projectUrl: undefined }))
       for (const file of ['AGENTS.md', 'apps/acme-api/AGENTS.md', 'apps/acme-web/CLAUDE.md']) await writeFile(file, SECTION.replace(`- **Project URL**: ${JIRA_URL}\n`, ''))
@@ -255,6 +273,51 @@ describe('the site of a Jira project (#1577)', () => {
       await expect(updateCommand({ dryRun: true, json: true })).rejects.toThrow(new Error(SAID))
       await expect(mutateProjectManifestSafe(projectDir, () => undefined)).rejects.toThrow(new Error(SAID))
       await expect(writeManifest(projectDir, {})).rejects.toThrow(new Error(SAID))
+      await expect(readProjectRouting(projectDir)).rejects.toThrow(new Error(`.saasfoundry.json cannot be read: ${SAID}`))
+    })
+
+    it.each<[string, () => Promise<void>]>([
+      ['status', () => securityStatusCommand()],
+      ['status --json', () => securityStatusCommand({ json: true })],
+      ['declare', () => securityDeclareCommand({ dryRun: true, json: true })],
+      ['scan status', () => securityScanStatusCommand()],
+      ['scan clear', () => securityScanClearCommand()],
+      ['ticket', () => securityTicketCommand({ pr: '1', check: 'scan' })],
+      ['ticket --json', () => securityTicketCommand({ pr: '1', check: 'scan', json: true })],
+      ['unblock list', () => securityUnblockListCommand({ ticket: '2', fix: '3' })],
+      ['unblock verify --json', () => securityUnblockVerifyCommand({ ticket: '2', fix: '3', json: true })]
+    ])('sf security %s says so too', async (_name, command) => {
+      await writeFile('.saasfoundry.json', BROKEN)
+      const { text, code } = await run(command)
+      expect(text).toContain(SAID)
+      expect(text).not.toMatch(/your|Unexpected token/)
+      expect(code).not.toBe(0)
+    })
+
+    const io = { stdout: (text: string) => void written.push(text), stderr: (text: string) => void written.push(text) }
+    const manifestPath = '.saasfoundry.json'
+    it.each<[string, () => Promise<number>]>([
+      ['apply-srs-update', () => runApplyUpdate({ ...applyArgs(['--patch', 'patch.json']), manifestPath }, io as never)],
+      ['browse-tree', () => runBrowseTree({ parentId: 'root', manifestPath })],
+      ['draft-from-codebase', () => runDraftFromCodebase({ scanPath: '.', manifestPath })],
+      ['draft-from-notion-pages', () => runDraftFromNotionPages({ pageIds: ['page'], manifestPath })],
+      ['eval', () => runEvalSrs({ ...evalArgs([]), manifestPath })],
+      ['list-versions', () => runListVersions({ manifestPath }, io)],
+      ['next-ids', () => runNextIds({ manifestPath, feature: 'page', json: false }, io)],
+      ['normalize', () => runNormalize({ ...normalizeArgs([]), manifestPath }, io as never)],
+      ['resync-story', () => runResyncStory({ ...resyncArgs(['--fr', 'FR-ABC-001']), manifestPath }, io as never)],
+      ['spawn', () => runSpawn({ ...spawnArgs(['--epic', 'page']), manifestPath })],
+      ['validate', () => runValidate({ ...validateArgs([]), manifestPath })],
+      ['write-srs', () => runWriteSrs({ specPath: 'spec.json', manifestPath, clearPendingIngestion: false })]
+    ])('the SRS script %s names the file, and quotes nothing of it', async (_name, script) => {
+      await writeFile('.saasfoundry.json', BROKEN)
+      await writeFile('spec.json', '[]')
+      await writeFile('patch.json', '{}')
+      written = []
+      spies.push(jest.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => written.push(String(chunk)) > 0) as never))
+      await script().catch((error: Error) => written.push(error.message))
+      expect(output()).toMatch(/failed to parse \S*\.saasfoundry\.json as JSON/)
+      expect(output()).not.toMatch(/your|Unexpected token/)
     })
   })
 
@@ -267,13 +330,25 @@ describe('the site of a Jira project (#1577)', () => {
       ['the key', { ticketKey: undefined }, [NO_KEY]],
       ['the key, with number style', { ticketKey: { style: 'number' } }, [NO_KEY]],
       ['both', { jira: undefined, ticketKey: undefined }, [NO_MAPPING, NO_KEY]]
-    ])('sf workflow validate: %s', async (_name, workflow, expected) => {
+    ])('sf workflow validate: %s', async (_name, workflow, expected: string[]) => {
       await save(jiraManifest({ projectUrl: undefined, ...workflow }))
       const { text, code } = await run(() => workflowCommand('validate'))
       expect(code).toBe(expected.length > 0 ? 1 : 0)
       expect([NO_MAPPING, NO_KEY].filter((issue) => text.includes(issue))).toEqual(expected)
-      expect(text.split(LATER).length - 1).toBe(expected.length)
+      expect(text.split(LATER).length - 1).toBe(expected.includes(NO_MAPPING) ? 1 : 0)
+      expect(text.split(SET_KEY).length - 1).toBe(expected.includes(NO_KEY) ? 1 : 0)
       expect(text).not.toMatch(/--project-url|board attached|projectUrl/)
+    })
+
+    // A remediation names no command that is refused: this one runs with the real refusal of Jira, mapping or not, URL or not
+    it.each([{}, { jira: undefined, projectUrl: undefined }])('the command named for a missing key runs on a Jira project (%j), and nothing is missing of the key after it', async (workflow) => {
+      await save(jiraManifest({ ...workflow, ticketKey: undefined }))
+      const set = await run(() => workflowCommand('set-ticket-key', 'PROJ'))
+      expect(set.code).toBe(0)
+      noSite(set.text)
+      const { text } = await run(() => workflowCommand('validate'))
+      expect(text).not.toContain(NO_KEY)
+      expect(text).not.toContain(SET_KEY)
     })
 
     it('a key that does not hold is reported once, with the remediation of the field', async () => {
@@ -329,9 +404,9 @@ describe('the site of a Jira project (#1577)', () => {
       await installDeclaringAdapter()
       await save(jiraManifest({ projectUrl: undefined, jira: undefined, ticketKey: undefined }))
       const validate = await run(() => workflowCommand('validate'))
-      expect(validate.text.split(USE).length - 1).toBe(2)
+      expect(validate.text.split(USE).length - 1).toBe(1)
       const status = await run(() => statusCommand({ agentFriendly: true, network: false }))
-      expect(status.text).toContain(USE)
+      expect(status.text).toContain(`${SET_KEY} ${USE}`)
       expect(validate.text + status.text).not.toContain(LATER)
 
       expect(() => buildPrefillFromOptions({ workflow: 'solo', tracker: 'jira', createBoard: true })).toThrow(

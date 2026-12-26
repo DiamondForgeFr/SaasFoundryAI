@@ -60,6 +60,16 @@ See:
 
 The dispatcher logs `Manifest migrated: vX → vY` per run, with one line per applied migration. Idempotent — a second `sf update` is a no-op.
 
+### A new entry in a list the project owns
+
+`workflow.issueTypes` is read as a closed list, and no step of `sf update` merges defaults into it: a type the harness adds reaches an existing project through a migration only
+(`006-declare-spike-type`, #1533). Append the entry, keep every other one as written, leave alone a list that already names it, and leave an absent or empty list as it is. Take the entry from the
+constant the presets use (`SPIKE_ISSUE_TYPE`, `src/workflow/issue-types.ts`). Because a migration runs once, a project that removes the entry later keeps it out, which a reconciler run on every update
+could not tell.
+
+A migration stays pure: what has to happen outside the project (here, the type of the GitHub organisation) is a step of `sf update` that runs after the manifest is written, asks before it writes
+anything shared, calls nobody on a dry run or a scripted one, and never fails the update (`src/commands/update.issue-types.ts`).
+
 ---
 
 ## Module migrations
@@ -175,10 +185,17 @@ command". The secrets the sketch read (`~/.claude/credentials/jira/`, `.claude/s
 them. A project's edited `jira-cli.sh` keeps its copy beside a `.saasfoundry.new` sidecar. `jira-cli.connection.spec.ts` holds the removed commands.
 
 #1575 added `workflow.ticketKey` and the workflow skill's `lib/ticket-key.sh`. It ships **no migration**: the field is optional and its absence is the behaviour a project already has (the case of
-"When NOT to add a migration", as `workflow.lines` in #1432), and the file is a new deposit that no script sources yet.
+"When NOT to add a migration", as `workflow.lines` in #1432), and the file is a new deposit. `sf workflow set-ticket-key` changes the style at the developer's request
+(`src/workflow/apply-ticket-key.ts`): that is no migration either, and the changed `.husky/workflow-branch-guard.mjs` is a template update that behaves as before without the field. A migration that
+must align `workflow.commitFormat.pattern` with a key calls `commitPatternInStyle` (`src/workflow/commitlint-config.ts`), which is pure and idempotent.
 
 #1577 added `workflow.jira` and the Jira skill's `lib/mapping.sh`, which `jira-cli.sh` sources. It ships **no migration** for the same reason: the block is optional and additive, and only a Jira
 project, which no release can set up yet, is asked for it. The refresh deposits the new file with the script that sources it.
+
+The project key a Jira manifest holds in `workflow.projectUrl` is another matter: the field stops being allowed there, so **migration 007** (`007-jira-project-key`) moves the key to
+`workflow.ticketKey` and removes the URL. It touches the manifest only, and `sf update` then calls `applyTicketKey` (`src/commands/update.ticket-key.ts`) for commitlint, the instructions and the apps
+of a multirepo project. That step runs on every update and compares the files with the key, not with the migration: a run cut short between the two is finished by the next one. A URL that names no
+key, or another one than `workflow.ticketKey`, is kept and reported: a key is never guessed.
 
 Boundaries to respect:
 
@@ -215,6 +232,8 @@ src/migrations/
 │   ├── 003-classify-harness-capability.ts
 │   ├── 004-ticket-scoped-branch-naming.ts
 │   ├── 005-declare-ci-placement.ts
+│   ├── 006-declare-spike-type.ts
+│   ├── 007-jira-project-key.ts
 │   ├── index.ts            # exports `manifestMigrations` array
 │   ├── registry.ts         # `runManifestMigrations`, `targetManifestVersion`
 │   └── types.ts            # `ManifestMigration`

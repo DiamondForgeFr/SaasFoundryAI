@@ -242,6 +242,9 @@ Un projet généré avec sa pile applicative l'impose aussi dans ses hooks git :
 
 Un projet installé avec le seul harness n'a pas de hooks git de SaaSFoundryAI : ce sont les instructions qui portent la règle.
 
+Un projet dont les tickets ont des clés au lieu de numéros d'issue (`PROJ-12`) le déclare avec `sf workflow set-ticket-key PROJ`. Ses branches s'écrivent `feature/PROJ-12-…` et ses commits
+`feat(PROJ-12): …`, sans `#`, et les mêmes hooks les contrôlent. Voir [Clés de ticket](/fr/cli/sf-workflow#cles-de-ticket).
+
 ## Commandes de statut et de configuration
 
 ```bash

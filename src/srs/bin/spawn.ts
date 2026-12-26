@@ -1,5 +1,4 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { renderEpicTicketBody } from '../../builders/srs/templates/tickets/epic.tpl'
@@ -27,7 +26,7 @@ import { storySpecFromPages } from '../spawn/story-spec'
 import { samePage } from '../page-key'
 import { appendStoryMarker, freshStory, markerOf } from '../story-body'
 import { parseFrPageTitle } from '../tree/fr-title'
-import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 
 export interface SpawnOptions {
   /**
@@ -218,16 +217,6 @@ export function parseArgs(argv: string[]): SpawnOptions {
   return opts
 }
 
-function parseManifest(path: string): SrsManifestSubset {
-  const raw = readFileSync(path, 'utf8')
-  try {
-    return JSON.parse(raw) as SrsManifestSubset
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`spawn: failed to parse ${path} as JSON — ${message}`)
-  }
-}
-
 // The FR title parser lives in `src/srs/tree/fr-title.ts` and is shared with the
 // inventory walk. This file used to carry a second one matching `FR-\d+` only, so
 // every real id like FR-LIVE-007 failed it and got fabricated into a ticket from
@@ -415,7 +404,7 @@ export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<
   const manifestPath = resolve(options.manifestPath)
   let manifest: SrsManifestSubset
   try {
-    manifest = parseManifest(manifestPath)
+    manifest = readManifestJson(manifestPath, 'spawn')
   } catch (error) {
     io.stderr(`${error instanceof Error ? error.message : String(error)}\n`)
     return 2

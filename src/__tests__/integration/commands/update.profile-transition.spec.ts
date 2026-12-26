@@ -126,7 +126,8 @@ describe('updateCommand profile transition', () => {
   }
 
   it('emits one versioned JSON preview and leaves a harness project byte-identical', async () => {
-    const before = Buffer.from(JSON.stringify(harnessManifest(), null, 2))
+    const workflow = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', issueTypes: [{ name: 'sf-epic' }] }
+    const before = Buffer.from(JSON.stringify({ ...harnessManifest(), workflow }, null, 2))
     await writeFile('.saasfoundry.json', before)
     const chunks: string[] = []
     jest.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
@@ -141,6 +142,8 @@ describe('updateCommand profile transition', () => {
     expect(report).toMatchObject({
       version: 1,
       mutated: false,
+      // #1533 — the transition commits migration 006 as well, so its preview says what follows on the board
+      spikeType: { addedToManifest: true, board: 'to-check', organisation: 'FakeOrg' },
       profileTransition: { status: 'ready', targetProfile: 'full', resultCapabilities: { effectiveProfile: 'full' }, plan: { version: 1, mutated: false, topology: 'monorepo' } }
     })
     expect(await readFile('.saasfoundry.json')).toEqual(before)
@@ -466,10 +469,16 @@ describe('updateCommand profile transition', () => {
     async () => {
       const legacy = harnessManifest()
       delete legacy.modules!.harness!.managed
+      legacy.workflow = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', issueTypes: [{ name: 'sf-epic' }] }
       await writeFile('.saasfoundry.json', JSON.stringify(legacy, null, 2))
-      jest.spyOn(console, 'log').mockImplementation(() => {})
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {})
 
       await updateCommand(technicalOptions)
+
+      // #1533 — migration 006 is committed here too, and no later update runs it: its board side is said now, with no call to GitHub in a scripted run.
+      const logged = log.mock.calls.map((call) => call.join(' ')).join('\n')
+      expect(logged).toContain('Added sf-spike to workflow.issueTypes')
+      expect(logged).toContain('gh api --method POST orgs/FakeOrg/issue-types')
 
       const manifest = JSON.parse(await readFile('.saasfoundry.json', 'utf8')) as SaaSFoundryManifest & { modules: Record<string, unknown> }
       expect(manifest.manifestVersion).toBe(targetManifestVersion())
@@ -482,6 +491,42 @@ describe('updateCommand profile transition', () => {
         policy: { mode: 'fixed' },
         placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' }
       })
+    },
+    FULL_TRANSITION_BUDGET_MS
+  )
+
+  // #1577 — the transition commits migration 007 as well, and no later update runs it: what follows the key is brought to it at once
+  it(
+    'brings the files of a Jira project to the key read in its old URL',
+    async () => {
+      const manifest = harnessManifest()
+      manifest.workflow = {
+        tool: 'jira',
+        projectUrl: 'https://your-domain.atlassian.net/browse/ABC',
+        workingBranch: 'develop',
+        commitFormat: { pattern: 'type(#N): description', requireTicket: true, types: ['feat', 'fix'] }
+      }
+      const before = JSON.stringify(manifest, null, 2)
+      await writeFile('.saasfoundry.json', before)
+      const printed: string[] = []
+      jest.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => void printed.push(parts.join(' ')))
+      jest.spyOn(console, 'error').mockImplementation(() => {})
+      const written = jest.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => printed.push(String(chunk)) > 0) as typeof process.stdout.write)
+
+      await updateCommand({ ...technicalOptions, dryRun: true, json: true })
+      expect(JSON.parse(printed.join('')).ticketKey).toMatchObject({ projectKey: 'ABC', fromUrl: true, urlRemoved: true })
+      expect(await readFile('.saasfoundry.json', 'utf8')).toBe(before)
+      written.mockRestore()
+
+      await updateCommand(technicalOptions)
+      const after = JSON.parse(await readFile('.saasfoundry.json', 'utf8')) as SaaSFoundryManifest
+      expect(classifyProjectCapabilities(after).effectiveProfile).toBe('full')
+      expect(after.workflow).toMatchObject({ ticketKey: { style: 'key', projectKey: 'ABC' }, commitFormat: { pattern: 'type(N): description' } })
+      expect(after.workflow).not.toHaveProperty('projectUrl')
+      expect(await readFile('commitlint.config.mjs', 'utf8')).toContain('ABC')
+      // The stack is rendered with the key: the step finds the rest, and says what became of the URL
+      expect(printed.join('\n')).toContain('Removed workflow.projectUrl')
+      expect(printed.join('\n')).not.toMatch(/your-domain|atlassian\.net/)
     },
     FULL_TRANSITION_BUDGET_MS
   )

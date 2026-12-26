@@ -78,7 +78,7 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
 
     def check_mapping:
       (select($facts.key == null)
-        | finding("fail"; "invalid"; "workflow.ticketKey holds no Jira project key"; "Write {\"style\":\"key\",\"projectKey\":\"PROJ\"} there.")),
+        | finding("fail"; "invalid"; "workflow.ticketKey holds no Jira project key"; "Run `sf workflow set-ticket-key <KEY>`.")),
       ($facts.mapping.faults[] | finding("fail"; "invalid"; .issue; .remediation)),
       (select($facts.mapping.state == "absent") | finding("fail"; "missing"; "No Jira mapping (workflow.jira is missing)"; "Run `sf workflow use <template>`."));
 
