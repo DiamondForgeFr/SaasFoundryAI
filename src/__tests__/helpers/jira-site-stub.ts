@@ -51,6 +51,10 @@ export interface SiteTransition {
   validators?: unknown[]
   conditions?: unknown
   transitionScreen?: unknown
+  /** Its id, when not its place in the list. */
+  id?: string
+  /** What Jira answers on an issue, when not a transition with no screen: `hasScreen`, `fields`, `isAvailable`. */
+  onIssue?: Record<string, unknown>
 }
 export interface SiteField {
   fieldId: string
@@ -339,17 +343,18 @@ function previewAnswer(site: Site, asked = site.types.map(({ id }) => id)): unkn
       name: `Flux ${name}`,
       queryContext: [{ project: project ?? PROJECT_ID, issueTypes: typesOf(name) }],
       statuses: statuses.map((id) => ({ deprecated: false, statusReference: reference(id) })),
-      transitions: transitions.map(({ type, to, from, ...rules }, index) => ({
+      transitions: transitions.map(({ type, to, from, id: own, validators, conditions, transitionScreen }, index) => ({
         actions: [],
         description: '',
-        id: String(index + 1),
+        id: own ?? String(index + 1),
         links: (from ?? []).map((id) => ({ fromPort: 0, fromStatusReference: reference(id), toPort: 0 })),
         name: `Passage ${index}`,
         toStatusReference: reference(to),
         triggers: [],
         type,
-        validators: [],
-        ...rules
+        validators: validators ?? [],
+        conditions,
+        transitionScreen
       }))
     }))
   }
@@ -433,7 +438,17 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
   }
 }
 
-/** One issue as `GET /issue/{key}` gives it: the fields asked for, and one that fails left out. */
+/** The transitions an issue has from its status, with their ids. None without the permission: Jira gives no error. */
+function transitionsOf(site: Site, issue: SiteIssue): (SiteTransition & { id: string })[] {
+  if (!site.permissions.TRANSITION_ISSUES) return []
+  const workflow = site.types.find(({ id }) => id === issue.type)?.workflow ?? 'main'
+  return site.workflows[workflow].transitions
+    .map((transition, index) => ({ ...transition, id: transition.id ?? String(index + 1) }))
+    .filter(({ type, from }) => type === 'GLOBAL' || (type === 'DIRECTED' && from?.includes(issue.status)))
+}
+const NO_SCREEN = { hasScreen: false, isGlobal: true, isInitial: false, isAvailable: true, isConditional: false, isLooped: false, fields: {} }
+
+/** One issue as `GET /issue/{key}` gives it: the fields asked for, one that fails left out, and no `parent` when there is none. */
 function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAnswer {
   const key = site.moved[asked.toUpperCase()] ?? asked.toUpperCase()
   const issue = site.issues[key]
@@ -442,6 +457,7 @@ function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAns
   const names = (query.get('fields') ?? '').split(',')
   if (query.get('failFast') === 'true' && failing.some((name) => names.includes(name))) return 500
   const properties = query.get('properties')
+  const expand = query.get('expand')?.split(',') ?? []
   return {
     body: {
       ...PERSONAL,
@@ -451,7 +467,15 @@ function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAns
         fieldsOf(site, key, issue),
         names.filter((name) => !failing.includes(name))
       ),
-      ...(properties === null ? {} : { properties: only(issue.properties, properties.split(',')) })
+      ...(properties === null ? {} : { properties: only(issue.properties, properties.split(',')) }),
+      ...(expand.includes('transitions')
+        ? {
+            transitions: transitionsOf(site, issue).map(({ id, to, onIssue }) => {
+              const { fields, ...rest } = { ...NO_SCREEN, ...onIssue }
+              return { id, name: `Passage factice ${id}`, to: statusOf(site, to), ...rest, ...(expand.includes('transitions.fields') ? { fields } : {}) }
+            })
+          }
+        : {})
     }
   }
 }
@@ -478,6 +502,51 @@ export function allowComments(site: Site, key = 'PROJ-12'): Site {
     const comment = { id: String(30000 + (issues[key].comments ?? []).length), body }
     issues[key].comments = [...(issues[key].comments ?? []), comment]
     return { status: 201, body: commentAnswer(comment) }
+  }
+  return site
+}
+
+const LEVEL = /^complexity:(bug|low|medium|complex)$/i
+const keysOf = (value: unknown): string => Object.keys(value as object).join(',')
+
+/**
+ * The three writes of a move and of a complexity, on one ticket, and nothing else: another path is refused by the site, and a body that holds anything more
+ * throws, which fails the run. Each answers as Jira does.
+ */
+export function allowMoves(site: Site, key = 'PROJ-12'): Site {
+  const at = `/rest/api/3/issue/${key}`
+  const issueOf = ({ issues }: Site): SiteIssue => issues[key]
+  site.writes[`POST ${at}/transitions`] = (body, current) => {
+    const { transition } = body as { transition: { id: string } }
+    if (keysOf(body) !== 'transition' || keysOf(transition) !== 'id' || typeof transition.id !== 'string') throw new Error('a move holds the id of its transition, and nothing else')
+    const chosen = transitionsOf(current, issueOf(current)).find(({ id }) => id === transition.id)
+    // A transition the ticket no longer has: an error message, and no field name
+    if (!chosen) return 400
+    const { hasScreen, fields } = { ...NO_SCREEN, ...chosen.onIssue } as { hasScreen: boolean; fields?: Record<string, { required: boolean; hasDefaultValue?: boolean }> }
+    const missing = Object.entries(fields ?? { resolution: { required: true } }).filter(([, { required, hasDefaultValue }]) => hasScreen && required && !hasDefaultValue)
+    if (missing.length > 0) return { status: 400, body: { ...PERSONAL, errors: Object.fromEntries(missing.map(([name]) => [name, 'Message localise'])) } }
+    issueOf(current).status = chosen.to
+    return 204
+  }
+  site.writes[`PUT ${at}/properties/sf.workflow`] = (body, current) => {
+    const { status, at: date, by } = body as Record<string, string>
+    if (keysOf(body) !== 'status,at,by' || by !== 'workflow-cli' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(date)) throw new Error('the record is {status, at, by}')
+    if (Math.abs(Date.now() - Date.parse(date)) > 120_000) throw new Error(`the record is dated ${date}`)
+    const known = 'sf.workflow' in issueOf(current).properties
+    issueOf(current).properties['sf.workflow'] = { status, at: date, by }
+    return known ? 200 : 201
+  }
+  site.writes[`PUT ${at}?returnIssue=true`] = (body, current) => {
+    const { update } = body as { update: { labels: Record<string, string>[] } }
+    if (keysOf(body) !== 'update' || keysOf(update) !== 'labels') throw new Error('only the labels of a ticket are written')
+    const issue = issueOf(current)
+    for (const change of update.labels) {
+      const [verb, label] = Object.entries(change)[0]
+      if (keysOf(change) !== verb || !['add', 'remove'].includes(verb) || !LEVEL.test(label)) throw new Error(`a level label is added or removed, nothing else: ${keysOf(change)}`)
+      // Jira removes a label in its own spelling only, and has no error for one that is not there (W5 checks it)
+      issue.labels = issue.labels.filter((stored) => stored !== label).concat(verb === 'add' ? [label] : [])
+    }
+    return issueAnswer(current, key, new URLSearchParams('fields=labels'))
   }
   return site
 }
@@ -665,7 +734,7 @@ export async function runOnSite(s: Sandbox, site: Site, manifest: unknown, args:
   await publish(s, site)
   writeFileSync(path.join(s.project, '.saasfoundry.json'), typeof manifest === 'string' ? manifest : JSON.stringify(manifest))
   const clean: NodeJS.ProcessEnv = { ...process.env }
-  for (const key of Object.keys(clean)) if (key.startsWith('ATLASSIAN_') || key.startsWith('JIRA_') || /_proxy$/i.test(key)) delete clean[key]
+  for (const key of Object.keys(clean)) if (/^(ATLASSIAN|JIRA|SF_WORKFLOW)_|_proxy$/i.test(key)) delete clean[key]
   const files = filesOf(s)
   const options = {
     cwd: s.project,

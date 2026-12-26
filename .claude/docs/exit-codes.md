@@ -105,6 +105,13 @@ read again by its id (`reconcileIssues`), since the search index is late, and on
 project is listed by its own key. What stays: a child just created or moved under an Epic is not listed until the index has it, seconds to minutes later. `list` leaves out a ticket that is now in
 another project, with a notice on stderr. `list` with a status the workflow does not declare exits `1`, before any call.
 
+The writes on one ticket (`update-status`, `set-complexity`, #1578) exit `0` only when Jira confirmed the result, and print one `✓` line then, nothing on stdout otherwise. `update-status` exits `0`
+when the ticket was read back at the status and the move is on record. It exits `2`, with no write, when it did not come through `workflow-cli.sh` (`SF_WORKFLOW_ROUTED`), when the mapping does not
+hold, and, under `SF_WORKFLOW_SYNC_MOVE`, when the ticket was moved outside the workflow. It exits `1` for everything else: an unknown status, no transition that can be sent, a refusal of Jira, and a
+move that was made or may have been made without its record. stderr tells these apart and names the command to run, which is always safe: it reads first, never repeats a move that was made, and only
+writes the record when nothing else is missing. After a sync, that command is `update-status` by hand, since a sync refuses a ticket with no record. `set-complexity` exits `1` when the answer of Jira
+does not hold the new level and no other.
+
 ## The queue of full runs (`sf ci queue run`, #1330)
 
 `run` exits with the code of the command it wraps, passed through. Its own codes: `75` (EX_TEMPFAIL) when no slot came in time (`--wait`) or none was free under `--no-wait`, the holders named and a

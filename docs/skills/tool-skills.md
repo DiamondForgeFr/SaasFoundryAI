@@ -224,7 +224,8 @@ See [GitHub Integration](/workflow/github-integration) for how the skill talks t
 
 ## Connecting to Jira
 
-The Jira adapter connects to a Jira Cloud project. It can read a ticket and cannot move one yet, so Jira cannot be selected as the workflow tool.
+The Jira adapter connects to a Jira Cloud project. It can read a ticket, move it and set its complexity. It cannot list tickets or write their text yet, so Jira cannot be selected as the workflow
+tool.
 
 ```bash
 sf tools add atlassian my-account   # the label of the account, never an email
@@ -320,11 +321,43 @@ the list with the status the parent gives, until it is finished. An open child i
 When a page of the search cannot be read whole, both commands exit `1` and print no list, not even the part that was read. They stop after 50 pages, which is about 5,000 tickets: name a status to
 `list` in a larger project.
 
+### Moving a ticket
+
+A move goes through `workflow-cli.sh update-status`, which runs the guards first. `jira-cli.sh update-status` called on its own refuses, with exit `2`, and names the command to run. It needs the
+_Transition issues_ and _Edit issues_ permissions, and the scope `write:jira-work` for a scoped token.
+
+The adapter reads the ticket, sends one transition, reads the ticket again, and only then says that the move was made. It records the move in a property of the Jira issue, `sf.workflow`: the status,
+the date, and `workflow-cli`. A ticket whose status is not the recorded one was moved outside the workflow, by a drag on the board or an automation. A move by hand then goes on with a notice, since
+the guards ran on the status Jira holds; a move made by the sync of a pull request is refused. To accept the status a ticket has, run `update-status` to that same status: nothing moves, and the record
+is written.
+
+Anyone who can edit the issue can edit that property. It shows accidents and automations; it does not stop somebody who wants to forge it.
+
+| What happens                                               | What the command does                                                                                                       |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Several transitions lead to the status                     | Takes one that asks for no field, the lowest id first                                                                       |
+| Every one asks for a field, a resolution for example       | Sends nothing and names the fields. It never makes up a value: fill the field in Jira, or take it off the transition screen |
+| No transition leads there                                  | Sends nothing. The workflow of the project has none, or the account may not move tickets: run `verify`                      |
+| Jira refuses the move                                      | Says that nothing moved and why                                                                                             |
+| Jira's answer is lost (network, timeout, 409, 5xx)         | Never sends the move again. It reads the ticket; if it is elsewhere, it says that the outcome is not known                  |
+| Another person or an automation moves the ticket meanwhile | Exits `1` and records nothing                                                                                               |
+| The move was made and its record was not                   | Exits `1`. The same command, run again, only writes the record                                                              |
+
+An error always ends with the command to run next. Running it again is safe: it reads the ticket first.
+
+### The complexity labels
+
+Jira refuses a label with a space, so `complexity: medium` is stored as `complexity:medium`, and read in any case. `workflow-cli.sh retag` removes and adds these labels by name, and never sends the
+whole list: a label somebody adds at the same time is kept.
+
+In a mapped project, `complexity:bug`, `complexity:low`, `complexity:medium` and `complexity:complex` belong to the workflow. If the project already uses one of them for something else, rename it
+first. Other labels, `complexity:high` included, are never changed.
+
 ### Coming from the first Jira script
 
 The earlier `jira-cli.sh` read its secrets from `~/.claude/credentials/jira/` and from `.claude/skills/sf-tool-jira/.env`. Neither is read any more: once `whoami` answers with the new source, delete
-both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`), and `workflow-cli.sh` refuses the Jira adapter since #1503. `status` and `list`
-were rewritten; the others are removed, and each one now says what replaces it.
+both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`), and `workflow-cli.sh` refuses the Jira adapter since #1503. `status`, `list` and
+`update-status` were rewritten; the others are removed, and each one now says what replaces it.
 
 ## Upgrading tool skills
 

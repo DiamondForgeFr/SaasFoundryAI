@@ -111,11 +111,11 @@ jira_only_reads() {
   return 1
 }
 
-# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). A comment never is: the first one may have been
-# recorded, and the second would be there twice.
+# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Two never are, since the first one may have been
+# applied: a comment would be there twice, and Jira refuses the second move, which would read as "not made" (lib/move.sh reads the ticket instead).
 jira_may_resend() {
   jira_only_reads "$1" "$2" && return 0
-  [[ "$2" != */comment ]] && jira_header Retry-After >/dev/null
+  [[ "$2" != */comment && "$2" != */transitions ]] && jira_header Retry-After >/dev/null
 }
 
 jira_request() {

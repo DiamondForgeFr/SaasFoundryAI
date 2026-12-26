@@ -4,7 +4,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
-import { allowComments, buildSandbox, manifestOf, removeSandbox, runOnSite, type Sandbox, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
+import { allowComments, allowMoves, buildSandbox, CLASSIC, manifestOf, removeSandbox, runOnSite, type Sandbox, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
 
 jest.setTimeout(120_000)
 
@@ -52,11 +52,13 @@ case "$*" in
   *"/issues/12/parent"*) file=parent ;;
   *"/issues/12/sub_issues"*) file=children ;;
   "project item-list 42 "*) file=items ;;
-  "project view 42 "*) echo '{"id":"dummy"}'; exit 0 ;;
-  "project field-list 42 "*) echo '{"fields":[{"name":"Status","id":"dummy","options":[]}]}'; exit 0 ;;
   "issue view 12 --json labels"*) file=labels ;;
   "issue view 12 --json title,body" | "issue view 12 --json number,title,body,state,"*) file=ticket ;;
   "issue comment 12 --body-file "*) [ -f "${github}/labels" ] && grep -q '[^[:space:]]' "$5"; exit ;;
+  "project view 42"*) file=project ;;
+  "project field-list 42"*) file=fields ;;
+  "issue view 12 --json state"*) file=state ;;
+  "project item-edit"* | "issue edit 12 --"*) [ -f "${github}/labels" ]; exit ;;
   *) echo "unexpected: gh $*" >&2; exit 9 ;;
 esac
 [ -f "${github}/$file" ] || exit 1
@@ -115,8 +117,12 @@ async function onGithub(world: World, args: string[]): Promise<Output> {
         }
       : null
   )
+  put('project', world === 'down' ? null : { id: 'PVT_x' })
+  put('fields', { fields: [{ name: 'Status', id: 'F_x', options: manifestOf('solo').workflow.statuses.map(({ name }) => ({ id: name, name })) }] })
+  // The automation of the board closed the ticket it moved to Done
+  put('state', ticket ? { state: args[2]?.toLowerCase() === 'done' ? 'CLOSED' : 'OPEN' } : null)
   try {
-    const env = { ...process.env, PATH: `${github}/bin:${process.env.PATH}`, NO_COLOR: '1', SF_CACHE_DIR: path.join(github, 'cache') }
+    const env = { ...process.env, PATH: `${github}/bin:${process.env.PATH}`, NO_COLOR: '1', SF_CACHE_BUST: '1', SF_CACHE_DIR: path.join(github, 'cache') }
     return { code: 0, stdout: (await execFileP('/bin/bash', [GITHUB, ...args.map((arg) => arg.replace('PROJ-', ''))], { cwd: github, env })).stdout }
   } catch (error) {
     const failed = error as { code: number; stdout: string }
@@ -152,7 +158,8 @@ async function onJira(world: World, args: string[]): Promise<Output> {
       site.issues['PROJ-4'] = { ...issue, summary: ticket.parent, parent: undefined }
     }
   }
-  return runOnSite(sandbox, allowComments(site), manifest, args)
+  // The marker workflow-cli.sh sets for a move, which the GitHub adapter ignores
+  return runOnSite(sandbox, allowMoves(allowComments(site)), manifest, args, { ...CLASSIC, SF_WORKFLOW_ROUTED: 'update-status' })
 }
 
 const typeOf = (value: unknown): string => (value === null ? 'null' : Array.isArray(value) ? 'list' : typeof value)
@@ -282,12 +289,27 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     ['list', 'a failed read', 'down', []],
     ['list done', 'a status in another case', LISTED, []],
     // A status that does not exist is a mistake of the reader, not an empty column
-    ['list Parked', 'a status the workflow does not declare', LISTED, ['exit 0 is 1']]
+    ['list Parked', 'a status the workflow does not declare', LISTED, ['exit 0 is 1']],
+    ['update-status PROJ-12 AI_Testing', 'a ticket', {}, []],
+    ['update-status PROJ-12 In_Progress', 'a ticket that is there', {}, []],
+    ['update-status PROJ-12 Done', 'a ticket', {}, []],
+    // Jira gives the name as the workflow writes it, GitHub as it was typed
+    ['update-status PROJ-12 done', 'a ticket, typed in another case', {}, [`"✓ Ticket #12 → done\\n" is "✓ Ticket PROJ-12 → Done\\n"`]],
+    ['update-status PROJ-12 Parked', 'a status that is not one', {}, []],
+    ['update-status PROJ-12 Done', 'no such ticket', 'absent', []],
+    ['update-status PROJ-12 Done', 'a failed read', 'down', []],
+    ['set-complexity PROJ-12 medium', 'a ticket that has it', {}, []],
+    ['set-complexity PROJ-12 low', 'a ticket', {}, []],
+    ['set-complexity PROJ-12 low', 'a ticket with two levels', TWO_LEVELS, []],
+    ['set-complexity PROJ-12 high', 'a level that does not exist', {}, []],
+    ['set-complexity PROJ-12 low', 'no such ticket', 'absent', []],
+    ['set-complexity PROJ-12 low', 'a failed read', 'down', []]
   ])('%s, for %s', async (command, _name, world, expected) => {
-    const args = command.split(' ')
+    const args = command.split(' ').map((arg) => arg.replace('_', ' '))
     const before = await onGithub(world, args)
     // A stub of GitHub that broke would agree with a Jira that fails
-    if (typeof world !== 'string' && (args[0] !== 'get-parent' || world.parent !== null) && !/(missing|blank|long)\.md$|^comment PROJ-12$/.test(command)) expect(before).toMatchObject({ code: 0 })
+    const refused = /(missing|blank|long)\.md$|^comment PROJ-12$|^update-status .*Parked$|high$/.test(command)
+    if (typeof world !== 'string' && (args[0] !== 'get-parent' || world.parent !== null) && !refused) expect(before).toMatchObject({ code: 0 })
     expect(differences(before, await onJira(world, args)).sort()).toEqual([...expected].sort())
   })
 })
