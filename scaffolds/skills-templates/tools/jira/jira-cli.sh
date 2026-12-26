@@ -96,7 +96,7 @@ Its text. Markdown in, and a comment is never sent twice:
 
 Reads of several tickets. They write nothing, and exit 1 with nothing on stdout when one page was not read whole:
   list-incomplete-children <ticket>   [{"number","title","status"}]: the children outside the Done category; status is null when the workflow does not map it
-  list [status]                       KEY [status] title, one line each. Jira's search can be some seconds late
+  list [status]                       KEY [status] title, one line each. Jira's search can be late by seconds to minutes
 
 Credentials, first source that holds a token (never a mix of two):
   1. environment: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN, ATLASSIAN_CLOUD_ID (scoped token)

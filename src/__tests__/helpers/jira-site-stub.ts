@@ -1,4 +1,5 @@
 import { execFile } from 'child_process'
+import { createHash } from 'crypto'
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, realpath, rm } from 'fs/promises'
 import { createServer, type Server } from 'http'
@@ -57,6 +58,8 @@ export interface SiteField {
   hasDefaultValue: boolean
 }
 export interface SiteIssue {
+  /** Made from its key without one. */
+  id?: string
   summary: string
   /** The ids of its status and of its type. */
   status: string
@@ -352,8 +355,9 @@ function previewAnswer(site: Site, asked = site.types.map(({ id }) => id)): unkn
   }
 }
 
-/** The id of an issue, which every read of it gives. */
+/** The id of an issue, which every read of it gives: the one it was created with, when it was moved to another key. */
 export const issueId = (key: string): string => String(Number(key.split('-')[1]) + (key.startsWith('PROJ-') ? 20000 : 70000))
+const idOf = (site: Site, key: string): string => site.issues[key].id ?? issueId(key)
 
 function statusOf(site: Site, id: string): unknown {
   const { name, category } = site.statuses.find((status) => status.id === id) ?? { name: 'Statut factice', category: 'IN_PROGRESS' }
@@ -365,13 +369,20 @@ const isSubtask = (site: Site, { type }: SiteIssue): boolean => site.types.find(
 /** An issue inside another one: its parent, or a sub-task. */
 const linked = (site: Site, key: string): unknown => {
   const { summary, status } = site.issues[key]
-  return { id: issueId(key), key, self: PERSONAL.self, fields: { summary, status: statusOf(site, status) } }
+  return { id: idOf(site, key), key, self: PERSONAL.self, fields: { summary, status: statusOf(site, status) } }
 }
 
 /** Every field of an issue. `parent` is left out when there is none. */
 function fieldsOf(site: Site, key: string, issue: SiteIssue): Record<string, unknown> {
   return {
-    project: { self: PERSONAL.self, id: PROJECT_ID, key: issue.project ?? key.split('-')[0], name: 'Projet factice', projectTypeKey: site.projectType ?? 'software', simplified: site.kind === 'team-managed' },
+    project: {
+      self: PERSONAL.self,
+      id: PROJECT_ID,
+      key: issue.project ?? key.split('-')[0],
+      name: 'Projet factice',
+      projectTypeKey: site.projectType ?? 'software',
+      simplified: site.kind === 'team-managed'
+    },
     summary: issue.summary,
     description: issue.description ?? null,
     status: statusOf(site, issue.status),
@@ -398,10 +409,15 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
   const known = asked?.reconcileIssues ?? []
   if (!asked || !jql || known.length > 50 || known.some((id) => !Number.isInteger(id))) return 400
   const [, parent, ids, project, status] = jql
-  const from = asked.nextPageToken === undefined ? 0 : Number(new RegExp(`^${TOKEN_START}(\\d+)$`).exec(asked.nextPageToken.replace(/[\\"]/g, ''))?.[1] ?? NaN)
-  if (Number.isNaN(from)) return 400
+  // A token goes on with the search that made it: the same JQL, and the same ids to reconcile on every page
+  const search = createHash('sha256')
+    .update(JSON.stringify([asked.jql, known]))
+    .digest('hex')
+  const [start, given] = asked.nextPageToken === undefined ? ['0', search] : asked.nextPageToken.replace(`"\\${TOKEN_START}`, '').split('-')
+  if (given !== search || !/^\d+$/.test(start)) return 400
+  const from = Number(start)
   const found = Object.keys(site.issues)
-    .map((key) => ({ key, id: issueId(key), late: known.includes(Number(issueId(key))) ? undefined : site.indexed[key] }))
+    .map((key) => ({ key, id: idOf(site, key), late: known.includes(Number(idOf(site, key))) ? undefined : site.indexed[key] }))
     .filter(({ late }) => late !== null)
     .map(({ key, id, late }) => ({ key, id, issue: { ...site.issues[key], ...late } }))
     .filter(({ key, id, issue }) =>
@@ -412,7 +428,7 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
   return {
     body: {
       issues: page.map(({ key, id, issue }) => (asked.fields.join() === 'id' ? { id } : { ...PERSONAL, expand: '', id, key, fields: only(fieldsOf(site, key, issue), asked.fields) })),
-      ...(page.length < size ? { isLast: true } : { isLast: false, nextPageToken: `"\\${TOKEN_START}${from + size}` })
+      ...(page.length < size ? { isLast: true } : { isLast: false, nextPageToken: `"\\${TOKEN_START}${from + size}-${search}` })
     }
   }
 }
@@ -429,7 +445,7 @@ function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAns
   return {
     body: {
       ...PERSONAL,
-      id: issueId(key),
+      id: idOf(site, key),
       key,
       fields: only(
         fieldsOf(site, key, issue),

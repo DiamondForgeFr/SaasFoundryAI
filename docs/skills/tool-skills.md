@@ -311,9 +311,11 @@ wrote a comment (`authorAssociation` is `null`), nor the address of the ticket. 
 A child is finished when its status is in the Done category of Jira, whatever its name: one in `Cancelled` counts as finished if you put that status in the category. A child in another project counts
 too, under its own key.
 
-The search of Jira can be some seconds late. `list` shows what it holds. `list-incomplete-children` asks Jira to read each child again, so one just finished or just reopened is right. One case stays:
-a ticket created under an Epic a few seconds ago may not be listed yet, so wait a moment before you close that Epic or its last open ticket. Jira also hides the tickets the account may not see: give
-the account of the token the right to browse the whole project.
+The search of Jira can be late, by seconds to minutes. `list` shows what it holds. `list-incomplete-children` asks Jira to read each child again, so one just finished or just reopened is right. One
+case stays: a ticket just created or moved under an Epic may not be listed yet, so wait a few minutes before you close that Epic or its last open ticket.
+
+Jira also hides the tickets the account may not see: give the account of the token the right to browse the whole project. A sub-task it may not read can still be named by its parent. It then stays in
+the list with the status the parent gives, until it is finished. An open child in an archived project is not listed and does not hold its parent, since the search of Jira leaves archived projects out.
 
 When a page of the search cannot be read whole, both commands exit `1` and print no list, not even the part that was read. They stop after 50 pages, which is about 5,000 tickets: name a status to
 `list` in a larger project.
