@@ -4,7 +4,7 @@ The workflow guards refuse a transition or a command when an entry condition, an
 always to supply what is missing (label the ticket, open the PR, wait for the merge, run the local CI). An escape hatch exists for the narrow case where the guard is wrong or cannot be satisfied, and
 it must leave a trace a reviewer can find.
 
-This file lists every hatch the workflow scripts accept, what each one switches off, when using it is legitimate, when it is not, and what record to leave.
+Every hatch the workflow scripts accept: what it switches off, when it is legitimate, when it is not, and what record to leave.
 
 ## Ground rules
 
@@ -12,8 +12,8 @@ This file lists every hatch the workflow scripts accept, what each one switches 
 2. **An agent never sets a hatch on its own, and a hook enforces it.** It stops, reports the refused transition and the guard message, and asks the developer. A `PreToolUse` hook refuses the Bash call
    of an agent that sets a hatch, passes `--skip-local-ci` or labels the nature of its own ticket, and the scripts refuse the same inside the worktree of a delegated agent (see "Who applies a hatch,
    and the guard hook"). The developer's explicit instruction is what authorizes a hatch, and the developer is who applies it.
-3. **Scope it to one command, and let the developer run it.** The variable is set inline for the single command that needs it, never with `export` and never in a shell profile or a CI job. The
-   developer types it from the primary checkout, in Claude Code with a leading `!`, on any host in their own terminal ("How the developer applies a hatch"):
+3. **Scope it to one command, and let the developer run it.** The variable is set inline for that command, never with `export`, in a shell profile or in a CI job. The developer types it from the
+   primary checkout, in Claude Code with a leading `!`, on any host in their own terminal ("How the developer applies a hatch"):
 
    ```bash
    ! SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1 SF_WORKFLOW_BYPASS_REASON="hotfix a1b2c3d pushed directly" \
