@@ -151,6 +151,9 @@ transition that can be sent, a refusal of Jira, and a move that was made or may 
 first, never repeats a move that was made, and only writes the record when nothing else is missing. After a sync, that command is `update-status` by hand, since a sync refuses a ticket with no record.
 `set-complexity` exits `1` when the answer of Jira does not hold the new level and no other.
 
+`sf workflow use` on a Jira project exits `0` when the workflow is applied. It exits `2`, and writes nothing, when the key or the mapping is missing, refused or not confirmed, when `describe` exits
+`2`, when a check of `verify` fails, or when the manifest changed meanwhile. It exits `1`, and writes nothing, when the adapter could not run to its end, or for an option the tool does not take.
+
 ## The queue of full runs (`sf ci queue run`, #1330)
 
 `run` exits with the code of the command it wraps, passed through. Its own codes: `75` (EX_TEMPFAIL) when no slot came in time (`--wait`) or none was free under `--no-wait`, the holders named and a

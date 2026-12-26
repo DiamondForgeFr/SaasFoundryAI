@@ -159,6 +159,39 @@ Outside the manifest, a switch on a project that already has a workflow changes 
 The shared copy under `.agents/skills/sf-workflow` follows with `sf agents refresh --scope shared`, which applies the same rule to every projected skill: a copy the refresh no longer writes is removed
 with its baseline when it holds its recorded bytes, and kept and named in a warning on every refresh when you edited it.
 
+### Setting up a Jira project (`use`)
+
+::: info Not available yet
+
+Jira cannot be selected until its adapter can move tickets: `sf workflow use` refuses it today, as said above. This section describes what the command does from then on.
+
+:::
+
+On a workflow whose tool is Jira, `sf workflow use <template>` also maps the workflow to an existing Jira project. It creates and changes nothing in Jira.
+
+1. **The project key** (`PROJ` for the tickets `PROJ-1`, `PROJ-2`). It is asked when the manifest has none.
+2. **The mapping**: which Jira issue type stands for each type of the workflow, which one is for the sub-tasks, and which Jira status stands for each status. Each question lists only what the project
+   holds and the workflow can use. The level, the category, the start status or an equal name can settle a proposal, which is only the entry selected in the list. Where several entries fit, none is
+   selected. When the manifest already has a mapping of this project, you can keep it and choose only the rest.
+3. **The check**: once you confirmed the whole mapping, `jira-cli.sh verify` reads the project and says whether it can carry the workflow (see
+   [Checking the project](/skills/tool-skills#checking-the-project)).
+4. **The write**, only when no check fails: the mapping, the project key, commitlint and the instructions, in the same files as [`set-ticket-key`](#ticket-keys). In every other case, Ctrl-C included,
+   no file of the project changes.
+
+| Option                | Effect                                                                                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--project-key <KEY>` | The key of the Jira project. It replaces the one of the manifest, and the mapping of the former project is then left aside.  |
+| `--mapping <file>`    | A JSON file that holds the `workflow.jira` block: `statuses`, `types` and `subtaskType`. Nothing is asked about the mapping. |
+
+Without a terminal, the command asks nothing. It uses `--mapping`, or the mapping of the manifest when it covers the new template. Otherwise it prints the block with what it can propose on stdout, the
+choices for each empty id and the command to run on stderr, and writes nothing. A coding agent shows them to the developer, who confirms every id.
+
+The command exits `0` when the workflow is applied, `2` when something is missing, refused or not confirmed or when a check fails, and `1` when Jira could not be checked (no credentials, a refused
+token, no network) or when the options are wrong. `--project-url` and `--create-board` are refused for Jira, and the two options above for any other tool.
+
+The command never asks for the Jira site, the email or the token, and writes none of them. The adapter reads them from the environment, the OS keychain, the entry of `sf tools add atlassian` or an
+ignored `.env`: see [Connecting to Jira](/skills/tool-skills#connecting-to-jira).
+
 ### Local CI gate (`set-local-ci`)
 
 With GitHub Projects, a pull request opened for review (`create-pr` without `--draft`), marked ready (`ready-pr`) or moved to Human testing needs the check the placement runs green on its exact head

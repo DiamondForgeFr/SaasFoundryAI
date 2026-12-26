@@ -30,12 +30,12 @@ Ces choix sont volontairement indépendants. Vous pouvez exécuter le workflow d
 
 ### Workflow de livraison
 
-| Tracker             | État dans la v1          | Ce que cela signifie                                                                                              |
-| ------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| **GitHub Projects** | **Entièrement supporté** | Sous-tickets natifs, statuts, labels, types, état des PR, synchronisation de revue, milestones et rollups         |
-| Jira                | Adaptateur expérimental  | Création et transitions existent ; la parité complète sur hiérarchie, guards, PR et milestones n'est pas garantie |
-| Linear              | Adaptateur expérimental  | Les opérations issues/sous-issues existent ; tous les guards du contrat v1 ne sont pas encore implémentés         |
-| Notion              | Pas un tracker v1        | Le CLI Notion livré gère pages et bases pour le SRS ; il n'équivaut pas à l'adaptateur GitHub Projects            |
+| Tracker             | État dans la v1          | Ce que cela signifie                                                                                                                    |
+| ------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **GitHub Projects** | **Entièrement supporté** | Sous-tickets natifs, statuts, labels, types, état des PR, synchronisation de revue, milestones et rollups                               |
+| Jira                | Adaptateur expérimental  | Ne peut pas encore être choisi. Le projet peut être associé et contrôlé, et ses tickets lus ; aucun ticket ne peut être créé ni déplacé |
+| Linear              | Adaptateur expérimental  | Les opérations issues/sous-issues existent ; tous les guards du contrat v1 ne sont pas encore implémentés                               |
+| Notion              | Pas un tracker v1        | Le CLI Notion livré gère pages et bases pour le SRS ; il n'équivaut pas à l'adaptateur GitHub Projects                                  |
 
 ::: warning Choisissez GitHub Projects pour le workflow v1 complet
 

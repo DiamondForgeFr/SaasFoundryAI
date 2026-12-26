@@ -251,8 +251,8 @@ have been applied. A move and a comment are never sent again.
 
 ### Checking the project
 
-`workflow.jira` of `.saasfoundry.json` says which Jira status and which issue type, by id, stand for each one of the workflow. No command writes it yet; `sf workflow validate` checks its shape.
-`jira-cli.sh verify` then reads the Jira project and says whether it can carry the workflow. It writes nothing in Jira.
+`workflow.jira` of `.saasfoundry.json` says which Jira status and which issue type, by id, stand for each one of the workflow. [`sf workflow use`](/cli/sf-workflow#setting-up-a-jira-project-use)
+writes it once Jira can be selected; `sf workflow validate` checks its shape. `jira-cli.sh verify` then reads the Jira project and says whether it can carry the workflow. It writes nothing in Jira.
 
 ```bash
 .claude/skills/sf-tool-jira/jira-cli.sh describe   # the ids of the issue types and statuses, as JSON
@@ -262,7 +262,8 @@ have been applied. A move and a comment are never sent again.
 The logical types may share a Jira type, except three: `sf-epic`, `sf-spike` and the sub-task type each have their own. A spike has rules of its own (no branch, no review), and one that shared the
 type of a story would be read as a story. If the project has no type to spare, leave `sf-spike` out of `workflow.jira.types`: `verify` warns, nothing else changes, and no spike can be created in Jira.
 
-`describe` gives each issue type its `translatedName`, the name Jira shows, in whatever language that is. It helps you tell a story from a task, and no command compares it.
+`describe` gives each issue type its `translatedName`, the name Jira shows, in whatever language that is. It helps you tell a story from a task. `sf workflow use` proposes a type of the same name, and
+you confirm it: nothing else compares it.
 
 Done is the status of the workflow named `Done`, or the last one when none has that name. It must be in the Done category of Jira, and the statuses before it must not. A status after it, such as
 `Cancelled`, may be in that category or not.
