@@ -382,12 +382,24 @@ describe('sf-workflow CLI — UI mockup guard (#1305)', () => {
       expect(readLog(sandbox.toolLogPath)).toEqual([])
     })
 
-    it('does not guard a transition on a marker it cannot read back', async () => {
+    // #1578 — nothing can say that a mockup was validated, so the ticket does not reach the review as if one had been
+    it('refuses the review of a ui ticket, says why and how to go on, and teaches no way round', async () => {
       const res = await runCli(['update-status', '42', 'In review'], sandbox, { FAKE_LABELS: 'ui' })
 
-      expect(res.code).toBe(0)
-      expect(res.stderr).not.toContain('mockup validation record')
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain("the 'jira' adapter keeps no mockup validation record yet")
+      expect(res.stderr).toContain("cannot move it to 'In review'")
+      expect(res.stderr).toContain("remove its label 'ui' in Jira")
+      expect(res.stderr).toContain('"UI mockup guard"')
+      expect(res.stderr).not.toMatch(/SF_WORKFLOW_BYPASS_|clear-ui|record-ui-validation/)
       expect(calls(sandbox, 'get-ui-validation')).toEqual([])
+      expect(calls(sandbox, 'update-status')).toEqual([])
+    })
+
+    it('leaves a ticket without the marker, the other moves and the hatch of the developer alone', async () => {
+      expect((await runCli(['update-status', '42', 'In review'], sandbox, { FAKE_LABELS: 'bug' })).code).toBe(0)
+      expect((await runCli(['update-status', '42', 'In progress'], sandbox, { FAKE_LABELS: 'ui' })).code).toBe(0)
+      expect((await runCli(['update-status', '42', 'In review'], sandbox, { FAKE_LABELS: 'ui', SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD: '1' })).code).toBe(0)
     })
   })
 })

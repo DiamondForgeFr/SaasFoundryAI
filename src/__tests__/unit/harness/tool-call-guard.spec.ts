@@ -282,7 +282,13 @@ describe('evaluateToolCall', () => {
       ['printf -v behind command', 'command printf -v SF_WORKFLOW_ROUTED create-ticket'],
       ['read', 'read SF_WORKFLOW_ROUTED <<< create-ticket'],
       ['read -r with another name first', 'read -r first SF_WORKFLOW_ROUTED <<< "a create-ticket"'],
-      ['read -a', 'read -ra SF_WORKFLOW_ROUTED <<< create-ticket']
+      ['read -a', 'read -ra SF_WORKFLOW_ROUTED <<< create-ticket'],
+      // #1578 — an adapter that records the guarded moves takes one with the marker for guarded
+      ['the marker of a move', 'SF_WORKFLOW_ROUTED=update-status .claude/skills/sf-tool-jira/jira-cli.sh update-status PROJ-12 Done'],
+      ['the marker of a sync', `SF_WORKFLOW_SYNC_MOVE=1 ${WORKFLOW} update-status 42 Done`],
+      ['the marker of a sync, set to nothing', `SF_WORKFLOW_SYNC_MOVE= ${WORKFLOW} update-status 42 Done`],
+      ['the marker of a sync, exported', 'export SF_WORKFLOW_SYNC_MOVE=1'],
+      ['the marker of a sync, by printf -v', 'printf -v SF_WORKFLOW_SYNC_MOVE 1']
     ])('refuses %s', (_name, command) => {
       expect(rule(call(command))).toBe('routing-marker')
       expect(rule(delegated(command))).toBe('routing-marker')
@@ -293,6 +299,8 @@ describe('evaluateToolCall', () => {
       ['an assignment-shaped argument', 'grep -n "SF_WORKFLOW_ROUTED=create-ticket" file'],
       ['a pattern', 'grep -rn "SF_WORKFLOW_ROUTED=" scaffolds'],
       ['unset', 'unset SF_WORKFLOW_ROUTED'],
+      ['the name of the sync marker as an argument', 'grep -rn SF_WORKFLOW_SYNC_MOVE= scaffolds'],
+      ['another variable of the family of the sync marker', 'SF_WORKFLOW_SYNC_MOVED=1 ls'],
       ['a commit message', `git commit -m "docs(#1543): SF_WORKFLOW_ROUTED=create-ticket is set by workflow-cli.sh"`],
       ['a heredoc fed to cat', 'cat <<EOF\nSF_WORKFLOW_ROUTED=create-ticket is documented\nEOF'],
       ['a commit message from a heredoc', "git commit -F - <<'EOF'\nfix: SF_WORKFLOW_ROUTED=create-ticket\nEOF"],
