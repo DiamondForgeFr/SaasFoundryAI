@@ -111,20 +111,32 @@ def adf_atom_unit:
 
 # PROJ-1 for the address (http or https) of an issue of any Jira Cloud site, null for another address.
 def adf_issue_key:
-  if test("\\A(?i:https?://[a-z0-9-]+\\.atlassian\\.net)/browse/[A-Za-z][A-Za-z0-9_]*-[0-9]+(?:[/?#]|\\z)")
-  then (split("/browse/")[1] | match("\\A[A-Za-z0-9_]+-[0-9]+").string)
-  else null end;
+  capture("\\A(?i:https?://[a-z0-9-]+\\.atlassian\\.net/browse/)(?<key>[A-Za-z][A-Za-z0-9_]*-[0-9]+)(?:[/?#]|\\z)") // null | .key;
 
 def adf_string: if type == "string" then adf_clean else "" end;
 
 # What comes before the account of a person, once ".atlassian." is read: a profile of Jira, of Confluence or of the Atlassian home.
-def adf_profile: "(?:net/(?:(?:jira/|wiki/)?people/|secure/ViewProfile\\.jspa\\?accountId=)|com/o/[A-Za-z0-9-]+/people/)";
+def adf_profile: "(?i:net/(?:(?:jira/|wiki/)?people/|secure/ViewProfile\\.jspa\\?accountId=)|com/o/[A-Za-z0-9-]+/people/)";
 
-# A text of Jira without the accounts it holds, in [~accountid:...] or in the address of a profile.
+# A text of Jira without the accounts it holds, in [~accountid:...] or in the address of a profile, in upper or lower case. The text is
+# cut where its lower-case form holds `at`; the cuts are made on its characters, since a cut in a string starts again from its head.
 def adf_text:
-  def mask($at; $before): if contains($at) | not then . else
-    split($at) | .[0:1] + (.[1:] | map((capture("\\A(?<kept>" + $before + ")(?<account>[A-Za-z0-9:_%-]+)") // null) as $found
-      | if $found == null then $at + . else (if $before == "" then "" else $at + $found.kept end) + "@someone" + .[($found.kept + $found.account | length):] end)) | join("") end;
+  def mask($at; $before):
+    (ascii_downcase | split($at) | map(length)) as $sizes
+    | if ($sizes | length) < 2 then .
+      else
+        explode as $all
+        | [foreach $sizes[] as $size ({end: null}; .start = (if .end == null then 0 else .end + ($at | length) end) | .end = .start + $size)] as $parts
+        | [range($parts | length) as $i
+            | ($all[$parts[$i].start:$parts[$i].end] | implode)
+            | if $i == 0 then .
+              else
+                ($all[$parts[$i - 1].end:$parts[$i].start] | implode) as $cut
+                | (capture("\\A(?<kept>" + $before + ")(?<account>[A-Za-z0-9:_%-]+)") // null) as $found
+                | if $found == null then $cut + . else (if $before == "" then "" else $cut + $found.kept end) + "@someone" + .[($found.kept + $found.account | length):] end
+              end]
+        | join("")
+      end;
   adf_string | mask("~accountid:"; "") | mask(".atlassian."; adf_profile);
 
 # What stands for an address that would name a site or a person: the key of an issue, "@someone" for a profile, null for another one.
