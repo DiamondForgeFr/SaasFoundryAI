@@ -20,7 +20,19 @@ import { hasWorkflowSection, installWorkflowSkill, RETIRED_STATUS_SUFFIX, WORKFL
 import { hashFileContent, readManifest } from '../utils'
 import { mutateProjectManifestSafe } from '../manifest-file'
 import { assertGitBranchName } from '../run'
-import { assertBoardUrl, boardRemediation, createBoardRefusal, isMissingBoard, missingBoardNotice, missingJiraSetup, NO_JIRA_MAPPING, NO_JIRA_PROJECT_KEY } from '../utils/workflow-board'
+import {
+  assertBoardUrl,
+  boardRemediation,
+  createBoardRefusal,
+  isMissingBoard,
+  JIRA_PROJECT_KEY_STEP,
+  jiraSetupStep,
+  missingBoardNotice,
+  missingJiraSetup,
+  NO_JIRA_MAPPING,
+  NO_JIRA_PROJECT_KEY,
+  templateArgument
+} from '../utils/workflow-board'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
@@ -187,13 +199,10 @@ function showWorkflowConfig(manifest: SaaSFoundryManifest) {
   if (boardUrl) {
     console.log(chalk.bold('Project URL:'), boardUrl)
   }
-  if (workflow.tool === 'jira') {
-    const ticketKey = readTicketKey(manifest)
-    console.log(chalk.bold('Project key:'), ticketKey.ok && ticketKey.key.style === 'key' ? ticketKey.key.projectKey : chalk.yellow('not set'))
-  }
-  // Number style is what a project has without the field, so only another style is worth a line (#1575)
+  // One line for the key, in the words of the tool. Number style is what a project has without the field, so outside Jira only another style is worth a line (#1575)
   const ticketKey = readTicketKey(manifest)
   if (!ticketKey.ok) console.log(chalk.bold('Tickets:'), chalk.red(ticketKey.issue))
+  else if (workflow.tool === 'jira') console.log(chalk.bold('Project key:'), ticketKey.key.style === 'key' ? ticketKey.key.projectKey : chalk.yellow('not set'))
   else if (ticketKey.key.style === 'key') console.log(chalk.bold('Tickets:'), expectedForm(ticketKey.key))
   console.log(chalk.bold('Working branch:'), chalk.cyan(workflow.workingBranch))
   console.log(chalk.bold('PR target branch:'), workflow.prTargetBranch)
@@ -832,9 +841,9 @@ export function workflowConfigIssues(manifest: SaaSFoundryManifest): WorkflowCon
   }
   if (workflow.tool === 'jira') {
     const missing = missingJiraSetup(workflow)
-    if (missing.mapping) issues.push({ issue: capitalised(NO_JIRA_MAPPING), remediation: boardRemediation(workflow) })
+    if (missing.mapping) issues.push({ issue: capitalised(NO_JIRA_MAPPING), remediation: jiraSetupStep(`sf workflow use ${templateArgument(workflow)}`) })
     // A ticket key that does not hold is reported above, with its own remediation
-    if (missing.projectKey && ticketKey.ok) issues.push({ issue: capitalised(NO_JIRA_PROJECT_KEY), remediation: boardRemediation(workflow) })
+    if (missing.projectKey && ticketKey.ok) issues.push({ issue: capitalised(NO_JIRA_PROJECT_KEY), remediation: JIRA_PROJECT_KEY_STEP })
   }
   issues.push(...overflowIssues)
   return issues

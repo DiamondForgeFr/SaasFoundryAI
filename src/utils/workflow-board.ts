@@ -15,6 +15,9 @@ export function jiraSetupStep(use = 'sf workflow use <template>'): string {
   return boardToolRefusal('jira') ? 'Jira cannot be used yet: this CLI cannot set up a Jira project.' : `Run \`${use}\`.`
 }
 
+/** The next step for a Jira project with no project key (#1575). It does not depend on the adapter: the command sets a key whatever holds the tickets. */
+export const JIRA_PROJECT_KEY_STEP = 'Set the project key with `sf workflow set-ticket-key <KEY>`.'
+
 /**
  * Check a board URL passed as `--project-url` before it reaches the manifest:
  * `github-projects-cli.sh` reads the owner and number out of it, and refuses
@@ -44,10 +47,13 @@ export function templateArgument(workflow: Pick<WorkflowConfig, 'template'>): st
   return preset?.[0] ?? workflow.template ?? '<template>'
 }
 
-/** The next step for a workflow whose tool needs a board and has none (#821). */
-export function boardRemediation(workflow: Pick<WorkflowConfig, 'tool' | 'template'>): string {
+/** The next step for a workflow whose tool needs a board and has none (#821). For Jira, one step for each thing that is missing. */
+export function boardRemediation(workflow: BoardFields & Pick<WorkflowConfig, 'template'>): string {
   const use = `sf workflow use ${templateArgument(workflow)}`
-  if (workflow.tool === 'jira') return jiraSetupStep(use)
+  if (workflow.tool === 'jira') {
+    const missing = missingJiraSetup(workflow)
+    return [...(missing.projectKey ? [JIRA_PROJECT_KEY_STEP] : []), ...(missing.mapping ? [jiraSetupStep(use)] : [])].join(' ')
+  }
   return workflow.tool === 'github-projects'
     ? `Attach a board with \`${use} --project-url <url>\`, or create one with \`${use} --create-board\`.`
     : `Attach the board with \`${use} --project-url <url>\`.`
