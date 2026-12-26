@@ -91,7 +91,8 @@ The adapter judges the drift, and prints the object even when it fails. `workflo
 
 A guard that depends on where the ticket comes from (nature, spike) judges a `moved` ticket **from its record**, not from the status the board holds: dragging a ticket out of AI testing or In progress
 would otherwise be a way round it. A ticket with no record (`unrecorded`) is judged from the status it is at, so that one made by hand can be adopted. The first `update-status` then records a status
-that no guard saw being reached: adopting a ticket at `In review` vouches for its testing.
+that no guard saw being reached. In a workflow with Human testing, a move of such a ticket to In review or Done therefore needs what the nature guard asks from AI testing (the `nature:*` label), or an
+earlier status recorded first, which the message names. A record that is no status of the workflow counts as none.
 
 An answer that is no readable object is `"unread"` as well, unless it has the `Status:` line of an adapter without `--json`. For the GitHub Projects adapter alone it stays an empty status. A readable
 object without `drift` is read as before.

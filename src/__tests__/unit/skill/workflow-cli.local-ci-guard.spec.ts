@@ -64,6 +64,7 @@ case "$1" in
   list-incomplete-children) printf '%s' '[]' ;;
   get-parent) printf '%s' '{"number":7}' ;;
   get-issue-type) printf '%s' '{"name":"sf-task"}' ;;
+  status) echo '{"status":"AI testing"}' ;;
   update-status) echo "✓ Ticket #$2 → $3" ;;
   *) exit 0 ;;
 esac
