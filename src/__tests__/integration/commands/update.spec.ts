@@ -286,7 +286,6 @@ describe('updateCommand (integration)', () => {
 
       const manifest = await written()
       expect(manifest.manifestVersion).toBe(targetManifestVersion())
-      expect(manifest.manifestVersion).toBe(5)
       expect(manifest.ci).toEqual(DEFAULT_CI)
       expect(logged()).toContain('declare-ci-placement')
     })

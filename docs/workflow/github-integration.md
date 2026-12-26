@@ -596,8 +596,10 @@ A spike is an idea to explore. It ends on the developer's decision (go, answered
 - `next` on a spike that is In progress names the decision instead of a status.
 - On an SRS project the ticket is commented `srs-exempt: spike`, so that a spike retyped later still says why it has no SRS page.
 
-A project generated before `sf-spike` keeps working unchanged: a ticket typed `sf-spike` there is asked for a complexity label like any other, and is still kept out of testing and review. To open
-spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issueTypes` in `.saasfoundry.json`, then run `github-projects-cli.sh ensure-issue-types`.
+`sf update` brings the type to a project generated before it: it adds the entry to `workflow.issueTypes`, and offers to create the type in the organisation (see
+[Spikes in an existing project](/cli/sf-update#spikes-in-an-existing-project)). Until then the project keeps working unchanged: a ticket typed `sf-spike` there is asked for a complexity label like any
+other, and is still kept out of testing and review. A project with no `issueTypes` gets no entry, since its tickets have no type: to open spikes there, declare the five types in `.saasfoundry.json`,
+then run `github-projects-cli.sh ensure-issue-types`.
 
 **What every board adapter owes a spike**, as for the four other types:
 
