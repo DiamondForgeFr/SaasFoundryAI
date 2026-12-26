@@ -1819,5 +1819,68 @@
       "see https://your-domain.atlassian.net/jira/people/@someone?x=1 and https://home.atlassian.com/o/org-0001/people/@someone, not https://example.com/people/one",
       "@someone @someone @someone https://www.example.net/people/one https://atlassian.net.example.com/people/one for [@someone]"
     ]
+  },
+  {
+    "name": "the addresses of Atlassian in upper and mixed case",
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "inlineCard",
+            "attrs": {
+              "url": "HTTPS://YOUR-DOMAIN.ATLASSIAN.NET/JIRA/PEOPLE/account-0001"
+            }
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "inlineCard",
+            "attrs": {
+              "url": "https://Your-Domain.Atlassian.Net/browse/DEMO-1"
+            }
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "inlineCard",
+            "attrs": {
+              "url": "HTTPS://YOUR-DOMAIN.ATLASSIAN.NET/BROWSE/DEMO-2?x=1"
+            }
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "lead",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://Home.Atlassian.com/O/org-0001/People/account-0001"
+                }
+              }
+            ]
+          },
+          {
+            "type": "hardBreak"
+          },
+          {
+            "type": "text",
+            "text": "\u00e9 HTTPS://YOUR-DOMAIN.ATLASSIAN.NET/jira/people/account-0001, https://your-domain.Atlassian.net/secure/viewprofile.jspa?ACCOUNTID=account-0001 and [~accountId:account-0001]"
+          }
+        ]
+      }
+    ],
+    "markdown": [
+      "@someone DEMO-1 DEMO-2 [lead](@someone)",
+      "\u00e9 HTTPS://YOUR-DOMAIN.ATLASSIAN.NET/jira/people/@someone, https://your-domain.Atlassian.net/secure/viewprofile.jspa?ACCOUNTID=@someone and [@someone]"
+    ]
   }
 ]
