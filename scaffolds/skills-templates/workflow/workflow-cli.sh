@@ -590,13 +590,30 @@ read_ticket_status() {
   IFS=$'\037' read -r TICKET_STATUS TICKET_DRIFT readable TICKET_STATUS_ID TICKET_RECORD_STATUS TICKET_RECORD_AT <<<"$facts"
   [[ -n "$readable" || "$WORKFLOW_TOOL" == github-projects ]] || TICKET_DRIFT=unread
   [[ "$TICKET_DRIFT" != unread ]] || return 1
-  # Whoever edits the ticket can write its record, which ends up in a guard and in a command to paste: only a status of the workflow is
-  # one, and anything else is no record
-  if [[ "$TICKET_RECORD_STATUS" == *[\"\`\$\\]* ]] || ! status_in_sequence "$TICKET_RECORD_STATUS"; then TICKET_RECORD_STATUS=""; fi
+  # Whoever edits the ticket can write its record, which ends up in a guard and in a command to paste: it is replaced by the workflow's
+  # own spelling of that status, and anything else is no record
+  TICKET_RECORD_STATUS=$(workflow_status_name "$TICKET_RECORD_STATUS")
   [[ "$TICKET_RECORD_AT" != *[!0-9TZ:.+-]* ]] || TICKET_RECORD_AT=""
   if [[ "$TICKET_DRIFT" == moved && -n "$TICKET_STATUS" && -z "$TICKET_RECORD_STATUS" ]]; then TICKET_DRIFT=unrecorded; fi
   TICKET_FROM=$TICKET_STATUS
   [[ "$TICKET_DRIFT" != moved || -z "$TICKET_RECORD_STATUS" ]] || TICKET_FROM=$TICKET_RECORD_STATUS
+}
+
+# The status of the workflow that a text names, as the workflow spells it; nothing for any other text
+workflow_status_name() {
+  local wanted sequence name
+  wanted=$(status_slug "$1")
+  sequence=$(manifest_statuses)
+  [[ -n "$sequence" ]] || sequence=$'Backlog\nReady\nIn progress\nAI testing\nHuman testing\nIn review\nDone'
+  while IFS= read -r name; do
+    [[ "$(status_slug "$name")" != "$wanted" ]] || { printf '%s\n' "$name"; return 0; }
+  done <<<"$sequence"
+}
+
+# Whether an exit code is a refusal of the adapter, which stands until the project is fixed, and not a read that failed. The GitHub
+# adapter refuses no read: a 2 is there the code of a `gh` that was cancelled, a failure like any other.
+adapter_refused() {
+  [[ "$1" -eq 2 && "$WORKFLOW_TOOL" != github-projects ]]
 }
 
 # The same, printed, for the callers that need the status alone. Returns 1 where read_ticket_status does.
@@ -656,6 +673,11 @@ warn_drift() {
   local ticket=$1
   [[ "$TICKET_DRIFT" == moved || "$TICKET_DRIFT" == unrecorded ]] || return 0
   printf '%b⚠ %s%b\n' "$ERR_YELLOW" "$(describe_drift "$ticket")" "$ERR_NC" >&2
+  # A drafting ticket never goes to testing nor to review: read only where one of them would be the advice
+  if { is_srs_blocked_target "$TICKET_STATUS" || is_srs_blocked_target "$TICKET_FROM"; } && [[ -n "$(get_ticket_srs_label "$ticket" 2>/dev/null)" ]]; then
+    echo "  $(drafting_way "$ticket")" >&2
+    return 0
+  fi
   if [[ -z "$TICKET_FROM" ]]; then
     echo "  Map that status in .saasfoundry.json, or take the ticket to a status of the workflow: ${TICKET_MOVE_COMMAND} ${ticket} <status>" >&2
   elif [[ "$TICKET_DRIFT" == unrecorded ]]; then
@@ -673,6 +695,18 @@ warn_drift() {
     fi
     echo "  To go back: $(drift_way_back "$ticket")" >&2
   fi
+  explain_no_transition
+}
+
+# A board may offer only some transitions from the status it holds, and the move is then refused by the board itself
+explain_no_transition() {
+  local first
+  first=$(manifest_statuses | head -n 1)
+  echo "  If the board offers no such transition, take the ticket to a status it does offer, such as '${first:-Backlog}', the first one of the workflow, and follow the workflow from there." >&2
+}
+
+drafting_way() {
+  echo "It is a drafting ticket (srs:*), which never goes to testing nor to review: ${TICKET_MOVE_COMMAND} $1 \"In progress\", then transition-drafting $1 <phase>"
 }
 
 # The board clears the drift by itself when the ticket is back where the record says, so this way is open even where a guard refuses the command
@@ -700,17 +734,19 @@ explain_judged_from() {
   if adopts_past_testing "$2"; then
     echo "  This move was judged as one from AI testing: no guarded move is on record, so nothing says the ticket was tested." >&2
     echo "  Record an earlier status first, and follow the workflow from there: $(adoption_command "$1" "$2")" >&2
+    explain_no_transition
     return 0
   fi
   [[ "$TICKET_DRIFT" == moved && "$TICKET_FROM" != "$TICKET_STATUS" ]] || return 0
   [[ -z "$TICKET_STATUS" ]] || held="'${TICKET_STATUS}'"
-  echo "  This move was judged from '${TICKET_FROM}', its last guarded status: the ticket was moved outside the workflow since, and $(board_name) holds ${held}." >&2
+  echo "  The ticket was moved outside the workflow: its last guarded status is '${TICKET_FROM}', $(board_name) holds ${held}, and the guards count both." >&2
   echo "  To go back: $(drift_way_back "$1")" >&2
+  explain_no_transition
 }
 
 # refuse_drifted_sync <ticket> <target> <slug>...: returns 0, with the refusal printed, when a sync must not act on what
 # read_ticket_status set. The slugs are the statuses the sync acts on. Its target is the advice only for a ticket that a guard judges
-# from one of them: from any other, that command would skip what comes before the target.
+# from one of them: from any other, that command would skip what comes before the target. `srs` alone is for a drafting ticket.
 refuse_drifted_sync() {
   local ticket=$1 target=$2 slug
   shift 2
@@ -720,9 +756,14 @@ refuse_drifted_sync() {
       # The first line starts with "Error:", which the summary of several tickets quotes
       printf '%bError: %s No ticket changed.%b\n' "$ERR_RED" "$(describe_drift "$ticket")" "$ERR_NC" >&2
       echo "  A sync acts only on a status the workflow put there. Check who moved the ticket." >&2
+      if [[ "${1:-}" == srs ]]; then
+        echo "  $(drafting_way "$ticket")" >&2
+        return 0
+      fi
       for slug in "$@"; do
         [[ "$(status_slug "$TICKET_FROM")" == "$slug" ]] || continue
         echo "  Then make the move yourself, and its guards run: ${TICKET_MOVE_COMMAND} ${ticket} \"${target}\"" >&2
+        explain_no_transition
         return 0
       done
       if [[ -z "$TICKET_FROM" ]]; then
@@ -734,6 +775,7 @@ refuse_drifted_sync() {
       else
         echo "  Then record the status it is at, and follow the workflow from there: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\"" >&2
       fi
+      explain_no_transition
       return 0
       ;;
   esac
@@ -748,7 +790,7 @@ refuse_drifted_sync() {
 # the adapter does not declare is no refusal of the adapter: `require_adapter_commands` answers for those.
 let_unread_through() {
   local code=$1 ticket=$2 command=$3
-  [[ "$code" -eq 2 ]] && adapter_declares "$WORKFLOW_TOOL" "$command" || return 0
+  adapter_refused "$code" && adapter_declares "$WORKFLOW_TOOL" "$command" || return 0
   echo -e "${ERR_RED}✗ The '${WORKFLOW_TOOL}' adapter refused to answer '${command}' for ${TICKET_REF}${ticket}, which a guard reads through. Nothing was done.${ERR_NC}" >&2
   # Asked once more for its reason, which the guard had discarded
   route_to_tool "$WORKFLOW_TOOL" "$command" "$ticket" 2>&1 >/dev/null </dev/null | sed 's/^/  /' >&2
@@ -1168,6 +1210,8 @@ check_nature_guard() {
   current_normalized=$(echo "$current_status" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
   # With no record nothing says that the ticket was tested (#1578): past the review, it needs what AI testing asks. An Epic is not tested
   if adopts_past_testing "$target" && [[ "$(get_ticket_issue_type "$ticket" 2>/dev/null)" != "sf-epic" ]]; then current_normalized="ai testing"; fi
+  # Dragged into AI testing, whatever its record: it is not further than a ticket the workflow took there
+  if [[ "$TICKET_DRIFT" == moved && "$(status_slug "$TICKET_STATUS")" == ai-testing ]]; then current_normalized="ai testing"; fi
 
   # Only fire when coming from AI Testing — Human Testing → In Review and
   # In Review → Done are the standard routes and need no nature check.
@@ -2265,7 +2309,7 @@ complete_decided_ticket() {
   if [[ "$(jq -r '(.workflow.issueTypes // []) | length' .saasfoundry.json 2>/dev/null)" != 0 ]]; then
     # A type the adapter refuses to give (exit 2) is not a missing one: writing over it could undo a choice
     get_ticket_issue_type "$ticket" >/dev/null 2>&1 || {
-      [[ $? -ne 2 ]] && decide_step assign-type "$ticket" "$type"
+      ! adapter_refused "$?" && decide_step assign-type "$ticket" "$type"
     } || DECIDE_MISSING="${DECIDE_MISSING:+${DECIDE_MISSING}, }its type ${type}"
   fi
   if [[ -n "$level" && "$found" == *none ]]; then
@@ -2323,6 +2367,15 @@ reopening_command() {
   else
     echo "Reopen it first: workflow-cli.sh update-status ${DECIDE_TICKET} \"In progress\""
   fi
+}
+
+# Whether the spike is already where its decision takes it (`board`, of decide_command), put there by the workflow: one that was dragged
+# there is moved all the same, so that the move is recorded (#1578). The GitHub adapter gives no drift, and is not asked again.
+decided_spike_is_at() {
+  [[ "$board" == "$1" ]] || return 1
+  [[ "$WORKFLOW_TOOL" != github-projects ]] || return 0
+  read_ticket_status "$DECIDE_TICKET" 2>/dev/null || return 1
+  [[ "$TICKET_DRIFT" == none || -z "$TICKET_DRIFT" ]]
 }
 
 decide_command() {
@@ -2491,7 +2544,7 @@ decide_command() {
   if [[ "$DECIDE_WORD" == go && "$whole" -eq 0 ]] && complete_decided_ticket "$created"; then whole=1; fi
 
   if [[ "$DECIDE_WORD" == park ]]; then
-    if [[ "$board" == backlog ]]; then
+    if decided_spike_is_at backlog; then
       echo "$(decide_ref "$DECIDE_TICKET") is in Backlog."
     else
       route_to_tool "$WORKFLOW_TOOL" update-status "$DECIDE_TICKET" Backlog || decide_unfinished "$(decide_ref "$DECIDE_TICKET") was not moved to Backlog." || exit 1
@@ -2502,7 +2555,7 @@ decide_command() {
     # Closed before the board says Done: the adapter closes as completed what it finds open there
     route_to_tool "$WORKFLOW_TOOL" close-ticket "$DECIDE_TICKET" --reason "$([[ "$DECIDE_WORD" == drop ]] && echo not-planned || echo completed)" ||
       decide_unfinished "$(decide_ref "$DECIDE_TICKET") was not closed." || exit 1
-    if [[ "$board" != done ]]; then
+    if ! decided_spike_is_at done; then
       route_to_tool "$WORKFLOW_TOOL" update-status "$DECIDE_TICKET" Done || decide_unfinished "$(decide_ref "$DECIDE_TICKET") was not moved to Done on the board." || exit 1
       rollup_parent_status "$DECIDE_TICKET" Done
       record_status_event "$DECIDE_TICKET" Done
@@ -4169,7 +4222,7 @@ rollup_parent_status() {
   fi
   # A failure is what a ticket without a parent gives, and stays silent; a refusal of the adapter would leave every rollup undone
   parent=$(get_native_parent_number "$child") || {
-    [[ $? -ne 2 ]] || echo "Warning: child ${TICKET_REF}${child} moved, but the '${WORKFLOW_TOOL}' adapter refused to name its parent, so none was rolled up." >&2
+    ! adapter_refused "$?" || echo "Warning: child ${TICKET_REF}${child} moved, but the '${WORKFLOW_TOOL}' adapter refused to name its parent, so none was rolled up." >&2
     return 0
   }
   parent_type=$(get_ticket_issue_type "$parent") || {
@@ -5149,8 +5202,9 @@ sync_ticket_merge() {
   fi
   # Before "already Done" and "not In Review" (#1578): a ticket dragged there was not synchronized, it was moved past its guards
   read_ticket_status "$ticket" || true
+  # The nature guard refuses `Done` to a ticket held at AI testing, and to one with no record: it is not the advice there
   local acts_on=in-review
-  ! adopts_past_testing "Done" || acts_on=none
+  if adopts_past_testing "Done" || [[ "$(status_slug "$TICKET_STATUS")" == ai-testing ]]; then acts_on=none; fi
   refuse_drifted_sync "$ticket" "Done" "$acts_on" && return 2
   status=$TICKET_STATUS
   case "$(status_slug "$status")" in
@@ -5407,10 +5461,13 @@ sync_ticket_review() {
     labels=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket") || {
       echo "Error: unable to verify ticket labels; no ticket changed." >&2; return 2;
     }
-    if ! review_labels_permit "$labels"; then
+    if grep -q '^srs:' <<<"$labels"; then
+      acts_on=(srs)
+    elif ! review_labels_permit "$labels"; then
       acts_on=()
     elif status_in_sequence "Human Testing" && ! grep -qx 'nature:internal' <<<"$labels"; then
-      if adopts_past_testing "In review"; then acts_on=(); else acts_on=(human-testing); fi
+      acts_on=(human-testing)
+      if adopts_past_testing "In review" || [[ "$(status_slug "$TICKET_STATUS")" == ai-testing ]]; then acts_on=(); fi
     fi
     refuse_drifted_sync "$ticket" "In review" ${acts_on[@]+"${acts_on[@]}"}
     return 2
