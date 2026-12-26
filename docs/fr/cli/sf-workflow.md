@@ -162,6 +162,40 @@ Hors du manifeste, un changement sur un projet qui a déjà un workflow ne touch
 La copie partagée sous `.agents/skills/sf-workflow` suit avec `sf agents refresh --scope shared`, qui applique la même règle à chaque skill projeté : une copie que le rafraîchissement n'écrit plus est
 supprimée avec sa référence quand elle contient les octets enregistrés, et conservée, puis nommée dans un avertissement à chaque rafraîchissement, quand vous l'avez modifiée.
 
+### Configurer un projet Jira (`use`)
+
+::: info Pas encore disponible
+
+Jira ne peut pas être choisi tant que son adaptateur ne sait pas déplacer un ticket : `sf workflow use` le refuse aujourd'hui, comme indiqué plus haut. Cette section décrit ce que fera la commande
+ensuite.
+
+:::
+
+Pour un workflow dont l'outil est Jira, `sf workflow use <modèle>` associe aussi le workflow à un projet Jira existant. Elle ne crée et ne modifie rien dans Jira.
+
+1. **La clé du projet** (`PROJ` pour les tickets `PROJ-1`, `PROJ-2`). Elle est demandée quand le manifeste n'en a pas.
+2. **La correspondance** : quel type de ticket Jira tient lieu de chaque type du workflow, lequel sert aux sous-tâches, et quel statut Jira tient lieu de chaque statut. Chaque question ne liste que ce
+   que le projet contient et que le workflow peut utiliser. Le niveau, la catégorie, le statut de départ ou un nom identique peuvent donner une proposition, qui n'est que l'entrée sélectionnée de la
+   liste. Quand plusieurs entrées conviennent, aucune n'est sélectionnée. Si le manifeste a déjà une correspondance pour ce projet, vous pouvez la garder et ne choisir que le reste.
+3. **Le contrôle** : une fois la correspondance entière confirmée, `jira-cli.sh verify` lit le projet et dit s'il peut porter le workflow (voir
+   [Vérifier le projet](/fr/skills/tool-skills#verifier-le-projet)).
+4. **L'écriture**, seulement si aucun contrôle n'échoue : la correspondance, la clé du projet, commitlint et les instructions, dans les mêmes fichiers que [`set-ticket-key`](#cles-de-ticket). Dans
+   tous les autres cas, Ctrl-C compris, aucun fichier du projet ne change.
+
+| Option                | Effet                                                                                                                                  |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `--project-key <KEY>` | La clé du projet Jira. Elle remplace celle du manifeste, et la correspondance de l'ancien projet est alors laissée de côté.            |
+| `--mapping <fichier>` | Un fichier JSON qui contient le bloc `workflow.jira` : `statuses`, `types` et `subtaskType`. Rien n'est demandé sur la correspondance. |
+
+Sans terminal, la commande ne demande rien. Elle utilise `--mapping`, ou la correspondance du manifeste quand elle couvre le nouveau modèle. Sinon, elle affiche sur stdout le bloc avec ce qu'elle peut
+proposer, sur stderr les choix pour chaque identifiant vide et la commande à lancer, et n'écrit rien. Un agent de code les montre au développeur, qui confirme chaque identifiant.
+
+La commande sort en `0` quand le workflow est appliqué, en `2` quand quelque chose manque, est refusé ou n'est pas confirmé, ou quand un contrôle échoue, et en `1` quand Jira n'a pas pu être contrôlé
+(pas d'identifiants, jeton refusé, pas de réseau) ou quand les options sont fausses. `--project-url` et `--create-board` sont refusées pour Jira, et les deux options ci-dessus pour tout autre outil.
+
+La commande ne demande jamais le site Jira, l'e-mail ni le jeton, et n'en écrit aucun. L'adaptateur les lit dans l'environnement, le trousseau du système, l'entrée de `sf tools add atlassian` ou un
+`.env` ignoré par Git : voir [Se connecter à Jira](/fr/skills/tool-skills#se-connecter-a-jira).
+
 ### Garde-fou de CI locale (`set-local-ci`)
 
 Avec GitHub Projects, une pull request ouverte pour la revue (`create-pr` sans `--draft`), marquée prête (`ready-pr`) ou passée en Human testing exige que la vérification que le placement exécute soit
