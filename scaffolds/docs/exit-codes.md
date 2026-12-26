@@ -93,10 +93,11 @@ missing, a ticket that left the project. `get-parent` exits `1` too when there i
 (`not-found` or `unreadable`). A status the workflow does not map is an answer, exit `0`: `status` is empty, `statusId` or a notice on stderr gives its Jira id. They exit `2`, before any call, with no
 project key, and `status` and `get-issue-type` with no mapping that holds. `get-issue-type` exits `2` too, after its call, for a Jira type the manifest does not map: a retry changes nothing.
 
-`get-ticket` follows the same rules, and `get-ticket --json` needs the mapping. It exits `1` with nothing on stdout when one page of the comments was not read whole, when their total disagrees, or
-when one was deleted meanwhile: a list in part would hide a record. `comment` exits `0` only when Jira gave the id of the comment. It exits `2` when it says no before it sends anything: a text that is
-empty, too long or not UTF-8, a project where customers could read a comment, no project key. It exits `1` for a wrong argument, a file or a ticket it cannot read, a refusal of Jira ("was not
-recorded"), and an answer that was lost ("it is not known whether"). Only that last one may have left a comment: it is never sent again, and the ticket is read before the command is run again.
+`get-ticket` follows the same rules, and `get-ticket --json` needs the mapping: a status it does not map gives a `boardStatus` of `not mapped: <id>`, never `null`. It exits `1` with nothing on stdout
+when one page of the comments was not read whole, when their total disagrees, or when one was deleted meanwhile: a list in part would hide a record. `comment` exits `0` only when Jira gave the id of
+the comment. It exits `2` when it says no before it sends anything: a text that is empty, too long or not UTF-8, a closed stdin, a project where customers could read a comment, no project key. It
+exits `1` for a wrong argument, a file or a ticket it cannot read, a refusal of Jira ("was not recorded"), and an answer that was lost ("it is not known whether"). Only that last one may have left a
+comment: it is never sent again, and the ticket is read before the command is run again.
 
 ## The queue of full runs (`sf ci queue run`, #1330)
 

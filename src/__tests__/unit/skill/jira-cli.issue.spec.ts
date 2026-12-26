@@ -3,6 +3,7 @@ import path from 'path'
 
 import { buildWorkflowLabels } from '../../../installers/harness-provisioning'
 
+import { execFileSync } from '../../helpers/bounded-child'
 import { buildSandbox, CLASSIC, type Kind, type Manifest, manifestOf, removeSandbox, runOnSite, type Sandbox, SCOPED, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
 
 jest.setTimeout(180_000)
@@ -39,6 +40,26 @@ const ISSUE = 'GET /rest/api/3/issue/PROJ-12'
 const MYSELF = 'GET /rest/api/3/myself'
 const COMMANDS = ['status', 'get-labels', 'get-complexity', 'get-issue-type', 'get-parent', 'get-ticket']
 const unread = (ticket: string, error = 'unreadable') => ({ ticket, title: '', state: '', status: '', labels: [], record: null, drift: 'unread', error })
+
+describe('the characters of a title and of a label', () => {
+  it('gives none that hides or turns around what is read', async () => {
+    const hidden = 'a\u202egnp\u202c\u2066b\u2069\u200b\u200f\u061c\ufeffc\u{e0041}'
+    const site = siteWith({ summary: hidden, labels: [hidden] })
+    site.issues['PROJ-4'].summary = hidden
+    expect(await status(site)).toMatchObject({ code: 0, json: { title: 'agnpbc', labels: ['agnpbc'] } })
+    expect((await run(site, ['get-parent', 'PROJ-12'])).stdout).toBe('{"number":"PROJ-4","title":"agnpbc"}\n')
+  })
+
+  it('removes the ones lib/adf.jq removes from a text, and no other', () => {
+    const lib = path.resolve(__dirname, '../../../../scaffolds/skills-templates/tools/jira/lib')
+    const script = [
+      ...['mapping', 'project', 'board'].map((name) => `. "$SF_LIB/${name}.sh"`),
+      // Every character up to the end of the first plane, then those around the tags. A line end and a tab have no place on one line.
+      `jq -nc -L "$SF_LIB" "include \\"adf\\"; $JIRA_FACT_JQ $JIRA_ISSUE_JQ [range(32; 55296), range(57344; 65536), range(917400; 917700) | . as \\$c | [\\$c] | implode | select(text != adf_clean) | \\$c]"`
+    ].join('\n')
+    expect(execFileSync('/bin/bash', ['-c', script], { env: { ...process.env, SF_LIB: lib }, encoding: 'utf8' })).toBe('[]\n')
+  })
+})
 
 /** An answer of the stub site for PROJ-12, changed by hand. */
 const answering = (change: (body: { key: string; fields: Record<string, unknown>; properties?: unknown }) => void): Site => {

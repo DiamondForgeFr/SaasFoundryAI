@@ -4,6 +4,15 @@
 set +a
 # The credentials stay shell variables here: no process this script starts receives them.
 export -n ATLASSIAN_SITE ATLASSIAN_EMAIL ATLASSIAN_API_TOKEN ATLASSIAN_CLOUD_ID ATLASSIAN_TOKEN_KIND
+# A name the caller exported stays exported when this script gives it a value, `local` included: the text of a ticket, or the token, would then be in the
+# environment of every process it starts. Its variables are JIRA_*, _jira_* and names in lower case; only the *_proxy ones are for curl.
+for name in $(compgen -e); do
+  case "$name" in
+    JIRA_* | _jira_*) unset "$name" ;;
+    *_proxy) ;;
+    [[:lower:]]* | _[[:lower:]]*) export -n "$name" ;;
+  esac
+done
 
 # Jira CLI - router. Each capability lives in one file of lib/.
 # Usage: ./jira-cli.sh <command>

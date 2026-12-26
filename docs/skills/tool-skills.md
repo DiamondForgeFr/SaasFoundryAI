@@ -288,7 +288,7 @@ You write Markdown, and the adapter converts it to the format of Jira (ADF) and 
 of code. Everything else stays text: `@name` notifies nobody. What somebody else wrote in Jira is read the same way: a mention gives `@someone`, a file gives `[attachment]`.
 
 `get-ticket --json` gives every comment, or exits `1` and prints nothing. That is the case when a page cannot be read, or when a comment is deleted while it reads: run it again. It never tells who
-wrote a comment (`authorAssociation` is `null`), nor the address of the ticket.
+wrote a comment (`authorAssociation` is `null`), nor the address of the ticket. A status the workflow does not map gives `not mapped: <id>`, with the id of the Jira one.
 
 `comment` needs the _Add comments_ permission, and the scope `write:jira-work` for a scoped token. It sends one comment, never a mention, and these cases differ from GitHub:
 
