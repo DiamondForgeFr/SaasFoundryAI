@@ -8,7 +8,7 @@ const HOME_DIR = join(tmpdir(), `sf-jira-site-home-${process.pid}`)
 
 jest.mock('inquirer')
 jest.mock('os', () => ({ ...jest.requireActual('os'), homedir: () => HOME_DIR }))
-// Jira cannot be selected before its adapter declares a contract: lifted here only, by the tests that apply a template to it
+// Lifted by one test only: the way on that sf new names for a tool other than Jira is behind the refusal of an undeclared one
 jest.mock('../../../utils/board-adapter-contract', () => {
   const actual = jest.requireActual('../../../utils/board-adapter-contract')
   return { ...actual, boardToolRefusal: jest.fn(actual.boardToolRefusal) }
@@ -56,10 +56,8 @@ const MAPPING = {
   subtaskType: { id: '10014' }
 }
 const KEY = { style: 'key', projectKey: 'PROJ' }
-// What the CLI says while `sf workflow use` refuses Jira, and what it says from the day it does not
-const LATER = 'Jira cannot be used yet: this CLI cannot set up a Jira project.'
 const USE = 'Run `sf workflow use solo`.'
-// What it says of a missing key, whether Jira can be selected or not: the command runs today (#1575)
+// What it says of a missing key (#1575)
 const SET_KEY = 'Set the project key with `sf workflow set-ticket-key <KEY>`.'
 
 function manifestOf(workflow: Record<string, unknown>): SaaSFoundryManifest {
@@ -158,7 +156,7 @@ describe('the site of a Jira project (#1577)', () => {
       const { text } = await run(() => statusCommand({ ...options, network: false }))
       noSite(text)
       expect(text).toContain('no Jira mapping (workflow.jira is missing) and no Jira project key (workflow.ticketKey holds none)')
-      expect(text).toContain(`${SET_KEY} ${LATER}`)
+      expect(text).toContain(`${SET_KEY} ${USE}`)
       expect(text).not.toContain('--project-url')
     })
 
@@ -346,12 +344,12 @@ describe('the site of a Jira project (#1577)', () => {
       const { text, code } = await run(() => workflowCommand('validate'))
       expect(code).toBe(expected.length > 0 ? 1 : 0)
       expect([NO_MAPPING, NO_KEY].filter((issue) => text.includes(issue))).toEqual(expected)
-      expect(text.split(LATER).length - 1).toBe(expected.includes(NO_MAPPING) ? 1 : 0)
+      expect(text.split(USE).length - 1).toBe(expected.includes(NO_MAPPING) ? 1 : 0)
       expect(text.split(SET_KEY).length - 1).toBe(expected.includes(NO_KEY) ? 1 : 0)
       expect(text).not.toMatch(/--project-url|board attached|projectUrl/)
     })
 
-    // A remediation names no command that is refused: this one runs with the real refusal of Jira, mapping or not, URL or not
+    // A remediation names no command that is refused: this one runs, mapping or not, URL or not
     it.each([{}, { jira: undefined, projectUrl: undefined }])('the command named for a missing key runs on a Jira project (%j), and nothing is missing of the key after it', async (workflow) => {
       await save(jiraManifest({ ...workflow, ticketKey: undefined }))
       const set = await run(() => workflowCommand('set-ticket-key', 'PROJ'))
@@ -370,10 +368,8 @@ describe('the site of a Jira project (#1577)', () => {
     })
   })
 
-  describe('sf workflow use on a Jira project, once its adapter can be selected', () => {
+  describe('sf workflow use on a Jira project', () => {
     // What the command writes, and what it asks, is in workflow.use-jira.spec.ts
-    beforeEach(() => void mockedRefusal.mockReturnValue(undefined))
-
     it('writes no URL in the block, even one it is given', () => {
       const { workflow } = jiraManifest()
       const template = { name: 'SaaSFoundry Solo', workingBranch: 'develop', prTargetBranch: 'develop' }
@@ -388,11 +384,11 @@ describe('the site of a Jira project (#1577)', () => {
       expect(validate.text.split(USE).length - 1).toBe(1)
       const status = await run(() => statusCommand({ agentFriendly: true, network: false }))
       expect(status.text).toContain(`${SET_KEY} ${USE}`)
-      expect(validate.text + status.text).not.toContain(LATER)
 
       expect(() => buildPrefillFromOptions({ workflow: 'solo', tracker: 'jira', createBoard: true })).toThrow(
         '--create-board creates a GitHub Projects board, not a jira one. Run `sf workflow use <template>`.'
       )
+      mockedRefusal.mockReturnValue(undefined)
       expect(() => buildPrefillFromOptions({ workflow: 'solo', tracker: 'notion', createBoard: true })).toThrow('not a notion one: pass --project-url <url> for an existing notion board.')
     })
 
@@ -410,8 +406,8 @@ describe('the site of a Jira project (#1577)', () => {
     })
   })
 
-  it('sf workflow use still refuses Jira while its adapter declares no contract, and shows no site', async () => {
-    await save(jiraManifest())
+  it('sf workflow use refuses a tool whose adapter declares no contract, and shows no Jira site its manifest still holds', async () => {
+    await save(jiraManifest({ tool: 'linear' }))
     const before = await readFile('.saasfoundry.json', 'utf8')
     const { text, code } = await run(() => workflowCommand('use', 'solo'))
     expect(code).toBe(1)

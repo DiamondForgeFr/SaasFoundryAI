@@ -2,8 +2,8 @@
 
 Ce parcours pratique présente le workflow d'équipe SaaSFoundryAI, d'une idée dans le backlog jusqu'au merge vérifié. Vous allez faire avancer un vrai ticket dans le preset Team à sept statuts.
 
-**Durée** : environ 20 minutes. **Prérequis** : un projet généré avec `sf new` et relié à un tableau GitHub Project. GitHub Projects fournit le contrat V1 complet. Jira et Linear sont des adaptateurs
-expérimentaux, tandis que Notion est le backend SRS V1 complet et non un tracker de workflow complet.
+**Durée** : environ 20 minutes. **Prérequis** : un projet généré avec `sf new` et relié à un tableau GitHub Project. GitHub Projects fournit le contrat V1 complet. L'adaptateur Jira en couvre une
+partie, celui de Linear est expérimental, et Notion est le backend SRS V1 complet et non un tracker de workflow complet.
 
 ## Fonctionnalité d'exemple
 

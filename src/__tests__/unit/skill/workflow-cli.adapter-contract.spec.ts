@@ -41,7 +41,7 @@ interface Sandbox {
 
 /** `origin`: where the code is. `github` (the default) gives the project an origin on github.com; `none`, a repository with no origin. */
 async function buildSandbox(options: { tool?: string; capabilities: Capabilities; origin?: 'github' | 'none'; issueTypes?: string[] }): Promise<Sandbox> {
-  const tool = options.tool ?? 'jira'
+  const tool = options.tool ?? 'linear'
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-contract-'))
   const toolDir = path.join(dir, `.claude/skills/sf-tool-${tool}`)
   const toolLogPath = path.join(dir, 'tool-calls.log')
@@ -141,7 +141,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(['update-status', '42', 'In progress'], sandbox, { FAKE_LABELS: '' })
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter declares no contract")
+      expect(res.stderr).toContain("The 'linear' adapter declares no contract")
       expect(res.stderr).toContain('capabilities')
       expect(adapterCalls(sandbox)).toEqual([])
     })
@@ -171,7 +171,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(args, sandbox)
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter declares no contract")
+      expect(res.stderr).toContain("The 'linear' adapter declares no contract")
       expect(adapterCalls(sandbox)).toEqual([])
     })
 
@@ -179,7 +179,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(['transition-drafting', '42', 'done'], sandbox, { FAKE_LABELS: 'srs:drafting' })
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter declares no contract")
+      expect(res.stderr).toContain("The 'linear' adapter declares no contract")
       expect(adapterCalls(sandbox)).toEqual([])
     })
 
@@ -205,7 +205,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(['update-status', '42', 'In progress'], sandbox)
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter declares a contract this workflow-cli.sh cannot read")
+      expect(res.stderr).toContain("The 'linear' adapter declares a contract this workflow-cli.sh cannot read")
       expect(res.stderr).toContain('printed no JSON object')
       expect(adapterCalls(sandbox)).toEqual([])
     })
@@ -234,7 +234,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(['status', '42'], sandbox)
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter does not declare 'status'")
+      expect(res.stderr).toContain("The 'linear' adapter does not declare 'status'")
       expect(adapterCalls(sandbox)).toEqual([])
     })
 
@@ -246,7 +246,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       expect(res.code).toBe(0)
       expect(moves(sandbox)).toEqual(['update-status 42 In progress'])
       // the rollup of a parent is a rule, not a guard: it is left undone, and says so instead of looking silent
-      expect(res.stderr).toContain("the 'jira' adapter does not declare 'get-parent', so no parent was looked for to roll up")
+      expect(res.stderr).toContain("the 'linear' adapter does not declare 'get-parent', so no parent was looked for to roll up")
       expect(adapterCalls(sandbox).filter((call) => call.startsWith('get-parent'))).toEqual([])
     })
 
@@ -258,7 +258,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
 
       expect(res.code).not.toBe(0)
       expect(res.stderr).toContain('unable to verify that bundled-PR ticket #42 is a native child issue')
-      expect(res.stderr).toContain("The 'jira' adapter does not declare 'get-parent', so it was not asked")
+      expect(res.stderr).toContain("The 'linear' adapter does not declare 'get-parent', so it was not asked")
       expect(moves(sandbox)).toEqual([])
       expect(adapterCalls(sandbox).filter((call) => call.startsWith('get-parent'))).toEqual([])
     })
@@ -275,7 +275,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(['update-status', '42', target], sandbox, { FAKE_LABELS: 'complexity: low' })
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain(`The 'jira' adapter does not declare '${missing}'`)
+      expect(res.stderr).toContain(`The 'linear' adapter does not declare '${missing}'`)
       expect(res.stderr).toContain('update-status')
       expect(adapterCalls(sandbox)).toEqual([])
     })
@@ -287,7 +287,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(['update-status', '42', target], sandbox, { FAKE_LABELS: 'complexity: low' })
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter does not declare 'get-issue-type'")
+      expect(res.stderr).toContain("The 'linear' adapter does not declare 'get-issue-type'")
       expect(adapterCalls(sandbox)).toEqual([])
     })
 
@@ -306,7 +306,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(['create-pr', '42', '--draft'], sandbox)
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter does not declare 'get-issue-type'")
+      expect(res.stderr).toContain("The 'linear' adapter does not declare 'get-issue-type'")
       expect(adapterCalls(sandbox)).toEqual([])
     })
 
@@ -316,7 +316,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(['transition-drafting', '42', 'done'], sandbox)
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter does not declare 'get-labels'")
+      expect(res.stderr).toContain("The 'linear' adapter does not declare 'get-labels'")
       expect(adapterCalls(sandbox)).toEqual([])
     })
 
@@ -428,7 +428,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(['milestone', 'list'], sandbox)
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter does not implement milestones yet")
+      expect(res.stderr).toContain("The 'linear' adapter does not implement milestones yet")
       expect(res.stderr).toContain('capabilities')
       expect(adapterCalls(sandbox)).toEqual([])
     })
@@ -440,7 +440,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await runCli(args, sandbox)
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("The 'jira' adapter does not implement")
+      expect(res.stderr).toContain("The 'linear' adapter does not implement")
       expect(adapterCalls(sandbox)).toEqual([])
     })
   })
@@ -536,11 +536,11 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       expect(legacy.code).toBe(0)
       expect(legacy.stderr).toContain('predates the adapter contract')
 
-      sandbox = await buildSandbox({ tool: 'jira', capabilities: 'silent' })
+      sandbox = await buildSandbox({ tool: 'linear', capabilities: 'silent' })
       const other = await runCli(['update-status', '42', 'Ready'], sandbox, { FAKE_LABELS: 'complexity: low' })
 
       expect(other.code).toBe(2)
-      expect(other.stderr).toContain("The 'jira' adapter declares no contract")
+      expect(other.stderr).toContain("The 'linear' adapter declares no contract")
       expect(adapterCalls(sandbox)).toEqual([])
     })
   })
@@ -565,7 +565,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
 
     it.each(cases)('agrees on %s, for a GitHub adapter and for any other', async (_label, declaration) => {
       const verdict = judgeDeclaration(declaration, reader)
-      for (const tool of ['github-projects', 'jira']) {
+      for (const tool of ['github-projects', 'linear']) {
         sandbox = await buildSandbox({ tool, capabilities: declaration as BoardContract })
         const moved = await runCli(['update-status', '42', 'Ready'], sandbox, { FAKE_LABELS: 'complexity: low' })
         const backlog = await runCli(['update-status', '42', 'Backlog'], sandbox, { FAKE_LABELS: 'complexity: low' })
@@ -589,7 +589,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
 
   describe('the real GitHub adapter', () => {
     it('is accepted: its declaration holds every command the workflow layer requires', async () => {
-      sandbox = await buildSandbox({ tool: 'jira', capabilities: 'real-adapter' })
+      sandbox = await buildSandbox({ tool: 'linear', capabilities: 'real-adapter' })
 
       const res = await runCli(['update-status', '42', 'Ready'], sandbox, { FAKE_LABELS: 'complexity: low' })
 
@@ -653,7 +653,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       const res = await detect({ FAKE_TICKET_UNTITLED: '1' })
 
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain("the 'jira' adapter answered `get-ticket 42` with no `Title:` line")
+      expect(res.stderr).toContain("the 'linear' adapter answered `get-ticket 42` with no `Title:` line")
       expect(res.stdout).not.toContain('Suggested Complexity')
     })
 
@@ -699,7 +699,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
         expect(prCalls(sandbox)).toEqual([args.join(' ')])
         expect(readLog(sandbox.toolLogPath)).toEqual(['capabilities --json'])
         expect(res.stderr).toContain('so the board was not asked')
-        expect(res.stderr).toContain("The 'jira' adapter declares no contract")
+        expect(res.stderr).toContain("The 'linear' adapter declares no contract")
         expect(res.stderr).toContain(`${command} skips what reads it: ${skipped}`)
       })
 
@@ -714,9 +714,9 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
 
     // A guard that cannot read is never skipped: these ran no pull request command before, and run none now
     describe.each([
-      ['jira', 'an adapter whose `capabilities` prints text that is no contract', 'not-json' as Capabilities, 'declares a contract this workflow-cli.sh cannot read'],
-      ['jira', 'an adapter of another contract version', { contract: 2, commands: CORE, optional: {} } as BoardContract, 'declares contract 2'],
-      ['jira', 'an adapter of contract 999', { contract: 999, commands: [] } as unknown as BoardContract, 'declares contract 999'],
+      ['linear', 'an adapter whose `capabilities` prints text that is no contract', 'not-json' as Capabilities, 'declares a contract this workflow-cli.sh cannot read'],
+      ['linear', 'an adapter of another contract version', { contract: 2, commands: CORE, optional: {} } as BoardContract, 'declares contract 2'],
+      ['linear', 'an adapter of contract 999', { contract: 999, commands: [] } as unknown as BoardContract, 'declares contract 999'],
       ['github-projects', 'the GitHub Projects adapter of contract 999', { contract: 999, commands: [] } as unknown as BoardContract, 'declares contract 999'],
       ['github-projects', 'the GitHub Projects adapter whose `capabilities` prints text that is no contract', 'not-json' as Capabilities, 'declares a contract this workflow-cli.sh cannot read']
     ])('with %s: %s', (tool, _label, capabilities, why) => {
@@ -735,7 +735,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
       })
     })
 
-    describe.each(['jira', 'github-projects'])('with %s, whose adapter is not installed', (tool) => {
+    describe.each(['linear', 'github-projects'])('with %s, whose adapter is not installed', (tool) => {
       beforeEach(async () => {
         sandbox = await buildSandbox({ tool, capabilities: 'absent' })
         await rm(path.join(sandbox.dir, `.claude/skills/sf-tool-${tool}`), { recursive: true })
@@ -804,7 +804,7 @@ describe('workflow-cli.sh — the board adapter contract (#1503)', () => {
 
     it('does not open a pull request for an aggregate Epic, for a board that can say what the ticket is', async () => {
       sandbox = await buildSandbox({ capabilities: coreContract() })
-      const adapter = path.join(sandbox.dir, '.claude/skills/sf-tool-jira/jira-cli.sh')
+      const adapter = path.join(sandbox.dir, '.claude/skills/sf-tool-linear/linear-cli.sh')
       writeFileSync(adapter, readFileSync(adapter, 'utf8').replace('get-issue-type) exit 1 ;;', `get-issue-type) printf '%s' '{"name":"sf-epic"}' ;;`))
 
       const res = await runCli(['create-pr', '42', '--draft'], sandbox)

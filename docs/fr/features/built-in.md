@@ -281,8 +281,8 @@ medium   analyse structurée et plan approuvé
 complex  analyse approfondie et revue contradictoire
 ```
 
-Les transitions passent par l'adaptateur du board configuré. GitHub Projects fournit le contrat v1 complet ; Jira et Linear sont expérimentaux. Notion est le backend SRS v1 complet, pas un tracker de
-workflow complet. Commencez par [Workflow de livraison](/fr/guide/workflow-system).
+Les transitions passent par l'adaptateur du board configuré. GitHub Projects fournit le contrat v1 complet ; Jira en couvre [une partie](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui), et
+Linear est expérimental. Notion est le backend SRS v1 complet, pas un tracker de workflow complet. Commencez par [Workflow de livraison](/fr/guide/workflow-system).
 
 ### Skills et grammaire d'intégration
 

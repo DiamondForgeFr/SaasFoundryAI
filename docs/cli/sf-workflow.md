@@ -56,9 +56,9 @@ It ends with the statuses of the workflow, by name, in the order and the spellin
 sf workflow use my-template
 ```
 
-`sf workflow use` refuses a template whose tool has no adapter contract (today `jira`, `notion` and `linear`: their adapter ships no `capabilities` command, so the workflow scripts would refuse every
-ticket command). It exits `1`, says which tools can be used, and writes nothing: neither the manifest nor the workflow skill. The built-in presets (`solo`, `saasfoundry`) keep the tool of the project,
-so they are refused for a manifest that already names one of these. See [the adapter contract](/workflow/github-integration#the-adapter-contract).
+`sf workflow use` refuses a template whose tool has no adapter contract (today `notion` and `linear`: their adapter ships no `capabilities` command, so the workflow scripts would refuse every ticket
+command). It exits `1`, says which tools can be used, and writes nothing: neither the manifest nor the workflow skill. The built-in presets (`solo`, `saasfoundry`) keep the tool of the project, so
+they are refused for a manifest that already names one of these. See [the adapter contract](/workflow/github-integration#the-adapter-contract).
 
 ```bash
 # Set working branch
@@ -161,13 +161,8 @@ with its baseline when it holds its recorded bytes, and kept and named in a warn
 
 ### Setting up a Jira project (`use`)
 
-::: info Not available yet
-
-Jira cannot be selected until its adapter can move tickets: `sf workflow use` refuses it today, as said above. This section describes what the command does from then on.
-
-:::
-
-On a workflow whose tool is Jira, `sf workflow use <template>` also maps the workflow to an existing Jira project. It creates and changes nothing in Jira.
+On a workflow whose tool is Jira, `sf workflow use <template>` also maps the workflow to an existing Jira project. It creates and changes nothing in Jira. What the workflow can do there is in
+[What works on Jira today](/skills/tool-skills#what-works-on-jira-today).
 
 1. **The project key** (`PROJ` for the tickets `PROJ-1`, `PROJ-2`). It is asked when the manifest has none.
 2. **The mapping**: which Jira issue type stands for each type of the workflow, which one is for the sub-tasks, and which Jira status stands for each status. Each question lists only what the project
@@ -235,8 +230,8 @@ writes a field that already exists in the manifest: there is no manifest migrati
 | In the body | `Resolves #12`             | `Resolves PROJ-12`                         |
 | Manifest    | no `workflow.ticketKey`    | `{ "style": "key", "projectKey": "PROJ" }` |
 
-A repository has one project key, in capitals: a letter, then letters, digits or `_`. Keys are refused with `github-projects`, whose tickets are GitHub issues. The Jira adapter cannot be selected yet
-([other board tools](/workflow/github-integration#other-board-tools)), so today keys serve a project whose `workflow.tool` is `none`: its hooks check the branches and the commits.
+A repository has one project key, in capitals: a letter, then letters, digits or `_`. Keys are refused with `github-projects`, whose tickets are GitHub issues. A Jira project needs one, and
+[`sf workflow use`](#setting-up-a-jira-project-use) asks for it. A project whose `workflow.tool` is `none` can use keys too: its hooks check the branches and the commits.
 
 The command changes these together, or nothing at all:
 

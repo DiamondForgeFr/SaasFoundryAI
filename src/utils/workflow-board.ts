@@ -1,18 +1,14 @@
 import { WORKFLOW_PRESETS } from '../prompts/workflow.prompts'
 import type { WorkflowConfig } from '../types'
 import { readTicketKey } from '../workflow/ticket-key'
-import { boardToolRefusal } from './board-adapter-contract'
 
 const GITHUB_PROJECT_URL = /^https:\/\/github\.com\/(orgs|users)\/[^/\s]+\/projects\/\d+\/?$/
 
 type BoardFields = Pick<WorkflowConfig, 'tool' | 'projectUrl' | 'jira' | 'ticketKey'>
 
-/**
- * The next step for a Jira project that is not set up (#1577), and the one place that decides it: `sf workflow use` refuses Jira while its adapter
- * declares no contract, so the command is named only from the day it runs.
- */
+/** The next step for a Jira project that is not set up (#1577), and the one place that names it. */
 export function jiraSetupStep(use = 'sf workflow use <template>'): string {
-  return boardToolRefusal('jira') ? 'Jira cannot be used yet: this CLI cannot set up a Jira project.' : `Run \`${use}\`.`
+  return `Run \`${use}\`.`
 }
 
 /** The next step for a Jira project with no project key (#1575). It does not depend on the adapter: the command sets a key whatever holds the tickets. */

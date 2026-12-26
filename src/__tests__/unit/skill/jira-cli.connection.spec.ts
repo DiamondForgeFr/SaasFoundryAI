@@ -611,7 +611,7 @@ describe('what the adapter starts', () => {
   })
 
   it.each([
-    ['create-subtask', 'workflow-cli.sh create-subtask'],
+    ['create-subtask', 'Create the sub-task in Jira'],
     ['transition', 'workflow-cli.sh update-status']
   ])('says `%s` was removed and what replaces it, with no request', async (command, replacement) => {
     const s = await build()
@@ -814,18 +814,56 @@ describe('the config, read by the real curl', () => {
   })
 })
 
-describe('Jira stays unselectable until the board commands exist (AC-9)', () => {
-  it('declares no contract, so `sf workflow use` refuses it', () => {
-    expect(boardToolShipsContract('jira')).toBe(false)
-    expect(boardToolRefusal('jira')).toContain('The jira adapter declares no contract')
-  })
+// #1578 — what is declared is what workflow-cli.sh sends to the adapter, and nothing else. Written out here, so that a command more is a decision
+const DECLARED = {
+  contract: 1,
+  commands: ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children'],
+  optional: { ticket: ['get-ticket', 'comment', 'list'], complexity: ['set-complexity', 'get-complexity'] }
+}
+/** Answered, and no command of a board: the connection, the check of the project, and the help. */
+const APART = ['capabilities', 'whoami', 'verify', 'describe', 'help']
 
-  it('answers `capabilities` as an unknown command', async () => {
+describe('the contract of the adapter (#1503, #1578)', () => {
+  it('declares what it implements, and Jira can be selected', async () => {
     const s = await build()
 
-    const result = await run(s, ['capabilities', '--json'])
+    for (const args of [['capabilities', '--json'], ['capabilities']]) {
+      const result = await run(s, args)
+      expect(result.code).toBe(0)
+      expect(JSON.parse(result.stdout)).toEqual(DECLARED)
+    }
+    expect(boardToolShipsContract('jira')).toBe(true)
+    expect(boardToolRefusal('jira')).toBeUndefined()
+  })
 
-    expect(result.code).toBe(1)
-    expect(result.stdout).toContain("Error: Unknown command 'capabilities'")
+  it('answers with no manifest, no credentials and no request, so that being offline never reads as "no contract"', async () => {
+    const s = await build(null)
+
+    expect((await run(s, ['capabilities', '--json'])).code).toBe(0)
+    expect(requests(s)).toEqual([])
+    expect(argvLog(s)).not.toMatch(/^(security|secret-tool|git) /m)
+  })
+
+  it.each([[['--yaml']], [['--json', 'more']]])('refuses the arguments %j', async (args) => {
+    const s = await build()
+
+    const result = await run(s, ['capabilities', ...args])
+
+    expect([result.code, result.stdout]).toEqual([1, ''])
+    expect(result.stderr).toContain('capabilities takes --json only')
+  })
+
+  it('routes every command it declares, and declares every command of a board it routes', async () => {
+    const s = await build()
+    const declared = [...DECLARED.commands, ...Object.values(DECLARED.optional).flat()]
+    const router = readFileSync(s.cli, 'utf8').split('case "$COMMAND" in\n')[1].split('\n  *)')[0]
+    const routed = [...router.matchAll(/^ {2}([a-z][a-z-]*)(?: \| [a-z-]+)*\)/gm)].map((match) => match[1])
+    // The first sketch had two more commands, which now say what to do instead
+    expect(routed.filter((command) => !APART.includes(command) && command !== 'create-subtask').sort()).toEqual([...declared].sort())
+
+    const { stdout } = await run(s, ['no-such-command'])
+    expect(/Available commands: (.*)/.exec(stdout)?.[1].split(', ').sort()).toEqual([...declared, ...APART].sort())
+    const help = (await run(s, ['help'])).stdout
+    expect(declared.filter((command) => !new RegExp(`^ {2}${command} `, 'm').test(help))).toEqual([])
   })
 })

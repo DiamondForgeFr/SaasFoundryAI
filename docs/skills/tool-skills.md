@@ -11,8 +11,8 @@ one command.
 | **Public API**    | None (anonymous tier)       | N/A                         | `sf-tool-context7`                                     |
 | **Authenticated** | Per-service token / API key | Yes, via `sf tools use`     | `sf-tool-atlassian`, `sf-tool-notion`, `sf-tool-figma` |
 
-Workflow adapters are a third category. GitHub Projects implements the complete v1 delivery contract. Jira and Linear adapters are experimental. Notion implements the complete v1 SRS backend, but is
-not a complete delivery-board adapter. See [Workflow System](/workflow/introduction) for the exact support matrix.
+Workflow adapters are a third category. GitHub Projects implements the complete v1 delivery contract. The Jira adapter [covers part of it](#what-works-on-jira-today). The Linear adapter is
+experimental. Notion implements the complete v1 SRS backend, but is not a complete delivery-board adapter. See [Workflow System](/workflow/introduction) for the exact support matrix.
 
 ## Available tool skills
 
@@ -196,18 +196,18 @@ Generate the personal access token under Figma → Settings → Personal access 
 
 One workflow tool skill is installed per project, chosen at `sf new` time:
 
-| Board tool      | Skill / responsibility              | Authentication           | Availability                     |
-| --------------- | ----------------------------------- | ------------------------ | -------------------------------- |
-| GitHub Projects | `sf-tool-github-projects`           | `gh auth login`          | Complete v1 workflow             |
-| Jira            | `sf-tool-jira`                      | Atlassian API token      | Experimental, not selectable yet |
-| Linear          | `sf-tool-linear`                    | Linear API key           | Experimental, not selectable yet |
-| Notion          | SRS backend, not a workflow adapter | Notion integration token | Complete v1 SRS backend          |
+| Board tool      | Skill / responsibility              | Authentication           | Availability                         |
+| --------------- | ----------------------------------- | ------------------------ | ------------------------------------ |
+| GitHub Projects | `sf-tool-github-projects`           | `gh auth login`          | Complete v1 workflow                 |
+| Jira            | `sf-tool-jira`                      | Atlassian API token      | [In part](#what-works-on-jira-today) |
+| Linear          | `sf-tool-linear`                    | Linear API key           | Experimental, not selectable yet     |
+| Notion          | SRS backend, not a workflow adapter | Notion integration token | Complete v1 SRS backend              |
 
 ::: info What ships today
 
-`sf-tool-github-projects` is the reference implementation of the complete delivery workflow. Jira and Linear remain experimental: their adapter does not declare its
-[contract](/workflow/github-integration#the-adapter-contract) yet, so `sf workflow use` and `sf new --tracker` refuse them. Notion is production-ready for the SRS lifecycle, but that does not make it
-a complete status-board adapter.
+`sf-tool-github-projects` is the reference implementation of the complete delivery workflow. Jira moves existing tickets through it, and creates none yet. Linear remains experimental: its adapter does
+not declare its [contract](/workflow/github-integration#the-adapter-contract) yet, so `sf workflow use` and `sf new --tracker` refuse it. Notion is production-ready for the SRS lifecycle, but that
+does not make it a complete status-board adapter.
 
 :::
 
@@ -224,8 +224,27 @@ See [GitHub Integration](/workflow/github-integration) for how the skill talks t
 
 ## Connecting to Jira
 
-The Jira adapter connects to a Jira Cloud project. It can list tickets, read one with its text, comment on it, move it and set its complexity. It does not declare its contract yet, so Jira cannot be
-selected as the workflow tool.
+The Jira adapter connects to a Jira Cloud project. Jira can be the workflow tool of a project: [`sf workflow use`](/cli/sf-workflow#setting-up-a-jira-project-use) sets it up.
+
+### What works on Jira today
+
+A ticket that exists in Jira goes through the whole workflow, from Backlog to Done, with the same guards as on GitHub Projects. The code stays on GitHub.
+
+| What you do                                                             | On Jira                                                                                                              |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Read and list tickets, comment, set the complexity                      | Works: `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                    |
+| Move a ticket, with its guards, and roll its parent up                  | Works: `update-status`                                                                                               |
+| Open the pull request of a ticket and take it out of draft              | Works: `create-pr`, `ready-pr`                                                                                       |
+| See that a ticket was dragged in Jira                                   | Works: `status` and `next` say so                                                                                    |
+| Create or edit a ticket, a sub-task or an Epic, and `sf srs spawn`      | Not yet: do it in Jira, then use the key                                                                             |
+| Milestones and release lines that wait for one                          | Not yet: use the Fix versions of Jira by hand                                                                        |
+| Spikes: `create-ticket spike`, `spike`, `decide`                        | Not yet                                                                                                              |
+| Validation of a mockup                                                  | Not yet: a ticket labelled `ui` is refused on its way to the review                                                  |
+| Move a ticket by itself when its pull request leaves draft or is merged | Not yet: the job on GitHub does not sign in to Jira. Run `update-status` once the review starts, and after the merge |
+
+`workflow-cli.sh` refuses a command that is not there yet with exit `2`, names what is missing, and sends nothing to Jira.
+
+### Signing in
 
 ```bash
 sf tools add atlassian my-account   # the label of the account, never an email
@@ -243,8 +262,8 @@ The site, the email and the token stay outside the repository. The first of thes
 3. The entry of `sf tools add atlassian`, refused unless its mode is 0600.
 4. A `.env` at the project root, only when Git ignores it.
 
-A scoped token goes to the Atlassian gateway (`api.atlassian.com`) with the cloud id, and needs the scopes `read:jira-user` and `read:jira-work`. A classic token goes to `<name>.atlassian.net`. The
-token is sent to no other host, no redirect is followed, and it never appears in a command line or in the output.
+A scoped token goes to the Atlassian gateway (`api.atlassian.com`) with the cloud id, and needs the scopes `read:jira-user` and `read:jira-work`, and `write:jira-work` to move, label or comment. A
+classic token goes to `<name>.atlassian.net`. The token is sent to no other host, no redirect is followed, and it never appears in a command line or in the output.
 
 A request answered 429 is retried, up to 3 times and 60 s in all. A 503 is retried the same way for a read; a write is sent again only when Jira asks for it with `Retry-After`, since it may already
 have been applied. A move and a comment are never sent again.
@@ -252,7 +271,7 @@ have been applied. A move and a comment are never sent again.
 ### Checking the project
 
 `workflow.jira` of `.saasfoundry.json` says which Jira status and which issue type, by id, stand for each one of the workflow. [`sf workflow use`](/cli/sf-workflow#setting-up-a-jira-project-use)
-writes it once Jira can be selected; `sf workflow validate` checks its shape. `jira-cli.sh verify` then reads the Jira project and says whether it can carry the workflow. It writes nothing in Jira.
+writes it; `sf workflow validate` checks its shape. `jira-cli.sh verify` then reads the Jira project and says whether it can carry the workflow. It writes nothing in Jira.
 
 ```bash
 .claude/skills/sf-tool-jira/jira-cli.sh describe   # the ids of the issue types and statuses, as JSON
@@ -358,8 +377,8 @@ first. Other labels, `complexity:high` included, are never changed.
 ### Coming from the first Jira script
 
 The earlier `jira-cli.sh` read its secrets from `~/.claude/credentials/jira/` and from `.claude/skills/sf-tool-jira/.env`. Neither is read any more: once `whoami` answers with the new source, delete
-both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`), and `workflow-cli.sh` refuses the Jira adapter since #1503. `status`, `list` and
-`update-status` were rewritten; the others are removed, and each one now says what replaces it.
+both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`). An adapter of that time is refused by `workflow-cli.sh` until `sf update`
+refreshes it. `status`, `list` and `update-status` were rewritten; the others are removed, and each one now says what replaces it.
 
 ## Upgrading tool skills
 

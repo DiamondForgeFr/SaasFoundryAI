@@ -74,19 +74,19 @@ describe('the saved-template picker of the workflow setup and the adapter contra
   const said = () => logSpy.mock.calls.map((call) => String(call[0])).join('\n')
 
   it('does not show a picker of disabled choices when every saved template names an unsupported tracker: it goes to a new workflow', async () => {
-    await saveTemplate('client-a-jira', 'jira')
+    await saveTemplate('client-a-linear', 'linear')
     await saveTemplate('client-b-notion', 'notion')
 
     await expect(promptWorkflowConfiguration('acme')).rejects.toThrow('stopped at tool')
 
     expect(asked.map((question) => question.name)).toEqual(['tool'])
-    expect(said()).toContain('client-a-jira')
-    expect(said()).toContain('cannot be used: jira has no adapter contract yet')
+    expect(said()).toContain('client-a-linear')
+    expect(said()).toContain('cannot be used: linear has no adapter contract yet')
     expect(said()).toContain('None of these templates can be used yet, so a new workflow is created instead.')
   })
 
   it('offers the saved templates when one of them can be used, the others listed and disabled', async () => {
-    await saveTemplate('client-a-jira', 'jira')
+    await saveTemplate('client-a-linear', 'linear')
     await saveTemplate('client-gh', 'github-projects')
 
     await promptWorkflowConfiguration('acme').catch(() => undefined)
@@ -95,7 +95,7 @@ describe('the saved-template picker of the workflow setup and the adapter contra
     const picker = asked.find((question) => question.name === 'selectedWorkflow')
     expect(picker?.choices?.map((choice) => [choice.value, Boolean(choice.disabled)])).toEqual(
       expect.arrayContaining([
-        ['client-a-jira', true],
+        ['client-a-linear', true],
         ['client-gh', false]
       ])
     )

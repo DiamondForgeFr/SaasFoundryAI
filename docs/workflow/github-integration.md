@@ -3,8 +3,9 @@
 The `sf-tool-github-projects` skill is the reference adapter for the SaaSFoundryAI v1 workflow. It connects configured statuses, complexity, and native sub-issues to GitHub Projects V2 and GitHub
 Issues.
 
-GitHub Projects is currently the only adapter that covers the complete v1 delivery workflow, and the only one that declares the [adapter contract](#the-adapter-contract) the workflow scripts require.
-The Jira and Linear adapters are experimental and cannot be selected yet. Notion provides the complete v1 SRS backend, not a complete ticket-workflow adapter.
+GitHub Projects is currently the only adapter that covers the complete v1 delivery workflow. The [adapter contract](#the-adapter-contract) says which commands an adapter has, and the workflow scripts
+require it. Jira declares its own and can be selected: existing tickets go through the workflow, and [creating them is not there yet](/skills/tool-skills#what-works-on-jira-today). The Linear adapter
+is experimental and cannot be selected yet. Notion provides the complete v1 SRS backend, not a complete ticket-workflow adapter.
 
 ## Data model
 
@@ -555,7 +556,7 @@ and the guards let a failed read through so that being offline never blocks a mo
   through it. "Declares no contract" means no `capabilities` command (it exits non-zero, or prints nothing); an adapter that answers it with something that is no contract (text that is not JSON,
   another version, a shape the script cannot read) is refused too, whatever the tool;
 - an adapter that declares its contract but lacks a **core** command is refused **command by command**, with exit `2`, naming the missing command: a move of a ticket that a guard of it would have read
-  through that command is refused (`The 'jira' adapter does not declare 'get-labels', which update-status reads through`), and a plain read such as `status` that does not read it keeps answering. A
+  through that command is refused (`The 'acme' adapter does not declare 'get-labels', which update-status reads through`), and a plain read such as `status` that does not read it keeps answering. A
   guard is never skipped because a command is missing: the move stops instead. The same goes for the base of a ticket, which is found through its labels: without `get-labels`, `base-branch` and
   `create-pr` (unless you give `--base`) are refused rather than aimed at the working branch, and `ticket-facts` without `get-ticket` says that the tool cannot, rather than that a read failed;
 - a command the adapter does not declare (a ticket command, a milestone, a label, a ui marker, a pull request command) exits `2` for that command alone and says that the adapter does not implement it
@@ -767,6 +768,6 @@ of another project, such as a dependency's changelog pasted in a commit message.
 
 ## Other board tools
 
-Only an adapter that declares its contract can be selected. `sf workflow use` and `sf new --tracker` refuse a tool whose adapter ships no `capabilities` (today Jira, Notion and Linear) and write
-nothing, `sf new` lists such a tracker without letting you pick it, and `sf status` reports a manifest that names one as a failed `workflow` precondition. GitHub Projects covers the complete v1
-workflow. Notion covers the v1 SRS (the docs backend, which this does not affect) without being a workflow tracker.
+Only an adapter that declares its contract can be selected. `sf workflow use` and `sf new --tracker` refuse a tool whose adapter ships no `capabilities` (today Notion and Linear) and write nothing,
+`sf new` lists such a tracker without letting you pick it, and `sf status` reports a manifest that names one as a failed `workflow` precondition. GitHub Projects covers the complete v1 workflow. Jira
+covers [part of it](/skills/tool-skills#what-works-on-jira-today). Notion covers the v1 SRS (the docs backend, which this does not affect) without being a workflow tracker.

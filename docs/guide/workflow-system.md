@@ -173,7 +173,7 @@ fields (the mockup, the approver and the date; or what was supplied and the date
 
 The guard fails open when the ticket's labels cannot be read (an offline `gh`, an expired token), like the nature guard, so that infrastructure trouble does not wedge the workflow. It fails closed
 when the ticket carries the marker and its comments cannot be read: a read that failed is never taken for a ticket with no record. The other workflow tools (Jira, Linear, Notion) refuse the marker and
-record commands with exit code `2`, and their `update-status` does not read a record.
+record commands with exit code `2`. On Jira, a ticket labelled `ui` is refused on its way to the review, since nothing can say that a mockup was validated.
 
 The refusal is lifted by `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1`, an [escape hatch](#escape-hatches) that is yours to apply, announced and recorded on the ticket like the others. The guard hook refuses
 an agent that sets it.
@@ -957,12 +957,12 @@ that finds a line that is done reports which one and lets the developer decide. 
 
 ## Tool support
 
-| Adapter         | v1 contract                                                                                |
-| --------------- | ------------------------------------------------------------------------------------------ |
-| GitHub Projects | Complete: issues, native children, status fields, milestones, PR guards and merge evidence |
-| Jira            | Experimental: useful operations exist, full contract parity is not guaranteed              |
-| Linear          | Experimental: issue operations exist, full contract parity is not guaranteed               |
-| Notion          | SRS/documentation backend, not a complete v1 workflow tracker                              |
+| Adapter         | v1 contract                                                                                                                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Projects | Complete: issues, native children, status fields, milestones, PR guards and merge evidence                                                                                                        |
+| Jira            | In part: existing tickets go through the statuses with their guards; [creating tickets, milestones, spikes and mockup validation are not there yet](/skills/tool-skills#what-works-on-jira-today) |
+| Linear          | Experimental: issue operations exist, full contract parity is not guaranteed                                                                                                                      |
+| Notion          | SRS/documentation backend, not a complete v1 workflow tracker                                                                                                                                     |
 
 Run `sf status --agent-friendly --no-network` to inspect declared configuration without claiming that credentials or network access work. Use an explicit connection check only when the task needs the
 external service.

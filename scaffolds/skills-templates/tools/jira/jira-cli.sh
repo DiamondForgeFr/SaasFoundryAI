@@ -16,7 +16,7 @@ done
 
 # Jira CLI - router. Each capability lives in one file of lib/.
 # Usage: ./jira-cli.sh <command>
-# It declares no `capabilities` yet, so workflow-cli.sh and `sf workflow use` refuse Jira.
+# What it implements is in `cmd_capabilities`. workflow-cli.sh refuses every other command of a board, and sends nothing for it.
 
 # Colors, only on a terminal and never when NO_COLOR is set (https://no-color.org, #1346): a tool that runs this
 # script and reads its messages gets plain text. stdout and stderr are checked apart, since messages go to both:
@@ -112,8 +112,32 @@ Credentials, first source that holds a token (never a mix of two):
   3. the entry `sf tools add atlassian <account>` writes, mode 0600
   4. a .env at the project root, only when Git ignores it
 
-Jira cannot be selected as the workflow tool yet.
+Not there yet: creating or editing a ticket, milestones, spikes, the validation of a mockup. workflow-cli.sh refuses them, and sends nothing to Jira:
+  create or edit the ticket in Jira. `capabilities` prints what is there, as JSON: it reads no credentials and calls nothing.
 HELP
+}
+
+# The contract workflow-cli.sh reads before it sends anything (#1503). It names every command of a board this script answers, and no other: a command
+# added here without the code behind it would reach the adapter instead of being refused. `sf status` reads this heredoc as text.
+cmd_capabilities() {
+  [[ $# -eq 0 || ($# -eq 1 && "$1" == --json) ]] || jira_die "capabilities takes --json only"
+  cat <<'JSON'
+{
+  "contract": 1,
+  "commands": [
+    "status",
+    "update-status",
+    "get-labels",
+    "get-issue-type",
+    "get-parent",
+    "list-incomplete-children"
+  ],
+  "optional": {
+    "ticket": ["get-ticket", "comment", "list"],
+    "complexity": ["set-complexity", "get-complexity"]
+  }
+}
+JSON
 }
 
 # The project the manifest declares (workflow.ticketKey.projectKey), empty when it declares none.
@@ -174,6 +198,7 @@ COMMAND=${1:-}
 [[ $# -gt 0 ]] && shift
 
 case "$COMMAND" in
+  capabilities) cmd_capabilities "$@" ;;
   whoami)
     [[ $# -eq 0 ]] || jira_die "whoami takes no argument"
     cmd_whoami
@@ -205,17 +230,16 @@ case "$COMMAND" in
     exit 1
     ;;
   create-subtask | transition)
-    # The commands of the first sketch. `sf tools add` could not set them up, and workflow-cli.sh refuses the Jira
-    # adapter since #1503: a removed command says so instead of "unknown".
+    # The commands of the first sketch: a removed command says so instead of "unknown"
     case "$COMMAND" in
-      create-subtask) replacement='`workflow-cli.sh create-subtask`, once Jira can be the workflow tool' ;;
-      transition) replacement='`workflow-cli.sh update-status`, once Jira can be the workflow tool' ;;
+      create-subtask) replacement='Create the sub-task in Jira: this adapter creates no ticket yet' ;;
+      transition) replacement='Use `workflow-cli.sh update-status`' ;;
     esac
-    jira_die "\`$COMMAND\` was removed from jira-cli.sh. Use $replacement."
+    jira_die "\`$COMMAND\` was removed from jira-cli.sh. $replacement."
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: whoami, verify, describe, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, list-incomplete-children, list, update-status, set-complexity, help"
+    echo "Available commands: capabilities, whoami, verify, describe, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, list-incomplete-children, list, update-status, set-complexity, help"
     exit 1
     ;;
 esac

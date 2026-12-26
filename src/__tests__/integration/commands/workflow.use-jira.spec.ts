@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, chmodSync, readdirSync, readFileSync, renameSync
 import { tmpdir } from 'os'
 import { join, relative } from 'path'
 
-import { copy } from 'fs-extra'
 import inquirer from 'inquirer'
 
 const mockHome = { dir: join(tmpdir(), `sf-use-jira-home-${process.pid}`) }
@@ -13,21 +12,18 @@ jest.mock('ora', () => () => {
   return spinner
 })
 jest.mock('os', () => ({ ...jest.requireActual('os'), homedir: () => mockHome.dir }))
-// Jira cannot be selected before its adapter declares a contract (#1578): lifted here only. The adapter itself is the real one
-jest.mock('../../../utils/board-adapter-contract', () => ({ ...jest.requireActual('../../../utils/board-adapter-contract'), boardToolRefusal: jest.fn() }))
 jest.mock('../../../utils/workflow-board', () => {
   const actual = jest.requireActual('../../../utils/workflow-board')
   return { ...actual, createProjectBoard: jest.fn(actual.createProjectBoard) }
 })
 
-import { regenerateInTempDir } from '../../../commands/update'
 import { workflowCommand } from '../../../commands/workflow'
 import { projectMultirepoChildManifest } from '../../../installers/agent-topology'
 import { skillsTemplatesPath, type SaaSFoundryManifest } from '../../../types'
 import { hashFileContent } from '../../../utils'
-import { boardToolRefusal } from '../../../utils/board-adapter-contract'
 import { SHIPPED_COMMITLINT_CONFIG } from '../../../workflow/commitlint-config'
 import { spawnSync } from '../../helpers/bounded-child'
+import { generateProject, saveTemplate } from '../../helpers/generated-project'
 import { buildSandbox, CLASSIC, expectNoPrivate, manifestOf, removeSandbox, seen, serveSite, siteOf, type Kind, type Preset, type Sandbox, type Site } from '../../helpers/jira-site-stub'
 
 /**
@@ -165,7 +161,6 @@ beforeEach(async () => {
   mockedPrompt.mockReset().mockImplementation(async () => {
     throw new Error('nothing may be asked')
   })
-  jest.mocked(boardToolRefusal).mockReturnValue(undefined)
   out = []
   err = []
   spies = [
@@ -431,18 +426,11 @@ describe('a check that does not pass leaves the project as it was', () => {
     expect(read('AGENTS.md')).toBe(agents)
   })
 
-  /** The built command, with the refusal of Jira lifted as the mock does here. */
+  /** The built command, which writes its process id. */
   const wrapper = (): string => {
     const root = join(__dirname, '../../../..')
-    const file = join(s.dir, 'sf-with-jira.js')
-    writeFileSync(
-      file,
-      [
-        `require('fs').writeFileSync(${JSON.stringify(join(s.dir, 'pid'))}, String(process.pid))`,
-        `require(${JSON.stringify(join(root, 'dist/utils/board-adapter-contract.js'))}).boardToolRefusal = () => undefined`,
-        `require(${JSON.stringify(join(root, 'bin/sf.js'))})`
-      ].join('\n')
-    )
+    const file = join(s.dir, 'sf-with-pid.js')
+    writeFileSync(file, [`require('fs').writeFileSync(${JSON.stringify(join(s.dir, 'pid'))}, String(process.pid))`, `require(${JSON.stringify(join(root, 'bin/sf.js'))})`].join('\n'))
     return file
   }
 
@@ -482,11 +470,7 @@ describe('a check that does not pass leaves the project as it was', () => {
   })
 })
 
-const template = (tool: string, name = `With ${tool}`): void => {
-  const folder = join(mockHome.dir, '.claude/workflows')
-  mkdirSync(folder, { recursive: true })
-  writeFileSync(join(folder, `with-${tool}.json`), JSON.stringify({ name, tool, statuses: manifestOf('solo').workflow.statuses, workingBranch: 'develop', prTargetBranch: 'develop' }))
-}
+const template = (tool: string, name?: string): void => saveTemplate(mockHome.dir, tool, name)
 
 const contentsOf = (root: string): Record<string, string> =>
   Object.fromEntries(
@@ -549,37 +533,14 @@ describe('a generated multirepo project', () => {
   const SCRIPT = '.claude/skills/sf-workflow/workflow-cli.sh'
   const app = (name: string, file = ''): string => `apps/acme-${name}/${file}`
   const appWorkflow = (name: string) => JSON.parse(read(app(name, '.saasfoundry.json'))).workflow
-  const script = (name: string) => spawnSync('/bin/bash', [SCRIPT, 'status', 'PROJ-1'], { cwd: at(app(name)), encoding: 'utf8', env: process.env })
+  const script = (name: string) => spawnSync('/bin/bash', [SCRIPT, 'create-ticket', 'task', 'Sample'], { cwd: at(app(name)), encoding: 'utf8', env: process.env })
   const toJira = (): string[] => ['with-jira', '--project-key', 'PROJ', '--mapping', mappingFile(mapping('solo'))]
 
   beforeEach(() => generated('multirepo'))
 
   async function generated(structure: 'multirepo' | 'monorepo'): Promise<void> {
-    const { statuses, issueTypes } = manifestOf('solo').workflow
-    const manifest = {
-      version: '1.6.0',
-      generatedAt: '2026-12-01T00:00:00.000Z',
-      structure,
-      projectName: 'acme',
-      mainBranch: 'main',
-      modules: { harness: { version: 5, managed: true }, email: { provider: 'none', version: 1 }, s3Setup: 'manual', dbSetup: 'manual', includeAnalytics: false, advancedSkills: [] },
-      workflow: {
-        tool: 'github-projects',
-        template: 'SaaSFoundry AI Workflow',
-        workingBranch: 'develop',
-        prTargetBranch: 'develop',
-        statuses,
-        issueTypes,
-        commitFormat: { pattern: 'type(#N): description', requireTicket: true, types: ['feat', 'fix'] }
-      }
-    } as unknown as SaaSFoundryManifest
-    const { tempDir, hashes } = await regenerateInTempDir(manifest, s.dir)
-    rmSync(s.project, { recursive: true })
-    await copy(join(tempDir, 'acme'), s.project)
-    rmSync(tempDir, { recursive: true, force: true })
+    await generateProject(s.dir, s.project, structure)
     process.chdir(s.project)
-    write('.saasfoundry.json', `${JSON.stringify({ ...manifest, fileHashes: hashes }, null, 2)}\n`)
-    if (structure === 'multirepo') for (const name of ['api', 'web'] as const) write(app(name, '.saasfoundry.json'), JSON.stringify(projectMultirepoChildManifest(manifest, name), null, 2))
     template('jira', 'SaaSFoundry Solo')
     template('github-projects', 'SaaSFoundry AI Workflow')
   }
@@ -733,10 +694,10 @@ describe('a generated multirepo project', () => {
       expect(read(app(name, 'AGENTS.md'))).not.toContain('- **Tool**: GitHub Projects')
       expect(read(app(name, '.claude/skills/sf-workflow/SKILL.md'))).toContain('Jira')
       expect(existsSync(at(app(name, '.claude/skills/sf-workflow/statuses/2-ready.md')))).toBe(false)
-      // The script of the app finds its adapter, which is refused only for the contract it does not declare yet (#1578)
+      // The script of the app finds its adapter and reads its contract, which has no creation yet (#1579)
       const { status, stdout, stderr } = script(name)
       expect(stdout + stderr).not.toContain('not found')
-      expect(stdout + stderr).toContain('contract')
+      expect(stdout + stderr).toContain("The 'jira' adapter does not implement create-ticket yet")
       expect(status).toBe(2)
     }
     // `sf update` must not take what the command wrote for an edit

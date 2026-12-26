@@ -154,7 +154,7 @@ describe('evaluatePreconditions', () => {
     })
   })
 
-  // #1577 — a check of its own: the `fail` of the unsupported adapter comes first in `workflow`, and would hide it
+  // #1577 — a check of its own: `workflow` gives its first problem only (here the missing mapping), which would hide it
   describe('the site in a Jira manifest', () => {
     const checksOf = (workflow: Record<string, unknown>) =>
       evaluatePreconditions(makeReport({ manifest: { version: '1.6.0', generatedAt: '2026-12-26T00:00:00Z', structure: 'cli', projectName: 'acme', workflow } as unknown as StatusReport['manifest'] }))
@@ -164,7 +164,7 @@ describe('evaluatePreconditions', () => {
       const checks = checksOf({ tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ' })
       const site = checks.find((p) => p.name === 'jira-site')
 
-      expect(checks.find((p) => p.name === 'workflow')?.status).toBe('fail')
+      expect(checks.find((p) => p.name === 'workflow')?.status).toBe('warn')
       expect(site?.status).toBe('warn')
       expect(site?.remediation).toBe('Run `sf update`: it writes the project key and removes the URL.')
       expect(JSON.stringify(checks)).not.toContain('your-domain')
@@ -216,18 +216,18 @@ describe('evaluatePreconditions', () => {
       writeFileSync(join(folder, `${tool}-cli.sh`), source)
     }
 
-    it.each(['jira', 'notion', 'linear'] as const)('fails for %s, says what the scripts do, and names the tools that can be used', (tool) => {
+    it.each(['notion', 'linear'] as const)('fails for %s, says what the scripts do, and names the tools that can be used', (tool) => {
       const workflow = workflowOf(reportFor(tool))
 
       expect(workflow?.status).toBe('fail')
       expect(workflow?.details).toContain(`tool: ${tool}`)
       expect(workflow?.details).toContain('declares no contract')
-      expect(workflow?.remediation).toContain('Supported today: github-projects')
+      expect(workflow?.remediation).toContain('Supported today: github-projects, jira')
       expect(workflow?.remediation).toContain('sf workflow use')
     })
 
     it('fails before it looks for a board: a tool the scripts refuse is not a board to attach', () => {
-      const report = reportFor('jira')
+      const report = reportFor('linear')
       report.manifest!.workflow!.projectUrl = undefined
 
       expect(workflowOf(report)?.status).toBe('fail')

@@ -129,7 +129,8 @@ La skill principale la plus importante est aussi celle que vous invoquerez le mo
 - interdire à l'agent d'inventer un raccourci hors des parcours protégés ;
 - appeler la **skill d'outil du workflow** correspondante pour déplacer réellement le ticket sur le tableau.
 
-GitHub Projects porte le workflow V1 complet. Les adaptateurs Jira et Linear sont expérimentaux. Notion est le backend SRS V1 complet, pas un outil de suivi complet du workflow.
+GitHub Projects porte le workflow V1 complet. L'adaptateur Jira en couvre [une partie](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui), et celui de Linear est expérimental. Notion est le
+backend SRS V1 complet, pas un outil de suivi complet du workflow.
 
 **Utilisation explicite** :
 

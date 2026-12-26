@@ -203,18 +203,18 @@ Créez le jeton dans Figma → Settings → Personal access tokens.
 
 Une skill de workflow est installée par projet, selon la configuration choisie :
 
-| Outil de tableau | Skill                                | Authentification                   | Disponibilité                                   |
-| ---------------- | ------------------------------------ | ---------------------------------- | ----------------------------------------------- |
-| GitHub Projects  | `sf-tool-github-projects`            | `gh auth login` et droits Projects | Workflow V1 complet                             |
-| Jira             | `sf-tool-jira`                       | Jeton API Atlassian                | Expérimental, pas encore sélectionnable         |
-| Linear           | `sf-tool-linear`                     | Clé API Linear                     | Expérimental, pas encore sélectionnable         |
-| Notion           | aucune variante workflow V1 complète | Jeton d'intégration Notion         | Backend SRS V1 complet, pas tracker de workflow |
+| Outil de tableau | Skill                                | Authentification                   | Disponibilité                                     |
+| ---------------- | ------------------------------------ | ---------------------------------- | ------------------------------------------------- |
+| GitHub Projects  | `sf-tool-github-projects`            | `gh auth login` et droits Projects | Workflow V1 complet                               |
+| Jira             | `sf-tool-jira`                       | Jeton API Atlassian                | [En partie](#ce-qui-marche-avec-jira-aujourd-hui) |
+| Linear           | `sf-tool-linear`                     | Clé API Linear                     | Expérimental, pas encore sélectionnable           |
+| Notion           | aucune variante workflow V1 complète | Jeton d'intégration Notion         | Backend SRS V1 complet, pas tracker de workflow   |
 
 ::: info Ce qui est livré aujourd'hui
 
 `sf-tool-github-projects` est la référence complète du workflow V1. Les intégrations de contenu comme `sf-tool-atlassian` ou `sf-tool-notion` peuvent lire et écrire dans leurs services sans constituer
-pour autant un adaptateur complet du workflow. Jira et Linear restent expérimentaux : leur adaptateur ne déclare pas encore son [contrat](/fr/workflow/github-integration#le-contrat-d-adaptateur), donc
-`sf workflow use` et `sf new --tracker` les refusent. Notion porte intégralement le SRS V1, pas le tableau de statuts.
+pour autant un adaptateur complet du workflow. Jira y fait avancer les tickets existants, et n'en crée pas encore. Linear reste expérimental : son adaptateur ne déclare pas encore son
+[contrat](/fr/workflow/github-integration#le-contrat-d-adaptateur), donc `sf workflow use` et `sf new --tracker` le refusent. Notion porte intégralement le SRS V1, pas le tableau de statuts.
 
 :::
 
@@ -231,8 +231,27 @@ Consultez l'[intégration GitHub](/fr/workflow/github-integration) pour comprend
 
 ## Se connecter à Jira
 
-L'adaptateur Jira se connecte à un projet Jira Cloud. Il sait lister les tickets, en lire un avec son texte, le commenter, le déplacer et fixer sa complexité. Il ne déclare pas encore son contrat :
-Jira ne peut donc pas être choisi comme outil de workflow.
+L'adaptateur Jira se connecte à un projet Jira Cloud. Jira peut être l'outil de workflow d'un projet : [`sf workflow use`](/fr/cli/sf-workflow#configurer-un-projet-jira-use) le configure.
+
+### Ce qui marche avec Jira aujourd'hui
+
+Un ticket qui existe dans Jira suit tout le workflow, de Backlog à Done, avec les mêmes garde-fous que sur GitHub Projects. Le code reste sur GitHub.
+
+| Ce que vous faites                                                               | Avec Jira                                                                                                                   |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Lire et lister les tickets, commenter, fixer la complexité                       | Marche : `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                         |
+| Déplacer un ticket, avec ses garde-fous, et faire suivre son parent              | Marche : `update-status`                                                                                                    |
+| Ouvrir la pull request d'un ticket et la sortir du brouillon                     | Marche : `create-pr`, `ready-pr`                                                                                            |
+| Voir qu'un ticket a été déplacé à la main dans Jira                              | Marche : `status` et `next` le disent                                                                                       |
+| Créer ou modifier un ticket, une sous-tâche ou un Epic, et `sf srs spawn`        | Pas encore : faites-le dans Jira, puis utilisez la clé                                                                      |
+| Les jalons, et les lignes de version qui en attendent un                         | Pas encore : utilisez à la main les versions de correction de Jira                                                          |
+| Les spikes : `create-ticket spike`, `spike`, `decide`                            | Pas encore                                                                                                                  |
+| La validation d'une maquette                                                     | Pas encore : un ticket qui porte le label `ui` est refusé à l'entrée en revue                                               |
+| Déplacer seul un ticket quand sa pull request sort du brouillon ou est fusionnée | Pas encore : le job sur GitHub ne se connecte pas à Jira. Lancez `update-status` au début de la revue, puis après la fusion |
+
+`workflow-cli.sh` refuse avec le code `2` une commande qui n'existe pas encore, nomme ce qui manque et n'envoie rien à Jira.
+
+### Se connecter
 
 ```bash
 sf tools add atlassian my-account   # le libellé du compte, jamais un e-mail
@@ -250,8 +269,9 @@ Le site, l'e-mail et le jeton restent hors du dépôt. La première de ces sourc
 3. L'entrée de `sf tools add atlassian`, refusée si son mode n'est pas 0600.
 4. Un `.env` à la racine du projet, seulement si Git l'ignore.
 
-Un jeton avec portées passe par la passerelle Atlassian (`api.atlassian.com`) avec le cloud id, et demande les portées `read:jira-user` et `read:jira-work`. Un jeton classique va sur
-`<name>.atlassian.net`. Le jeton n'est envoyé à aucun autre hôte, aucune redirection n'est suivie, et il n'apparaît jamais dans une ligne de commande ni dans la sortie.
+Un jeton avec portées passe par la passerelle Atlassian (`api.atlassian.com`) avec le cloud id, et demande les portées `read:jira-user` et `read:jira-work`, et `write:jira-work` pour déplacer,
+étiqueter ou commenter. Un jeton classique va sur `<name>.atlassian.net`. Le jeton n'est envoyé à aucun autre hôte, aucune redirection n'est suivie, et il n'apparaît jamais dans une ligne de commande
+ni dans la sortie.
 
 Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s au total. Un 503 est réessayé de la même façon pour une lecture ; une écriture n'est renvoyée que si Jira le demande avec
 `Retry-After`, car elle a pu être appliquée. Un déplacement et un commentaire ne sont jamais renvoyés.
@@ -259,8 +279,8 @@ Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s
 ### Vérifier le projet
 
 `workflow.jira` de `.saasfoundry.json` dit quel statut et quel type de ticket Jira, par identifiant, correspondent à chacun de ceux du workflow.
-[`sf workflow use`](/fr/cli/sf-workflow#configurer-un-projet-jira-use) l'écrit dès que Jira peut être choisi ; `sf workflow validate` en contrôle la forme. `jira-cli.sh verify` lit ensuite le projet
-Jira et dit s'il peut porter le workflow. Elle n'écrit rien dans Jira.
+[`sf workflow use`](/fr/cli/sf-workflow#configurer-un-projet-jira-use) l'écrit ; `sf workflow validate` en contrôle la forme. `jira-cli.sh verify` lit ensuite le projet Jira et dit s'il peut porter le
+workflow. Elle n'écrit rien dans Jira.
 
 ```bash
 .claude/skills/sf-tool-jira/jira-cli.sh describe   # les identifiants des types de tickets et des statuts, en JSON
@@ -372,8 +392,8 @@ renommez-le d'abord. Les autres labels, `complexity:high` compris, ne sont jamai
 ### Venir du premier script Jira
 
 L'ancien `jira-cli.sh` lisait ses secrets dans `~/.claude/credentials/jira/` et dans `.claude/skills/sf-tool-jira/.env`. Ni l'un ni l'autre n'est plus lu : une fois que `whoami` répond depuis la
-nouvelle source, supprimez les deux. `sf tools add` ne pouvait pas configurer ses commandes (`create-subtask`, `update-status`, `transition`, `status`, `list`), et `workflow-cli.sh` refuse
-l'adaptateur Jira depuis #1503. `status`, `list` et `update-status` ont été réécrites ; les autres sont retirées, et chacune indique maintenant ce qui la remplace.
+nouvelle source, supprimez les deux. `sf tools add` ne pouvait pas configurer ses commandes (`create-subtask`, `update-status`, `transition`, `status`, `list`). `workflow-cli.sh` refuse un adaptateur
+de cette époque tant que `sf update` ne l'a pas mis à jour. `status`, `list` et `update-status` ont été réécrites ; les autres sont retirées, et chacune indique maintenant ce qui la remplace.
 
 ## Mettre à niveau les skills d'outils
 
