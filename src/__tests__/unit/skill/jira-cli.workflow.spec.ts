@@ -1,7 +1,6 @@
-import { chmodSync, cpSync, renameSync, writeFileSync } from 'fs'
+import { cpSync, writeFileSync } from 'fs'
 import path from 'path'
 
-import { declaredContract, stubDeclares } from '../../helpers/board-contract'
 import {
   allowMoves,
   buildSandbox,
@@ -25,11 +24,6 @@ jest.setTimeout(300_000)
 let sandbox: Sandbox
 beforeAll(async () => {
   sandbox = await buildSandbox()
-  // The adapter does not answer `capabilities` yet, so workflow-cli.sh refuses it: this one line in front of it does
-  const real = path.join(path.dirname(sandbox.cli), 'jira-real.sh')
-  renameSync(sandbox.cli, real)
-  writeFileSync(sandbox.cli, `#!/bin/bash\n${stubDeclares({ ...declaredContract(), optional: { ticket: ['get-ticket', 'comment'] } })}exec bash "${real}" "$@"\n`)
-  chmodSync(sandbox.cli, 0o755)
   const skill = path.join(sandbox.project, '.claude/skills/sf-workflow')
   cpSync(path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow'), skill, { recursive: true })
   // runOnSite traces what it starts (`bash -x`), and only the adapter turns that off by itself
