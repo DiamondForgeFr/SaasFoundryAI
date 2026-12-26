@@ -654,6 +654,99 @@ describe('jira-cli.sh comment', () => {
   })
 })
 
+describe('jira-cli.sh normal-text', () => {
+  /** With no credentials and a manifest nobody can read: it needs neither. */
+  const normal = (text: string | Buffer, args: string[] = ['-'], env: Record<string, string> = {}): Promise<Run> => runOnSite(sandbox, siteWith(), 'not JSON', ['normal-text', ...args], env, text)
+  const TABLE = '| a | b |\n| --- | --- |\n| c | d |'
+  const lengthOf = (adf: unknown): number => JSON.stringify(adf).length
+
+  it.each<[string, string, string]>([
+    ['a table', `text\n${TABLE}\n`, `text\n\n${TABLE}`],
+    ['bullets and tabs somebody typed', '* one\n* two\n\n\n\nx\ty', '- one\n- two\n\nx    y'],
+    ['an address twice', '[https://example.com/a](https://example.com/a)', 'https://example.com/a'],
+    ['a mention and an escape', '[~accountid:abc] \u001b[31mred', '[@someone] [31mred'],
+    ['a shell', '$(touch ran) `touch ran` %s \\n "x"', '$(touch ran) `touch ran` %s \\n "x"'],
+    ['nothing', '', ''],
+    ['blank lines', ' \n\n', '']
+  ])('gives %s as Jira will give it back, with no credentials and no call', async (_name, text, read) => {
+    expect(await normal(text)).toMatchObject({ code: 0, stdout: `${read}\n`, stderr: '', requests: [] })
+    expect(await normal(read)).toMatchObject({ code: 0, stdout: `${read}\n` })
+    expect(readFileSync(path.join(sandbox.log, 'argv'), 'utf8')).not.toMatch(/accountid|touch ran|example\.com/)
+    expect(existsSync(path.join(sandbox.project, 'ran'))).toBe(false)
+  })
+
+  it('gives what get-ticket reads once the text is in Jira', async () => {
+    const text = `## Report\n${TABLE}\n* **ok**, see [https://example.com/a](https://example.com/a)\n`
+    const site = open()
+    await post(site, text)
+    expect((await normal(text)).stdout).toBe(`${(await ticketOf(site)).comments[0].body}\n`)
+  })
+
+  it('reads a file too, and needs no stdin for it', async () => {
+    writeFileSync(path.join(sandbox.project, '-text.md'), '* one')
+    const closed = path.join(sandbox.dir, 'closed.sh')
+    writeFileSync(closed, `exec /bin/bash '${sandbox.cli}' "$@" <&-\n`)
+    const run = (file: string): Promise<Run> => runOnSite({ ...sandbox, cli: closed }, siteWith(), 'not JSON', ['normal-text', file], {})
+    expect(await run('-text.md')).toMatchObject({ code: 0, stdout: '- one\n', requests: [] })
+    expect(await run('-')).toMatchObject({ code: 2, stdout: '', requests: [] })
+    rmSync(path.join(sandbox.project, '-text.md'))
+  })
+
+  it.each(['a', '😀'])('takes a text of %s that is exactly at the limit, and refuses one more character with both numbers', async (char) => {
+    const room = LIMIT - lengthOf(said(''))
+    const text = 'a'.repeat(room % char.length) + char.repeat(Math.floor(room / char.length))
+    expect(await normal(text)).toMatchObject({ code: 0, stdout: `${text}\n` })
+    expect(await normal(`${text}a`)).toMatchObject({
+      code: 2,
+      stdout: '',
+      requests: [],
+      stderr: `Error: the text is ${LIMIT + 1} characters long in the format of Jira, and Jira takes ${LIMIT} characters at most. Nothing was sent.\nShorten it, or put the detail in a page and link to it.\n`
+    })
+  })
+
+  it('refuses a text whose formatting is too long, which a comment would send as one block of code', async () => {
+    const text = '- a line of the report\n'.repeat(500)
+    expect(text.length).toBeLessThan(LIMIT)
+    const result = await normal(text)
+    expect(result).toMatchObject({ code: 2, stdout: '', requests: [] })
+    expect(result.stderr).toContain(`the text is ${lengthOf(adfOf(text))} characters long in the format of Jira`)
+  })
+
+  it('takes 30,000 characters of code in a bounded time', async () => {
+    const text = `\`\`\`\n${`${'let a | b '.repeat(10)}\n`.repeat(300)}end\n\`\`\``
+    expect(text.length).toBeGreaterThan(30_000)
+    const start = Date.now()
+    expect(await normal(text)).toMatchObject({ code: 0, stdout: `${text}\n` })
+    expect(Date.now() - start).toBeLessThan(20_000)
+  })
+
+  it.each<[string, string | Buffer, string]>([
+    ['a NUL', 'a\0b', 'the text is not a text in UTF-8'],
+    ['Latin-1', Buffer.from('déjà vu', 'latin1'), 'the text is not a text in UTF-8'],
+    ['far too many characters', '- a\n'.repeat(40_000), 'the text is 160000 characters long, and Jira takes 32767'],
+    ['more than 1 MiB', 'x'.repeat(1_048_577), 'the text is over 1048576 bytes']
+  ])('refuses %s', async (_name, text, says) => {
+    const result = await normal(text)
+    expect(result).toMatchObject({ code: 2, stdout: '', requests: [] })
+    expect(result.stderr).toContain(says)
+  })
+
+  it.each([[[]], [['-', 'more']], [['canary-missing']]])('refuses the arguments %j', async (args) => {
+    const result = await normal('x', args)
+    expect(result).toMatchObject({ code: 1, stdout: '', requests: [] })
+    expect(result.stderr).not.toContain('canary')
+  })
+
+  it.each(['5', '0'])('gives no text when jq gives nothing, with exit %s', async (exit) => {
+    const whole = await normal('x')
+    expect(whole.jqCalls).toBeGreaterThan(0)
+    for (let call = 1; call <= whole.jqCalls; call += 1) {
+      const result = await normal('x', ['-'], { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
+      expect({ call, code: result.code, stdout: result.stdout }).toEqual({ call, code: 2, stdout: '' })
+    }
+  })
+})
+
 it('gives no process it starts the token, a text it reads, or a name the caller exported', async () => {
   const scripts = [sandbox.cli, ...readdirSync(path.join(path.dirname(sandbox.cli), 'lib')).map((name) => path.join(path.dirname(sandbox.cli), 'lib', name))]
   // Every variable the adapter uses: all of them are exported by the caller, so each one would stay exported when it takes a value

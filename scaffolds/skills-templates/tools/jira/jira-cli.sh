@@ -97,6 +97,7 @@ Reads of one ticket, by its key (PROJ-12). They write nothing, and exit 1 when J
 
 Its text. Markdown in, and a comment is never sent twice:
   comment <ticket> <file|->  add a comment. Exits 2 with nothing sent when the text cannot be one, or when customers could read it
+  normal-text <file|->       the text as Jira will give it back, on stdout. Needs no credentials and calls nothing. Exits 2 when it is too long for Jira
 
 Reads of several tickets. They write nothing, and exit 1 with nothing on stdout when one page was not read whole:
   list-incomplete-children <ticket>   [{"number","title","status"}]: the children outside the Done category; status is null when the workflow does not map it
@@ -134,6 +135,7 @@ cmd_capabilities() {
   ],
   "optional": {
     "ticket": ["get-ticket", "comment", "list"],
+    "text": ["normal-text"],
     "complexity": ["set-complexity", "get-complexity"]
   }
 }
@@ -218,6 +220,7 @@ case "$COMMAND" in
   get-parent) jira_show_parent "$@" ;;
   get-ticket) jira_show_ticket "$@" ;;
   comment) jira_comment "$@" ;;
+  normal-text) jira_normal_text "$@" ;;
   list-incomplete-children) jira_show_open_children "$@" ;;
   list) jira_list "$@" ;;
   update-status) jira_move "$@" ;;
@@ -239,7 +242,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: capabilities, whoami, verify, describe, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, list-incomplete-children, list, update-status, set-complexity, help"
+    echo "Available commands: capabilities, whoami, verify, describe, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, normal-text, list-incomplete-children, list, update-status, set-complexity, help"
     exit 1
     ;;
 esac

@@ -818,7 +818,7 @@ describe('the config, read by the real curl', () => {
 const DECLARED = {
   contract: 1,
   commands: ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children'],
-  optional: { ticket: ['get-ticket', 'comment', 'list'], complexity: ['set-complexity', 'get-complexity'] }
+  optional: { ticket: ['get-ticket', 'comment', 'list'], text: ['normal-text'], complexity: ['set-complexity', 'get-complexity'] }
 }
 /** Answered, and no command of a board: the connection, the check of the project, and the help. */
 const APART = ['capabilities', 'whoami', 'verify', 'describe', 'help']

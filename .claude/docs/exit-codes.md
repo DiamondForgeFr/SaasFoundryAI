@@ -54,10 +54,10 @@ a manifest that names one as `fail`, and an installed adapter that is not the Gi
 an adapter that lacks a core command every move of a ticket reads (`update-status`, `status`, `get-labels`: `WF_EVERY_MOVE_COMMANDS` in `workflow-cli.sh`), since no ticket can move; the others it
 lacks are a `warn`.
 
-The Jira adapter (#1578) declares the core, `get-ticket`, `comment`, `list`, `set-complexity` and `get-complexity`. So these exit `2` on a Jira project, with nothing sent to Jira: `create-ticket`,
-`create-subtask`, `create-epic`, `edit-ticket`, `add-to-project`, `link-subtask`, `unlink-subtask`, `inspect-srs-tickets`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui`
-marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe` and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older
-than that has one with no `capabilities`: it is refused whole until `sf update` refreshes it.
+The Jira adapter (#1578) declares the core, `get-ticket`, `comment`, `list`, `set-complexity`, `get-complexity` and `normal-text` (the capability `text`: a tool that declares none gives a text back as
+it is). So these exit `2` on a Jira project, with nothing sent to Jira: `create-ticket`, `create-subtask`, `create-epic`, `edit-ticket`, `add-to-project`, `link-subtask`, `unlink-subtask`,
+`inspect-srs-tickets`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe` and `capabilities` are its
+own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is refused whole until `sf update` refreshes it.
 
 The pull request commands (`create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`) are not in that table: they are the code host's, not the board's (`github-pr-cli.sh`, #1513). Their refusal tests the
 host of `origin`, never `workflow.tool`: exit `2` with "needs the code on GitHub" when `origin` is not a repository of GitHub (nothing is sent to it). Whatever the board, they run when the code is on
@@ -142,6 +142,9 @@ when one page of the comments was not read whole, when their total disagrees, or
 the comment. It exits `2` when it says no before it sends anything: a text that is empty, too long or not UTF-8, a closed stdin, a project where customers could read a comment, no project key. It
 exits `1` for a wrong argument, a file or a ticket it cannot read, a refusal of Jira ("was not recorded"), and an answer that was lost ("it is not known whether"). Only that last one may have left a
 comment: it is never sent again, and the ticket is read before the command is run again.
+
+`normal-text` (#1579) prints a text as Jira will give it back, exit `0`, an empty one included. It reads no credentials and no manifest, and calls nothing. It exits `2`, with nothing on stdout, for a
+text that is too long for Jira once converted (both numbers are on stderr) or not UTF-8, and a closed stdin; `1` for a wrong argument or a file it cannot read.
 
 `list-incomplete-children` and `list` need the mapping too, exit `2` without one. They exit `1` with nothing on stdout when one page of one search was refused, cut or of another shape, when Jira warns
 that a result is cut, and after 50 pages: `[]` with exit `0` closes a parent, so it is printed only when everything was read. A child is open unless its status is in the Done category. Each one is
