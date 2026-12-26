@@ -189,6 +189,9 @@ describe('a table, which Jira holds as a block of code', () => {
     ['a blank line after it', fenced(`${TABLE}\n`)],
     ['a blank line before it', fenced(`\n${TABLE}`)],
     ['a line before it', fenced(`text\n${TABLE}`)],
+    ['a shell pipe over one cell', fenced('cat f | sort | uniq\n---|')],
+    ['more cells in the rule than in the first line', fenced('| a |\n|---|---|')],
+    ['an escaped pipe that is no cell', fenced('| a \\| b |\n|---|---|')],
     ['two tables', fenced(`${TABLE}\n\n${TABLE}`)],
     ['no rule', fenced('| a | b |\n| c | d |')],
     ['a first line that opens a list', fenced(`- ${TABLE}`)],
@@ -198,6 +201,22 @@ describe('a table, which Jira holds as a block of code', () => {
     ['a first line with spaces before it, in an item', `- ${fenced(`  ${TABLE}`).split('\n').join('\n  ')}`]
   ])('keeps the fence of a block of code with %s', (_name, text) => {
     expect(trip(text)).toMatchObject({ normal: text, again: text })
+  })
+
+  it.each([
+    ['escaped pipes', '| a \\| b | c |\n| --- | --- |\n| `d\\|e` | f |'],
+    ['no outer pipes', 'a | b\n--- | ---\nc | d'],
+    ['an outer pipe on one side', '| a | b\n---|---|\nc | d'],
+    ['an escaped pipe at the end', 'a | b \\|\n--- | ---'],
+    ['rows shorter and longer than its first line', '| a | b |\n|---|---|\n| c |\n| d | e | f |']
+  ])('comes back bare with %s', (_name, text) => {
+    expect(trip(text)).toMatchObject({ normal: text, again: text })
+    expect(trip(fenced(text)).normal).toBe(text)
+  })
+
+  it.each(['plain text', 'c/al', 'x'.repeat(31)])('keeps its fence in a block whose language is %s, which a fence cannot say', (language) => {
+    const read = toMarkdown({ type: 'doc', content: [{ type: 'codeBlock', attrs: { language }, content: [{ type: 'text', text: TABLE }] }] })
+    expect(read).toBe(fenced(TABLE))
   })
 
   it('keeps the fence of a table typed with tabs in Jira, which would not be one once written again', () => {

@@ -400,11 +400,18 @@ def to_adf:
 
 # The text of a code block to_adf would write for a table, and for nothing else: it is then given back as the table it was. The second
 # line is looked at first, so that a long block of code is not parsed for nothing. Not when it starts with a space, which the marker
-# of a list item would take.
+# of a list item would take, nor when the two lines have not as many cells: "a | b | c" over "---|" is code.
 def adf_is_table:
+  # The cells of a line: an escaped pipe is text, and those at both ends are optional.
+  def cells:
+    adf_trim | split("|") as $parts
+    | ([$parts[:-1][] | select(endswith("\\") | not)] | length) + 1
+      - (if startswith("|") then 1 else 0 end) - (if endswith("|") and (endswith("\\|") | not) then 1 else 0 end);
   . as $text
+  | split("\n") as $lines
   | (startswith(" ") | not)
-    and (split("\n") | .[1] // "" | adf_table_rule)
+    and ($lines[1] // "" | adf_table_rule)
+    and ($lines[0] | cells) == ($lines[1] | cells)
     and (to_adf.content == [$text | adf_code_node(null)]);
 
 # ── ADF to Markdown ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -515,8 +522,10 @@ def adf_block_md($depth):
         | {$type, md: ("#" * $level + " " + (adf_children | adf_inline_lines | join(" ")) | adf_rtrim)}
       elif $type == "codeBlock" then
         ([adf_children[] | adf_own_text // adf_flat] | join("")) as $code
-        | (adf_attr("language") | if test("\\A[A-Za-z0-9+#._-]{1,30}\\z") then . else "" end) as $language
-        | if $language == "" and ($code | adf_is_table) then {$type, md: $code}
+        | adf_attr("language") as $named
+        | ($named | if test("\\A[A-Za-z0-9+#._-]{1,30}\\z") then . else "" end) as $language
+        # A language no fence can say is one all the same: that block is code
+        | if $named == "" and ($code | adf_is_table) then {$type, md: $code}
           else
             ("`" * ([3, ($code | adf_cut("`") | .n // empty | . + 1)] | max)) as $fence
             | {$type, md: ($fence + $language + "\n" + (if $code == "" then "" else $code + "\n" end) + $fence)}

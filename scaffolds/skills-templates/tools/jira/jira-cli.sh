@@ -97,7 +97,7 @@ Reads of one ticket, by its key (PROJ-12). They write nothing, and exit 1 when J
 
 Its text. Markdown in, and a comment is never sent twice:
   comment <ticket> <file|->  add a comment. Exits 2 with nothing sent when the text cannot be one, or when customers could read it
-  normal-text <file|->       the text as Jira will give it back, on stdout. Needs no credentials and calls nothing. Exits 2 when it is too long for Jira
+  normal-text <file|->       the text as Jira will give it back, on stdout. Needs no credentials and calls nothing. Exits 2 when it is too long or not UTF-8, or stdin is closed
 
 Reads of several tickets. They write nothing, and exit 1 with nothing on stdout when one page was not read whole:
   list-incomplete-children <ticket>   [{"number","title","status"}]: the children outside the Done category; status is null when the workflow does not map it
