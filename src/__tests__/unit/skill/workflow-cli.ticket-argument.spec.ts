@@ -73,6 +73,17 @@ const COMMANDS: Array<[string, (ticket: string) => string[]]> = [
   ['decide, the second --until-ticket', (t) => ['decide', 'PROJ-42', 'park', '--until-ticket', 'PROJ-43', '--until-ticket', t]]
 ]
 
+describe('the usage of a command', () => {
+  // With no ticket at all these commands are refused first, as below: the usage answers what comes after it
+  it.each([['retag'], ['prepare'], ['work-present', 'a', 'b'], ['base-branch', 'more'], ['ticket-facts', 'more']])('names a key: %s', async (command, ...rest) => {
+    expect(await run([command, 'PROJ-12', ...rest])).toContain(`Usage: workflow-cli.sh ${command} <ticket-key>`)
+  })
+
+  it.each(['create-pr', 'ready-pr', 'draft-pr', 'local-ci-gate'])('names a key: %s', async (command) => {
+    expect(await run([command], { script: 'pr' })).toContain(` ${command} <ticket-key>`)
+  })
+})
+
 describe('a value that is not a ticket of the project', () => {
   it.each(COMMANDS)('stops %s before anything is asked', async (_name, argv) => {
     const transcript = await run(argv('OTHER-12'))

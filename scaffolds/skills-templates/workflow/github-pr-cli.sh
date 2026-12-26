@@ -1260,7 +1260,7 @@ cmd_create_pr() {
   parse_local_ci_args "$@" || return 1
   set -- ${PR_ARGS[@]+"${PR_ARGS[@]}"}
   if [[ "$#" -lt 1 || "$#" -gt 2 || ( "$#" -eq 2 && "$2" != "--draft" ) ]]; then
-    echo "Usage: $0 create-pr <ticket-number>$([[ "$TICKET_KEY_STYLE" != key ]] || echo ' --title "<title>"') [--draft] [--head <branch>] [--base <branch>] [--skip-local-ci \"<reason>\"]" >&2
+    echo "Usage: $0 create-pr <${TICKET_ARG:-ticket-number}>$([[ "$TICKET_KEY_STYLE" != key ]] || echo ' --title "<title>"') [--draft] [--head <branch>] [--base <branch>] [--skip-local-ci \"<reason>\"]" >&2
     return 1
   fi
   if [[ -n "$PR_NUMBER_OPTION" ]]; then
@@ -1379,7 +1379,7 @@ cmd_local_ci_gate() {
   parse_local_ci_args "$@" || return 1
   set -- ${PR_ARGS[@]+"${PR_ARGS[@]}"}
   if [[ "$#" -ne 1 ]]; then
-    echo "Usage: $0 local-ci-gate <ticket-number> [--head <branch> | --pr <number>] [--skip-local-ci \"<reason>\"]" >&2
+    echo "Usage: $0 local-ci-gate <${TICKET_ARG:-ticket-number}> [--head <branch> | --pr <number>] [--skip-local-ci \"<reason>\"]" >&2
     return 1
   fi
   if [[ -n "$PR_NUMBER_OPTION" && -n "$PR_HEAD_OPTION" ]]; then
@@ -1409,7 +1409,7 @@ cmd_set_pr_draft() {
   parse_local_ci_args "$@" || return 1
   set -- ${PR_ARGS[@]+"${PR_ARGS[@]}"}
   if [[ "$#" -ne 1 ]]; then
-    echo "Usage: $0 ${action}-pr <ticket-number> [--head <branch> | --pr <number>]$([[ "$action" == ready ]] && echo ' [--skip-local-ci "<reason>"]')" >&2
+    echo "Usage: $0 ${action}-pr <${TICKET_ARG:-ticket-number}> [--head <branch> | --pr <number>]$([[ "$action" == ready ]] && echo ' [--skip-local-ci "<reason>"]')" >&2
     return 1
   fi
   if [[ -n "$PR_NUMBER_OPTION" && -n "$PR_HEAD_OPTION" ]]; then

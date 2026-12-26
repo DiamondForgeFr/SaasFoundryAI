@@ -7,6 +7,7 @@
 #   TICKET_KEY_STYLE    number | key
 #   TICKET_PROJECT_KEY  the project key, empty in number style
 #   TICKET_REF          what a message puts before a ticket: `#`, or nothing
+#   TICKET_ARG          how a usage text names a ticket: ticket-number, or ticket-key
 #   TICKET_ERE          the expression of a ticket identifier, for `[[ =~ ]]`, `sed -E` and `grep -E`
 #   TICKET_JQ_DEFS      the jq definitions, to put in front of a jq program
 # It returns 2, with the refusal on stderr, when the field does not hold: a guard that cannot read the style is never skipped, and a field that
@@ -19,7 +20,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   exit 1
 fi
 
-TICKET_KEY_STYLE="" TICKET_PROJECT_KEY="" TICKET_REF="" TICKET_ERE="" TICKET_JQ_DEFS=""
+TICKET_KEY_STYLE="" TICKET_PROJECT_KEY="" TICKET_REF="" TICKET_ARG="" TICKET_ERE="" TICKET_JQ_DEFS=""
 
 # One word per verdict: number, key:<project key>, or the fault. `\A` and `\z`, because jq's `$` accepts a trailing newline.
 TICKET_KEY_READ_JQ='
@@ -92,14 +93,14 @@ ticket_key_refuse() {
 
 ticket_key_load() {
   local manifest=${1:-.saasfoundry.json} verdict="number" scan
-  TICKET_KEY_STYLE="" TICKET_PROJECT_KEY="" TICKET_REF="" TICKET_ERE="" TICKET_JQ_DEFS=""
+  TICKET_KEY_STYLE="" TICKET_PROJECT_KEY="" TICKET_REF="" TICKET_ARG="" TICKET_ERE="" TICKET_JQ_DEFS=""
   # A link to nothing is a manifest that cannot be read, not one that is absent
   if [ -e "$manifest" ] || [ -L "$manifest" ]; then
     verdict=$(jq -r "$TICKET_KEY_READ_JQ" "$manifest" 2>/dev/null) || verdict="unreadable"
   fi
   case "$verdict" in
     number)
-      TICKET_KEY_STYLE="number" TICKET_REF="#" TICKET_ERE="[1-9][0-9]*"
+      TICKET_KEY_STYLE="number" TICKET_REF="#" TICKET_ARG="ticket-number" TICKET_ERE="[1-9][0-9]*"
       scan=$TICKET_ERE
       ;;
     # Two documents in the file give two verdicts, on two lines: not a manifest
@@ -108,7 +109,7 @@ ticket_key_load() {
       return 2
       ;;
     key:*)
-      TICKET_KEY_STYLE="key" TICKET_PROJECT_KEY=${verdict#key:}
+      TICKET_KEY_STYLE="key" TICKET_PROJECT_KEY=${verdict#key:} TICKET_ARG="ticket-key"
       TICKET_ERE="${TICKET_PROJECT_KEY}-[1-9][0-9]*"
       # The body scans ignore case, for `resolves`: a key does not
       scan="(?-i:${TICKET_ERE})"
