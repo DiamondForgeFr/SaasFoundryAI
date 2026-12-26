@@ -1,0 +1,1424 @@
+[
+  {
+    "name": "headings 1 to 6, and what is no heading",
+    "markdown": ["# One", "", "###### Six **bold**", "", "####### Seven", "", "#hash", "", "#"],
+    "adf": [
+      {
+        "type": "heading",
+        "attrs": {
+          "level": 1
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "One"
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "attrs": {
+          "level": 6
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Six "
+          },
+          {
+            "type": "text",
+            "text": "bold",
+            "marks": [
+              {
+                "type": "strong"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "####### Seven"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "#hash"
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "attrs": {
+          "level": 1
+        },
+        "content": []
+      }
+    ]
+  },
+  {
+    "name": "marks: code, bold, links",
+    "markdown": ["a **b** `c` [d](https://example.com/d_(e)?f=1#g) [m](mailto:dev@example.com)"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "a "
+          },
+          {
+            "type": "text",
+            "text": "b",
+            "marks": [
+              {
+                "type": "strong"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "c",
+            "marks": [
+              {
+                "type": "code"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "d",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://example.com/d_(e)?f=1#g"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "m",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "mailto:dev@example.com"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "bold cut by code gives three runs",
+    "markdown": ["**a `b` c**"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "a ",
+            "marks": [
+              {
+                "type": "strong"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "b",
+            "marks": [
+              {
+                "type": "code"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " c",
+            "marks": [
+              {
+                "type": "strong"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "bold inside a link and a link inside bold",
+    "markdown": ["**[a](https://example.com)** [b **c** `d`](https://example.com)"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "a",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://example.com"
+                }
+              },
+              {
+                "type": "strong"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "b ",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://example.com"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "c",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://example.com"
+                }
+              },
+              {
+                "type": "strong"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " ",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://example.com"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "d",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://example.com"
+                }
+              },
+              {
+                "type": "code"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "code that holds backticks or spaces",
+    "markdown": ["``a ` b`` `` `c` `` ` d` `[x](https://example.com) **y**`"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "a ` b",
+            "marks": [
+              {
+                "type": "code"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "`c`",
+            "marks": [
+              {
+                "type": "code"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": " d",
+            "marks": [
+              {
+                "type": "code"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "[x](https://example.com) **y**",
+            "marks": [
+              {
+                "type": "code"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "line ends inside a paragraph, and two paragraphs",
+    "markdown": ["one", "  two", "", "three"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "one"
+          },
+          {
+            "type": "hardBreak"
+          },
+          {
+            "type": "text",
+            "text": "  two"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "three"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "nested lists",
+    "markdown": ["Intro:", "", "- a", "  - b", "    1. c", "    2. d", "- e", "", "7. f", "8. g"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Intro:"
+          }
+        ]
+      },
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              },
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "b"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "orderedList",
+                        "attrs": {
+                          "order": 1
+                        },
+                        "content": [
+                          {
+                            "type": "listItem",
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "c"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "type": "listItem",
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "d"
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "e"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 7
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "f"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "g"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "the three bullets are one list, and blank lines between items go",
+    "markdown": ["- a", "* b", "", "+ c"],
+    "normal": ["- a", "- b", "- c"],
+    "adf": [
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "b"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "c"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "an item with paragraphs and code",
+    "markdown": ["- a", "", "  b", "", "  ```sh", "  x", "", "    y", "  ```", "- c"],
+    "adf": [
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "b"
+                  }
+                ]
+              },
+              {
+                "type": "codeBlock",
+                "attrs": {
+                  "language": "sh"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x\n\n  y"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "c"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a heading, a quote, a rule and a table inside an item stay text or code",
+    "markdown": ["- # a", "- > b", "- ---", "- | c |", "  |---|"],
+    "normal": ["- # a", "- > b", "- ---", "- ```", "  | c |", "  |---|", "  ```"],
+    "adf": [
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "# a"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "> b"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "---"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "codeBlock",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "| c |\n|---|"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "an empty item",
+    "markdown": ["-", "- a"],
+    "adf": [
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": []
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "the sixth level is the last",
+    "markdown": ["- 1", "  - 2", "    - 3", "      - 4", "        - 5", "          - 6", "            - 7", "              - 8"],
+    "adf": [
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "1"
+                  }
+                ]
+              },
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "2"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "bulletList",
+                        "content": [
+                          {
+                            "type": "listItem",
+                            "content": [
+                              {
+                                "type": "paragraph",
+                                "content": [
+                                  {
+                                    "type": "text",
+                                    "text": "3"
+                                  }
+                                ]
+                              },
+                              {
+                                "type": "bulletList",
+                                "content": [
+                                  {
+                                    "type": "listItem",
+                                    "content": [
+                                      {
+                                        "type": "paragraph",
+                                        "content": [
+                                          {
+                                            "type": "text",
+                                            "text": "4"
+                                          }
+                                        ]
+                                      },
+                                      {
+                                        "type": "bulletList",
+                                        "content": [
+                                          {
+                                            "type": "listItem",
+                                            "content": [
+                                              {
+                                                "type": "paragraph",
+                                                "content": [
+                                                  {
+                                                    "type": "text",
+                                                    "text": "5"
+                                                  }
+                                                ]
+                                              },
+                                              {
+                                                "type": "bulletList",
+                                                "content": [
+                                                  {
+                                                    "type": "listItem",
+                                                    "content": [
+                                                      {
+                                                        "type": "paragraph",
+                                                        "content": [
+                                                          {
+                                                            "type": "text",
+                                                            "text": "6"
+                                                          },
+                                                          {
+                                                            "type": "hardBreak"
+                                                          },
+                                                          {
+                                                            "type": "text",
+                                                            "text": "- 7"
+                                                          },
+                                                          {
+                                                            "type": "hardBreak"
+                                                          },
+                                                          {
+                                                            "type": "text",
+                                                            "text": "  - 8"
+                                                          }
+                                                        ]
+                                                      }
+                                                    ]
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "fences: language, tildes, longer ones",
+    "markdown": ["```c++", "a", "```", "", "~~~", "```", "~~~", "", "`````text", "````", "`````"],
+    "normal": ["```c++", "a", "```", "", "````", "```", "````", "", "`````text", "````", "`````"],
+    "adf": [
+      {
+        "type": "codeBlock",
+        "attrs": {
+          "language": "c++"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "a"
+          }
+        ]
+      },
+      {
+        "type": "codeBlock",
+        "content": [
+          {
+            "type": "text",
+            "text": "```"
+          }
+        ]
+      },
+      {
+        "type": "codeBlock",
+        "attrs": {
+          "language": "text"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "````"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "what follows the language of a fence is kept",
+    "markdown": ["```js title=\"a.js\"", "let a", "```"],
+    "normal": ["`title=\"a.js\"`", "", "```js", "let a", "```"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "title=\"a.js\"",
+            "marks": [
+              {
+                "type": "code"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "codeBlock",
+        "attrs": {
+          "language": "js"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "let a"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "an open fence runs to the end",
+    "markdown": ["```", "# a", "", "b"],
+    "normal": ["```", "# a", "", "b", "```"],
+    "adf": [
+      {
+        "type": "codeBlock",
+        "content": [
+          {
+            "type": "text",
+            "text": "# a\n\nb"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "an empty fence",
+    "markdown": ["```", "```"],
+    "adf": [
+      {
+        "type": "codeBlock",
+        "content": []
+      }
+    ]
+  },
+  {
+    "name": "a table is a code block, its lines unchanged",
+    "markdown": ["Results:", "| Check | Result |", "| :--- | ---: |", "| lint  | **ok** |", "after"],
+    "normal": ["Results:", "", "```", "| Check | Result |", "| :--- | ---: |", "| lint  | **ok** |", "```", "", "after"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Results:"
+          }
+        ]
+      },
+      {
+        "type": "codeBlock",
+        "content": [
+          {
+            "type": "text",
+            "text": "| Check | Result |\n| :--- | ---: |\n| lint  | **ok** |"
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "after"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a line with a pipe is no table",
+    "markdown": ["**Commit:** `abc` · **Result:** pass | fail"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Commit:",
+            "marks": [
+              {
+                "type": "strong"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "abc",
+            "marks": [
+              {
+                "type": "code"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " · "
+          },
+          {
+            "type": "text",
+            "text": "Result:",
+            "marks": [
+              {
+                "type": "strong"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " pass | fail"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a quote holds paragraphs, lists and code",
+    "markdown": ["> a **b**", ">", "> - c", ">", "> ```", "> d", "> ```", "", "> ## e"],
+    "adf": [
+      {
+        "type": "blockquote",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a "
+              },
+              {
+                "type": "text",
+                "text": "b",
+                "marks": [
+                  {
+                    "type": "strong"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "bulletList",
+            "content": [
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "c"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "codeBlock",
+            "content": [
+              {
+                "type": "text",
+                "text": "d"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "blockquote",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "## e"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "rules",
+    "markdown": ["a", "***", "* * *", "___"],
+    "normal": ["a", "", "---", "", "---", "", "---"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "a"
+          }
+        ]
+      },
+      {
+        "type": "rule"
+      },
+      {
+        "type": "rule"
+      },
+      {
+        "type": "rule"
+      }
+    ]
+  },
+  {
+    "name": "everything else is text",
+    "markdown": ["_a_ *b* __c__ ~~d~~ <b>e</b> &amp; \\*f\\* <!-- g --> ![h](https://example.com/h.png) https://example.com", "- [ ] todo", "- [x] done"],
+    "normal": ["_a_ *b* __c__ ~~d~~ <b>e</b> &amp; \\*f\\* <!-- g --> ![h](https://example.com/h.png) https://example.com", "", "- [ ] todo", "- [x] done"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "_a_ *b* __c__ ~~d~~ <b>e</b> &amp; \\*f\\* <!-- g --> ![h](https://example.com/h.png) https://example.com"
+          }
+        ]
+      },
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[ ] todo"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[x] done"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "nobody is mentioned",
+    "markdown": ["@jane, see [~jane] and @jane/team"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "@jane, see [~jane] and @jane/team"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "only http, https and mailto are links",
+    "markdown": ["[a](javascript:alert(1)) [b](data:text/html,b) [c](../c.md) [d](#d) [](https://example.com)"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "[a](javascript:alert(1)) [b](data:text/html,b) [c](../c.md) [d](#d) [](https://example.com)"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "wrong Markdown is text",
+    "markdown": ["**a `b [c](https://example.com", "2 ** 3 ** 4 `` d `", "1) e", "2. f"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "**a `b [c](https://example.com"
+          },
+          {
+            "type": "hardBreak"
+          },
+          {
+            "type": "text",
+            "text": "2 ** 3 ** 4 `` d `"
+          },
+          {
+            "type": "hardBreak"
+          },
+          {
+            "type": "text",
+            "text": "1) e"
+          },
+          {
+            "type": "hardBreak"
+          },
+          {
+            "type": "text",
+            "text": "2. f"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a number that interrupts a paragraph is text, unless it is 1",
+    "markdown": ["born in", "1999. A year", "", "- a", "  1. b"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "born in"
+          },
+          {
+            "type": "hardBreak"
+          },
+          {
+            "type": "text",
+            "text": "1999. A year"
+          }
+        ]
+      },
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              },
+              {
+                "type": "orderedList",
+                "attrs": {
+                  "order": 1
+                },
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "b"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "tabs, carriage returns and control characters",
+    "markdown": ["- a\r", "\t- b\u0007\r", "\r", "c\u001b[1m"],
+    "normal": ["- a", "  - b", "", "c[1m"],
+    "adf": [
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              },
+              {
+                "type": "bulletList",
+                "content": [
+                  {
+                    "type": "listItem",
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "b"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "c[1m"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "an indented line keeps its spaces",
+    "markdown": ["    a", "      b"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "    a"
+          },
+          {
+            "type": "hardBreak"
+          },
+          {
+            "type": "text",
+            "text": "      b"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "an issue of a Jira site is its key once read back",
+    "markdown": ["[DEMO-1](https://your-domain.atlassian.net/browse/DEMO-1) [the ticket](https://your-domain.atlassian.net/browse/DEMO-2)"],
+    "normal": ["DEMO-1 [the ticket](DEMO-2)"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "DEMO-1",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://your-domain.atlassian.net/browse/DEMO-1"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "the ticket",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://your-domain.atlassian.net/browse/DEMO-2"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "marks that would not be read again leave the line as text",
+    "markdown": ["``**`a`**"],
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "``**`a`**"
+          }
+        ]
+      }
+    ]
+  }
+]

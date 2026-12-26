@@ -1,0 +1,339 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+
+import Ajv from 'ajv'
+
+import { spawnSync } from '../../helpers/bounded-child'
+import fromJira from '../../fixtures/adf/from-jira.json'
+import cases from '../../fixtures/adf/markdown.json'
+import records from '../../fixtures/adf/records.json'
+import schema from '../../fixtures/adf/schema.json'
+
+/**
+ * The text converter of the Jira adapter (#1578): `lib/adf.jq` turns Markdown into ADF and back. Every ADF it writes, whatever the text, is checked against
+ * a trimmed copy of the public schema (fixtures/adf/schema.json says where it comes from). `npm run test:jq-compat` runs this file again under the jq of
+ * the GitHub runner.
+ */
+const ROOT = path.resolve(__dirname, '../../../..')
+const LIB = path.join(ROOT, 'scaffolds/skills-templates/tools/jira/lib')
+const WORKFLOW = path.join(ROOT, 'scaffolds/skills-templates/workflow')
+
+interface Node {
+  type: string
+  text?: string
+  attrs?: Record<string, unknown>
+  marks?: { type: string; attrs?: Record<string, unknown> }[]
+  content?: Node[]
+}
+interface Trip {
+  adf: Node
+  /** N(x), the Markdown read back. */
+  normal: string
+  /** N(N(x)). */
+  again: string
+}
+
+function jq<T>(filter: string, input: string): T {
+  const result = spawnSync('jq', ['-c', '-L', LIB, `include "adf"; ${filter}`], { input, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`jq exited ${result.status}: ${result.stderr.slice(0, 2000)}`)
+  return JSON.parse(result.stdout) as T
+}
+
+const TRIP = '(to_adf) as $adf | ($adf | to_markdown) as $normal | {adf: $adf, normal: $normal, again: ($normal | to_adf | to_markdown)}'
+const trips = (texts: string[]): Trip[] => jq<Trip[]>(`map(${TRIP})`, JSON.stringify(texts))
+const trip = (text: string): Trip => trips([text])[0]
+const toMarkdown = (adf: unknown): string => jq<string>('to_markdown', JSON.stringify(adf))
+
+const valid = new Ajv({ strict: false }).compile(schema)
+function expectValid(adf: unknown, of: string): void {
+  if (!valid(adf)) throw new Error(`${JSON.stringify(of.slice(0, 300))} gives an ADF the schema refuses: ${JSON.stringify(valid.errors?.slice(0, 3))}\n${JSON.stringify(adf).slice(0, 1000)}`)
+}
+
+/** The text of every node and what its attributes say, the address of a link once however many nodes it covers. */
+function textOf(node: Node, before?: Node): string {
+  const address = (of?: Node): unknown => of?.marks?.find((mark) => mark.type === 'link')?.attrs?.href
+  const own = (node.text ?? '') + (address(node) === address(before) ? '' : (address(node) ?? ''))
+  return own + (node.attrs?.language ?? '') + (node.attrs?.order ?? '') + (node.content ?? []).map((child, index, all) => textOf(child, all[index - 1])).join('')
+}
+/** The characters of a text that are never Markdown, sorted: the converter may move the Markdown around them, never lose one. */
+const letters = (text: string): string => [...text.replace(/[\s*`[\]()>#+.~_-]/g, '')].sort().join('')
+
+function kinds(node: Node): string[] {
+  return [node.type, ...(node.marks ?? []).map((mark) => mark.type), ...(node.content ?? []).flatMap(kinds)]
+}
+
+describe('Markdown to ADF', () => {
+  const rows = cases.map((row) => ({ ...row, text: row.markdown.join('\n'), normal: (row.normal ?? row.markdown).join('\n') }))
+  let results: Trip[]
+  beforeAll(() => {
+    results = trips(rows.map(({ text }) => text))
+  })
+
+  it.each(rows.map((row, index) => [row.name, row, index] as const))('%s', (_name, row, index) => {
+    expect(results[index].adf).toEqual({ version: 1, type: 'doc', content: row.adf })
+    expect(results[index].normal).toBe(row.normal)
+    expect(results[index].again).toBe(row.normal)
+    expectValid(results[index].adf, row.text)
+  })
+
+  it('writes an empty document for no text at all', () => {
+    expect(jq('to_adf', 'null')).toEqual({ version: 1, type: 'doc', content: [] })
+    expect(trip('').adf).toEqual({ version: 1, type: 'doc', content: [] })
+    expect(trip(' \n\t\n').adf).toEqual({ version: 1, type: 'doc', content: [] })
+  })
+})
+
+describe('the texts the harness writes', () => {
+  const texts = Object.entries(records).map(([name, lines]) => [name, lines.join('\n')] as const)
+
+  it.each(texts)('gives the %s back as it was', (_name, text) => {
+    const { adf, normal, again } = trip(text)
+    expect(normal).toBe(text)
+    expect(again).toBe(text)
+    expectValid(adf, text)
+  })
+
+  it.each(['statuses-solo/3-ai-testing.md', 'statuses/4-ai-testing.md'])('keeps the test report template of %s, its table as a code block', (file) => {
+    const template = /```markdown\n(## Test report[\s\S]*?)\n```/.exec(readFileSync(path.join(WORKFLOW, file), 'utf8'))?.[1] as string
+    const { adf, normal, again } = trip(template)
+    const table = (template.match(/^\|.*(?:\n\|.*)*/m) as RegExpMatchArray)[0]
+    expect(normal).toBe(template.replace(table, `\`\`\`\n${table}\n\`\`\``))
+    expect(normal.split('\n')[0]).toBe('## Test report')
+    expect(again).toBe(normal)
+    expect(adf.content).toContainEqual({ type: 'codeBlock', content: [{ type: 'text', text: table }] })
+    expectValid(adf, template)
+  })
+
+  it('gives the empty record of a spike back, as workflow-cli.sh renders it', () => {
+    const script = readFileSync(path.join(WORKFLOW, 'workflow-cli.sh'), 'utf8')
+    const sections = /^SPIKE_SECTIONS=.*$/m.exec(script)?.[0] as string
+    const functions = ['spike_section_hint', 'render_spike_record'].map((name) => new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}$`, 'm').exec(script)?.[0] as string)
+    const rendered = spawnSync('/bin/bash', ['-c', [sections, ...functions, 'render_spike_record 1 "" "" "" ""'].join('\n')], { encoding: 'utf8' })
+    expect(rendered.stderr).toBe('')
+    const record = rendered.stdout.trimEnd()
+    expect(record).toContain('### Decision')
+    expect(trip(record).normal).toBe(record)
+  })
+})
+
+describe('ADF to Markdown', () => {
+  it.each(fromJira.map((row) => [row.name, row] as const))('%s', (_name, row) => {
+    expect(toMarkdown({ version: 1, type: 'doc', content: row.adf })).toBe(row.markdown.join('\n'))
+  })
+
+  it('answers an empty text for no description, and takes a plain string', () => {
+    expect(toMarkdown(null)).toBe('')
+    expect(toMarkdown({ version: 1, type: 'doc', content: [] })).toBe('')
+    expect(toMarkdown('plain\u001b[31m text')).toBe('plain[31m text')
+  })
+
+  it('says neither who is mentioned nor the site of an issue', () => {
+    const text = toMarkdown({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'mention', attrs: { id: 'account-0001', text: '@Jane Example' } }] },
+        { type: 'mystery', content: [{ type: 'mention', attrs: { id: 'account-0001', text: '@Jane Example' } }] },
+        { type: 'blockCard', attrs: { url: 'https://your-domain.atlassian.net/browse/DEMO-7' } }
+      ]
+    })
+    expect(text).toBe('@someone\n\n@someone\n\nDEMO-7')
+  })
+
+  it('keeps the text of 75 nested nodes, near the depth jq 1.7 reads', () => {
+    const bottom = '{"type":"paragraph","content":[{"type":"text","text":"bottom"}]}'
+    const input = `{"type":"doc","content":[${'{"type":"panel","content":['.repeat(75)}${bottom}${']}'.repeat(75)}]}`
+    expect(jq('to_markdown', input)).toBe('bottom')
+  }, 30_000)
+
+  it('survives a document that is not one', () => {
+    const odd = [
+      { type: 'paragraph', content: 'x' },
+      { type: 'text' },
+      'loose',
+      7,
+      null,
+      { type: 'heading', content: [null] },
+      { type: 7 },
+      { type: 'codeBlock', attrs: 'x' },
+      { type: 'orderedList', attrs: { order: 'x' } }
+    ]
+    expect(toMarkdown({ type: 'doc', content: odd })).toContain('[content not shown: unknown]')
+  })
+})
+
+describe('hostile text', () => {
+  const big = 30_000
+  const nested = Array.from({ length: 500 }, (_, level) => `${'  '.repeat(level)}- level${level}`).join('\n')
+  const hostile: [string, string][] = [
+    ['an open fence', 'before\n\n```js\nlet a\n\n# not a title'],
+    ['a fence in a fence', '````md\n```js\nlet a\n```\n````'],
+    ['a fence in a list, closed outside it', '- a\n  ```\n  x\n```\ny'],
+    ['control characters', 'a\u0000b\u001b[31mc\u0007 \u009b2J \u202egnp.exe\u202c **d\u0001**'],
+    ['control characters between backticks', '`\u0001``\u0001``` a `'],
+    ['500 nested lists', nested],
+    ['500 list markers on a line', `${'- '.repeat(500)}x`],
+    ['500 quote markers', `${'> '.repeat(500)}x`],
+    ['brackets', '['.repeat(big)],
+    ['closed brackets', `${'['.repeat(big / 2)}${']'.repeat(big / 2)}`],
+    ['links never closed', '[a](http://x'.repeat(big / 10)],
+    ['links with open parentheses', `[a](http://${'(a'.repeat(big / 2)}`],
+    ['links', '[a](http://x.y.z) '.repeat(big / 15)],
+    ['backticks', '`'.repeat(big)],
+    ['runs of backticks, all different', Array.from({ length: 240 }, (_, n) => '`'.repeat(n + 1)).join(' ')],
+    ['pairs of backticks', '`a` '.repeat(big / 4)],
+    ['stars', '*'.repeat(big)],
+    ['opened bold', '**a '.repeat(big / 4)],
+    ['closed bold', 'a** '.repeat(big / 4)],
+    ['bold', '**a** '.repeat(big / 6)],
+    ['spaces before a letter', `a${' '.repeat(big)}b`],
+    ['spaces at the end', `a${' '.repeat(big)}`],
+    ['spaces', ' '.repeat(big)],
+    ['a table rule', `|a|\n${'|-'.repeat(big / 2)}|`],
+    ['a broken table rule', `|a|\n${'|-'.repeat(big / 2)}|x`],
+    ['number signs', '#'.repeat(big)],
+    ['digits', `${'1'.repeat(big)}. a`],
+    ['short lines', 'a\n'.repeat(big / 2)],
+    ['short items', '- a\n'.repeat(big / 4)],
+    ['fences', '```\n'.repeat(big / 4)],
+    ['rules', '---\n'.repeat(big / 4)]
+  ]
+  // A machine under load is slow, a quadratic one never ends: 30,000 characters take well under 2 seconds on a laptop.
+  const BOUND = 20_000
+
+  it.each(hostile)(
+    '%s: nothing lost, valid, stable, in a bounded time',
+    (_name, text) => {
+      const started = Date.now()
+      const { adf, normal, again } = trip(text)
+      expect(Date.now() - started).toBeLessThan(BOUND)
+      expect(again).toBe(normal)
+      expectValid(adf, text)
+      const kept = text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
+      expect(letters(textOf(adf))).toBe(letters(kept))
+      expect(letters(normal)).toBe(letters(kept))
+    },
+    60_000
+  )
+
+  it('takes about four times the time for four times the text, not sixteen', () => {
+    const line = '- **a** `b` [c](https://example.com/d) x_y_z ``` [ ** (e)\n'
+    const time = (size: number): number => {
+      const text = line.repeat(size)
+      const runs = [0, 1, 2].map(() => {
+        const started = process.hrtime.bigint()
+        trip(text)
+        return Number(process.hrtime.bigint() - started) / 1e6
+      })
+      return Math.min(...runs)
+    }
+    const small = time(150)
+    expect(time(600) / small).toBeLessThan(9)
+  }, 120_000)
+
+  it('converts 32 KB of a report in a bounded time', () => {
+    const report = `## Test report\n\n${'- Scenario 1: `npm test` gives **pass**, see [the run](https://example.com/run/1)\n'.repeat(420)}`
+    expect(report.length).toBeGreaterThan(32_767)
+    const started = Date.now()
+    expect(trip(report).normal).toBe(report.trimEnd())
+    expect(Date.now() - started).toBeLessThan(BOUND)
+  }, 60_000)
+
+  it('shows no control character in any text output', () => {
+    const dirty = '\u001b]0;x\u0007\u009b\u202e'
+    const text = toMarkdown({
+      type: 'doc',
+      content: [
+        { type: `odd${dirty}` },
+        { type: 'expand', attrs: { title: `t${dirty}` }, content: [] },
+        { type: 'paragraph', content: ['emoji', 'status', 'placeholder', 'date'].map((type) => ({ type, attrs: { text: `a${dirty}`, timestamp: `b${dirty}` } })) },
+        { type: 'paragraph', content: [{ type: 'text', text: `c${dirty}`, marks: [{ type: 'link', attrs: { href: `https://example.com/${dirty}` } }] }] },
+        { type: 'blockCard', attrs: { url: `https://example.com/${dirty}` } },
+        { type: 'codeBlock', attrs: { language: `sh${dirty}` }, content: [{ type: 'text', text: `d${dirty}` }] }
+      ]
+    })
+    expect(text).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/)
+  })
+
+  it('runs nothing and expands nothing of what it reads', () => {
+    const text = '$(touch x) `id` \\(env) \\n %s %d "; exit" {{x}} ${HOME} <script>alert(1)</script>'
+    expect(trip(text).normal).toBe(text)
+  })
+})
+
+describe('text read from a file, as the adapter does', () => {
+  const read = (bytes: Buffer): Trip => {
+    const result = spawnSync('jq', ['-n', '-c', '-L', LIB, '--rawfile', 'text', '/dev/stdin', `include "adf"; $text | ${TRIP}`], { input: bytes, encoding: 'utf8' })
+    expect(result.stderr).toBe('')
+    return JSON.parse(result.stdout) as Trip
+  }
+
+  it('takes bytes that are no text, and shows where they were', () => {
+    // 0xff is never UTF-8; ed a0 80 is a surrogate on its own.
+    const { adf, normal, again } = read(Buffer.concat([Buffer.from('a **b'), Buffer.from([0xff]), Buffer.from('** c'), Buffer.from([0xed, 0xa0, 0x80]), Buffer.from(' d')]))
+    expect(normal).toMatch(/^a \*\*b\ufffd\*\* c\ufffd+ d$/)
+    expect(again).toBe(normal)
+    expectValid(adf, normal)
+  })
+
+  it('breaks no character across 64 KiB', () => {
+    const text = `a${'é'.repeat(40_000)}`
+    expect(read(Buffer.from(text)).normal).toBe(text)
+  })
+})
+
+describe('what is never written', () => {
+  it('mentions nobody, and links to http, https and mailto only', () => {
+    const { adf } = trip(
+      '@jane and [~accountid:account-0001] [a](javascript:alert(1)) [b](data:text/html,x) [c](/etc/passwd) [d](JAVASCRIPT:x) [e]( https://example.com) [f](file:///x) [g](https://example.com "title") ![h](https://example.com/i.png)'
+    )
+    expect(kinds(adf)).toEqual(['doc', 'paragraph', 'text'])
+    expect(kinds(trip('[a](https://example.com) [b](http://example.com) [c](mailto:dev@example.com)').adf).filter((kind) => kind === 'link')).toHaveLength(3)
+  })
+})
+
+/** A small generator with a seed: the same texts on every run. */
+function random(seed: number): (below: number) => number {
+  let state = seed
+  return (below) => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0
+    return Math.floor((state / 2 ** 32) * below)
+  }
+}
+
+describe('texts drawn at random from the marks of Markdown', () => {
+  const pieces =
+    '*|**|***|`|``|```|~~~|[|]|](https://e.com/a)|](https://your-domain.atlassian.net/browse/DEMO-1)|](http://e.com/(b))|(|)|!|_|#|## |>|> |- |* |+ |-|1. |7. |999999999. |---|- - -|\n|\n|\n|\n\n|  |    | |   |a|b|c d|é|\u{1F600}|:|x|1|https://e.com/a|\t|\\|<!-- |-->|& '
+      .split('|')
+      .concat(['|', '|---|', '| a | b |\n|---|---|\n', '\r\n', '**[a](https://e.com)**', '**a `b` c**', '```js title=x\n', '\n  ', '\n   '])
+  const draw = (seed: number, count: number, longest: number): string[] => {
+    const next = random(seed)
+    return Array.from({ length: count }, () => Array.from({ length: 1 + next(longest) }, () => pieces[next(pieces.length)]).join(''))
+  }
+  // The longest first: one starts another.
+  const addresses = ['https://your-domain.atlassian.net/browse/DEMO-1', 'https://e.com/a', 'http://e.com/(b)', 'https://e.com']
+  const withoutLinks = (node: Node): Node => ({ ...node, marks: undefined, content: node.content?.map(withoutLinks) })
+
+  it.each([
+    [1, 3000, 8],
+    [2, 1500, 20],
+    [3, 300, 90]
+  ])(
+    'seed %i: %i texts are kept, valid and stable',
+    (seed, count, longest) => {
+      const texts = draw(seed, count, longest)
+      trips(texts).forEach(({ adf, normal, again }, index) => {
+        const text = texts[index]
+        expectValid(adf, text)
+        if (again !== normal) throw new Error(`Not stable: ${JSON.stringify({ text, normal, again })}`)
+        // The number of an item is Markdown, as its dash: only the first of a list is kept. An address may cover two links, and is looked for by itself.
+        const words = (from: string): string => letters(addresses.reduce((rest, address) => rest.split(address).join(''), from).replace(/DEMO-1|[0-9]/g, ''))
+        const written = JSON.stringify(adf)
+        for (const address of addresses) if (text.includes(address) && !written.includes(address)) throw new Error(`Address lost: ${JSON.stringify({ text, adf })}`)
+        if (words(textOf(withoutLinks(adf))) !== words(text)) throw new Error(`Lost in ADF: ${JSON.stringify({ text, adf })}`)
+        if (words(normal) !== words(text)) throw new Error(`Lost in Markdown: ${JSON.stringify({ text, normal })}`)
+      })
+    },
+    120_000
+  )
+})

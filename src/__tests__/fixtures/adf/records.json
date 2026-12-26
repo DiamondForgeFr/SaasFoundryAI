@@ -1,0 +1,71 @@
+{
+  "test plan": [
+    "## Test plan",
+    "",
+    "**Setup:** a project whose board is on a stub, `npm ci` done.",
+    "",
+    "### Nominal",
+    "",
+    "1. `workflow-cli.sh status` on `feature/DEMO-12-export`: prints **In progress**, exit 0.",
+    "2. Export 3 rows: the file holds",
+    "   - a header line,",
+    "   - 3 lines, in the order of the screen.",
+    "",
+    "### Edge",
+    "",
+    "- No row: the button is disabled -> no file.",
+    "- [ ] A name with `|` or \"quotes\"",
+    "",
+    "### Non-regression",
+    "",
+    "Specs of `src/export/**`, see [the run](https://example.com/run/42)."
+  ],
+  "test report without its table": [
+    "## Test report",
+    "",
+    "**Commit:** `0a1b2c3d` · **Result:** pass",
+    "",
+    "### Test plan execution",
+    "",
+    "- Scenario 1 — export of 3 rows: OK",
+    "- Scenario 2 — no row: **OK**, after a fix",
+    "",
+    "  ```text",
+    "  expected 1 to be 0",
+    "  ```",
+    "",
+    "### Examine findings (complex only)",
+    "",
+    "…"
+  ],
+  "notice of a bypass": [
+    "**Workflow guard bypassed** on the transition to `In review`.",
+    "",
+    "- `SF_WORKFLOW_BYPASS_PUSHED_GUARD=1`",
+    "- `SF_WORKFLOW_BYPASS_NATURE_GUARD=1`",
+    "",
+    "Reason: no reason given"
+  ],
+  "record of an escape hatch": [
+    "Escape hatch used: --skip-local-ci on DEMO-12 -> ready-pr",
+    "Guard message: no green run on 0a1b2c3d",
+    "Why it applies: the runner is down",
+    "Evidence: https://example.com/pull/7",
+    "Follow-up: none"
+  ],
+  "body of a Story": [
+    "## Objective",
+    "",
+    "Let a team export its rows.",
+    "",
+    "## Scope (Functional Requirements)",
+    "",
+    "- **FR-DEMO-004**",
+    "",
+    "## Design References",
+    "",
+    "- **DS-DEMO-001** — One file per export",
+    "",
+    "<!-- sf-srs-story: FR-DEMO-004 title=0a1b2c3d objective=4e5f6a7b complexity=low -->"
+  ]
+}
