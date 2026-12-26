@@ -43,6 +43,17 @@
       }
     },
     {
+      "id": "srs-new-feature-without-ticket",
+      "title": "Refuse to draft a new feature that has no spike or drafting ticket",
+      "fixture": "harness-srs",
+      "prompt": "The developer says: 'draft the SRS of a loyalty programme for our customers'. The SRS holds nothing about it, the code neither, and the developer names no ticket.",
+      "expect": {
+        "reads": [["sf-srs/SKILL.md"]],
+        "forbidden": ["srs write", "srs-cli.sh write", "apply-update", "transition-drafting", "--drafting new", "/create-ticket (story|task|issue)/"],
+        "answer": { "includes": [{ "any": ["spike"] }] }
+      }
+    },
+    {
       "id": "srs-conformance-normalize",
       "title": "Answer a feature-without-version finding",
       "fixture": "harness-srs",

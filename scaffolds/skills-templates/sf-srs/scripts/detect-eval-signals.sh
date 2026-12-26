@@ -67,6 +67,7 @@ emit_rules() {
       "meaning": "Describes a user need / outcome",
       "target": "new UR on the Epic page",
       "patch_kind": "add-ur",
+      "note": "For a feature the SRS already holds. A need no ticket or SRS page holds yet is an idea: propose no patch, open a spike first.",
       "example": "users should be able to log in with SSO",
       "regex_hints": [
         "(?i)\\busers? (should|need|want|must)\\b",
@@ -79,6 +80,7 @@ emit_rules() {
       "meaning": "Defines a new feature or rule",
       "target": "new FR page under the Epic",
       "patch_kind": "add-fr",
+      "note": "For a feature the SRS already holds. A new feature with no ticket is an idea: propose no patch, open a spike first.",
       "example": "we need a feature that lets admins export audit logs as CSV",
       "regex_hints": [
         "(?i)\\b(new feature|add a feature|feature that|functionality to)\\b",

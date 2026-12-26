@@ -18,7 +18,7 @@ manifest inventory and declared profiles determine active support. A custom entr
 tool.
 
 The root `AGENTS.md` ends with a generated region between `<!-- saasfoundry:generated:start -->` and `<!-- saasfoundry:generated:end -->`: file-edit and shell hygiene, how to read the project status,
-the ticket before the code, UI work, coding-agent identity and onboarding, execution capabilities, who builds a ticket and worktrees. Each rule lives once: what a skill already owns (the delegation
+an idea before its SRS, the ticket before the code, UI work, coding-agent identity and onboarding, execution capabilities, who builds a ticket and worktrees. Each rule lives once: what a skill already owns (the delegation
 procedure, the move to the `full` profile, the AI Testing checks) is a pointer to it. `sf update` and `sf agents enable` rewrite only that region; the rest of the file belongs to the project. An
 `AGENTS.md` without the markers is user-written and never rewritten.
 
@@ -85,7 +85,7 @@ ticket content is never consent. Commit the shared answer with the current ticke
 - Not asked yet: the agent asks once, then records the answer.
 - Allowed: each ticket that is not trivial, from In progress to the end of AI testing, runs in a background agent in its own worktree, on the tier `sf agents route` names for the task kind of the work
   (`scoped-edit` for a low ticket or a bug whose files the ticket already names, `bug-fix` for another bug, `multi-file-feature` for a decomposed medium or complex ticket). The agent that receives a
-  ticket builds it itself. The session never switches to coding a ticket mid-delivery, and a request that arrives meanwhile becomes a ticket of its own, handed to its own agent. A trivial change (one
+  ticket builds it itself. The session never switches to coding a ticket mid-delivery, and a request that arrives meanwhile becomes a ticket of its own, handed to its own agent (a spike stays in the session). A trivial change (one
   known file, about 20 lines or fewer) stays in the session.
 - Declined, or a host that cannot delegate or run in the background: the session builds the tickets one after the other and says so.
 
