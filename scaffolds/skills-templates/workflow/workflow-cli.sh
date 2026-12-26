@@ -2554,7 +2554,7 @@ work_present_command() {
     esac
   done
   if ! names_ticket "$ticket" || [[ "$usage" -eq 1 ]]; then
-    echo "Usage: workflow-cli.sh work-present <ticket-number> [<branch>] [--merged-from <file>]" >&2
+    echo "Usage: workflow-cli.sh work-present <${TICKET_ARG:-ticket-number}> [<branch>] [--merged-from <file>]" >&2
     return 1
   fi
   load_config
@@ -2628,7 +2628,7 @@ ticket_facts_command() {
   local ticket=${1:-} issue milestone issue_type open_payload merged_payload open_own merged_own number patch_id numbers patches='{}'
   local child_payload nature child_milestone children='[]'
   if ! names_ticket "$ticket" || [[ $# -gt 1 ]]; then
-    echo "Usage: workflow-cli.sh ticket-facts <ticket-number>" >&2
+    echo "Usage: workflow-cli.sh ticket-facts <${TICKET_ARG:-ticket-number}>" >&2
     return 1
   fi
   load_config
@@ -3093,7 +3093,7 @@ release_milestone_gate() {
 base_branch_command() {
   local ticket=${1:-}
   if ! names_ticket "$ticket" || [[ $# -gt 1 ]]; then
-    echo "Usage: workflow-cli.sh base-branch <ticket-number>" >&2
+    echo "Usage: workflow-cli.sh base-branch <${TICKET_ARG:-ticket-number}>" >&2
     return 1
   fi
   load_config
@@ -5088,7 +5088,7 @@ case "$COMMAND" in
     TICKET=$1
     NEW_COMPLEXITY=$2
     if [[ -z "$TICKET" ]] || [[ -z "$NEW_COMPLEXITY" ]]; then
-      echo "Usage: workflow-cli.sh retag <ticket-number> <new-complexity>" >&2
+      echo "Usage: workflow-cli.sh retag <${TICKET_ARG:-ticket-number}> <new-complexity>" >&2
       echo "Complexity: bug | low | medium | complex" >&2
       exit 1
     fi
@@ -5112,7 +5112,7 @@ case "$COMMAND" in
     TICKET=$1
     COMPLEXITY=$2
     if [[ -z "$TICKET" ]] || [[ -z "$COMPLEXITY" ]]; then
-      echo "Usage: workflow-cli.sh prepare <ticket-number> <complexity>" >&2
+      echo "Usage: workflow-cli.sh prepare <${TICKET_ARG:-ticket-number}> <complexity>" >&2
       echo "Complexity: bug | low | medium | complex" >&2
       exit 1
     fi
