@@ -720,9 +720,14 @@ drafting_way() {
 }
 
 # The board clears the drift by itself when the ticket is back where the record says, so this way is open even where a guard refuses the command.
-# It is the only one named for a spike, which no update-status takes to Done, nor out of In progress
+# It is the only one named for a spike, which no update-status takes to Done, nor out of In progress. A ticket whose type became sf-spike after its
+# testing or its review goes back to neither
 drift_way_back() {
   if [[ "$(status_slug "$TICKET_FROM")" != in-progress ]] && ticket_is_spike "$1"; then
+    if is_epic_barred_target "$TICKET_FROM"; then
+      echo "run ${TICKET_MOVE_COMMAND} $1 \"In progress\", since a spike never goes to '${TICKET_FROM}'"
+      return 0
+    fi
     echo "move it back to '${TICKET_FROM}' in $(board_name) itself"
     return 0
   fi
@@ -2888,10 +2893,26 @@ check_convert_ticket() {
   convert_field "The description" '.body | type == "string"' >/dev/null || exit 1
 
   [[ "$state" == OPEN ]] || decide_refuse 2 "${ref} is closed: only an open ticket becomes a spike."
+  # Judged by the last guarded status too, or dragging a ticket back from testing would be a way round this (#1578). GitHub gives no drift
+  if [[ "$WORKFLOW_TOOL" != github-projects ]]; then
+    read_ticket_status "$CONVERT_TICKET" 2>/dev/null || [[ -z "$status" ]] ||
+      decide_refuse 1 "The board status of ${ref} could not be read, nor whether the workflow put it there." ${TICKET_STATUS_WHY:+"$TICKET_STATUS_WHY"}
+    if [[ "$TICKET_DRIFT" == moved && -z "$TICKET_STATUS" ]]; then
+      warn_drift "$CONVERT_TICKET"
+      decide_refuse 2 "${ref} is in a status the workflow does not map: only a ticket in Backlog or In progress becomes a spike."
+    fi
+  fi
   [[ -n "$status" ]] || decide_refuse 2 "${ref} is not on the board: only a ticket in Backlog or In progress becomes a spike." "Add it first: workflow-cli.sh add-to-project ${CONVERT_TICKET}"
   case "$(status_slug "$status")" in
     backlog | in-progress) ;;
     *) decide_refuse 2 "${ref} is in '$(spike_clean <<<"$status")': only a ticket in Backlog or In progress becomes a spike." ;;
+  esac
+  case "$TICKET_DRIFT $(status_slug "$TICKET_FROM")" in
+    "moved backlog" | "moved in-progress") ;;
+    moved*)
+      warn_drift "$CONVERT_TICKET"
+      decide_refuse 2 "The last guarded status of ${ref} is '${TICKET_FROM}': only a ticket in Backlog or In progress becomes a spike." "If its work was taken back, keep the move with the command above, then run this one again."
+      ;;
   esac
   label=$(grep -E "$SRS_DRAFTING_LABELS_REGEX" <<<"$labels" | head -n 1)
   [[ -z "$label" ]] || decide_refuse 2 "${ref} carries '${label}': it drafts the SRS, and ends with it."
@@ -3149,6 +3170,8 @@ spike_convert() {
   [[ "$after" == sf-spike ]] || convert_unfinished "The record of ${ref} is posted, but the type sf-spike was not given: its type is '${after}'."
   echo -e "${GREEN}✓ ${ref} is a spike. Its previous type (${type}), the reason and its description are in its brainstorm record${NC}"
   echo "  Its status, milestone and parent are as they were. Read the record: workflow-cli.sh spike show ${CONVERT_TICKET}"
+  # What check_convert_ticket read: the type records no move, so a drift stands
+  warn_drift "$CONVERT_TICKET"
 }
 
 check_bundled_pr_parent_guard() {

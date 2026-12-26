@@ -766,7 +766,9 @@ workflow-cli.sh spike convert <ticket> --reason "<pourquoi c'est une question>"
   statut, le jalon et le parent du ticket ne changent pas.
 - **Une longue description** se poursuit dans des commentaires titrés `Original description 1a2b3c4d, part 2 of 3`, postés avant la fiche. L'empreinte distingue ses parties de celles d'une autre
   version de la description.
-- **Seulement depuis Backlog ou In progress**, et pour un ticket ouvert.
+- **Seulement depuis Backlog ou In progress**, et pour un ticket ouvert. Sur un tableau qui garde la trace des déplacements contrôlés, comme Jira, le dernier statut contrôlé compte aussi : un ticket
+  ramené à la main depuis les tests, la revue ou Done est refusé, et le message nomme le déplacement qui le reprend. Une conversion n'enregistre aucun déplacement : un ticket déplacé à la main entre
+  Backlog et In progress est converti avec l'avertissement.
 - **Un ticket qui a du code est refusé**, puisqu'un spike se ferme sans revue. La commande cherche une branche (sur origin ou sur votre machine), une pull request (ouverte, fermée ou fusionnée), et un
   commit qui nomme le ticket, sur n'importe quelle branche. Le refus dit ce qu'elle a trouvé.
 - **Sont aussi refusés** : un epic, un ticket qui a des enfants, un ticket de rédaction de la SRS, un enfant livré par la pull request de son parent (`nature:bundled-pr`), et un projet dont le code
