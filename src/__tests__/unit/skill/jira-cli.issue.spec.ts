@@ -1,5 +1,7 @@
-import { readFileSync, writeFileSync } from 'fs'
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'fs'
 import path from 'path'
+
+import { buildWorkflowLabels } from '../../../installers/harness-provisioning'
 
 import { buildSandbox, CLASSIC, type Kind, type Manifest, manifestOf, removeSandbox, runOnSite, type Sandbox, SCOPED, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
 
@@ -62,7 +64,7 @@ describe('every read of a ticket', () => {
     ['get-labels', `${ISSUE}?fields=labels,project&failFast=true`],
     ['get-complexity', `${ISSUE}?fields=labels,project&failFast=true`],
     ['get-issue-type', `${ISSUE}?fields=issuetype,project&properties=sf&failFast=true`],
-    ['get-parent', `${ISSUE}?fields=issuetype,parent,project&failFast=true`]
+    ['get-parent', `${ISSUE}?fields=parent,project&failFast=true`]
   ])('%s makes one call, with a classic and with a scoped token, on both kinds of project', async (command, request) => {
     for (const [kind, env] of [
       ['team-managed', CLASSIC],
@@ -74,7 +76,7 @@ describe('every read of a ticket', () => {
 
   const refusals: [string, (site: Site) => void, string][] = [
     ['moved to another project', (site) => Object.assign(site, { moved: { 'PROJ-12': 'OTHER-3' }, issues: { 'OTHER-3': issue() } }), 'is not in project PROJ any more'],
-    ['that answers with another number', (site) => Object.assign(site, { moved: { 'PROJ-12': 'PROJ-4' } }), 'is not in project PROJ any more'],
+    ['that answers with another number', (site) => Object.assign(site, { moved: { 'PROJ-12': 'PROJ-4' } }), 'Jira answered with another ticket than PROJ-12'],
     ['whose project is another one under the same key', (site) => (site.issues['PROJ-12'].project = 'OTHER'), 'is not in project PROJ any more'],
     ['with a field Jira fails to load', (site) => (site.issues['PROJ-12'].failing = ['labels', 'issuetype', 'parent']), 'HTTP 500'],
     ['that is not there', (site) => delete site.issues['PROJ-12'], 'PROJ-12 was not found'],
@@ -131,8 +133,6 @@ describe('every read of a ticket', () => {
     ['status', 'no summary', (fields: Record<string, unknown>) => delete fields.summary],
     ['get-issue-type', 'no type', (fields: Record<string, unknown>) => delete fields.issuetype],
     ['get-issue-type', 'a type with no id', (fields: Record<string, unknown>) => (fields.issuetype = { subtask: false })],
-    ['get-parent', 'a sub-task with no parent', (fields: Record<string, unknown>) => (delete fields.parent, (fields.issuetype = { id: '10014', subtask: true }))],
-    ['get-parent', 'no parent and no type', (fields: Record<string, unknown>) => (delete fields.parent, delete fields.issuetype)],
     ['get-parent', 'a parent with no key', (fields: Record<string, unknown>) => (fields.parent = { fields: { summary: 'x' } })],
     ['get-parent', 'a parent with no title', (fields: Record<string, unknown>) => (fields.parent = { key: 'PROJ-4' })]
   ])('%s refuses an answer 200 with %s', async (command, _name, change) => {
@@ -144,11 +144,52 @@ describe('every read of a ticket', () => {
     expect(result.stderr).toContain('Jira did not give PROJ-12 whole')
   })
 
-  it.each(['', '{', '[]', 'null', '{}{}'])('refuses an answer 200 that is %j', async (body) => {
-    // JSON.stringify in the server would quote a text: a body that is an object is the only one it sends, so the others are given as such
-    const given: unknown = body === '[]' ? [] : body === 'null' ? null : body
-    const result = await run({ ...siteWith(), answers: { [ISSUE]: { body: given } } }, ['get-labels', 'PROJ-12'])
+  const WHOLE = JSON.stringify({ key: 'PROJ-12', fields: { project: { key: 'PROJ' }, labels: ['ui'] } })
+  it.each([
+    ['empty', ''],
+    ['cut', WHOLE.slice(0, -5)],
+    ['given twice', `${WHOLE}\n${WHOLE}`],
+    ['followed by something else', `${WHOLE}{`],
+    ['a page', '<!DOCTYPE html><title>Log in</title>'],
+    ['a list', '[]'],
+    ['null', 'null'],
+    ['a text', '"ui"']
+  ])('refuses an answer 200 that is %s', async (_name, raw) => {
+    const result = await run({ ...siteWith(), answers: { [ISSUE]: { raw } } }, ['get-labels', 'PROJ-12'])
     expect(result).toMatchObject({ code: 1, stdout: '' })
+    expect(result.stderr).toContain('This is a failure, not an empty answer.')
+  })
+
+  it('takes the answer those are made from', async () => {
+    expect(await run({ ...siteWith(), answers: { [ISSUE]: { raw: WHOLE } } }, ['get-labels', 'PROJ-12'])).toMatchObject({ code: 0, stdout: 'ui\n' })
+  })
+
+  /** Each call of jq in turn fails, or gives nothing with exit 0: what is printed must never pass for an answer. */
+  it.each(
+    [...COMMANDS, 'status --json'].flatMap((command) => [
+      [command, '5'],
+      [command, '0']
+    ])
+  )('%s gives no answer when a jq gives nothing, with exit %s', async (command, code) => {
+    const [name, ...flags] = command.split(' ')
+    const broken = (call: string) => run(siteWith(), [name, 'PROJ-12', ...flags], undefined, { ...CLASSIC, BROKEN_JQ_CALL: call, BROKEN_JQ_EXIT: code })
+    const whole = await broken('')
+    expect(whole.code).toBe(0)
+    const harmless: number[] = []
+    for (let call = 1; call <= whole.jqCalls; call += 1) {
+      const result = await broken(String(call))
+      if (result.code === 0) {
+        expect({ call, stdout: result.stdout }).toEqual({ call, stdout: whole.stdout })
+        harmless.push(call)
+        continue
+      }
+      if (flags.length === 0) expect({ call, stdout: result.stdout }).toEqual({ call, stdout: '' })
+      else expect({ call, json: JSON.parse(result.stdout) as unknown }).toMatchObject({ call, json: { status: '', drift: 'unread', error: 'unreadable' } })
+      expect(result.stderr).not.toBe('')
+      expect(result.stderr).not.toContain('has no parent')
+    }
+    // The first call only checks that the manifest is JSON, by its exit code
+    expect(harmless).toEqual(code === '0' ? [1] : [])
   })
 })
 
@@ -168,7 +209,7 @@ describe('jira-cli.sh status --json', () => {
   })
 
   it('takes --json before the ticket', async () => {
-    expect((await run(siteWith(), ['status', '--json', 'PROJ-12'])).stdout).toContain('"drift": null')
+    expect((await run(siteWith(), ['status', '--json', 'PROJ-12'])).stdout).toContain('"drift":null')
   })
 
   const recorded = (value: unknown): Partial<SiteIssue> => ({ properties: { 'sf.workflow': value } })
@@ -204,7 +245,11 @@ describe('jira-cli.sh status --json', () => {
     expect(code).toBe(0)
     expect(json).toMatchObject({ status: '', statusId: '10042', drift: 'moved', state: 'CLOSED', title: 'Sample ticket' })
     expect(stdout).not.toContain('Abandonn')
-    expect((await run(site, ['status', 'PROJ-12'])).stdout).toBe('Issue PROJ-12: Sample ticket\nState: CLOSED\nStatus: (not mapped: 10042)\n')
+    expect(await run(site, ['status', 'PROJ-12'])).toMatchObject({
+      code: 0,
+      stdout: 'Issue PROJ-12: Sample ticket\nState: CLOSED\nStatus: \n',
+      stderr: 'Notice: Jira holds a status the workflow does not map (10042).\n'
+    })
   })
 
   it('tells the status by its id, never by its name', async () => {
@@ -252,7 +297,7 @@ describe('jira-cli.sh status --json', () => {
   })
 
   it('takes nothing of its messages from the environment', async () => {
-    const env = { ...CLASSIC, JIRA_DIE_JSON: '{"status":"Done"}', JIRA_DIE_NOTE: 'canary', JIRA_KEY: 'OTHER', JIRA_ISSUE: '{}' }
+    const env = { ...CLASSIC, JIRA_DIE_JSON: '{"status":"Done"}', JIRA_DIE_NOTE: 'canary', JIRA_KEY: 'OTHER', JIRA_ANSWER: 'canary' }
     const result = await run(siteWith(), ['status', 'PROJ-99'], undefined, env)
     expect(result).toMatchObject({ code: 1, stdout: '' })
     expect(result.stderr).toBe('Error: PROJ-99 was not found: it does not exist, or the account cannot see it\n')
@@ -264,11 +309,24 @@ describe('jira-cli.sh get-labels and get-complexity', () => {
     ['the four levels, in any case', ['complexity:bug', 'Complexity:Low'], 'complexity: bug\ncomplexity: low\n', 'bug\n'],
     ['one level stored twice', ['Complexity:Medium', 'complexity:medium'], 'complexity: medium\n', 'medium\n'],
     ['labels of the project that look like a level', ['complexity:high', 'complexity-low', 'size:M', 'xcomplexity:low'], 'complexity:high\ncomplexity-low\nsize:M\nxcomplexity:low\n', '(none)\n'],
-    ['the labels of the workflow, as stored', ['nature:internal', 'srs:drafting', 'ui', 'UI'], 'nature:internal\nsrs:drafting\nui\nUI\n', '(none)\n'],
+    ['a label of the workflow stored in two cases', ['ui', 'UI', 'Nature:Internal'], 'ui\nnature:internal\n', '(none)\n'],
+    ['labels of the project that look like one of the workflow', ['SRS:Later', 'Nature:Odd', 'UI-kit', 'Backend'], 'SRS:Later\nNature:Odd\nUI-kit\nBackend\n', '(none)\n'],
     ['no label', [], '', '(none)\n']
   ])('read %s', async (_name, labels, printed, level) => {
     expect(await run(siteWith({ labels }), ['get-labels', 'PROJ-12'])).toMatchObject({ code: 0, stdout: printed, stderr: '' })
     expect(await run(siteWith({ labels }), ['get-complexity', 'PROJ-12'])).toMatchObject({ code: 0, stdout: level })
+  })
+
+  it('gives every label the workflow creates or names as it writes it, whatever case Jira holds', async () => {
+    const named = ['workflow-cli.sh', 'statuses', 'statuses-solo', 'reference', 'SKILL.md'].flatMap((name) => {
+      const at = path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow', name)
+      const files = statSync(at).isDirectory() ? readdirSync(at).map((file) => path.join(at, file)) : [at]
+      return files.flatMap((file) => readFileSync(file, 'utf8').match(/\b(?:srs|nature):[a-z]+(?:-[a-z]+)*\b/g) ?? [])
+    })
+    const labels = [...new Set([...buildWorkflowLabels({ srs: true }).map(({ name }) => name), ...named, 'internal'])]
+    expect(labels).toEqual(expect.arrayContaining(['srs:drafting', 'srs:reviewed', 'nature:bundled-pr', 'ui']))
+    const stored = labels.map((label) => label.replace(': ', ':').toUpperCase())
+    expect((await run(siteWith({ labels: stored }), ['get-labels', 'PROJ-12'])).stdout.split('\n').filter(Boolean)).toEqual(labels)
   })
 
   it('keeps a label on its line', async () => {
@@ -287,7 +345,7 @@ describe('jira-cli.sh get-issue-type', () => {
   const shared = (): Manifest => {
     const manifest = manifestOf('solo')
     manifest.workflow.issueTypes = ['sf-epic', 'sf-task', 'sf-story', 'sf-issue', 'sf-spike'].map((name) => ({ name }))
-    Object.assign(manifest.workflow.jira?.types ?? {}, { 'sf-task': { id: '10011' }, 'sf-spike': { id: '10013' } })
+    Object.assign(manifest.workflow.jira?.types ?? {}, { 'sf-task': { id: '10011' }, 'sf-spike': { id: '10015' } })
     return manifest
   }
   const typeOf = async (type: string, sf?: unknown, manifest = manifestOf('solo')) => {
@@ -308,6 +366,9 @@ describe('jira-cli.sh get-issue-type', () => {
   it.each<[string, string, unknown, string]>([
     ['sf-epic on a story', '10011', { type: 'sf-epic' }, 'sf-task'],
     ['sf-epic on a sub-task', '10014', { type: 'sf-epic' }, 'sf-task'],
+    ['sf-epic on a sub-task, in another case', '10014', { type: 'SF-Epic' }, 'sf-task'],
+    ['sf-spike on a story', '10011', { type: 'sf-spike' }, 'sf-task'],
+    ['a story on a spike', '10015', { type: 'sf-story' }, 'sf-spike'],
     ['a type of another Jira type', '10011', { type: 'sf-issue' }, 'sf-task'],
     ['a type the workflow does not declare', '10014', { type: 'sf-canary' }, 'sf-task'],
     ['a list', '10011', { type: ['sf-task', 'sf-story'] }, 'sf-task'],
@@ -319,18 +380,52 @@ describe('jira-cli.sh get-issue-type', () => {
 
   it.each([
     ['10011', 'sf-story'],
-    ['10013', 'sf-spike'],
+    ['10015', 'sf-spike'],
     ['10014', 'sf-story'],
     ['10014', 'sf-spike']
   ])('reads the property where it chooses between the types of %s: %s', async (id, name) => {
     expect(await typeOf(id, { type: name }, shared())).toEqual({ name, id })
   })
 
+  it('gives the name as the workflow writes it, whatever case the property holds', async () => {
+    expect(await typeOf('10014', { type: 'SF-Spike' }, shared())).toEqual({ name: 'sf-spike', id: '10014' })
+    const manifest = shared()
+    manifest.workflow.issueTypes = ['SF-Spike', 'sf-story'].map((name) => ({ name }))
+    const types = manifest.workflow.jira?.types as Record<string, { id: string }>
+    delete types['sf-spike']
+    types['SF-Spike'] = { id: '10015' }
+    expect(await typeOf('10014', { type: 'sf-spike' }, manifest)).toEqual({ name: 'SF-Spike', id: '10014' })
+    expect(await typeOf('10015', undefined, manifest)).toEqual({ name: 'SF-Spike', id: '10015' })
+  })
+
+  it('refuses a mapping that could hide an Epic or a spike, before it asks Jira', async () => {
+    const hidden = shared()
+    Object.assign(hidden.workflow.jira?.types ?? {}, { 'sf-spike': { id: '10011' } })
+    const twice = shared()
+    twice.workflow.issueTypes.unshift({ name: 'SF-Epic' })
+    for (const [manifest, says] of [
+      [hidden, 'gives the id 10011 to "sf-spike" and to "sf-story", "sf-task"'],
+      [twice, 'write one type in several ways: "SF-Epic", "sf-epic"']
+    ] as const) {
+      const result = (await typeOf('10011', undefined, manifest)) as { stderr: string }
+      expect(result).toMatchObject({ code: 2, stdout: '', requests: [] })
+      expect(result.stderr).toContain(says)
+    }
+  })
+
+  it('takes a sub-task type that is not the mapped one for a type that is not mapped', async () => {
+    const site = siteWith({ type: '10024', properties: {} })
+    site.types.push({ ...(site.types.find(({ id }) => id === '10014') as Site['types'][number]), id: '10024' })
+    const result = await run(site, ['get-issue-type', 'PROJ-12'])
+    expect(result).toMatchObject({ code: 1, stdout: '' })
+    expect(result.stderr).toContain('does not map')
+  })
+
   it('takes the first type in the order of the workflow, not of the mapping', async () => {
     const manifest = shared()
     manifest.workflow.issueTypes.reverse()
     expect(await typeOf('10011', undefined, manifest)).toEqual({ name: 'sf-story', id: '10011' })
-    expect(await typeOf('10013', undefined, manifest)).toEqual({ name: 'sf-spike', id: '10013' })
+    expect(await typeOf('10015', undefined, manifest)).toEqual({ name: 'sf-spike', id: '10015' })
   })
 
   it('still gives sf-epic when the manifest maps it without declaring it', async () => {
@@ -356,7 +451,10 @@ describe('jira-cli.sh get-parent', () => {
   })
 
   it('says that there is none with exit 1, nothing on stdout, and not as an error', async () => {
-    expect(await run(siteWith({ parent: undefined }), ['get-parent', 'PROJ-12'])).toMatchObject({ code: 1, stdout: '', stderr: 'PROJ-12 has no parent.\n' })
+    // A sub-task may have lost its parent: Jira then gives it as any ticket with none
+    for (const type of ['10011', '10014']) {
+      expect(await run(siteWith({ type, parent: undefined }), ['get-parent', 'PROJ-12'])).toMatchObject({ code: 1, stdout: '', stderr: 'PROJ-12 has no parent.\n' })
+    }
   })
 
   it('does not take a parent that failed to load for none', async () => {
@@ -385,7 +483,8 @@ async function probe(site: Site, script: string[]): ReturnType<typeof runOnSite>
 
 describe('what the commands to come stand on', () => {
   const LABELS = 'PUT /rest/api/3/issue/PROJ-12'
-  const RENAME = ['jira_issue PROJ-12 labels', `jira_call PUT /rest/api/3/issue/PROJ-12 '{"labels":["later"]}'`, 'jira_issue PROJ-12 labels', `printf '%s' "$JIRA_ISSUE" | jq -r '.labels[]'`]
+  const FIRST_LABEL = `jira_issue PROJ-12 labels '' '.labels[0]'`
+  const RENAME = [FIRST_LABEL, `jira_call PUT /rest/api/3/issue/PROJ-12 '{"labels":["later"]}'`, FIRST_LABEL, 'echo "$JIRA_ANSWER"']
 
   it('the stub site refuses a write no spec allowed, and fails the run', async () => {
     await expect(probe(siteWith(), RENAME)).rejects.toThrow('PUT /rest/api/3/issue/PROJ-12')
@@ -402,13 +501,13 @@ describe('what the commands to come stand on', () => {
   })
 
   it('a read that fails keeps the words its caller had to say, and leaves none behind when it holds', async () => {
-    const failed = await probe({ ...siteWith(), answers: { [ISSUE]: 403 } }, ["JIRA_DIE_NOTE='The move may have been made.'", 'jira_issue PROJ-12 status'])
+    const failed = await probe({ ...siteWith(), answers: { [ISSUE]: 403 } }, ["JIRA_DIE_NOTE='The move may have been made.'", `jira_issue PROJ-12 status "" .status.id`])
     expect(failed.stderr).toMatch(/HTTP 403.*\nThe move may have been made\.\n$/)
-    const held = await probe(siteWith(), ['jira_issue PROJ-12 status', 'jira_die "later" 2'])
+    const held = await probe(siteWith(), [`jira_issue PROJ-12 status "" .status.id`, 'jira_die "later" 2'])
     expect(held).toMatchObject({ code: 2, stdout: '', stderr: 'Error: later\n' })
   })
 
   it('a field with no shape of its own cannot be asked for', async () => {
-    expect(await probe(siteWith(), ['jira_issue PROJ-12 assignee', 'echo "$JIRA_ISSUE"'])).toMatchObject({ code: 1, stdout: '' })
+    expect(await probe(siteWith(), [`jira_issue PROJ-12 assignee "" '"read"'`, 'echo "$JIRA_ANSWER"'])).toMatchObject({ code: 1, stdout: '' })
   })
 })

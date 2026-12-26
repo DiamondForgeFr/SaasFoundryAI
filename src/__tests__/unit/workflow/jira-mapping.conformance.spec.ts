@@ -118,6 +118,13 @@ describe('a workflow the CLI can write', () => {
     expect(shell(write(manifest), '')).toMatchObject({ status: 0, stderr: '' })
     expect(schemaTakes(manifest.workflow.jira)).toBe(true)
   })
+
+  it.each(Object.entries(WORKFLOW_PRESETS))('holds with one Jira type for every type but the Epic, and no spike: %s', (_name, { issueTypes }) => {
+    const types = Object.fromEntries(['sf-epic', 'sf-story', 'sf-task', 'sf-issue'].map((name) => [name, { id: name === 'sf-epic' ? '10010' : '10011' }]))
+    const manifest = manifestOf({ set: { issueTypes, 'jira.types': types } })
+    expect(readJiraMapping(manifest)).toMatchObject({ ok: true, mapping: { unmappedTypes: ['sf-spike'] } })
+    expect(shell(write(manifest), '')).toMatchObject({ status: 0, stderr: '' })
+  })
 })
 
 const schema = JSON.parse(readFileSync(path.join(ROOT, 'schemas/saasfoundry-manifest.schema.json'), 'utf8')) as { definitions: Record<string, object> }
@@ -131,7 +138,7 @@ describe('the schema', () => {
 
   it('refuses every fault of the shape, and only leaves the content to the readers', () => {
     const left = new Set(cases.filter((row) => row.refused && row.schema !== 'refuses').flatMap((row) => row.refused))
-    expect([...left].sort()).toEqual(['epic-shared', 'status-shared', 'status-unknown', 'status-unmapped', 'subtask-shared', 'tool'])
+    expect([...left].sort()).toEqual(['epic-shared', 'spike-shared', 'status-shared', 'status-unknown', 'status-unmapped', 'subtask-shared', 'tool', 'type-case'])
   })
 })
 

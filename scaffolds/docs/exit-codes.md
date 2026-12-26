@@ -90,7 +90,8 @@ no project key, or when the project or its workflows cannot be read. `jira_type_
 
 The reads of one ticket (`status`, `get-labels`, `get-complexity`, `get-issue-type`, `get-parent`, #1578) exit `1` with nothing on stdout when Jira gave no whole answer: refused, not found, a field
 missing, a ticket that left the project. `get-parent` exits `1` too when there is no parent, and says so on stderr with no `Error:`. `status --json` still prints its object then, with `error`
-(`not-found` or `unreadable`). They exit `2`, before any call, with no project key, and `status` and `get-issue-type` with no mapping that holds.
+(`not-found` or `unreadable`). A status the workflow does not map is an answer, exit `0`: `status` is empty, `statusId` or a notice on stderr gives its Jira id. They exit `2`, before any call, with no
+project key, and `status` and `get-issue-type` with no mapping that holds.
 
 ## The queue of full runs (`sf ci queue run`, #1330)
 

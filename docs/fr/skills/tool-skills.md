@@ -265,6 +265,10 @@ Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s
 .claude/skills/sf-tool-jira/jira-cli.sh verify     # ajoutez --json pour un rapport lisible par un programme
 ```
 
+Les types logiques peuvent partager un type Jira, sauf trois : `sf-epic`, `sf-spike` et le type des sous-tâches ont chacun le leur. Un spike a ses propres règles (ni branche, ni revue), et s'il
+partageait le type d'une story, il serait lu comme une story. Si le projet n'a pas de type disponible, laissez `sf-spike` hors de `workflow.jira.types` : `verify` avertit, rien d'autre ne change, et
+aucun spike ne peut être créé dans Jira.
+
 `describe` donne à chaque type de ticket son `translatedName`, le nom que Jira affiche, dans la langue où il l'affiche. Il aide à distinguer une story d'une tâche, et aucune commande ne le compare.
 
 Le statut Done est celui du workflow qui s'appelle `Done`, ou le dernier si aucun ne porte ce nom. Il doit être dans la catégorie Terminé de Jira, et les statuts qui le précèdent ne doivent pas y

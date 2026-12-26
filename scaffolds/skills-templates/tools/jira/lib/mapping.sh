@@ -84,13 +84,22 @@ JIRA_MAPPING_JQ="$JIRA_NAME_JQ"'
         | fault("status-shared"; "workflow.jira.statuses gives the id " + $id + " to " + listed;
             "Give each status its own Jira status: a move between two of them would change nothing."));
 
-  def type_faults($subtask):
+  # The guards of the workflow read a type without its case, and an Epic and a spike have guards of their own: each keeps one spelling and one Jira type
+  def type_faults($subtask; $declared):
     . as $types | [keys[] | select(. != "sf-epic")] as $others | $types["sf-epic"].id as $epic
+    | [$others[] | select(ascii_downcase == "sf-spike")][0] as $spike
     | ([("sf-epic", "sf-story", "sf-task", "sf-issue") | select(. as $name | $types | has($name) | not)] | select(length > 0)
         | fault("type-required"; "workflow.jira.types has no entry for " + listed; "Add one {\"id\":\"10001\"} for each of them, with the id of its Jira issue type.")),
+      (keys + $declared | unique | group_by(ascii_downcase)[] | select(length > 1)
+        | fault("type-case"; "workflow.issueTypes and workflow.jira.types write one type in several ways: " + listed;
+            "Write it in one way everywhere: the workflow reads a type without its case.")),
       ([($others[] | select($types[.].id == $epic) | shown), (if $subtask == $epic then "subtaskType" else empty end)] | select(length > 0)
         | fault("epic-shared"; "workflow.jira gives the id " + $epic + " to \"sf-epic\" and to " + join(", ");
             "Give sf-epic an issue type of its own: an Epic is one level above the others in Jira.")),
+      (select($spike != null) | $types[$spike].id as $id
+        | [$others[] | select($types[.].id == $id and ascii_downcase != "sf-spike")] | select(length > 0)
+        | fault("spike-shared"; "workflow.jira gives the id " + $id + " to \"" + $spike + "\" and to " + listed;
+            "Give \"" + $spike + "\" an issue type of its own, or remove its entry: a spike that shares one is read as the other type. Without an entry, no spike can be created in Jira.")),
       ([$others[] | select($types[.].id == $subtask)] | select(length > 0)
         | fault("subtask-shared"; "workflow.jira gives the id " + $subtask + " to subtaskType and to " + listed;
             "Give subtaskType the sub-task type of the project, which no other type may use."));
@@ -107,7 +116,7 @@ JIRA_MAPPING_JQ="$JIRA_NAME_JQ"'
         | [$jira | structure_faults]
         | if length > 0 then refused
           else ($workflow.statuses | names | unique_names) as $declared
-            | [($jira.statuses | status_faults($declared)), ($jira.types | type_faults($jira.subtaskType.id))]
+            | [($jira.statuses | status_faults($declared)), ($jira.types | type_faults($jira.subtaskType.id; [$workflow.issueTypes | names[]]))]
             | if length > 0 then refused
               else {
                 state: "ok",

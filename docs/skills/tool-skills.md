@@ -258,6 +258,9 @@ have been applied.
 .claude/skills/sf-tool-jira/jira-cli.sh verify     # add --json for a report a program reads
 ```
 
+The logical types may share a Jira type, except three: `sf-epic`, `sf-spike` and the sub-task type each have their own. A spike has rules of its own (no branch, no review), and one that shared the
+type of a story would be read as a story. If the project has no type to spare, leave `sf-spike` out of `workflow.jira.types`: `verify` warns, nothing else changes, and no spike can be created in Jira.
+
 `describe` gives each issue type its `translatedName`, the name Jira shows, in whatever language that is. It helps you tell a story from a task, and no command compares it.
 
 Done is the status of the workflow named `Done`, or the last one when none has that name. It must be in the Done category of Jira, and the statuses before it must not. A status after it, such as

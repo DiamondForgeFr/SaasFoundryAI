@@ -62,14 +62,15 @@ export interface SiteIssue {
   status: string
   type: string
   labels: string[]
-  /** The key of another issue of the site. */
+  /** The key of another issue of the site. A sub-task may have none, as in Jira. */
   parent?: string
   project?: string
   properties: Record<string, unknown>
   /** The fields Jira fails to load. */
   failing?: string[]
 }
-export type SiteAnswer = number | { body: unknown }
+/** A status, a 200 with this body, or a 200 with this text as it is: an empty, cut or doubled body, or a page. */
+export type SiteAnswer = number | { body: unknown } | { raw: string }
 export interface Site {
   /** By key. */
   issues: Record<string, SiteIssue>
@@ -361,6 +362,7 @@ export interface Sandbox {
   served: { site?: Site }
 }
 
+const textOf = (answer: SiteAnswer): string => (typeof answer === 'number' ? JSON.stringify(PERSONAL) : 'raw' in answer ? answer.raw : JSON.stringify(answer.body))
 const insteadOf = (site: Site, request: string): SiteAnswer | undefined => Object.entries(site.answers).find(([start]) => request.startsWith(start))?.[1]
 
 function answerRequest(site: Site, method: string, at: string, body: string, refuse: (request: string) => void): SiteAnswer {
@@ -394,7 +396,7 @@ export async function buildSandbox(): Promise<Sandbox> {
       const refuse = (refused: string): void => appendFileSync(path.join(s.log, 'forbidden'), `${refused}\n`)
       const given = answerRequest(s.served.site as Site, request.method as string, request.url as string, Buffer.concat(chunks).toString('utf8'), refuse)
       response.writeHead(typeof given === 'number' ? given : 200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify(typeof given === 'number' ? PERSONAL : given.body))
+      response.end(textOf(given))
     })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -402,7 +404,10 @@ export async function buildSandbox(): Promise<Sandbox> {
   for (const folder of [s.log, s.bin, path.join(dir, 'home'), path.join(dir, 'tmp'), path.join(dir, 'site'), path.dirname(skill)]) await mkdir(folder, { recursive: true })
   execFileSync('/bin/cp', ['-R', ADAPTER, skill])
   // Every command the adapter may start records its arguments: `ps` would show them.
-  for (const name of ['jq', 'git', 'stat', 'tr', 'sed', 'dirname']) stub(path.join(s.bin, name), [`printf '%s\\n' "${name} $*" >> "${s.log}/argv"`, `exec "${realTool(name)}" "$@"`])
+  for (const name of ['git', 'stat', 'tr', 'sed', 'dirname']) stub(path.join(s.bin, name), [`printf '%s\\n' "${name} $*" >> "${s.log}/argv"`, `exec "${realTool(name)}" "$@"`])
+  // BROKEN_JQ_CALL=n makes the nth call of jq give nothing, with exit BROKEN_JQ_EXIT
+  const counted = [`echo call >> "${s.log}/jq"`, `[ -z "$BROKEN_JQ_CALL" ] || [ "$(grep -c call "${s.log}/jq")" != "$BROKEN_JQ_CALL" ] || exit "$BROKEN_JQ_EXIT"`]
+  stub(path.join(s.bin, 'jq'), [`printf '%s\\n' "jq $*" >> "${s.log}/argv"`, ...counted, `exec "${realTool('jq')}" "$@"`])
   stub(path.join(s.bin, 'sleep'), [`printf '%s\\n' "$1" >> "${s.log}/sleeps"`])
   for (const name of ['security', 'secret-tool']) stub(path.join(s.bin, name), ['exit 44'])
   stub(path.join(s.bin, 'curl'), [
@@ -434,7 +439,7 @@ async function publish(s: Sandbox, site: Site): Promise<void> {
   s.served.site = site
   const answer = (request: string, body: unknown): void => {
     const instead = insteadOf(site, request)
-    writeFileSync(path.join(folder, fileOf(request)), typeof instead === 'number' ? http(instead, PERSONAL) : http(200, instead ? instead.body : body))
+    writeFileSync(path.join(folder, fileOf(request)), typeof instead === 'number' ? http(instead, PERSONAL) : http(200, instead ? textOf(instead) : body))
   }
 
   const permission = (names: string[]): unknown => ({
@@ -471,6 +476,8 @@ export interface Run {
   stderr: string
   requests: string[]
   bodies: string[]
+  /** How many times jq was called. */
+  jqCalls: number
 }
 const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [])
 
@@ -512,5 +519,5 @@ export async function runOnSite(s: Sandbox, site: Site, manifest: unknown, args:
   expect(argv).not.toMatch(/ref-100|havePermission":|statusReference":/)
   for (const { summary } of Object.values(site.issues)) expect(argv).not.toContain(summary)
   expect(filesOf(s)).toEqual(files)
-  return { ...run, requests: lines(path.join(s.log, 'requests')), bodies: lines(path.join(s.log, 'bodies')) }
+  return { ...run, requests: lines(path.join(s.log, 'requests')), bodies: lines(path.join(s.log, 'bodies')), jqCalls: lines(path.join(s.log, 'jq')).length }
 }
