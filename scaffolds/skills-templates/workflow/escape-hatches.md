@@ -11,7 +11,7 @@ Every hatch the workflow scripts accept: what it switches off, when it is legiti
 1. **Fix the condition first.** Every guard message says how. If the fix takes minutes, do it instead of bypassing.
 2. **An agent never sets a hatch on its own, and a hook enforces it.** It stops, reports the refused transition and the guard message, and asks the developer. A `PreToolUse` hook refuses the Bash call
    of an agent that sets a hatch, passes `--skip-local-ci` or labels the nature of its own ticket, and the scripts refuse the same inside the worktree of a delegated agent (see "Who applies a hatch,
-   and the guard hook"). The developer's explicit instruction is what authorizes a hatch, and the developer is who applies it.
+   and the guard hook"). The developer's explicit instruction authorizes a hatch, and the developer applies it.
 3. **Scope it to one command, and let the developer run it.** The variable is set inline for that command, never with `export`, in a shell profile or in a CI job. The developer types it from the
    primary checkout, in Claude Code with a leading `!`, on any host in their own terminal ("How the developer applies a hatch"):
 
@@ -21,8 +21,8 @@ Every hatch the workflow scripts accept: what it switches off, when it is legiti
    ```
 
 4. **The environment hatches announce themselves.** When `update-status` finds a `SF_WORKFLOW_BYPASS_*` variable set to `1`, it prints a warning naming it and posts a ticket comment listing the
-   variables and `SF_WORKFLOW_BYPASS_REASON` (or "no reason given"). That comment is the minimum: complete it ("Record to leave"). If the comment cannot be posted, the warning says so and the
-   transition goes on: record it by hand.
+   variables and `SF_WORKFLOW_BYPASS_REASON` (or "no reason given"). That comment is the minimum: complete it ("Record to leave"). If it cannot be posted, the warning says so and the transition goes
+   on: record it by hand.
 5. **Value is exactly `1`.** `SF_WORKFLOW_BYPASS_*` variables are honored only when set to `1`.
 6. **Never bypass the CLI itself.** Editing the board by hand, or calling `gh project item-edit` or a raw GraphQL mutation, is not a hatch: it skips every guard at once and leaves no trace. A rejected
    transition is never fixed that way.
