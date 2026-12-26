@@ -254,6 +254,37 @@ describe('the project key in the workflow section of the instructions', () => {
     expect(await run('PROJ')).toBe(0)
     expect(read('AGENTS.md')).toBe(other)
   })
+
+  it("is the project's own words where no switch wrote it", async () => {
+    const mine = section('- **Project Key**: MINE\n')
+    // Never switched: the line stays, whether the file is as it was recorded, edited, or not tracked
+    for (const tracked of [mine, `${section('')}\nedited\n`, undefined]) {
+      lightProject({}, { 'commitlint.config.mjs': SHIPPED, ...(tracked === undefined ? {} : { 'AGENTS.md': tracked }) })
+      write('AGENTS.md', mine)
+      const before = snapshot()
+      expect(await run('--number')).toBe(0)
+      expect(snapshot()).toEqual(before)
+    }
+    // A switch cut short: the file without the line is the one that was recorded, or another file still has keys
+    lightProject({}, { 'commitlint.config.mjs': SHIPPED, 'AGENTS.md': section('') })
+    write('AGENTS.md', mine)
+    expect(await run('--number')).toBe(0)
+    expect(read('AGENTS.md')).toBe(section(''))
+    lightProject({}, { 'commitlint.config.mjs': SHIPPED })
+    write('commitlint.config.mjs', KEYED)
+    write('AGENTS.md', mine)
+    expect(await run('--number')).toBe(0)
+    expect(read('AGENTS.md')).toBe(section(''))
+  })
+
+  it('is told from a line that says more than a key, which stays through a switch and back', async () => {
+    const own = '- **Project Key**: MINE (ours)\n'
+    lightProject({}, { 'commitlint.config.mjs': SHIPPED, 'AGENTS.md': section(own) })
+    expect(await run('PROJ')).toBe(0)
+    expect(read('AGENTS.md')).toBe(section(`- **Project Key**: PROJ\n${own}`))
+    expect(await run('--number')).toBe(0)
+    expect(read('AGENTS.md')).toBe(section(own))
+  })
 })
 
 describe('the project URL of the apps', () => {
@@ -284,6 +315,34 @@ describe('the project URL of the apps', () => {
       expect(manifestOf(path).workflow).not.toHaveProperty('projectUrl')
     }
     expect(manifestOf().workflow?.projectUrl).toBe(SITE)
+    expect(printed()).toContain(`${WEB} follows the root: its own workflow.projectUrl, "${BOARD}", is not kept.`)
+    for (const path of [API, WEB]) expect(printed()).toContain(`${path} follows the root: its own workflow.tool, "github-projects", is not kept.`)
+    expect(printed()).not.toContain(`${API} follows the root: its own workflow.projectUrl`)
+  })
+
+  /** The web app on a tool of its own, that can hold keys. */
+  const onLinear = (projectUrl: string): void => {
+    const child = manifestOf(WEB)
+    write(WEB, JSON.stringify({ ...child, workflow: { ...child.workflow, tool: 'linear', projectUrl } }))
+  }
+
+  it('stays with its tool when that tool can hold keys and the root is not on Jira', async () => {
+    await behind('none', 'https://example.test/board')
+    onLinear('https://example.test/linear')
+    expect(await run('PROJ')).toBe(0)
+    expect(manifestOf(WEB).workflow).toMatchObject({ tool: 'linear', projectUrl: 'https://example.test/linear', ticketKey: { projectKey: 'PROJ' } })
+    expect(printed()).not.toContain(`${WEB} follows the root`)
+  })
+
+  it('goes with its tool when the root is on Jira, and the output repeats no Jira site', async () => {
+    await behind('jira')
+    onLinear(SITE)
+    expect(await run('PROJ')).toBe(0)
+    expect(manifestOf(WEB).workflow).toMatchObject({ tool: 'jira', ticketKey: { projectKey: 'PROJ' } })
+    expect(manifestOf(WEB).workflow).not.toHaveProperty('projectUrl')
+    expect(printed()).toContain(`${WEB} follows the root: its own workflow.tool, "linear", is not kept.`)
+    expect(printed()).toContain(`${WEB} follows the root: its own workflow.projectUrl is not kept.`)
+    expect(printed()).not.toContain('your-domain')
   })
 
   it('is not copied when the caller changes it, and goes when the caller takes it out', async () => {
@@ -651,6 +710,20 @@ describe('a manifest and files that disagree', () => {
     expect(await run('--number')).toBe(0)
     expect(existsSync(at('commitlint.config.mjs.saasfoundry.new'))).toBe(false)
     expect(printed()).toContain('so not written: commitlint.config.mjs')
+  })
+
+  it('takes a proposal of its own away from a file merged by hand too, and leaves one someone changed', async () => {
+    const proposal = 'commitlint.config.mjs.saasfoundry.new'
+    for (const [content, kept] of [
+      [KEYED, false],
+      [`${KEYED}// half merged\n`, true]
+    ] as const) {
+      lightProject({ ticketKey: { style: 'key', projectKey: 'PROJ' } })
+      write('commitlint.config.mjs', `${KEYED}// ours\n`)
+      write(proposal, content)
+      expect(await run('--number')).toBe(0)
+      expect(existsSync(at(proposal))).toBe(kept)
+    }
   })
 })
 

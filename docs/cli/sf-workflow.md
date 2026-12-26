@@ -208,6 +208,8 @@ A generated file you edited is kept, and the new version is put beside it as `<f
 and says what to change. Finish the open work first: a branch or a pull request named after a ticket written the other way is no longer matched. In a multirepo project, run the command in the project
 root.
 
+An app of a multirepo project keeps a tool and a board of its own, unless its tool refuses keys or the root is on Jira: it then takes those of the root, and the command names what the app loses.
+
 If a run is cut short, or the field was set by hand, run the command again with either style: it compares the files with that style and finishes the change.
 
 `sf workflow use` with a GitHub Projects template puts a project with keys back to issue numbers, in the same files. Any other template keeps the key.
