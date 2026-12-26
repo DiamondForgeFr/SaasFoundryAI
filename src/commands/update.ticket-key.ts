@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import chalk from 'chalk'
@@ -43,7 +44,7 @@ export interface TicketKeyReport {
   apps?: string[]
   /** Manifests of the apps that still hold the URL of a site after this update. */
   appsWithUrl?: string[]
-  /** `Project URL` lines still in the workflow section of the instructions after this update: where, never what. */
+  /** Lines that still hold the host of a URL this update found, or a `Project URL` in the workflow section, after this update: where, never what. */
   siteLines?: JiraSiteLine[]
   /** This folder is an app beside its root, whose own `sf update` brings the files to the key. */
   runInRoot?: true
@@ -113,11 +114,27 @@ const realPathOf = (path: string): string | undefined => {
   }
 }
 
-/** The `Project URL` lines left in the instructions, a dry run counting the files it would write as written. */
-async function siteLinesLeft(key: TicketKeyStyle | undefined, foreseen: string[]): Promise<JiraSiteLine[]> {
+/** The `workflow.projectUrl` of the root and of its apps, by folder, as this update found them. Only here: a report holds none. */
+type UrlsFound = Map<string, string>
+
+async function urlsFound(before: SaaSFoundryManifest, after: SaaSFoundryManifest): Promise<UrlsFound> {
+  const found: UrlsFound = new Map()
+  const add = (folder: string, workflow: AppWorkflow | undefined): void => {
+    if (typeof workflow?.projectUrl === 'string' && boardUrlOf(workflow) === undefined) found.set(folder, workflow.projectUrl)
+  }
+  add('.', before.workflow)
+  for (const { path, workflow } of await appWorkflows(after)) add(dirname(path), workflow)
+  return found
+}
+
+/** The lines that still hold a site, or a `Project URL` in the workflow section, a dry run counting the files it would write as written. */
+async function siteLinesLeft(urls: UrlsFound, key: TicketKeyStyle | undefined, foreseen: string[]): Promise<JiraSiteLine[]> {
   // CLAUDE.md is often a link to the AGENTS.md beside it
   const written = new Set(foreseen.map(realPathOf))
-  return findJiraSiteLines('.', await appDirectories('.'), (file, text) => (key?.style === 'key' && text && written.has(realPathOf(file)) ? withProjectKeyLine(text, key.projectKey) : text))
+  return findJiraSiteLines('.', await appDirectories('.'), {
+    sites: [...urls.values()],
+    asWritten: (file, text) => (key?.style === 'key' && text && written.has(realPathOf(file)) ? withProjectKeyLine(text, key.projectKey, [urls.get('.'), urls.get(dirname(file))]) : text)
+  })
 }
 
 /** Brings the files to the key and says what was done and what is left. A dry run writes and prints nothing: it returns the report. `undefined` when there is nothing to say. */
@@ -140,15 +157,18 @@ export async function followTicketKey({ before, after, dryRun, mutate }: TicketK
     byHand: []
   }
 
+  // Read before the change, which takes them out of the apps
+  const urls = await urlsFound(before, after)
+  const formerUrl = urls.get('.')
   let change: TicketKeyChange | undefined
   if (key && kept !== 'contradiction' && !besideRoot) {
     const apps = (await appWorkflows(after)).filter(({ workflow }) => differs(workflow, after, key)).map(({ path }) => path)
     if (apps.length > 0) report.apps = apps
     else {
       try {
-        const planned = await applyTicketKey('.', key, { dryRun: true, mutate: (step) => step(clone(after)) })
+        const planned = await applyTicketKey('.', key, { dryRun: true, formerUrl, mutate: (step) => step(clone(after)) })
         // Nothing to write once the key was there: what a developer keeps edited is not proposed again on every update
-        if (fromUrl || planned.written.length > 0) change = dryRun ? planned : await applyTicketKey('.', key, { mutate })
+        if (fromUrl || planned.written.length > 0) change = dryRun ? planned : await applyTicketKey('.', key, { mutate, formerUrl })
       } catch (error) {
         report.refused = error instanceof Error ? error.message : String(error)
         if (!(error instanceof TicketKeyRefusal) && !dryRun) process.exitCode = 1
@@ -162,17 +182,14 @@ export async function followTicketKey({ before, after, dryRun, mutate }: TicketK
 
   const appsWithUrl = await appsHoldingUrl(after, dryRun && change ? key : undefined)
   if (appsWithUrl.length > 0) report.appsWithUrl = appsWithUrl
-  const siteLines = await siteLinesLeft(key, dryRun && change ? change.written : [])
+  const siteLines = await siteLinesLeft(urls, key, dryRun && change ? change.written : [])
   if (siteLines.length > 0) report.siteLines = siteLines
   if (!change && !urlRemoved && !kept && !report.apps && !report.refused && !report.appsWithUrl && !report.siteLines) return undefined
   if (besideRoot) report.runInRoot = true
 
   if (dryRun) return report
   if (change) reportTicketKeyChange({ ...change, written: report.written, switched: fromUrl })
-  if (urlRemoved) {
-    const everywhere = report.siteLines || report.appsWithUrl ? '.' : ', and the site of Jira stays outside the repository.'
-    say(`Removed workflow.projectUrl: ${report.projectKey ? 'the key names the project' : 'it held nothing'}${everywhere}`)
-  }
+  if (urlRemoved) say(`Removed workflow.projectUrl from .saasfoundry.json: ${report.projectKey ? 'the key names the project' : 'it held nothing'}.`)
   logLeft(report)
   console.log()
   return report
@@ -192,12 +209,12 @@ export function logTicketKeyReport(report: TicketKeyReport): void {
 
 /** What only the developer can decide, and the command that does it. */
 function logLeft({ projectKey, urlKept: kept, apps, appsWithUrl, siteLines, runInRoot, refused }: TicketKeyReport): void {
-  if (siteLines) warn(`A \`Project URL\` line still holds the site of Jira: ${siteLines.map(({ file, line }) => `${file} (line ${line})`).join(', ')}`)
+  if (siteLines) warn(`These lines still hold the address of a site, and are kept as they are: ${siteLines.map(({ file, line }) => `${file} (line ${line})`).join(', ')}`)
   if (runInRoot) {
     warn('This folder is one app of a multirepo project, whose root sets the project key. Run `sf update` in the project root, two folders up.')
     return
   }
-  if (siteLines) warn('Remove that line.')
+  if (siteLines) warn('Remove the address of the Jira site from them.')
 
   const remove = 'then remove workflow.projectUrl from .saasfoundry.json.'
   const setKey = `${JIRA_PROJECT_KEY_STEP.replace(/\.$/, '')}, ${remove}`

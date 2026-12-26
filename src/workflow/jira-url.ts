@@ -40,6 +40,17 @@ export function holdsJiraSite(workflow: BoardFields | undefined): boolean {
   return workflow?.tool === 'jira' && Boolean(workflow.projectUrl)
 }
 
+/**
+ * What finds the host of a site in a text, its user, port and case left aside. Undefined for a value with no host, and for github.com. A host of one word, such
+ * as `jira`, is an address only after `//`.
+ */
+export function siteHostPattern(url: string): RegExp | undefined {
+  const host = hostOf(url).replace(/\.$/, '')
+  if (host === '' || isOnGitHub(url)) return undefined
+  const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`${host.includes('.') ? '(?<![a-z0-9.-])' : '//(?:[^/\\s@]*@)?'}${escaped}(?!\\.?[a-z0-9-])`, 'i')
+}
+
 /** The workflow block to write in another file: the same one, without the URL when it is a Jira site. */
 export function withoutJiraSite<T extends BoardFields>(workflow: T): T {
   if (workflow.tool !== 'jira' && !isAtlassianSite(workflow.projectUrl)) return workflow
