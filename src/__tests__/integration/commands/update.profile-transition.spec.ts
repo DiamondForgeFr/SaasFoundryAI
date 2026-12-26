@@ -478,7 +478,7 @@ describe('updateCommand profile transition', () => {
       // #1533 — migration 006 is committed here too, and no later update runs it: its board side is said now, with no call to GitHub in a scripted run.
       const logged = log.mock.calls.map((call) => call.join(' ')).join('\n')
       expect(logged).toContain('Added sf-spike to workflow.issueTypes')
-      expect(logged).toContain('ensure-issue-types')
+      expect(logged).toContain('gh api --method POST orgs/FakeOrg/issue-types')
 
       const manifest = JSON.parse(await readFile('.saasfoundry.json', 'utf8')) as SaaSFoundryManifest & { modules: Record<string, unknown> }
       expect(manifest.manifestVersion).toBe(targetManifestVersion())

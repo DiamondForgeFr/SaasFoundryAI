@@ -62,7 +62,7 @@ import {
   validateTechnicalTransitionOptions,
   validateUpdateOutputOptions
 } from './update.options'
-import { ensureSpikeTypeOnBoard, logSpikeTypeReport, spikeTypeReport } from './update.issue-types'
+import { ensureSpikeTypeOnBoard, logSpikeTypeLeftUndone, logSpikeTypeReport, spikeTypeReport } from './update.issue-types'
 import { handleProfileTransition } from './update.profile-transition'
 import {
   groupByLockfileRoot,
@@ -1455,8 +1455,19 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
   const migrationResult = runManifestMigrations(manifest)
   // The board side of the migration that declares sf-spike (#1533), run once the manifest that declares it is written
   const spikeType = spikeTypeReport(manifest, migrationResult.manifest, migrationResult.appliedMigrations)
-  const bringSpikeTypeToBoard = async (): Promise<void> => {
-    if (spikeType) await ensureSpikeTypeOnBoard(spikeType, { interactive: !nonInteractive && process.stdin.isTTY === true })
+  // The migration does not run again once saved: an update that stops between the two says what is left on the board.
+  let spikeTypeOwed = false
+  const bringSpikeTypeToBoard = async (requestedModules: string[] = []): Promise<void> => {
+    if (!spikeType) return
+    spikeTypeOwed = false
+    try {
+      await ensureSpikeTypeOnBoard(spikeType, { interactive: !nonInteractive && process.stdin.isTTY === true })
+    } catch (error) {
+      // Ctrl-C at the question ends the command, as at every other question: say what it leaves undone
+      logSpikeTypeLeftUndone(spikeType)
+      if (requestedModules.length > 0) console.log(chalk.yellow(`  Not added: ${requestedModules.join(', ')}. Run the same sf update command again to add them.\n`))
+      throw error
+    }
   }
   manifest = migrationResult.manifest
   let requestedProfileTransition: UpdateDryRunReport['profileTransition'] | undefined
@@ -1527,6 +1538,7 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
       }
       if (!dryRun) {
         await persistManifest()
+        spikeTypeOwed = spikeType !== undefined
       }
     }
 
@@ -1919,11 +1931,11 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
     }
 
     // Last of what every update does: the manifest, the skills and the instructions are written, so that nothing depends on GitHub's answer
-    if (!dryRun) await bringSpikeTypeToBoard()
+    const availableModules = getAvailableModules(manifest)
+    if (!dryRun) await bringSpikeTypeToBoard(prefill.selectedModules?.filter((module) => availableModules.some(({ value }) => value === module)))
     else if (spikeType) logSpikeTypeReport(spikeType)
 
     // ─── FLOW 2: Module addition ───
-    const availableModules = getAvailableModules(manifest)
     if (dryRunReport) dryRunReport.moduleAddition.available = availableModules.map((m) => m.value)
 
     // Guard against --add-modules re-requesting an already-installed module.
@@ -2420,6 +2432,9 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
       console.log(chalk.blue('  While MAIL_CATCHER_URL is set in the API .env, emails go there instead of to MailerSend.'))
       console.log()
     }
+  } catch (error) {
+    if (spikeType && spikeTypeOwed) logSpikeTypeLeftUndone(spikeType)
+    throw error
   } finally {
     await manifestLock?.close()
   }
