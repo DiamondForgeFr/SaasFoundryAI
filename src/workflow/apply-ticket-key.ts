@@ -16,7 +16,7 @@ import {
   holdsKeySentence,
   renderCommitlintConfig
 } from './commitlint-config'
-import { boardUrlOf, withoutJiraSite } from './jira-url'
+import { boardUrlOf, legacyJiraUrl, withoutJiraSite } from './jira-url'
 import { readTicketKey, type TicketKeyStyle } from './ticket-key'
 
 type ManifestWorkflow = NonNullable<SaaSFoundryManifest['workflow']>
@@ -52,6 +52,10 @@ export interface TicketKeyChange {
 export interface ApplyTicketKeyOptions {
   /** Changes the caller makes in the same write of the manifest, before the style is checked against the tool (`sf workflow use`). */
   also?: (manifest: SaaSFoundryManifest) => void | Promise<void>
+  /** Hands the manifest to the change, then writes it. `sf update` gives its own: it holds the lock already, and a dry run has the migrated manifest in memory only. */
+  mutate?: (change: (manifest: SaaSFoundryManifest) => Promise<void>) => Promise<unknown>
+  /** Plans and checks the change, and writes nothing: `written` names what a run would write. */
+  dryRun?: boolean
 }
 
 /** Ends the manifest mutation without a write. */
@@ -147,15 +151,16 @@ async function replaceFile(path: string, content: string | Buffer): Promise<void
  * A generated file is written only when `fileHashes` tracks it. An edited one is kept and gets a sidecar. A multirepo app has a manifest of its own, which its
  * hooks read first, so what changes in the root's workflow follows there.
  */
-export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, { also }: ApplyTicketKeyOptions = {}): Promise<TicketKeyChange> {
+export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, options: ApplyTicketKeyOptions = {}): Promise<TicketKeyChange> {
   const root = resolve(projectRoot)
+  const { also, dryRun = false, mutate = (step) => mutateProjectManifestSafe(root, step) } = options
   const manifestPath = join(root, '.saasfoundry.json')
   const journal = new WriteJournal()
   const change: Omit<TicketKeyChange, 'manifest'> = { key: next, switched: false, written: [], sidecars: [], byHand: [], dropped: [] }
   let result: SaaSFoundryManifest | undefined
 
   try {
-    await mutateProjectManifestSafe(root, async (manifest) => {
+    await mutate(async (manifest) => {
       const before = clone(manifest)
       const styleBefore = readTicketKey(before)
       await also?.(manifest)
@@ -178,6 +183,12 @@ export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, 
       // Back to numbers, commitlint goes last: it is what tells a switch that was cut short
       plan.writes = next.style === 'key' ? [...generated.writes, ...sentences] : [...sentences, ...generated.writes]
       await checkWrites(plan)
+      if (dryRun) {
+        const files = plan.writes.map((write) => write.path).filter((path) => !path.endsWith(SIDECAR))
+        change.written.push(...files, ...apps.writes.map((app) => app.path), ...(isDeepStrictEqual(manifest, before) ? [] : ['.saasfoundry.json']))
+        result = manifest
+        throw new NothingToWrite()
+      }
       await removeLeftovers(plan, directories)
 
       for (const write of plan.writes) {
@@ -297,8 +308,11 @@ async function planApps({ root, manifest, next, byHand, dropped }: Plan, altered
       else Object.assign(child.workflow, { [key]: clone(shared[key]) })
     }
     setTicketKey(child, next, rootHadNumbers && childHadNumbers, `${path}: `)
+    // The URL an older manifest holds has nothing left to say once its key is the one of the project (#1577): no loss either
+    const spent = next.style === 'key' && legacyJiraUrl(child).action === 'remove'
+    if (spent) delete child.workflow.projectUrl
     if (isDeepStrictEqual(child, childBefore)) continue
-    for (const field of ['tool', 'projectUrl'] as const) {
+    for (const field of spent ? (['tool'] as const) : (['tool', 'projectUrl'] as const)) {
       const value = childBefore.workflow![field]
       // What the app only had from the root is no loss. The site of a Jira project is not repeated
       if (value && value !== child.workflow[field] && value !== rootBefore?.[field]) dropped.push({ path, field, value: field === 'tool' ? value : boardUrlOf(childBefore.workflow) })

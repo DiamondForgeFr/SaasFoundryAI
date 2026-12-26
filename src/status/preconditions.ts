@@ -5,10 +5,11 @@ import type { HarnessAgent } from '../harness/agent-registry'
 import { CAPTURE_ERROR_WINDOW_DAYS } from '../harness/capture-errors'
 import { hookCliText } from '../harness/hook-cli'
 import { BOOTSTRAP_COMMAND } from '../installers/harness-provisioning'
+import { migration007 } from '../migrations/manifest/007-jira-project-key'
 import { srsTicketGateOf, srsTicketGateSummary } from '../srs/ticket-gate'
 import { boardAdapterStanding, supportedBoardTools } from '../utils/board-adapter-contract'
 import { boardRemediation, JIRA_PROJECT_KEY_STEP, missingBoardDetail, missingJiraSetup } from '../utils/workflow-board'
-import { holdsJiraSite } from '../workflow/jira-url'
+import { holdsJiraSite, legacyJiraUrl } from '../workflow/jira-url'
 import { appPaths, type StatusReport } from './collect'
 import { CODEX_INSTRUCTION_LIMIT, compareCliVersions, compareVersions, MIN_CLAUDE_CODE_VERSION } from './instruction-diagnostics'
 import { checkPersonalSkills } from './personal-skills'
@@ -138,6 +139,7 @@ function checkJiraSite(report: StatusReport): Precondition | undefined {
   if (workflow?.tool !== 'jira') return undefined
   const check = { name: 'jira-site', description: 'No Jira site in the manifest or the instructions' }
   const inManifest = holdsJiraSite(workflow)
+  const migrates = (report.manifest?.manifestVersion ?? 0) < migration007.to && legacyJiraUrl(report.manifest).action === 'remove'
   const lines = (report.jiraSiteLines ?? []).map(({ file, line }) => `\`${file}\` (line ${line})`)
   if (!inManifest && lines.length === 0) return { ...check, status: 'ok' }
   const found = [...(inManifest ? ['`workflow.projectUrl` of `.saasfoundry.json`'] : []), ...lines.map((line) => `the workflow section of ${line}`)]
@@ -146,8 +148,9 @@ function checkJiraSite(report: StatusReport): Precondition | undefined {
     status: 'warn',
     details: `the URL of a Jira project is still in ${found.join(' and in ')}, and the site belongs outside the repository, with the token`,
     remediation: [
-      // The URL is what named the project, so a manifest without a key needs one in its place
-      ...(inManifest ? ['Remove `workflow.projectUrl` from `.saasfoundry.json`.', ...(missingJiraSetup(workflow).projectKey ? [JIRA_PROJECT_KEY_STEP] : [])] : []),
+      // The URL is what named the project, so a manifest without a key needs one in its place. `sf update` does both when it can read the key
+      ...(inManifest && migrates ? ['Run `sf update`: it writes the project key and removes the URL.'] : []),
+      ...(inManifest && !migrates ? ['Remove `workflow.projectUrl` from `.saasfoundry.json`.', ...(missingJiraSetup(workflow).projectKey ? [JIRA_PROJECT_KEY_STEP] : [])] : []),
       ...(lines.length > 0 ? [`Remove the \`Project URL\` line from ${lines.join(' and ')}.`] : [])
     ].join(' ')
   }

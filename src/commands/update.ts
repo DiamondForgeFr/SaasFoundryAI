@@ -64,6 +64,7 @@ import {
   validateUpdateOutputOptions
 } from './update.options'
 import { ensureSpikeTypeOnBoard, logSpikeTypeLeftUndone, logSpikeTypeReport, spikeTypeReport } from './update.issue-types'
+import { followTicketKey, logTicketKeyReport } from './update.ticket-key'
 import { handleProfileTransition } from './update.profile-transition'
 import {
   groupByLockfileRoot,
@@ -1468,6 +1469,9 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
     })
     spikeTypeOwed = false
   }
+  const manifestAsRead = manifest
+  // What the key of a Jira project changes beside the manifest (#1577), foreseen on a dry run and done once the manifest that declares it is written
+  const ticketKeyForeseen = dryRun ? await followTicketKey({ before: manifest, after: migrationResult.manifest, dryRun }) : undefined
   manifest = migrationResult.manifest
   let requestedProfileTransition: UpdateDryRunReport['profileTransition'] | undefined
   const recoveryPending =
@@ -1492,9 +1496,24 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
     if (extraModules.length > 0) {
       throw new Error(`--target-profile cannot be combined with other module additions (${extraModules.join(', ')}). Run a second sf update command for those modules.`)
     }
-    const transition = await handleProfileTransition({ opts, targetProfile, manifest, manifestPath, manifestBytes, cliVersion, conflictStrategy, recoveryPending, spikeType })
+    const transition = await handleProfileTransition({
+      opts,
+      targetProfile,
+      manifest,
+      manifestPath,
+      manifestBytes,
+      cliVersion,
+      conflictStrategy,
+      recoveryPending,
+      spikeType,
+      ticketKey: ticketKeyForeseen
+    })
     // The transition commits the migrated manifest itself, and a later update finds no migration left to run
-    if (transition.applied) await bringSpikeTypeToBoard()
+    if (transition.applied) {
+      const committed = parseManifestText((await readManifestFileSafe(manifestPath)).bytes.toString('utf8'))
+      await followTicketKey({ before: manifestAsRead, after: committed, dryRun: false })
+      await bringSpikeTypeToBoard()
+    }
     if (transition.handled) return
     requestedProfileTransition = transition.profileTransition
     if (transition.addHarness) prefill.selectedModules = [...new Set([...(prefill.selectedModules ?? []), 'harness'])]
@@ -1539,6 +1558,26 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
         await persistManifest()
         spikeTypeOwed = spikeType !== undefined
       }
+    }
+
+    // Before anything that renders from the manifest, and on every update: one that was cut short here is finished by the next (#1577)
+    if (!dryRun) {
+      await followTicketKey({
+        before: manifestAsRead,
+        after: manifest,
+        dryRun,
+        // The lock of the manifest is held here, so the change goes through this update's own snapshot
+        mutate: async (change) => {
+          const current = manifest
+          const next = JSON.parse(JSON.stringify(current)) as SaaSFoundryManifest
+          await change(next)
+          manifest = next
+          await persistManifest().catch((error) => {
+            manifest = current
+            throw error
+          })
+        }
+      })
     }
 
     // The answer to the scan question, applied before the module migrations: the harness migration then reads the recorded choice, and
@@ -1605,6 +1644,12 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
     if (dryRunReport && spikeType) {
       dryRunReport.spikeType = spikeType
       if (spikeType.addedToManifest) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'workflow.issueTypes')
+    }
+    if (dryRunReport && ticketKeyForeseen) {
+      dryRunReport.ticketKey = ticketKeyForeseen
+      if (ticketKeyForeseen.fromUrl) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'workflow.ticketKey')
+      if (ticketKeyForeseen.urlRemoved) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'workflow.projectUrl')
+      logTicketKeyReport(ticketKeyForeseen)
     }
     if (dryRunReport) {
       const dependencyScan = await dependencyScanReport(manifest, prefill.selectedModules?.includes('harness') === true)

@@ -208,7 +208,7 @@
     ".agents/skills/sf-workflow/lib/ticket-key.sh": "9e7b67186bf9a90eee555e0ce91cd1bf6f4037dfd19ffacdc2b9d1a8ea896ce1",
     ".agents/skills/sf-workflow/reference/spikes.md": "6926ab00ed98edef5651c7966039472ee9ae0bbcb24500f470a0be08cda4b79d"
   },
-  "manifestVersion": 5,
+  "manifestVersion": 7,
   "security": {
     "scan": {
       "checks": ["Dependency security / Dependency security"],

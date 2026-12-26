@@ -124,7 +124,7 @@ describe('jira-cli.sh describe', () => {
   })
 
   it.each([
-    ['no project key', { workflow: { tool: 'jira' } }, {}, CLASSIC, 'holds no Jira project key'],
+    ['no project key', { workflow: { tool: 'jira' } }, {}, CLASSIC, 'holds no Jira project key.\n  Run `sf workflow set-ticket-key <KEY>`.'],
     ['a project it cannot see', KEY_ONLY, { 'GET /rest/api/3/project/PROJ': 404 }, CLASSIC, 'Project PROJ does not exist, is archived, or this account cannot see it'],
     ['workflows it cannot read', KEY_ONLY, { 'POST /rest/api/3/workflows/preview': 403 }, SCOPED, 'create one that also has `read:workflow:jira`']
   ])('exits 2 with %s, and says what to do', async (_name, manifest, answers, env, says) => {

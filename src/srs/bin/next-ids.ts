@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { nextFreeIds, nextVersionLabel, readFeatureRegister, REQUIREMENT_CATEGORIES } from '../feature-register'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
-import { rejectUnknownOption, SrsUsageError } from './args'
+import { readManifestJson, rejectUnknownOption, SrsUsageError } from './args'
 
 /**
  * The next version number and the next free requirement ids of one feature, read from the
@@ -49,7 +48,7 @@ export function parseArgs(argv: string[]): NextIdsOptions {
 export async function runNextIds(options: NextIdsOptions, io: NextIdsIO = defaultIO()): Promise<number> {
   let manifest: SrsManifestSubset
   try {
-    manifest = JSON.parse(readFileSync(resolve(options.manifestPath), 'utf8')) as SrsManifestSubset
+    manifest = readManifestJson(resolve(options.manifestPath), 'next-ids')
   } catch (error) {
     io.stderr(`next-ids: cannot read ${options.manifestPath} — ${error instanceof Error ? error.message : String(error)}\n`)
     return 2

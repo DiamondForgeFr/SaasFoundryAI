@@ -71,7 +71,8 @@ The preview lists every file the real update writes, under the section that writ
 A dry-run report also carries `dependencyScan` (the scans the project already has and whether a real run would ask: see [A project that already has a scan](#a-project-that-already-has-a-scan)), and
 `spikeType` when the update brings the `sf-spike` type: `addedToManifest`, and `board`, which is `to-check` (a real interactive run reads the types of `organisation` and asks before it creates one),
 `apps` (the root of a multirepo project: `sf update` has to run in each path of `apps`), `no-board`, `unsupported-host`, `no-organisation`, `unreadable-list` or `other-tool` (see
-[Spikes in an existing project](#spikes-in-an-existing-project)).
+[Spikes in an existing project](#spikes-in-an-existing-project)). A Jira project gets `ticketKey` when the update has something to do or to say about its project key (see
+[The project key of a Jira project](#the-project-key-of-a-jira-project)).
 
 `agentInstructions` is rendered from the project as the template or harness refresh would leave it: a skill file the refresh adds also shows its shared copy under `.agents/skills/`. Each list
 (`update`, `add`, `conflict`, `remove`) holds project-relative paths, so the files of each host read under their directory. The human-readable preview counts them per host, and the real update closes
@@ -229,6 +230,24 @@ The question covers every declared type the organisation lacks, `sf-spike` or an
 ```
 
 A project without the GitHub board skill gets a `gh api` command instead, which creates `sf-spike` alone. In a multirepo project each app has its own manifest: run `sf update` in each app too.
+
+### The project key of a Jira project
+
+An older manifest names its Jira project by a URL, `https://your-domain.atlassian.net/browse/ABC`. A Jira project is now named by its key, and the address of the site stays outside the repository.
+Migration 007 (`jira-project-key`) reads the key in `workflow.projectUrl`, writes it in `workflow.ticketKey` and removes the URL. In the same run, commitlint, the generated instructions and the apps
+of a multirepo project follow the key, as with [`sf workflow set-ticket-key`](/cli/sf-workflow#ticket-keys): commits and branches are then written with `ABC-12`, no longer with `#12`.
+
+A key is never guessed, and no output shows the URL:
+
+| Case                                                    | What `sf update` does                                                                                                            |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `workflow.ticketKey` already has the same key           | Removes the URL.                                                                                                                 |
+| The URL names no key, such as a dashboard               | Keeps the URL. Says to run `sf workflow set-ticket-key <KEY>`, then to remove `workflow.projectUrl`.                             |
+| `workflow.ticketKey` has another key, or issue numbers  | Keeps both, and says the same.                                                                                                   |
+| An app of a multirepo project names another key or tool | Brings no file to the key, names the app and gives the command that makes the whole project follow the root.                     |
+| You edited a file that follows the key                  | Keeps your file, with the new version in `<file>.saasfoundry.new`.                                                               |
+| The run was cut short after the manifest                | The next `sf update` finishes it.                                                                                                |
+| `--dry-run`                                             | Writes nothing. Says which files would follow; with `--json`, under `ticketKey` (`written`, `sidecars`, `byHand`, `urlKept`, …). |
 
 ### CLAUDE.md moves to AGENTS.md (harness v4)
 

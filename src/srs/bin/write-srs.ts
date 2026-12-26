@@ -23,7 +23,7 @@ import {
 import { describeHeldIds, describeNextIds, readFeatureRegister, RequirementCategory } from '../feature-register'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { locatePage, PageLocation, placeFrInExistingVersion, readSrsTree } from '../version-extension'
-import { rejectUnknownOption, runFromCommandLine } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine } from './args'
 
 export interface WriteSrsOptions {
   specPath: string
@@ -421,8 +421,7 @@ function assertFrParentIsVersion(fr: FrSpec, levels: Map<string, PageLevel>, ind
 }
 
 function clearPendingIngestion(manifestPath: string): boolean {
-  const raw = readFileSync(manifestPath, 'utf8')
-  const parsed = JSON.parse(raw) as Record<string, unknown>
+  const parsed = readManifestJson<Record<string, unknown>>(manifestPath, 'write-srs')
   const tools = parsed.tools as Record<string, unknown> | undefined
   const srs = tools?.srs as Record<string, unknown> | undefined
   if (!srs || srs.pendingIngestion === undefined) return false
@@ -536,7 +535,7 @@ export async function runWriteSrs(options: WriteSrsOptions): Promise<number> {
   let manifest: SrsManifestSubset
   let candidates: DraftCandidate[]
   try {
-    manifest = readJson<SrsManifestSubset>(manifestPath, 'write-srs')
+    manifest = readManifestJson<SrsManifestSubset>(manifestPath, 'write-srs')
     candidates = normalizeCandidates(readJson<unknown>(resolve(options.specPath), 'write-srs'))
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)

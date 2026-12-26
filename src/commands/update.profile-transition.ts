@@ -18,6 +18,7 @@ import type { Answers, ProjectPorts, SaaSFoundryManifest } from '../types'
 import { isProjectSlug, setDefaultDbCredentials } from '../utils'
 import { logSpikeTypeReport, type SpikeTypeReport } from './update.issue-types'
 import { buildTechnicalTransitionPrefillFromOptions, type ConflictStrategy, type UpdateCommandOptions, type UpdateDryRunReport, type UpdateTargetProfile } from './update.options'
+import { logTicketKeyReport, type TicketKeyReport } from './update.ticket-key'
 
 export interface ProfileTransitionDecision {
   status: 'ready' | 'blocked' | 'noop'
@@ -153,6 +154,8 @@ export interface HandleProfileTransitionOptions {
   recoveryPending?: boolean
   /** The board side of the pending sf-spike migration (#1533), for the preview of a transition that commits the migrated manifest. */
   spikeType?: SpikeTypeReport
+  /** What the pending Jira project key migration (#1577) changes, for the same preview. */
+  ticketKey?: TicketKeyReport
 }
 
 export interface HandleProfileTransitionResult {
@@ -169,7 +172,7 @@ export interface HandleProfileTransitionResult {
  * harness projects use the recoverable additive technical transaction.
  */
 export async function handleProfileTransition(options: HandleProfileTransitionOptions): Promise<HandleProfileTransitionResult> {
-  const { opts, targetProfile, manifest, manifestPath, manifestBytes, cliVersion, conflictStrategy, recoveryPending = false, spikeType } = options
+  const { opts, targetProfile, manifest, manifestPath, manifestBytes, cliVersion, conflictStrategy, recoveryPending = false, spikeType, ticketKey } = options
   const capabilities = classifyProjectCapabilities(manifest)
   const decision = decideProfileTransition(capabilities, targetProfile)
   const report = baseReport(manifest, cliVersion, conflictStrategy)
@@ -324,10 +327,12 @@ export async function handleProfileTransition(options: HandleProfileTransitionOp
 
     if (opts.dryRun) {
       if (spikeType) report.spikeType = spikeType
+      if (ticketKey) report.ticketKey = ticketKey
       if (opts.json) emitJson(report)
       else {
         console.log(chalk.green(`  Ready: ${plan.summary.add} file(s) would be added; ${plan.summary.compatible} compatible file(s) would be kept.`))
         if (spikeType) logSpikeTypeReport(spikeType)
+        if (ticketKey) logTicketKeyReport(ticketKey)
       }
       return
     }
