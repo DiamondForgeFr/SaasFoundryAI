@@ -373,6 +373,16 @@ describe.each([
       expect(warned.text).not.toContain('take the ticket to a status it does offer')
     })
 
+    it.each([['AI testing'], ['Human testing'], ['In review']])('does not send back to %s a ticket that became a spike since', async (from) => {
+      const scenario = { statuses: 'team' as const, ...SPIKES }
+      const warned = await run({ ...scenario, argv: ['status', '42'] }, dragged('Backlog', from), spike)
+      expect(advised(warned.text)).toEqual(['Backlog', 'In progress'])
+      expect(warned.text).not.toContain('move it back to')
+
+      const taken = await run({ ...scenario, argv: ['update-status', '42', 'In progress'] }, dragged('Backlog', from), spike)
+      expect([taken.code, moves(taken).length]).toEqual(['0', 1])
+    })
+
     it('judges a ticket at a status that is not mapped from its record too', async () => {
       const result = await run({ argv: ['update-status', '42', 'Done'], prs: done }, answer({ status: '', drift: 'moved', record: 'AI testing', rest: { statusId: '10042' } }))
 

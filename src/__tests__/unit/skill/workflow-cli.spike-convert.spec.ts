@@ -709,6 +709,91 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
     })
   })
 
+  if (style === 'key') {
+    describe('a ticket whose moves the board records (#1578)', () => {
+      const put = (file: string, text: string): void => writeFileSync(path.join(dir, file), text)
+      const at = (): string[] => ['status-12', 'guarded-12'].map((file) => readFileSync(path.join(dir, file), 'utf8'))
+      const token = async (): Promise<string> => /--from (\S+)/.exec((await run(['spike', 'show', id])).stderr)?.[1] ?? ''
+      /** The status the board holds, and the one of the last guarded move, empty when none is on record. */
+      const place = (held: string, guarded: string): void => {
+        put('status-12', held)
+        put('guarded-12', guarded)
+        wrapBoard(`if [ "$1" = status ] && [ -f unread ]; then echo "Error: the site did not answer" >&2; exit 1; fi
+if [ "$1 $3" = "status --json" ]; then
+  jq -nc --arg s "$(cat status-12)" --arg r "$(cat guarded-12)" '{status: $s, statusId: "10042", record: (if $r == "" then null else {status: $r, at: "2026-12-26T10:00:00Z"} end), drift: (if $r == "" and $s != "" then "unrecorded" elif $s == $r then null else "moved" end)}'
+  exit
+fi
+[ "$1" != get-labels ] || { jq -r '.labels[].name' issue-12.json; exit; }
+[ "$1" != update-status ] || printf '%s' "$3" > guarded-12`)
+      }
+
+      it.each([
+        ['Backlog', 'Backlog', ''],
+        ['In progress', 'In progress', ''],
+        ['Backlog', '', 'has no guarded move on record'],
+        ['In progress', '', 'has no guarded move on record'],
+        ['In progress', 'Backlog', 'was moved outside the workflow'],
+        ['Backlog', 'In progress', 'was moved outside the workflow']
+      ])('held in %s, last guarded in %j: is converted, records no move, and tells the drift', async (held, guarded, told) => {
+        place(held, guarded)
+        const res = await convert()
+        expect([res.code, type(), at()]).toEqual([0, 'sf-spike', [held, guarded]])
+        if (told === '') expect(res.stderr).toBe('')
+        else expect(res.stderr).toContain(told)
+
+        // It owes its decision as soon as the board or the record says In progress, and none before
+        const owes = [held, guarded].includes('In progress')
+        const left = await run(['update-status', id, 'Backlog'])
+        expect([left.code, at()]).toEqual(owes ? [2, [held, guarded]] : [0, ['Backlog', 'Backlog']])
+        if (owes) expect(left.stderr).toContain('leaves In progress only through it')
+
+        const parked = await run(['decide', id, 'park', '--reason', 'Not now', '--from', await token()])
+        expect([parked.code, at()]).toEqual([0, ['Backlog', 'Backlog']])
+      })
+
+      it.each([
+        ['Backlog', 'AI testing'],
+        ['In progress', 'In review'],
+        ['In progress', 'Done']
+      ])('dragged to %s after %s: is refused, and converted once the workflow takes it back', async (held, guarded) => {
+        place(held, guarded)
+        const before = issue()
+        const res = await convert()
+        expect([res.code, res.stderr]).toEqual([2, expect.stringContaining(`The last guarded status of PROJ-12 is '${guarded}'`)])
+        expect(res.stderr).toContain(`update-status PROJ-12 "${held}"`)
+        expectUntouched(before)
+
+        const kept = await run(['update-status', id, held])
+        expect([kept.code, kept.stderr]).toEqual([0, ''])
+        expect([(await convert()).code, type(), at()]).toEqual([0, 'sf-spike', [held, held]])
+      })
+
+      it('in a status that is not mapped: is refused for that, not as a ticket off the board', async () => {
+        place('', 'In progress')
+        const before = issue()
+        const res = await convert()
+        expect([res.code, res.stderr]).toEqual([2, expect.stringContaining('holds a status the workflow does not map (10042)')])
+        expect(res.stderr).not.toContain('add-to-project')
+        expectUntouched(before)
+      })
+
+      it('is refused when it cannot be told whether the workflow put it there', async () => {
+        place('Backlog', 'AI testing')
+        put('unread', '')
+        const before = issue()
+        const res = await convert()
+        expect([res.code, res.stderr]).toEqual([1, expect.stringContaining('nor whether the workflow put it there')])
+        expect(res.stderr).toContain('the site did not answer')
+        expectUntouched(before)
+      })
+    })
+  } else {
+    it('does not ask the GitHub board for a drift, which it does not know (#1578)', async () => {
+      wrapBoard('[ "$1" != status ] || touch asked')
+      expect([(await convert()).code, existsSync(path.join(dir, 'asked'))]).toEqual([0, false])
+    })
+  }
+
   it('refuses a project that declares no spike, and says how to add the type', async () => {
     const file = path.join(dir, '.saasfoundry.json')
     writeFileSync(file, readFileSync(file, 'utf8').replace('{"name":"sf-spike"},', ''))
