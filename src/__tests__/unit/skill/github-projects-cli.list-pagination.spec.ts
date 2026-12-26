@@ -226,17 +226,20 @@ describe('sf-tool-saasfoundry — plan-milestone.sh counts every board item (#10
   })
 
   // #1577: the owner and the number are cut out of the URL, and a URL of another shape is left whole, so the site would be an argument of `gh`
-  it('refuses a Jira project before it calls gh, and does not show the site of an older manifest', async () => {
+  it.each([
+    ['jira', 'workflow.tool is jira'],
+    ['github-projects', 'workflow.projectUrl is not a board on github.com']
+  ])('refuses a Jira URL before it calls gh, and does not show the site of an older manifest (%s)', async (tool, says) => {
     const sandbox = await buildSandbox({ total: 1 })
     try {
-      await writeFile(path.join(sandbox.dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ' } }))
+      await writeFile(path.join(sandbox.dir, '.saasfoundry.json'), JSON.stringify({ workflow: { tool, projectUrl: 'https://your-domain.atlassian.net/browse/PROJ' } }))
       const calls = path.join(sandbox.dir, 'gh-calls')
       writeFileSync(path.join(sandbox.dir, 'bin', 'gh'), `#!/bin/bash\necho "$@" >> '${calls}'\necho '{}'\n`)
 
       const res = await runCli([], sandbox, PLAN_MILESTONE)
 
       expect(res.code).toBe(1)
-      expect(res.stderr).toContain('workflow.tool is jira')
+      expect(res.stderr).toContain(says)
       expect(res.stdout + res.stderr).not.toContain('your-domain')
       expect(existsSync(calls)).toBe(false)
     } finally {

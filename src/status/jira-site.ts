@@ -18,13 +18,14 @@ export interface JiraSiteLine {
 const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md']
 const PROJECT_URL_LINE = /^\s*(?:[-*+]\s+)?\**Project URL\**\s*:/i
 
-export function findJiraSiteLines(projectRoot: string, appDirs: string[]): JiraSiteLine[] {
+/** `asWritten` gives the text a file is about to have, for a dry run. */
+export function findJiraSiteLines(projectRoot: string, appDirs: string[], asWritten: (file: string, text: string) => string = (_file, text) => text): JiraSiteLine[] {
   const found: JiraSiteLine[] = []
   for (const dir of ['', ...appDirs]) {
     for (const name of INSTRUCTION_FILES) {
       const file = path.posix.join(dir.split(path.sep).join('/'), name)
       let inSection = false
-      textOf(path.join(projectRoot, file))
+      asWritten(file, textOf(path.join(projectRoot, file)))
         .split(/\r?\n/)
         .forEach((text, index) => {
           if (text.startsWith('## ')) inSection = text.startsWith(WORKFLOW_SECTION_MARKER)

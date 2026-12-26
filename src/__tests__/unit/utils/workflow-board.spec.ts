@@ -98,10 +98,18 @@ describe('the URL of a Jira manifest (#1577)', () => {
     'https://atlassian.net.example.test/x',
     ''
   ])('%s is returned as it is', (projectUrl) => {
-    const workflow: WorkflowConfig = { tool: 'github-projects', projectUrl }
+    const workflow: WorkflowConfig = { tool: 'linear', projectUrl }
     expect(boardUrlOf(workflow)).toBe(projectUrl)
     expect(withoutJiraSite(workflow)).toBe(workflow)
+    expect(withoutJiraSite({ tool: 'github-projects', projectUrl }).projectUrl).toBe(projectUrl)
   })
+
+  it.each(['https://jira.example.com/browse/PROJ', 'https://github.com@jira.example.com/browse/PROJ', 'jira.example.com', 'https://github.com.example.com/orgs/x/projects/1'])(
+    '%s is no board of GitHub Projects, which are on github.com: it may be a Jira site of another name',
+    (projectUrl) => {
+      expect(boardUrlOf({ tool: 'github-projects', projectUrl })).toBeUndefined()
+    }
+  )
 
   it('is left out of a copy, and the block it was read from is not changed', () => {
     const workflow: WorkflowConfig = { tool: 'jira', projectUrl: JIRA_URL, ticketKey }

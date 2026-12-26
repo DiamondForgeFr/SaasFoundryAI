@@ -461,7 +461,7 @@ export async function updateGitHubProjectStatuses(projectUrl: string, statuses: 
 
     const match = projectUrl.match(/github\.com\/(orgs|users)\/([^/]+)\/projects\/(\d+)/)
     if (!match) {
-      console.log(chalk.yellow(`⚠️  Unrecognized GitHub Project URL (${projectUrl}) — Status field not updated.`))
+      console.log(chalk.yellow(`⚠️  workflow.projectUrl is not the URL of a GitHub Project (https://github.com/orgs/<owner>/projects/<number>) — Status field not updated.`))
       return false
     }
     const [, kind, owner, number] = match

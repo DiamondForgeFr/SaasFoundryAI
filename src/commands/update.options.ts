@@ -7,14 +7,15 @@ import type { ProjectCapabilities } from '../project-capabilities'
 import type { TechnicalStackDryRunReport } from '../scaffold/technical-stack.planner'
 import type { Answers, DbCredentials, S3Credentials } from '../types'
 import type { SpikeTypeReport } from './update.issue-types'
+import type { TicketKeyReport } from './update.ticket-key'
 import { parseWorkflowFlag } from './workflow-flag'
 
 export type ConflictStrategy = 'keep' | 'replace' | 'save-new'
 /**
- * What an update rewrites in a file it keeps: the CLI version a manifest follows, its file baselines, its language block, its issue types, and the scan
+ * What an update rewrites in a file it keeps: the CLI version a manifest follows, its file baselines, its language block, its issue types, its ticket key, and the scan
  * declaration (`security` of a manifest, `ci.security` of `.molten/project.json`).
  */
-export type ManifestWriteChange = 'version' | 'fileHashes' | 'language' | 'workflow.issueTypes' | 'security' | 'ci.security'
+export type ManifestWriteChange = 'version' | 'fileHashes' | 'language' | 'workflow.issueTypes' | 'workflow.ticketKey' | 'workflow.projectUrl' | 'security' | 'ci.security'
 export type UpdateTargetProfile = 'full'
 
 export interface UpdateCommandOptions {
@@ -132,6 +133,11 @@ export interface UpdateDryRunReport {
    * the project declares no issue type or uses no ticket tool.
    */
   spikeType?: SpikeTypeReport
+  /**
+   * A Jira project named by a URL in an older manifest (#1577): the key read in it, the files the real update brings to that key, and what is left to the
+   * developer. Never holds the URL. Absent when nothing is to be done.
+   */
+  ticketKey?: TicketKeyReport
   /**
    * One dependency scan per project (#1387): the scans the project already has besides the harness's, the developer's recorded choice, whether the
    * real update would ask (interactively, once) and whether the harness may install its own. Absent when the project has no other scan and no choice.

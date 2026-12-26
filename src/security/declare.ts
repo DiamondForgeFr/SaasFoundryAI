@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import inquirer from 'inquirer'
 
 import { readManifestFileSafe, replaceManifestFileSafe } from '../manifest-file'
+import { parseManifestText } from '../manifest-text'
 import type { SaaSFoundryManifest } from '../types'
 import { readMoltenSecurity, writeMoltenSecurity } from './molten-security'
 import {
@@ -194,7 +195,7 @@ export async function declareProjectScan({ projectRoot, manifest, mode, interact
     const manifestPath = join(repoDir, '.saasfoundry.json')
     // A multirepo's repository has its own manifest, unless `sf new` has not projected it yet.
     const snapshot = multirepo ? await readManifestFileSafe(manifestPath).catch(() => undefined) : undefined
-    const own = snapshot ? (JSON.parse(snapshot.bytes.toString('utf8')) as SaaSFoundryManifest) : undefined
+    const own = snapshot ? parseManifestText(snapshot.bytes.toString('utf8')) : undefined
     const current = multirepo ? (own ?? manifest).security?.scan : manifest.security?.scan
 
     const declared = await reconcileRepository({ repoDir, dir: repository.dir, label: repository.label, current, mode, interactive, prompt, choice, propose: proposals?.[repository.dir] })

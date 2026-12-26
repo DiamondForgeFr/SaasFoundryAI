@@ -212,8 +212,8 @@ needs no migration.
 the manifest, and no code compares it. The project key stays in `workflow.ticketKey.projectKey`. No command writes the block yet.
 
 A Jira project has no `workflow.projectUrl`: the site stays with the token, outside the repository. A manifest that still holds one is read, and no command shows the URL or copies it. `sf status`
-warns (`jira-site`) until the field is removed, and the `Project URL` line that an earlier version wrote in the workflow section of the instructions too. A manifest that is not valid JSON is reported
-as such.
+warns (`jira-site`) until the field is removed, which `sf update` does when it can read the project key in it, and the `Project URL` line that an earlier version wrote in the workflow section of the
+instructions too. A manifest that is not valid JSON is reported as such.
 
 ```json
 "jira": {

@@ -1,6 +1,6 @@
 import { jiraKeyFromUrl, legacyJiraUrl } from '../../../workflow/jira-url'
 
-// FR-BRD-003 (#1577), AC-8 and TC-BRD-013: the project key of an older Jira manifest. Every row of the migration table is here; migration 006 applies it.
+// FR-BRD-003 (#1577), AC-8 and TC-BRD-013: the project key of an older Jira manifest. Every row of the migration table is here; migration 007 applies it.
 const SITE = 'https://your-domain.atlassian.net'
 const manifest = (projectUrl: unknown, workflow: object = {}) => ({ workflow: { tool: 'jira', projectUrl, ...workflow } })
 
@@ -37,6 +37,8 @@ const WITHOUT_KEY: [string, string][] = [
   ['an encoded key', `${SITE}/browse/%41BC`],
   ['a ticket number with a leading zero', `${SITE}/browse/ABC-012`],
   ['a ticket as a project', `${SITE}/projects/ABC-12`],
+  ['a project of Bitbucket', 'https://bitbucket.example.com/projects/ABC/repos/app/browse'],
+  ['the list of its repositories', 'https://bitbucket.example.com/projects/ABC/repos'],
   ['two projects', `https://${SITE}/jira/software/projects/OLD/boards/1/browse/ABC`],
   ['a key and a segment that holds none', `${SITE}/projects/abc/browse/ABC`],
   ['the word as the host', 'https://browse/ABC'],

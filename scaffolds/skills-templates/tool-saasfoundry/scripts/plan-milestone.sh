@@ -69,6 +69,8 @@ if [ "$(jq -r '.workflow.tool? // empty' .saasfoundry.json 2>/dev/null)" = "jira
 fi
 PROJECT_URL=$(jq -r '.workflow.projectUrl // empty' .saasfoundry.json)
 [ -z "$PROJECT_URL" ] && { echo "plan-milestone.sh: no workflow.projectUrl in the manifest" >&2; exit 1; }
+# The site of a Jira project can be left here under another tool: it must not reach gh either
+printf '%s' "$PROJECT_URL" | grep -qE '^https?://github\.com/(orgs|users)/[^/]+/projects/[0-9]+' || { echo "plan-milestone.sh: workflow.projectUrl is not a board on github.com" >&2; exit 1; }
 PROJECT_OWNER=$(printf '%s' "$PROJECT_URL" | sed -E 's#.*/(orgs|users)/([^/]+)/projects/.*#\2#')
 PROJECT_NUMBER=$(printf '%s' "$PROJECT_URL" | sed -E 's#.*/projects/([0-9]+).*#\1#')
 REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner')

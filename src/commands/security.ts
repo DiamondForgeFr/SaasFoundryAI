@@ -8,6 +8,7 @@ import type { ExistingScan } from '../installers/dependency-scan-detection'
 import { assertRemovable, readScanChoice, scanGate } from '../installers/dependency-security-choice'
 import type { GithubRepository } from '../lines/protection'
 import { readManifestFileSafe, replaceManifestFileSafe } from '../manifest-file'
+import { parseManifestText } from '../manifest-text'
 import { acquireManifestMutationLock } from '../scaffold/technical-stack.transaction'
 import { classifyBlocker } from '../security/blocker/classify'
 import { CLASSIFY_VERSION, type ClassifyFailure } from '../security/blocker/contract'
@@ -65,7 +66,7 @@ export async function securityDeclareCommand(options: SecurityDeclareOptions = {
     const lock = dryRun ? undefined : await acquireManifestMutationLock(process.cwd())
     try {
       const snapshot = await readManifestFileSafe(MANIFEST_FILE)
-      const manifest = JSON.parse(snapshot.bytes.toString('utf8')) as SaaSFoundryManifest
+      const manifest = parseManifestText(snapshot.bytes.toString('utf8'))
       const mode = dryRun ? 'dry-run' : 'apply'
       const declaration = await declareProjectScan({
         projectRoot: '.',
@@ -119,7 +120,7 @@ export async function securityStatusCommand(options: SecurityStatusOptions = {})
   try {
     if (!(await fileExists(MANIFEST_FILE))) throw new Error(`No ${MANIFEST_FILE} found in the current directory: run this from the root of a SaaSFoundryAI project.`)
     const snapshot = await readManifestFileSafe(MANIFEST_FILE)
-    const manifest = JSON.parse(snapshot.bytes.toString('utf8')) as SaaSFoundryManifest
+    const manifest = parseManifestText(snapshot.bytes.toString('utf8'))
     const scan = await collectDependencyScan(process.cwd(), manifest)
     if (options.json) {
       process.stdout.write(`${JSON.stringify({ securityStatusVersion: 1, dependencyScan: scan }, null, 2)}\n`)
@@ -154,7 +155,7 @@ const jsonScan = (scan: ExistingScan) => ({ repository: scan.repository, source:
 async function readManifest(): Promise<{ snapshot: Awaited<ReturnType<typeof readManifestFileSafe>>; manifest: SaaSFoundryManifest }> {
   if (!(await fileExists(MANIFEST_FILE))) throw new Error(`No ${MANIFEST_FILE} found in the current directory: run this from the root of a SaaSFoundryAI project.`)
   const snapshot = await readManifestFileSafe(MANIFEST_FILE)
-  return { snapshot, manifest: JSON.parse(snapshot.bytes.toString('utf8')) as SaaSFoundryManifest }
+  return { snapshot, manifest: parseManifestText(snapshot.bytes.toString('utf8')) }
 }
 
 /** Write the manifest when it differs from what was read. Returns whether it was written. */
