@@ -6,36 +6,95 @@ jest.mock('child_process', () => ({ ...jest.requireActual('child_process'), exec
 // The Jira adapter declares no contract yet, so the prompts refuse the tool before asking its questions
 jest.mock('../../../utils/board-adapter-contract', () => ({ ...jest.requireActual('../../../utils/board-adapter-contract'), boardToolRefusal: () => undefined }))
 
+import { isProjectKey, promptJiraChoice, promptJiraProjectKey } from '../../../prompts/jira-mapping.prompts'
 import { promptWorkflowConfiguration } from '../../../prompts/workflow.prompts'
+import type { JiraQuestion } from '../../../workflow/jira-proposal'
 
-type Question = { name: string; validate?: (input: string) => boolean | string }
+type Question = { name: string; message: string; default?: unknown; choices?: { name: string; value: string }[]; validate?: (input: string) => boolean | string }
 
 const mockedPrompt = inquirer.prompt as unknown as jest.Mock
-const ASKED = new Error('the Jira questions were asked')
+let asked: Question[]
+
+beforeEach(() => {
+  asked = []
+  jest.spyOn(console, 'log').mockImplementation(() => {})
+})
+afterEach(() => jest.restoreAllMocks())
+
+/** Answers by the name of the question; anything else is refused by the test. */
+function answering(answers: Record<string, unknown>): void {
+  mockedPrompt.mockImplementation(async (questions: Question[]) => {
+    asked.push(...questions)
+    return Object.fromEntries(questions.map(({ name }) => [name, answers[name]]))
+  })
+}
+
+// #1577 — the setup of a workflow has no project to map yet: it asks for no site and no key, and records the types there will be to map
+describe('promptWorkflowConfiguration with Jira', () => {
+  it.each(['solo', 'saasfoundry'] as const)('asks for no site, key or URL, and gives the statuses and the issue types of %s', async (preset) => {
+    answering({ workingBranch: 'develop', prTargetBranch: '' })
+    const { workflow } = await promptWorkflowConfiguration('acme', undefined, preset, 'jira')
+    expect(asked.map(({ name }) => name)).toEqual(['workingBranch', 'prTargetBranch'])
+    expect(JSON.parse(JSON.stringify(workflow))).not.toHaveProperty('projectUrl')
+    expect(workflow).toMatchObject({ tool: 'jira', template: preset === 'solo' ? 'SaaSFoundry Solo' : 'SaaSFoundry AI Workflow' })
+    expect(workflow.statuses).toHaveLength(preset === 'solo' ? 5 : 7)
+    expect(workflow.issueTypes?.map(({ name }) => name)).toEqual(['sf-epic', 'sf-story', 'sf-task', 'sf-issue', 'sf-spike'])
+  })
+})
 
 // #1575, AC-6 — the Jira prompt accepts what `workflow.ticketKey.projectKey` accepts
 describe('the Jira project key question', () => {
-  let logSpy: jest.SpyInstance
-  let validate: (input: string) => boolean | string
+  it.each(['PROJ', 'AB', 'ABC_1', 'A1'])('accepts %s', async (key) => {
+    answering({ projectKey: key })
+    expect(await promptJiraProjectKey('ABC')).toBe(key)
+    expect(asked[0]).toMatchObject({ default: 'ABC' })
+    expect(asked[0].validate?.(key)).toBe(true)
+  })
 
-  beforeAll(async () => {
-    logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+  it.each(['A', '1ABC', 'abc', 'AB-C', '_AB', 'AB ', '', 'ATATT3XFFGF0'])('refuses %j and says what a key looks like', async (key) => {
+    answering({ projectKey: 'PROJ' })
+    await promptJiraProjectKey()
+    expect(isProjectKey(key)).toBe(false)
+    expect(asked[0].validate?.(key)).toContain('Not a project key')
+  })
+})
+
+describe('the question for one status or type', () => {
+  const question = (change: Partial<JiraQuestion> = {}): JiraQuestion => ({
+    part: 'status',
+    logical: 'Ready',
+    choices: [
+      { id: '2', label: '"Picked" (2), to do' },
+      { id: '3', label: '"Doing" (3), in progress' }
+    ],
+    held: false,
+    optional: false,
+    expected: 'a status',
+    ...change
+  })
+
+  it('selects the proposed entry, and says it is one', async () => {
+    answering({ id: '3' })
+    expect(await promptJiraChoice(question({ proposed: '3' }))).toBe('3')
+    expect(asked[0]).toMatchObject({ default: '3', message: expect.stringContaining('proposed') })
+    expect(asked[0].choices?.map(({ value }) => value)).toEqual(['2', '3'])
+  })
+
+  it('with no proposal, selects no status, and asks again until one is chosen', async () => {
+    const replies = ['', '', '2']
     mockedPrompt.mockImplementation(async (questions: Question[]) => {
-      const key = questions.find((question) => question.name === 'projectKey')
-      if (!key?.validate) return { useExisting: false }
-      validate = key.validate
-      throw ASKED
+      asked.push(...questions)
+      return { id: replies.shift() }
     })
-    await expect(promptWorkflowConfiguration('acme', undefined, undefined, 'jira')).rejects.toBe(ASKED)
+    expect(await promptJiraChoice(question())).toBe('2')
+    expect(asked).toHaveLength(3)
+    expect(asked[0].choices?.[0]).toEqual({ name: 'Choose one below', value: '' })
+    expect(asked[0].default).toBe('')
   })
 
-  afterAll(() => logSpy.mockRestore())
-
-  it.each(['PROJ', 'AB', 'ABC_1', 'A1'])('accepts %s', (key) => {
-    expect(validate(key)).toBe(true)
-  })
-
-  it.each(['A', '1ABC', 'abc', 'AB-C', '_AB', 'AB ', ''])('refuses %j and says what a key looks like', (key) => {
-    expect(validate(key)).toContain('Invalid project key')
+  it('lets a type the workflow can do without have none', async () => {
+    answering({ id: '' })
+    expect(await promptJiraChoice(question({ part: 'type', logical: 'sf-spike', optional: true, proposed: '2' }))).toBeUndefined()
+    expect(asked[0].choices?.[0].name).toContain('None')
   })
 })

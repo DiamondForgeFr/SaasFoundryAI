@@ -371,44 +371,14 @@ describe('the site of a Jira project (#1577)', () => {
   })
 
   describe('sf workflow use on a Jira project, once its adapter can be selected', () => {
-    let isTTY: boolean
-    const onTerminal = (value: boolean) => Object.defineProperty(process.stdin, 'isTTY', { value, configurable: true })
-    const manifestWorkflow = async () => JSON.parse(await readFile('.saasfoundry.json', 'utf8')).workflow
-
-    beforeEach(() => {
-      isTTY = process.stdin.isTTY
-      onTerminal(true)
-      mockedRefusal.mockReturnValue(undefined)
-    })
-    afterEach(() => onTerminal(isTTY))
-
-    it('asks for no URL on a terminal, and does not keep the one of the manifest', async () => {
-      await save(jiraManifest())
-      await writeFile('AGENTS.md', '# acme\n')
-      const { text, code } = await run(() => workflowCommand('use', 'solo'))
-
-      expect(code).toBe(0)
-      expect(mockedPrompt).not.toHaveBeenCalled()
-      noSite(text)
-      expect(text).not.toContain('The Jira project is not set up')
-      noSite(await readFile('.saasfoundry.json', 'utf8'))
-      noSite(await readFile('AGENTS.md', 'utf8'))
-      expect(await manifestWorkflow()).toMatchObject({ tool: 'jira', jira: MAPPING, ticketKey: KEY })
-    })
+    // What the command writes, and what it asks, is in workflow.use-jira.spec.ts
+    beforeEach(() => void mockedRefusal.mockReturnValue(undefined))
 
     it('writes no URL in the block, even one it is given', () => {
       const { workflow } = jiraManifest()
       const template = { name: 'SaaSFoundry Solo', workingBranch: 'develop', prTargetBranch: 'develop' }
       expect(workflowAfterUse(workflow, { ...template, tool: 'jira' } as never, 'solo', JIRA_URL).projectUrl).toBeUndefined()
       expect(workflowAfterUse(workflow, { ...template, tool: 'github-projects' } as never, 'solo', GITHUB_URL).projectUrl).toBe(GITHUB_URL)
-    })
-
-    it('says what is missing when the project has no mapping', async () => {
-      await save(jiraManifest({ projectUrl: undefined, jira: undefined }))
-      const { text } = await run(() => workflowCommand('use', 'solo'))
-      expect(text).toContain('⚠️  The Jira project is not set up: no Jira mapping (workflow.jira is missing).')
-      expect(text).toContain(USE)
-      expect(text).not.toContain(LATER)
     })
 
     it('names the command in sf workflow validate and in sf status too, and in the refusal of --create-board by sf new', async () => {

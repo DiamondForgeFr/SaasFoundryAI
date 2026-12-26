@@ -197,7 +197,9 @@ describe('workflowStep', () => {
       prTargetBranch: 'develop'
     })
     expect(result?.workflow?.statuses?.map((status) => status.name)).toEqual(['Backlog', 'In Progress', 'AI Testing', 'In Review', 'Done'])
-    expect(result?.workflow?.issueTypes).toBeUndefined()
+    // Jira needs them: they are what its issue types are mapped to (#1577)
+    expect(result?.workflow?.issueTypes).toHaveLength(5)
+    expect(result?.workflow).not.toHaveProperty('projectUrl')
     expect(result?.aiRules).toMatchObject({ alwaysCreateBranchFromWorking: true, requireHumanCheckOnPushedBranch: true })
     expect(promptWorkflowConfiguration).not.toHaveBeenCalled()
   })

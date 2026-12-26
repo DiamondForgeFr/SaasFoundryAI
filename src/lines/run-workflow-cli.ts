@@ -30,6 +30,8 @@ export interface RunOptions {
   what: string
   /** What the script reads on its standard input (a ticket body, a comment); none by default, and then the input is closed. */
   input?: string
+  /** Kills the script and what it started when it aborts: a process group of its own gets no Ctrl-C from the terminal. */
+  signal?: AbortSignal
 }
 
 /**
@@ -70,6 +72,14 @@ export function runWorkflowCli(script: string, args: string[], options: RunOptio
       kill()
       finish({ kind: 'timeout' })
     }, options.timeoutMs)
+    options.signal?.addEventListener(
+      'abort',
+      () => {
+        kill()
+        finish({ kind: 'error', message: 'interrupted' })
+      },
+      { once: true }
+    )
     child.stdout?.setEncoding('utf8')
     child.stderr?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => {

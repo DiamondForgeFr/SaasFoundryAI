@@ -711,6 +711,24 @@ async function publish(s: Sandbox, site: Site): Promise<void> {
   }
 }
 
+/**
+ * For a spec that runs the CLI, which runs the adapter by itself (#1577): serves the site, and gives the variables its processes need to reach it. `seen` is
+ * what the adapter did since: the requests, and the arguments of every command it started. It fails when one of them is a write or holds a private value.
+ */
+export async function serveSite(s: Sandbox, site: Site, credentials: Record<string, string> = CLASSIC): Promise<Record<string, string>> {
+  await publish(s, site)
+  return { HOME: path.join(s.dir, 'home'), TMPDIR: path.join(s.dir, 'tmp'), PATH: `${s.bin}:${hermeticPath('/usr/bin:/bin')}`, ...credentials }
+}
+export function seen(s: Sandbox): { requests: string[]; argv: string[] } {
+  expect(lines(path.join(s.log, 'forbidden'))).toEqual([])
+  const argv = lines(path.join(s.log, 'argv'))
+  expectNoPrivate(argv.join('\n'))
+  return { requests: lines(path.join(s.log, 'requests')), argv }
+}
+export function expectNoPrivate(text: string): void {
+  expect(PRIVATE.filter((value) => text.includes(value))).toEqual([])
+}
+
 export interface Run {
   code: number
   stdout: string
