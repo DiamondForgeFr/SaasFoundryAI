@@ -596,7 +596,8 @@ signale pas, et rien ne change pour un projet qui l'utilise.
   `workflow-cli.sh update-status <ticket> "<ce statut>"`. Pour revenir en arrière, remettez le ticket à sa place sur le board, ou lancez la même commande avec son dernier statut gardé. Quand le board
   ne propose pas de transition vers un statut, amenez le ticket à un statut qu'il propose, par exemple le premier du workflow, et suivez le workflow à partir de là.
 - Une garde qui dépend de l'endroit d'où vient le ticket juge le passage depuis le dernier statut gardé, et non depuis celui que le board affiche. Un ticket glissé d'AI testing à In review a toujours
-  besoin de ce que ce passage demande, et un spike sorti d'In progress a toujours besoin de sa décision. Un ticket glissé vers AI testing a aussi besoin de ce qu'un passage depuis ce statut demande.
+  besoin de ce que ce passage demande, et un spike sorti d'In progress a toujours besoin de sa décision. Un ticket glissé vers AI testing a aussi besoin de ce qu'un passage depuis ce statut demande,
+  et un spike glissé vers In progress a besoin d'une décision pour en sortir : si c'était une erreur, remettez-le à sa place sur le board même.
 - Un ticket sans passage gardé enregistré, par exemple créé à la main sur le board, est jugé depuis le statut où il se trouve, pour que vous puissiez l'adopter. Son premier `update-status` enregistre
   ce statut, et aucune garde n'a vu comment le ticket y est arrivé. Dans un workflow avec Human testing, amener un tel ticket à In review ou à Done demande ce qu'un passage depuis AI testing demande
   (son label `nature:*`), ou d'enregistrer d'abord un statut antérieur : le message donne la commande.
