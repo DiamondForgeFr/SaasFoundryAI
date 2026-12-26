@@ -246,6 +246,17 @@ describe('the site of a Jira project (#1577)', () => {
       expect((await siteCheck())?.status).toBe('ok')
     })
 
+    it('and so is the URL an app still holds, when the root has none', async () => {
+      await save(jiraManifest({ projectUrl: undefined }))
+      for (const app of ['api', 'web']) await mkdir(`apps/acme-${app}`, { recursive: true })
+      await writeFile('apps/acme-api/.saasfoundry.json', JSON.stringify(jiraManifest()))
+      await writeFile('apps/acme-web/.saasfoundry.json', JSON.stringify(jiraManifest({ projectUrl: undefined })))
+      const check = await siteCheck()
+      expect(check?.status).toBe('warn')
+      expect(check?.details).toContain('`workflow.projectUrl` of `apps/acme-api/.saasfoundry.json`')
+      expect(check?.remediation).toBe('Remove `workflow.projectUrl` from `apps/acme-api/.saasfoundry.json`.')
+    })
+
     it('is not looked for in a GitHub Projects project', async () => {
       await save(manifestOf({ tool: 'github-projects', projectUrl: GITHUB_URL }))
       await writeFile('AGENTS.md', SECTION)

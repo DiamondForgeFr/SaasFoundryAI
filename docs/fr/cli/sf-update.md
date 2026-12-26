@@ -237,26 +237,25 @@ Un projet sans le skill de board GitHub reçoit à la place une commande `gh api
 
 ### La clé d'un projet Jira
 
-Un ancien manifeste désigne son projet Jira par une URL, `https://your-domain.atlassian.net/browse/ABC`. Un projet Jira est maintenant désigné par sa clé, et l'adresse du site reste hors du dépôt. La
-migration 007 (`jira-project-key`) lit la clé dans `workflow.projectUrl`, l'écrit dans `workflow.ticketKey` et retire l'URL. Dans la même exécution, commitlint, les instructions générées et les
-applications d'un projet multirepo suivent la clé, comme avec [`sf workflow set-ticket-key`](/fr/cli/sf-workflow#cles-de-ticket) : les commits et les branches s'écrivent alors avec `ABC-12`, et non
-plus avec `#12`.
+Un ancien manifeste désigne son projet Jira par une URL, `https://your-domain.atlassian.net/browse/ABC`. Un projet Jira est maintenant désigné par sa clé. La migration 007 (`jira-project-key`) lit la
+clé dans `workflow.projectUrl`, l'écrit dans `workflow.ticketKey` et retire l'URL. Dans la même exécution, commitlint, les instructions générées et les applications d'un projet multirepo suivent la
+clé, comme avec [`sf workflow set-ticket-key`](/fr/cli/sf-workflow#cles-de-ticket) : les commits et les branches s'écrivent alors avec `ABC-12`, et non plus avec `#12`.
 
 Une clé n'est jamais devinée, et aucune sortie ne montre l'URL :
 
-| Cas                                                                         | Ce que fait `sf update`                                                                                                        |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `workflow.ticketKey` contient déjà la même clé                              | Retire l'URL.                                                                                                                  |
-| L'URL ne nomme aucune clé, un tableau de bord par exemple                   | Garde l'URL. Dit de lancer `sf workflow set-ticket-key <KEY>`, puis de retirer `workflow.projectUrl`.                          |
-| `workflow.ticketKey` contient une autre clé, ou des numéros d'issue         | Garde les deux, et dit la même chose.                                                                                          |
-| Une application d'un projet multirepo nomme une autre clé ou un autre outil | N'aligne aucun fichier, nomme l'application et donne la commande qui aligne tout le projet sur la racine.                      |
-| Une application contient encore une URL qui ne nomme aucune clé             | Nomme le manifeste de cette application, où vous retirez l'URL (`appsWithUrl`).                                                |
-| Les instructions contiennent la ligne `Project URL` écrite par le CLI       | La remplace par la ligne `Project Key`, à la racine et dans chaque application.                                                |
-| La section workflow contient une autre ligne `Project URL`                  | La garde, et nomme le fichier et la ligne, pas le contenu (`siteLines`).                                                       |
-| `sf update` est lancé dans une application à côté de sa racine              | Dit de le lancer à la racine, qui fixe la clé de tout le projet (`runInRoot`).                                                 |
-| Vous avez modifié un fichier qui suit la clé                                | Garde votre fichier, avec la nouvelle version dans `<fichier>.saasfoundry.new`.                                                |
-| L'exécution a été coupée après le manifeste                                 | Le prochain `sf update` la termine.                                                                                            |
-| `--dry-run`                                                                 | N'écrit rien. Dit quels fichiers suivraient ; avec `--json`, sous `ticketKey` (`written`, `sidecars`, `byHand`, `urlKept`, …). |
+| Cas                                                                                                                                | Ce que fait `sf update`                                                                                                                                |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `workflow.ticketKey` contient déjà la même clé                                                                                     | Retire l'URL.                                                                                                                                          |
+| L'URL ne nomme aucune clé, un tableau de bord par exemple                                                                          | Garde l'URL. Dit de lancer `sf workflow set-ticket-key <KEY>`, puis de retirer `workflow.projectUrl`.                                                  |
+| `workflow.ticketKey` contient une autre clé, ou des numéros d'issue                                                                | Garde les deux, et dit la même chose.                                                                                                                  |
+| Une application d'un projet multirepo nomme une autre clé ou un autre outil                                                        | N'aligne aucun fichier, nomme l'application et donne la commande qui aligne tout le projet sur la racine.                                              |
+| Une application contient encore une URL qui ne nomme aucune clé                                                                    | Nomme le manifeste de cette application, où vous retirez l'URL (`appsWithUrl`).                                                                        |
+| La ligne `Project URL` de la section workflow contient l'URL du manifeste                                                          | Remplace la ligne par la ligne `Project Key`, à la racine et dans chaque application.                                                                  |
+| `AGENTS.md`, `CLAUDE.md` ou `README.md` contient ailleurs l'hôte de l'ancienne URL, ou la section workflow une autre `Project URL` | Garde la ligne, et nomme le fichier et le numéro de ligne, pas le contenu (`siteLines`). L'hôte n'est cherché que tant qu'un manifeste contient l'URL. |
+| `sf update` est lancé dans une application à côté de sa racine                                                                     | Dit de le lancer à la racine, qui fixe la clé de tout le projet (`runInRoot`).                                                                         |
+| Vous avez modifié un fichier qui suit la clé                                                                                       | Garde votre fichier, avec la nouvelle version dans `<fichier>.saasfoundry.new`.                                                                        |
+| L'exécution a été coupée après le manifeste                                                                                        | Le prochain `sf update` la termine.                                                                                                                    |
+| `--dry-run`                                                                                                                        | N'écrit rien. Dit quels fichiers suivraient ; avec `--json`, sous `ticketKey` (`written`, `sidecars`, `byHand`, `urlKept`, …).                         |
 
 ### CLAUDE.md passe dans AGENTS.md (harness v4)
 
