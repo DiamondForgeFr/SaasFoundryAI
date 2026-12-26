@@ -5,12 +5,59 @@
       {
         "type": "paragraph",
         "content": [
-          { "type": "text", "text": "a", "marks": [{ "type": "em" }] },
-          { "type": "text", "text": " " },
-          { "type": "text", "text": "b ", "marks": [{ "type": "strike" }] },
-          { "type": "text", "text": "c", "marks": [{ "type": "strong" }, { "type": "em" }] },
-          { "type": "text", "text": " " },
-          { "type": "text", "text": "d", "marks": [{ "type": "underline" }, { "type": "textColor", "attrs": { "color": "#ff0000" } }] }
+          {
+            "type": "text",
+            "text": "a",
+            "marks": [
+              {
+                "type": "em"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "b ",
+            "marks": [
+              {
+                "type": "strike"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "c",
+            "marks": [
+              {
+                "type": "strong"
+              },
+              {
+                "type": "em"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "d",
+            "marks": [
+              {
+                "type": "underline"
+              },
+              {
+                "type": "textColor",
+                "attrs": {
+                  "color": "#ff0000"
+                }
+              }
+            ]
+          }
         ]
       }
     ],
@@ -22,8 +69,19 @@
       {
         "type": "paragraph",
         "content": [
-          { "type": "text", "text": " Note: ", "marks": [{ "type": "strong" }] },
-          { "type": "text", "text": "read this" }
+          {
+            "type": "text",
+            "text": " Note: ",
+            "marks": [
+              {
+                "type": "strong"
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "read this"
+          }
         ]
       }
     ],
@@ -34,13 +92,43 @@
     "adf": [
       {
         "type": "table",
-        "attrs": { "layout": "default" },
+        "attrs": {
+          "layout": "default"
+        },
         "content": [
           {
             "type": "tableRow",
             "content": [
-              { "type": "tableHeader", "attrs": {}, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Check" }] }] },
-              { "type": "tableHeader", "attrs": {}, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Result" }] }] }
+              {
+                "type": "tableHeader",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Check"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "tableHeader",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Result"
+                      }
+                    ]
+                  }
+                ]
+              }
             ]
           },
           {
@@ -50,8 +138,29 @@
                 "type": "tableCell",
                 "attrs": {},
                 "content": [
-                  { "type": "paragraph", "content": [{ "type": "text", "text": "a|b" }] },
-                  { "type": "paragraph", "content": [{ "type": "text", "text": "c", "marks": [{ "type": "strong" }] }] }
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a|b"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "c",
+                        "marks": [
+                          {
+                            "type": "strong"
+                          }
+                        ]
+                      }
+                    ]
+                  }
                 ]
               }
             ]
@@ -64,17 +173,87 @@
   {
     "name": "panels, expands and layouts give their content",
     "adf": [
-      { "type": "panel", "attrs": { "panelType": "info" }, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "a" }] }] },
+      {
+        "type": "panel",
+        "attrs": {
+          "panelType": "info"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a"
+              }
+            ]
+          }
+        ]
+      },
       {
         "type": "expand",
-        "attrs": { "title": "More" },
-        "content": [{ "type": "bulletList", "content": [{ "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "b" }] }] }] }]
+        "attrs": {
+          "title": "More"
+        },
+        "content": [
+          {
+            "type": "bulletList",
+            "content": [
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "b"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       {
         "type": "layoutSection",
         "content": [
-          { "type": "layoutColumn", "attrs": { "width": 50 }, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "c" }] }] },
-          { "type": "layoutColumn", "attrs": { "width": 50 }, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "d" }] }] }
+          {
+            "type": "layoutColumn",
+            "attrs": {
+              "width": 50
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "c"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "layoutColumn",
+            "attrs": {
+              "width": 50
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "d"
+                  }
+                ]
+              }
+            ]
+          }
         ]
       }
     ],
@@ -86,18 +265,101 @@
       {
         "type": "paragraph",
         "content": [
-          { "type": "inlineCard", "attrs": { "url": "https://your-domain.atlassian.net/browse/DEMO-1?focusedCommentId=1" } },
-          { "type": "text", "text": " " },
-          { "type": "inlineCard", "attrs": { "url": "https://example.com/a" } },
-          { "type": "text", "text": " " },
-          { "type": "text", "text": "https://your-domain.atlassian.net/browse/DEMO-2", "marks": [{ "type": "link", "attrs": { "href": "https://your-domain.atlassian.net/browse/DEMO-2" } }] },
-          { "type": "text", "text": " " },
-          { "type": "text", "text": "https://example.com/b", "marks": [{ "type": "link", "attrs": { "href": "https://example.com/b" } }] },
-          { "type": "text", "text": " " },
-          { "type": "text", "text": "see ", "marks": [{ "type": "link", "attrs": { "href": "https://your-domain.atlassian.net/browse/DEMO-3" } }] },
-          { "type": "text", "text": "this", "marks": [{ "type": "strong" }, { "type": "link", "attrs": { "href": "https://your-domain.atlassian.net/browse/DEMO-3" } }] },
-          { "type": "text", "text": " " },
-          { "type": "text", "text": "page", "marks": [{ "type": "link", "attrs": { "href": "https://your-domain.atlassian.net/wiki/x" } }] }
+          {
+            "type": "inlineCard",
+            "attrs": {
+              "url": "https://your-domain.atlassian.net/browse/DEMO-1?focusedCommentId=1"
+            }
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "inlineCard",
+            "attrs": {
+              "url": "https://example.com/a"
+            }
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "https://your-domain.atlassian.net/browse/DEMO-2",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://your-domain.atlassian.net/browse/DEMO-2"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "https://example.com/b",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://example.com/b"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "see ",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://your-domain.atlassian.net/browse/DEMO-3"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "this",
+            "marks": [
+              {
+                "type": "strong"
+              },
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://your-domain.atlassian.net/browse/DEMO-3"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "page",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://your-domain.atlassian.net/wiki/x"
+                }
+              }
+            ]
+          }
         ]
       }
     ],
@@ -109,59 +371,282 @@
       {
         "type": "paragraph",
         "content": [
-          { "type": "mention", "attrs": { "id": "account-0001", "text": "@Jane Example" } },
-          { "type": "text", "text": " " },
-          { "type": "emoji", "attrs": { "shortName": ":smile:", "text": "😄" } },
-          { "type": "emoji", "attrs": { "shortName": ":custom:" } },
-          { "type": "text", "text": " " },
-          { "type": "date", "attrs": { "timestamp": "1767225600000" } },
-          { "type": "text", "text": " " },
-          { "type": "status", "attrs": { "text": "BLOCKED", "color": "red" } },
-          { "type": "text", "text": " " },
-          { "type": "placeholder", "attrs": { "text": "write here" } }
+          {
+            "type": "mention",
+            "attrs": {
+              "id": "account-0001",
+              "text": "@Jane Example"
+            }
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "emoji",
+            "attrs": {
+              "shortName": ":smile:",
+              "text": "\ud83d\ude04"
+            }
+          },
+          {
+            "type": "emoji",
+            "attrs": {
+              "shortName": ":custom:"
+            }
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "date",
+            "attrs": {
+              "timestamp": "1767225600000"
+            }
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "status",
+            "attrs": {
+              "text": "BLOCKED",
+              "color": "red"
+            }
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "placeholder",
+            "attrs": {
+              "text": "write here"
+            }
+          }
         ]
       },
-      { "type": "mediaSingle", "attrs": { "layout": "center" }, "content": [{ "type": "media", "attrs": { "id": "file-0001", "type": "file", "collection": "" } }] },
-      { "type": "mediaGroup", "content": [{ "type": "media", "attrs": { "id": "file-0002", "type": "file", "collection": "" } }] }
+      {
+        "type": "mediaSingle",
+        "attrs": {
+          "layout": "center"
+        },
+        "content": [
+          {
+            "type": "media",
+            "attrs": {
+              "id": "file-0001",
+              "type": "file",
+              "collection": ""
+            }
+          }
+        ]
+      },
+      {
+        "type": "mediaGroup",
+        "content": [
+          {
+            "type": "media",
+            "attrs": {
+              "id": "file-0002",
+              "type": "file",
+              "collection": ""
+            }
+          }
+        ]
+      }
     ],
-    "markdown": ["@someone 😄:custom: 2026-01-01 BLOCKED write here", "", "[attachment]", "", "[attachment]"]
+    "markdown": ["@someone \ud83d\ude04:custom: 2026-01-01 BLOCKED write here", "", "[attachment]", "", "[attachment]"]
   },
   {
     "name": "tasks and decisions",
     "adf": [
       {
         "type": "taskList",
-        "attrs": { "localId": "l" },
+        "attrs": {
+          "localId": "l"
+        },
         "content": [
-          { "type": "taskItem", "attrs": { "localId": "1", "state": "DONE" }, "content": [{ "type": "text", "text": "a" }] },
-          { "type": "taskItem", "attrs": { "localId": "2", "state": "TODO" }, "content": [{ "type": "text", "text": "b" }] },
-          { "type": "taskList", "attrs": { "localId": "m" }, "content": [{ "type": "taskItem", "attrs": { "localId": "3", "state": "TODO" }, "content": [{ "type": "text", "text": "c" }] }] }
+          {
+            "type": "taskItem",
+            "attrs": {
+              "localId": "1",
+              "state": "DONE"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "a"
+              }
+            ]
+          },
+          {
+            "type": "taskItem",
+            "attrs": {
+              "localId": "2",
+              "state": "TODO"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "b"
+              }
+            ]
+          },
+          {
+            "type": "taskList",
+            "attrs": {
+              "localId": "m"
+            },
+            "content": [
+              {
+                "type": "taskItem",
+                "attrs": {
+                  "localId": "3",
+                  "state": "TODO"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "c"
+                  }
+                ]
+              }
+            ]
+          }
         ]
       },
-      { "type": "decisionList", "attrs": { "localId": "n" }, "content": [{ "type": "decisionItem", "attrs": { "localId": "4", "state": "DECIDED" }, "content": [{ "type": "text", "text": "d" }] }] }
+      {
+        "type": "decisionList",
+        "attrs": {
+          "localId": "n"
+        },
+        "content": [
+          {
+            "type": "decisionItem",
+            "attrs": {
+              "localId": "4",
+              "state": "DECIDED"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "d"
+              }
+            ]
+          }
+        ]
+      }
     ],
     "markdown": ["- [x] a", "- [ ] b", "  - [ ] c", "", "- d"]
   },
   {
     "name": "an unknown node gives its text, or says that something is not shown",
     "adf": [
-      { "type": "chart", "attrs": { "id": "x" } },
-      { "type": "extension", "attrs": { "extensionType": "a", "extensionKey": "b", "text": "macro text" } },
-      { "type": "callout", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "inside" }] }] },
-      { "type": "callout", "content": [{ "type": "chart" }, { "type": "paragraph", "content": [] }] },
-      { "type": "shell", "content": [{ "type": "paragraph", "content": [] }] },
+      {
+        "type": "chart",
+        "attrs": {
+          "id": "x"
+        }
+      },
+      {
+        "type": "extension",
+        "attrs": {
+          "extensionType": "a",
+          "extensionKey": "b",
+          "text": "macro text"
+        }
+      },
+      {
+        "type": "callout",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "inside"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "callout",
+        "content": [
+          {
+            "type": "chart"
+          },
+          {
+            "type": "paragraph",
+            "content": []
+          }
+        ]
+      },
+      {
+        "type": "shell",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": []
+          }
+        ]
+      },
       {
         "type": "paragraph",
         "content": [
-          { "type": "text", "text": "a " },
-          { "type": "gauge" },
-          { "type": "text", "text": " " },
-          { "type": "gauge", "content": [{ "type": "text", "text": "b" }] },
-          { "type": "inlineExtension", "attrs": { "extensionType": "a", "extensionKey": "b" } }
+          {
+            "type": "text",
+            "text": "a "
+          },
+          {
+            "type": "gauge"
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "gauge",
+            "content": [
+              {
+                "type": "text",
+                "text": "b"
+              }
+            ]
+          },
+          {
+            "type": "inlineExtension",
+            "attrs": {
+              "extensionType": "a",
+              "extensionKey": "b"
+            }
+          }
         ]
       },
-      { "type": "inlineCard", "attrs": { "data": { "name": "x" } } },
-      { "type": "bulletList", "content": [{ "type": "listItem", "content": [{ "type": "chart" }] }] }
+      {
+        "type": "inlineCard",
+        "attrs": {
+          "data": {
+            "name": "x"
+          }
+        }
+      },
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "chart"
+              }
+            ]
+          }
+        ]
+      }
     ],
     "markdown": [
       "[content not shown: chart]",
@@ -186,10 +671,41 @@
     "adf": [
       {
         "type": "orderedList",
-        "attrs": { "order": 9 },
+        "attrs": {
+          "order": 9
+        },
         "content": [
-          { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "a" }] }] },
-          { "type": "listItem", "content": [{ "type": "codeBlock", "attrs": { "language": "md" }, "content": [{ "type": "text", "text": "```\nx\n```" }] }] }
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "codeBlock",
+                "attrs": {
+                  "language": "md"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "```\nx\n```"
+                  }
+                ]
+              }
+            ]
+          }
         ]
       }
     ],
@@ -198,11 +714,827 @@
   {
     "name": "a title with a line end, and text left outside a paragraph",
     "adf": [
-      { "type": "heading", "attrs": { "level": 2 }, "content": [{ "type": "text", "text": "a" }, { "type": "hardBreak" }, { "type": "text", "text": "b" }] },
-      { "type": "text", "text": "c" },
-      { "type": "paragraph", "content": [] },
-      { "type": "paragraph", "content": [{ "type": "text", "text": "d\r\ne" }] }
+      {
+        "type": "heading",
+        "attrs": {
+          "level": 2
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "a"
+          },
+          {
+            "type": "hardBreak"
+          },
+          {
+            "type": "text",
+            "text": "b"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "c"
+      },
+      {
+        "type": "paragraph",
+        "content": []
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "d\r\ne"
+          }
+        ]
+      }
     ],
     "markdown": ["## a b", "", "c", "", "d", "e"]
+  },
+  {
+    "name": "merged cells leave empty ones, and what follows stays under its heading",
+    "adf": [
+      {
+        "type": "table",
+        "content": [
+          {
+            "type": "tableRow",
+            "content": [
+              {
+                "type": "tableCell",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Check"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "tableCell",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Result"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "tableCell",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Note"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "tableRow",
+            "content": [
+              {
+                "type": "tableCell",
+                "attrs": {
+                  "rowspan": 2
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "lint"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "tableCell",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "pass"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "tableCell",
+                "attrs": {
+                  "rowspan": 3
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "tableRow",
+            "content": [
+              {
+                "type": "tableCell",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "fail"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "tableRow",
+            "content": [
+              {
+                "type": "tableCell",
+                "attrs": {
+                  "colspan": 2
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "unit"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "tableRow",
+            "content": [
+              {
+                "type": "tableCell",
+                "attrs": {
+                  "colspan": 2
+                },
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "b"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "tableCell",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "c"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "markdown": ["| Check | Result | Note |", "| --- | --- | --- |", "| lint | pass | a |", "|  | fail |  |", "| unit |  |  |", "| b |  | c |"]
+  },
+  {
+    "name": "a table as wide as its widest row",
+    "adf": [
+      {
+        "type": "table",
+        "content": [
+          {
+            "type": "tableRow",
+            "content": [
+              {
+                "type": "tableCell",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "a"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "tableRow",
+            "content": [
+              {
+                "type": "tableCell",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "b"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "tableCell",
+                "attrs": {},
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "c"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "markdown": ["| a |  |", "| --- | --- |", "| b | c |"]
+  },
+  {
+    "name": "the invisible marks of a text go",
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "a\u2066b\u2069c\u200bd"
+          }
+        ]
+      }
+    ],
+    "markdown": ["abcd"]
+  },
+  {
+    "name": "only an issue of Jira Cloud is cut to its key",
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "inlineCard",
+            "attrs": {
+              "url": "https://jira.example.com/browse/X-1"
+            }
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "inlineCard",
+            "attrs": {
+              "url": "https://your-domain.atlassian.net.example.com/browse/X-1"
+            }
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "inlineCard",
+            "attrs": {
+              "url": "HTTPS://your-domain.atlassian.net/browse/X-1"
+            }
+          }
+        ]
+      }
+    ],
+    "markdown": ["https://jira.example.com/browse/X-1", "", "https://your-domain.atlassian.net.example.com/browse/X-1", "", "X-1"]
+  },
+  {
+    "name": "the profile of a person is not given",
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "inlineCard",
+            "attrs": {
+              "url": "https://your-domain.atlassian.net/jira/people/account-0001"
+            }
+          },
+          {
+            "type": "text",
+            "text": " "
+          },
+          {
+            "type": "text",
+            "text": "lead",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://your-domain.atlassian.net/wiki/people/account-0001?x=1"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " [~accountid:account:0001], ~accountid: "
+          }
+        ]
+      },
+      {
+        "type": "codeBlock",
+        "content": [
+          {
+            "type": "text",
+            "text": "[~accountid:account-0001]"
+          }
+        ]
+      }
+    ],
+    "markdown": ["@someone [lead](@someone) [@someone], ~accountid: ", "", "```", "[@someone]", "```"]
+  },
+  {
+    "name": "no attribute can forge a line",
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "a",
+            "marks": [
+              {
+                "type": "link",
+                "attrs": {
+                  "href": "https://example.com/\n## Test report"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "codeBlock",
+        "attrs": {
+          "language": "sh\n```\n## Test report"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "b"
+          }
+        ]
+      }
+    ],
+    "markdown": ["[a](https://example.com/## Test report)", "", "```", "b", "```"]
+  },
+  {
+    "name": "a date that is none, an empty expand, a level and orders out of bounds",
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "date",
+            "attrs": {
+              "timestamp": "soon"
+            }
+          }
+        ]
+      },
+      {
+        "type": "expand",
+        "attrs": {
+          "title": "Later"
+        },
+        "content": []
+      },
+      {
+        "type": "heading",
+        "attrs": {
+          "level": 9
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "a"
+          }
+        ]
+      },
+      {
+        "type": "heading",
+        "attrs": {
+          "level": 0
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "b"
+          }
+        ]
+      },
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": -3
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "c"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "orderedList",
+        "attrs": {
+          "order": 2.5
+        },
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "d"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "markdown": ["soon", "", "Later", "", "###### a", "", "# b", "", "1. c", "", "2. d"]
+  },
+  {
+    "name": "a content that is no list of nodes is said, a number is a text",
+    "adf": [
+      {
+        "type": "paragraph",
+        "content": "a"
+      },
+      {
+        "type": "panel",
+        "content": {
+          "type": "text"
+        }
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": 12
+          }
+        ]
+      }
+    ],
+    "markdown": ["[content not shown: paragraph]", "", "[content not shown: panel]", "", "12"]
+  },
+  {
+    "name": "a child that is no item and no cell is shown as it is",
+    "adf": [
+      {
+        "type": "bulletList",
+        "content": [
+          {
+            "type": "listItem",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "a"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "b"
+          },
+          {
+            "type": "chart"
+          }
+        ]
+      },
+      {
+        "type": "taskList",
+        "content": [
+          {
+            "type": "macro",
+            "attrs": {
+              "text": "c"
+            }
+          }
+        ]
+      },
+      {
+        "type": "table",
+        "content": [
+          {
+            "type": "tableRow",
+            "content": [
+              {
+                "type": "macroCell",
+                "attrs": {
+                  "text": "d"
+                }
+              },
+              {
+                "type": "chart"
+              }
+            ]
+          },
+          {
+            "type": "chart"
+          }
+        ]
+      }
+    ],
+    "markdown": ["- a", "- b", "- [content not shown: chart]", "", "- [ ] c", "", "| d | [content not shown: chart] |", "| --- | --- |", "| [content not shown: chart] |  |"]
+  },
+  {
+    "name": "the text of an unknown node that holds others, and a superscript",
+    "adf": [
+      {
+        "type": "macro",
+        "attrs": {
+          "text": "a"
+        },
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "b"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "10"
+          },
+          {
+            "type": "text",
+            "text": "6",
+            "marks": [
+              {
+                "type": "subsup",
+                "attrs": {
+                  "type": "sup"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": " H"
+          },
+          {
+            "type": "text",
+            "text": "2",
+            "marks": [
+              {
+                "type": "subsup",
+                "attrs": {
+                  "type": "sub"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "O"
+          }
+        ]
+      }
+    ],
+    "markdown": ["a", "", "b", "", "10^6 H2O"]
+  },
+  {
+    "name": "the title of an expand nested too deep",
+    "adf": [
+      {
+        "type": "panel",
+        "content": [
+          {
+            "type": "panel",
+            "content": [
+              {
+                "type": "panel",
+                "content": [
+                  {
+                    "type": "panel",
+                    "content": [
+                      {
+                        "type": "panel",
+                        "content": [
+                          {
+                            "type": "panel",
+                            "content": [
+                              {
+                                "type": "panel",
+                                "content": [
+                                  {
+                                    "type": "panel",
+                                    "content": [
+                                      {
+                                        "type": "panel",
+                                        "content": [
+                                          {
+                                            "type": "panel",
+                                            "content": [
+                                              {
+                                                "type": "panel",
+                                                "content": [
+                                                  {
+                                                    "type": "panel",
+                                                    "content": [
+                                                      {
+                                                        "type": "panel",
+                                                        "content": [
+                                                          {
+                                                            "type": "panel",
+                                                            "content": [
+                                                              {
+                                                                "type": "panel",
+                                                                "content": [
+                                                                  {
+                                                                    "type": "panel",
+                                                                    "content": [
+                                                                      {
+                                                                        "type": "panel",
+                                                                        "content": [
+                                                                          {
+                                                                            "type": "panel",
+                                                                            "content": [
+                                                                              {
+                                                                                "type": "panel",
+                                                                                "content": [
+                                                                                  {
+                                                                                    "type": "panel",
+                                                                                    "content": [
+                                                                                      {
+                                                                                        "type": "panel",
+                                                                                        "content": [
+                                                                                          {
+                                                                                            "type": "panel",
+                                                                                            "content": [
+                                                                                              {
+                                                                                                "type": "panel",
+                                                                                                "content": [
+                                                                                                  {
+                                                                                                    "type": "panel",
+                                                                                                    "content": [
+                                                                                                      {
+                                                                                                        "type": "expand",
+                                                                                                        "attrs": {
+                                                                                                          "title": "Title"
+                                                                                                        },
+                                                                                                        "content": [
+                                                                                                          {
+                                                                                                            "type": "paragraph",
+                                                                                                            "content": [
+                                                                                                              {
+                                                                                                                "type": "text",
+                                                                                                                "text": "bottom"
+                                                                                                              }
+                                                                                                            ]
+                                                                                                          }
+                                                                                                        ]
+                                                                                                      }
+                                                                                                    ]
+                                                                                                  }
+                                                                                                ]
+                                                                                              }
+                                                                                            ]
+                                                                                          }
+                                                                                        ]
+                                                                                      }
+                                                                                    ]
+                                                                                  }
+                                                                                ]
+                                                                              }
+                                                                            ]
+                                                                          }
+                                                                        ]
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                ]
+                                                              }
+                                                            ]
+                                                          }
+                                                        ]
+                                                      }
+                                                    ]
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "markdown": ["Title bottom"]
   }
 ]
