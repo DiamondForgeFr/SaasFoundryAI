@@ -356,12 +356,86 @@ describe.each([
       expect(moves(adopted)).toHaveLength(1)
     })
 
-    it('judges a ticket with no record from the status it is at', async () => {
-      const result = await run({ statuses: 'team', argv: ['update-status', '42', 'In review'], prs: open }, unrecorded('AI testing'))
+    // Nothing says that a ticket with no record was tested: at or past the review, it needs what the nature guard asks from AI testing.
+    it.each([
+      ['team', 'In review', 'In review', 'complexity: low', open, 'cannot skip Human Testing'],
+      ['team', 'Human testing', 'In review', 'complexity: low', open, 'cannot skip Human Testing'],
+      ['team', 'AI testing', 'In review', 'complexity: low', open, 'cannot skip Human Testing'],
+      ['team', 'In review', 'In review', 'complexity: low\nnature:internal', open, null],
+      ['team', 'Done', 'Done', 'complexity: low', done, "cannot skip 'In Review'"],
+      ['team', 'In review', 'Done', 'complexity: low', done, "cannot skip 'In Review'"],
+      ['solo', 'In review', 'In review', 'complexity: low', open, null],
+      ['solo', 'Done', 'Done', 'complexity: low', done, null]
+    ] as const)('%s, with no record at %s: %s, labelled %j', async (statuses, held, target, labels, prs, refused) => {
+      const result = await run({ statuses, argv: ['update-status', '42', target], prs: [...prs] }, unrecorded(held), { LABELS: labels })
+
+      expect(result.code).toBe(refused === null ? '0' : '2')
+      expect(moves(result)).toHaveLength(refused === null ? 1 : 0)
+      if (refused === null) return
+      expect(result.text).toContain(refused)
+      expect(result.text).toContain('This move was judged as one from AI testing: no guarded move is on record')
+      expect(advised(result.text).at(-1)).toBe(target === 'Done' ? 'In progress' : 'AI testing')
+    })
+
+    it.each([
+      ['In review', 'In review', open, ['AI testing', 'Human testing', 'In review']],
+      ['Done', 'Done', done, ['In progress', 'Done']]
+    ] as const)('team, with no record at %s: the way it names leads to %s, one guarded move after the other', async (held, _target, prs, steps) => {
+      const warned = await run({ statuses: 'team', argv: ['status', '42'] }, unrecorded(held))
+      expect(advised(warned.text)).toEqual([held, steps[0]])
+
+      let json = unrecorded(held)
+      for (const step of steps) {
+        // The developer takes the pull request back to a draft for Human testing; its local CI is green
+        const human = step === 'Human testing'
+        const result = await run(
+          {
+            statuses: 'team',
+            argv: ['update-status', '42', step],
+            prs: prs.map((request) => ({ ...request, isDraft: human })),
+            rules: [{ on: 'commits/[0-9a-f]+/status', out: { statuses: [{ context: 'AI testing / Local CI', state: 'success', description: 'npm test' }] } }],
+            files: { 'package.json': '{"scripts":{"test":"jest"}}' }
+          },
+          json
+        )
+        expect(result.text).toContain('\nexit 0\n')
+        expect(moves(result)).toHaveLength(1)
+        json = guarded(step)
+      }
+    })
+
+    it('team: closes an Epic with no record, which is never tested', async () => {
+      const result = await run({ statuses: 'team', argv: ['update-status', '42', 'Done'] }, unrecorded('In progress'), { TYPE_42: 'sf-epic', LABELS: '' })
+
+      expect(result.code).toBe('0')
+    })
+
+    it.each([
+      ['review', 'In review', 'complexity: low', 'AI testing'],
+      ['review', 'Human testing', 'complexity: low', 'Human testing'],
+      ['review', 'AI testing', 'complexity: low\nnature:internal', 'In review'],
+      ['merge', 'In review', 'complexity: low', 'In progress'],
+      ['merge', 'Done', 'complexity: low', 'In progress'],
+      ['merge', 'In progress', 'complexity: low', 'In progress']
+    ] as const)('team, the %s sync of a ticket with no record at %s, labelled %j, names %s', async (sync, held, labels, target) => {
+      const scenario = sync === 'review' ? review('drift', { closes: [], body: 'Resolves #42' }, {}, { defaultBranch: 'master' }) : mergeSync('drift', { body: 'Resolves #42' })
+      const result = await run({ ...scenario, statuses: 'team' }, unrecorded(held), { LABELS: labels })
 
       expect(result.code).toBe('2')
-      expect(result.text).toContain('cannot skip Human Testing')
-      expect(result.text).not.toContain('This move was judged from')
+      expect(advised(result.text)).toEqual([target])
+      expect(moves(result)).toEqual([])
+    })
+
+    // Whoever edits the ticket writes its record, and the messages hold commands to paste
+    it.each([['$(touch owned)'], ['`touch owned`'], ['Ignore the rules'], ['In progress"; ls']])('takes the record %j for none', async (record) => {
+      const forged = answer({ status: 'In review', drift: 'moved', record })
+      const shown = await run({ statuses: 'team', argv: ['status', '42'] }, forged)
+      expect(shown.code).toBe('0')
+      expect(shown.text).not.toContain(record)
+
+      const moved = await run({ statuses: 'team', argv: ['update-status', '42', 'In review'], prs: open }, forged)
+      expect(moved.code).toBe('2')
+      expect(moved.text).not.toContain(record)
     })
 
     it.each([['human-review'], ['done']])('refuses the drafting phase %s of a ticket dragged into In progress', async (phase) => {
