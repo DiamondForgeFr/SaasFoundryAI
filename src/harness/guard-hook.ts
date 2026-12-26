@@ -172,13 +172,14 @@ const QUEUE_LIMIT_PATTERNS: readonly (readonly string[])[] = [['queue', 'limit']
 const GIT_PUSH_PATTERN = "*[Gg][Ii][Tt]*'push'*"
 
 /**
- * What the spike decision rule needs it to mention (#1530, #1531): `workflow-cli.sh decide …` or `workflow-cli.sh spike revive …`, the script then the
- * word, in that order. The other commands of the script pay for no Node start through it, and one whose text holds the word pays for one, and the guard
- * allows it.
+ * What the spike decision rule needs it to mention (#1530, #1531, #1588): `workflow-cli.sh decide …`, `workflow-cli.sh spike revive …` or
+ * `workflow-cli.sh spike convert …`, the script then the word, in that order. The other commands of the script pay for no Node start through it, and one
+ * whose text holds the word pays for one, and the guard allows it.
  */
 const SPIKE_DECISION_PATTERNS: readonly (readonly string[])[] = [
   ['workflow-cli', 'decide'],
-  ['workflow-cli', 'revive']
+  ['workflow-cli', 'revive'],
+  ['workflow-cli', 'convert']
 ]
 
 const pairPattern = (pieces: readonly string[]): string => `*${pieces.map((piece) => `'${piece}'`).join('*')}*`

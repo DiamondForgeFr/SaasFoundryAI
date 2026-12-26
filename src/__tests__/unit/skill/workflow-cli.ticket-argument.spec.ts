@@ -68,6 +68,7 @@ const COMMANDS: Array<[string, (ticket: string) => string[]]> = [
   ['spike show', (t) => ['spike', 'show', t]],
   ['spike record', (t) => ['spike', 'record', t, '--empty']],
   ['spike revive', (t) => ['spike', 'revive', t, '--reason', 'Yes', '--from', '1-abc']],
+  ['spike convert', (t) => ['spike', 'convert', t, '--reason', 'Nothing to build']],
   ['decide', (t) => ['decide', t, 'drop', '--reason', 'No', '--from', '1-abc']],
   ['decide, --until-ticket', (t) => ['decide', 'PROJ-42', 'park', '--reason', 'Later', '--until-ticket', t, '--from', '1-abc']],
   ['decide, the second --until-ticket', (t) => ['decide', 'PROJ-42', 'park', '--until-ticket', 'PROJ-43', '--until-ticket', t]]

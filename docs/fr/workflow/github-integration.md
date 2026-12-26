@@ -630,7 +630,9 @@ ouvrir des spikes, ajoutez `{ "name": "sf-spike", "color": "YELLOW" }` à `workf
   besoin ;
 - permettre de le retrouver et de le reprendre : `find-tickets --type sf-spike --state all` liste tous les tickets de ce type, ouverts ou fermés, quel que soit leur auteur, sous la forme
   `{complete, tickets: [{number}]}`. Il répond `complete: false` quand il n'est pas allé au bout, et échoue pour un type qu'il ne connaît pas. `update-status <ticket> "In progress"` rouvre un ticket
-  fermé, et `get-ticket --json` répond alors `state: OPEN` avec ce statut.
+  fermé, et `get-ticket --json` répond alors `state: OPEN` avec ce statut ;
+- permettre à un ticket d'en devenir un : `list-children <ticket>` liste tous les enfants quel que soit leur statut, `get-issue-type` sort avec le code 3 pour un ticket qui n'a pas de type, et
+  `assign-type <ticket> sf-spike` est refusé hors d'une création et d'une conversion.
 
 ### La fiche de brainstorm
 
@@ -725,6 +727,30 @@ installé, et par le script lui-même dans un worktree délégué.
 - `update-status` ne rouvre pas un spike abandonné (`drop`) ou répondu (`answered`), et ne démarre pas un spike mis de côté : il nomme cette commande. Sinon la fiche dirait encore `drop`. Un spike
   dont la fiche ne peut pas être lue ne bouge pas non plus : relancez la commande.
 - `--reason-file <fichier|->` lit la raison dans un fichier ou sur l'entrée standard.
+
+### Transformer un ticket en spike
+
+Une story, une tâche ou une issue se révèle parfois être une question : il n'y a rien à construire avant que quelqu'un décide. Quand vous le dites, l'agent la transforme en spike :
+
+```bash
+workflow-cli.sh spike convert <ticket> --reason "<pourquoi c'est une question>"
+```
+
+- **Le ticket reçoit le type `sf-spike` et une fiche de brainstorm.** La section Problem porte la date, le type précédent, votre raison et la description d'origine, citée. Le titre, la description, le
+  statut, le jalon et le parent du ticket ne changent pas.
+- **Une longue description** se poursuit dans des commentaires titrés `Original description, part 2 of 3`, postés avant la fiche.
+- **Seulement depuis Backlog ou In progress**, et pour un ticket ouvert.
+- **Un ticket qui a du code est refusé**, puisqu'un spike se ferme sans revue. La commande cherche une branche (sur origin ou sur votre machine), une pull request (ouverte, fermée ou fusionnée), un
+  commit de la branche de travail qui nomme le ticket, et un commit du ticket sur toute autre branche. Le refus dit ce qu'elle a trouvé.
+- **Sont aussi refusés** : un epic, un ticket qui a des enfants, un ticket de rédaction de la SRS, un enfant livré par la pull request de son parent (`nature:bundled-pr`), et un projet dont le code
+  n'est pas sur GitHub.
+- **Ce qui ne peut pas être lu entraîne aussi un refus.** Le message le nomme, et rien n'est modifié.
+- **Refusé pour un travail qui n'est pas le sien**, par exemple un commit qui ne fait que citer le ticket ? Ouvrez un spike qui renvoie vers lui : `create-ticket spike "<titre>"`.
+- **Après une interruption, relancez la même commande.** Le type est donné en dernier : le ticket n'est jamais un spike sans fiche. Le second passage fait ce qui reste et ne poste pas de seconde
+  fiche.
+- **C'est à vous de le demander**, comme la décision : un agent délégué est refusé aux deux mêmes endroits. `assign-type <ticket> sf-spike` est refusé aussi, et nomme cette commande.
+
+Un cas lui échappe : un enfant livré sur la branche de son parent, sans le label, et dont les commits ne nomment que le parent.
 
 ## Autres outils
 

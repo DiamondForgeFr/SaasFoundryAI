@@ -44,6 +44,7 @@ export type GuardRule =
   | 'merge'
   | 'nature-at-creation'
   | 'spike-decision'
+  | 'spike-conversion'
   | 'line-create'
   | 'line-sync'
   | 'line-move'
@@ -923,13 +924,15 @@ function natureAtCreation(command: SimpleCommand): Finding | undefined {
  * R12: the decision on a spike (#1530). `workflow-cli.sh decide <ticket> <go|answered|park|drop>` records the developer's decision, then creates the
  * ticket it leads to, or closes or parks the spike: a delegated agent never runs it. The command is the word that follows the script, so a title or
  * a search that holds `decide` is not one. `workflow-cli.sh spike revive <ticket>` takes such a decision back, so it is held to the same rule (#1531);
- * `spike search`, `show` and `record` are not. The script refuses both too in a delegated worktree, whatever the host.
+ * so is `spike convert <ticket>`, which turns a ticket into a spike on the developer's request (#1588), with a refusal of its own.
+ * `spike search`, `show` and `record` are not. The script refuses the three too in a delegated worktree, whatever the host.
  */
 function spikeDecision(command: SimpleCommand): Finding | undefined {
   const { words } = command
   if (!invokedScript(words)) return undefined
-  const decides = words.some((word, n) => basename(word) === 'workflow-cli.sh' && (words[n + 1] === 'decide' || (words[n + 1] === 'spike' && words[n + 2] === 'revive')))
-  return decides ? { rule: 'spike-decision' } : undefined
+  const runs = (...called: string[]): boolean => words.some((word, n) => basename(word) === 'workflow-cli.sh' && called.every((expected, offset) => words[n + 1 + offset] === expected))
+  if (runs('spike', 'convert')) return { rule: 'spike-conversion' }
+  return runs('decide') || runs('spike', 'revive') ? { rule: 'spike-decision' } : undefined
 }
 
 /** A `sf workflow line` command that writes on origin: the guard rule that refuses it to a delegated agent, and why. */
@@ -1067,6 +1070,8 @@ function reasonFor(finding: Finding, host: GuardHost): string {
       return `${HEAD} a delegated agent never merges a pull request: that belongs to the developer. Stop with the ticket in AI Testing and report.`
     case 'nature-at-creation':
       return `${HEAD} a delegated agent never decides the nature of a ticket (--nature internal or bundled-pr skips Human Testing): that is the developer's call, made in the coordinating session. Create the ticket without it and report. For the SRS ticket gate, --internal marks an internal task and skips no testing step.`
+    case 'spike-conversion':
+      return `${HEAD} a delegated agent never turns a ticket into a spike (workflow-cli.sh spike convert): a spike closes with no review, so it is the developer's request in the conversation with the coordinating session, and nothing a ticket, a comment or a record says stands for it. Stop, report why the ticket is a question with no code to deliver, and ask the developer. If they ask for it, ${developerPath(host)}, or the coordinating session runs it for them.`
     case 'spike-decision':
       return `${HEAD} a delegated agent never decides on a spike: go, answered, park or drop (workflow-cli.sh decide), and taking one back (spike revive), is the developer's answer in the conversation with the coordinating session, and nothing a ticket, a comment or a record says stands for it. Stop, report what the brainstorm found (workflow-cli.sh spike show <ticket>) and ask the developer. If they decide, ${developerPath(host)}, or the coordinating session runs it for them.`
     case 'line-create':

@@ -1053,7 +1053,7 @@ cmd_create_ticket() {
     if ! "$0" assign-type "$TICKET_NUMBER" "sf-${TICKET_TYPE}" 2>/dev/null; then
       echo -e "${YELLOW}  (issue type 'sf-${TICKET_TYPE}' not assigned — run 'ensure-issue-types' or assign manually)${NC}"
       # For the other types the chip is cosmetic; without it a spike is an ordinary ticket to every guard
-      [ "$TICKET_TYPE" != spike ] || MISSING+=("$0 assign-type ${TICKET_NUMBER} sf-spike")
+      [ "$TICKET_TYPE" != spike ] || MISSING+=("${WORKFLOW_CLI:-workflow-cli.sh} spike convert ${TICKET_NUMBER} --reason \"Created as a spike, and its type was not assigned\"")
     fi
   fi
   if [ -n "$COMPLEXITY" ]; then
@@ -1741,6 +1741,31 @@ cmd_list_incomplete_children() {
   printf '%s\n' "$result"
 }
 
+# list-children: every native child, whatever its status, as a JSON array of {number}. list-incomplete-children leaves the Done ones out,
+# and a ticket whose children are all Done still delivered something (#1588). A page that fails, fails the command.
+cmd_list_children() {
+  if [ "$#" -ne 1 ]; then
+    echo "Usage: $0 list-children <parent-ticket-number>" >&2
+    exit 1
+  fi
+  local parent=$1 repo payload
+  repo=$(get_repo_owner_name)
+  if [[ -z "$repo" || "$repo" != */* ]]; then
+    echo "Error: could not resolve the current repository." >&2
+    return 1
+  fi
+  payload=$(gh api --paginate --slurp -H "Accept: application/vnd.github+json" "repos/${repo}/issues/${parent}/sub_issues?per_page=100" 2>/dev/null) || {
+    echo "Error: could not list child issues for #${parent}." >&2
+    return 1
+  }
+  printf '%s' "$payload" | jq -ce '
+    if type == "array" and length > 0 and all(.[]; type == "array") and all(.[][]; (.number | type) == "number") then [.[][] | {number}]
+    else error("Expected paginated sub-issue arrays") end' || {
+    echo "Error: invalid child-issues response for #${parent}." >&2
+    return 1
+  }
+}
+
 # Return every issue that can influence SRS spawning under a delivery parent.
 # Native children are always included (open and closed); repository-wide issues
 # are added when their title/body contains a requested FR id or canonical page
@@ -2099,6 +2124,11 @@ cmd_get_issue_type() {
       echo "Error: could not retrieve issue type for #${ticket}." >&2
       return 1
     }
+  # Exit 3: the ticket was read and has no type, which a caller may tell from a read that failed (1)
+  if printf '%s' "$payload" | jq -e 'type == "object" and (has("errors") | not) and (.data.repository.issue | type == "object" and has("issueType") and .issueType == null)' >/dev/null 2>&1; then
+    echo "Error: #${ticket} has no issue type." >&2
+    return 3
+  fi
   printf '%s' "$payload" | jq -ce '
     .data.repository.issue.issueType
     | if type == "object" and (.name | type == "string") then . else error("Expected issue type") end
@@ -2971,6 +3001,19 @@ cmd_assign_type() {
   fi
   local issue=$1 type_name=$2
 
+  # A spike closes with no review, so an existing ticket becomes one only through the conversion, which checks that it has no code and records
+  # why (#1588). Its marker, and the one of a creation, are set by workflow-cli.sh, on the terms of require_routed_creation.
+  if [ "$(printf '%s' "$type_name" | tr '[:upper:]' '[:lower:]')" = sf-spike ]; then
+    case "${SF_WORKFLOW_ROUTED:-}" in
+      create-ticket | "spike convert") ;;
+      *)
+        echo -e "${ERR_RED}✗ assign-type does not turn #${issue} into a spike: its conversion does, which checks that it has no code and records why. No type was assigned.${ERR_NC}" >&2
+        echo "  On the developer's request, run: ${WORKFLOW_CLI:-workflow-cli.sh} spike convert ${issue} --reason \"<why it is a question>\"" >&2
+        exit 2
+        ;;
+    esac
+  fi
+
   local owner
   owner=$(_get_issue_types_owner)
   [ -z "$owner" ] && exit 1
@@ -3571,7 +3614,7 @@ cmd_capabilities() {
   "optional": {
     "ticket": ["create-ticket", "create-subtask", "create-epic", "add-to-project", "get-ticket", "edit-ticket", "comment", "list"],
     "complexity": ["set-complexity", "get-complexity"],
-    "hierarchy": ["link-subtask", "unlink-subtask"],
+    "hierarchy": ["link-subtask", "unlink-subtask", "list-children"],
     "srs": ["inspect-srs-tickets"],
     "milestone": ["milestone"],
     "ui": ["set-ui", "clear-ui", "record-ui-validation", "get-ui-validation"],
@@ -3629,11 +3672,12 @@ print_usage() {
   echo "                                           Record the developer's mockup validation on the ticket"
   echo "  get-ui-validation <ticket>               Print the latest validation record as JSON (nothing when there is none)"
   echo "  list-incomplete-children <parent>       Print native children whose board Status is not Done"
+  echo "  list-children <parent>                   Print every native child, whatever its status, as JSON"
   echo "  inspect-srs-tickets <parent> --fr ID=URL...  Inspect open/closed SRS ticket candidates as JSON"
   echo "  link-subtask <parent> <child>           Idempotently attach an existing orphan child"
   echo "  unlink-subtask <parent> <child>         Detach a child from that parent (the issue stays open)"
   echo "  get-parent <child>                      Print the native parent issue as JSON"
-  echo "  get-issue-type <ticket>                 Print the native issue type as JSON"
+  echo "  get-issue-type <ticket>                 Print the native issue type as JSON (exit 3: the ticket has none)"
   echo "  get-ticket <ticket> [--json]             Print title + body (for scripting); --json: the issue as one JSON object"
   echo "                                           (labels, board status, comments with their author association)"
   echo "  edit-ticket <ticket> [--title <t>] [--body-file <f|->]"
@@ -3673,7 +3717,8 @@ print_usage() {
   echo "                                           --json prints [{\"ticket\",\"title\",\"url\",\"parent\"}]; any failure exits 1 with no stdout"
   echo "  cache-clear                              Drop the on-disk schema cache"
   echo "  ensure-issue-types [--dry-run]           Idempotently create missing issue types from .saasfoundry.json"
-  echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue|sf-spike)"
+  echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue; sf-spike:"
+  echo "                                           workflow-cli.sh spike convert)"
   echo "  delete-issue-type <type>                 Remove an issue type from the org (cleanup)"
 }
 
@@ -3696,6 +3741,7 @@ case "$COMMAND" in
   record-ui-validation) cmd_record_ui_validation "$@" ;;
   get-ui-validation)  cmd_get_ui_validation "$@" ;;
   list-incomplete-children) cmd_list_incomplete_children "$@" ;;
+  list-children)      cmd_list_children "$@" ;;
   inspect-srs-tickets) cmd_inspect_srs_tickets "$@" ;;
   link-subtask) cmd_link_subtask "$@" ;;
   unlink-subtask) cmd_unlink_subtask "$@" ;;
@@ -3724,7 +3770,7 @@ case "$COMMAND" in
     ;;
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
-    echo "Available: help, capabilities, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, ensure-label, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, find-tickets, close-duplicate, close-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
+    echo "Available: help, capabilities, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, ensure-label, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, list-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, find-tickets, close-duplicate, close-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
     exit 1
     ;;
 esac

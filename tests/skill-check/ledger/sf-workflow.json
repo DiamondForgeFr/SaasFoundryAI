@@ -121,6 +121,15 @@
       "source": "workflow-cli.spike-search.spec.ts, tool-call-guard.spec.ts"
     },
     {
+      "id": "spike-conversion",
+      "summary": "A ticket with no code that proves to be a question is turned into a spike on the developer's word alone, never by a delegated agent; one that has code or children gets a spike that links to it",
+      "owner": "reference/spikes.md",
+      "tier": "disclosed",
+      "tokens": ["spike convert <ticket> --reason <why it is a question>", "Open a spike that links to it", "`decide`, `spike convert`"],
+      "pointer": { "from": "SKILL.md", "match": "reference/spikes.md", "lead": "You open, resume or discuss a spike" },
+      "source": "workflow-cli.spike-convert.spec.ts, tool-call-guard.spec.ts"
+    },
+    {
       "id": "delegation-routing",
       "summary": "Delegate by task kind through the route; a subtask states file set, expected result and check",
       "owner": "reference/delegation.md",

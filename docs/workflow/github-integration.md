@@ -613,7 +613,9 @@ spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issue
   closed with another. `find-tickets` finds the ticket a `go` created, by a line of its text. An adapter that lacks one of them is refused by name before a decision that needs it;
 - let it be found and revived: `find-tickets --type sf-spike --state all` lists every ticket of that type, open or closed, whoever opened it, as `{complete, tickets: [{number}]}`. It says
   `complete: false` when it did not reach the end, and fails for a type it does not know. `update-status <ticket> "In progress"` reopens a closed ticket, and `get-ticket --json` then answers
-  `state: OPEN` with that status.
+  `state: OPEN` with that status;
+- let a ticket become one: `list-children <ticket>` lists every child whatever its status, `get-issue-type` exits 3 for a ticket that has no type, and `assign-type <ticket> sf-spike` is refused
+  outside a creation and a conversion.
 
 ### The brainstorm record
 
@@ -703,6 +705,28 @@ script itself in a delegated worktree.
 - `update-status` does not reopen a dropped or answered spike, nor start a parked one: it names this command. Otherwise the record would still say `drop`. A spike whose record cannot be read is not
   moved either: run the command again.
 - `--reason-file <file|->` reads the reason from a file or from stdin.
+
+### Turn a ticket into a spike
+
+A story, a task or an issue sometimes proves to be a question: there is nothing to build before someone decides. When you say so, the agent turns it into a spike:
+
+```bash
+workflow-cli.sh spike convert <ticket> --reason "<why it is a question>"
+```
+
+- **The ticket gets the type `sf-spike` and a brainstorm record.** The Problem section holds the date, the previous type, your reason and the original description, quoted. Its title, description,
+  status, milestone and parent stay as they were.
+- **A long description** goes on in comments titled `Original description, part 2 of 3`, posted before the record.
+- **Only from Backlog or In progress**, and only for an open ticket.
+- **A ticket that has code is refused**, since a spike closes with no review. The command looks for a branch (on origin or on your machine), a pull request (open, closed or merged), a commit that
+  names the ticket on the working branch, and a commit of the ticket on any other branch. The refusal says what it found.
+- **Also refused**: an epic, a ticket that has children, an SRS drafting ticket, a child delivered on its parent's pull request (`nature:bundled-pr`), and a project whose code is not on GitHub.
+- **What cannot be read refuses too.** The message names it, and nothing is changed.
+- **Refused for work that is not its own**, for example a commit that only mentions the ticket? Open a spike that links to it: `create-ticket spike "<title>"`.
+- **Run the same command again after an interruption.** The type is given last, so the ticket is never a spike without its record. The second run does what is left and posts no second record.
+- **It is yours to ask**, as the decision is: a delegated agent is refused in the same two places. `assign-type <ticket> sf-spike` is refused as well, and names this command.
+
+One case it cannot see: a child delivered on the branch of its parent, without the label, whose commits name only the parent.
 
 ## Other board tools
 

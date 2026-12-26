@@ -33,7 +33,7 @@ guards were absent. The adapter now declares what it implements, and `workflow-c
 version of the declaration, `commands` the core (the commands a guard or a rule of `workflow-cli.sh` reads through: `status`, `update-status`, `get-labels`, `get-issue-type`, `get-parent`,
 `list-incomplete-children`), and `optional` every other command the adapter implements, grouped by capability (`ticket`, `complexity`, `hierarchy`, `srs`, `milestone`, `ui`, `label`, `issue-types`,
 `pull-request`, `find-or-create`, which `sf security ticket` reads: `find-tickets` and `close-duplicate`, #1523, and `close`: `close-ticket`, which `decide` sends, #1530; `spike search` sends
-`find-tickets --type`, #1531). `workflow-cli.sh` reads it once per run:
+`find-tickets --type`, #1531, and `spike convert` sends `list-children`, of `hierarchy`, and `assign-type`, #1588). `workflow-cli.sh` reads it once per run:
 
 | What `workflow-cli.sh` finds                                                                                                                                                                                                          | Exit      | What it does                                                                                                                                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -203,6 +203,13 @@ or was cut short, a spike could not be read, a record is damaged. What it found 
 revision than the current one, the revision is longer than a comment may be, or it runs in a delegated worktree. It exits `1` for a call that cannot be used, a spike with no decision, a read that
 failed, and a revival that is recorded and not carried out to its end: the same command finishes it. One already carried out exits `0`. `update-status` exits `2` on a spike whose decision stands, and
 on one whose record cannot be read. An adapter that does not declare `get-ticket` lets that move through, with a warning.
+
+`workflow-cli.sh spike convert` (#1588) exits `2` when it says no on purpose, and nothing was done: the adapter lacks a command, the project declares no `sf-spike`, its code is not on GitHub, the
+ticket is an epic, closed, off the board, in another status than Backlog or In progress, an SRS drafting ticket or a child delivered on its parent's pull request, it has a child, a branch, a commit or
+a pull request, its record is damaged, it is a spike that has no record, or the command runs in a delegated worktree. It exits `1` for a call that cannot be used, for a fact that could not be read
+(named, nothing was done), and for a conversion that is not carried out to its end: the message says what is missing, and the same command finishes it. A ticket already converted exits `0`.
+`get-issue-type` exits `3` for a ticket that was read and has no type, which `1` (a failed read) does not say; a caller that takes every other code than `0` as "unknown" needs no change. `assign-type`
+exits `2` for `sf-spike` outside a creation and a conversion, before anything is read.
 
 ## Rules for new CLIs
 

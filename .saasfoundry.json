@@ -148,7 +148,7 @@
     ".agents/skills/sf-srs/templates/tickets/examples/story.md": "b061472b1540b1342f3424b777a0ddb5849ce1e62d2544627645a07e2f7a301f",
     ".agents/skills/sf-srs/templates/tickets/examples/task.md": "d3e00d8872d580137055917cce2729d1100a36e5cc9e655b0612333ea84c6364",
     ".agents/skills/sf-srs/templates/tickets/README.md": "49adfba81d3b02d322b2c95ce038d33254c99364c6c210154a93766acc5e7b03",
-    ".agents/skills/sf-tool-github-projects/github-projects-cli.sh": "bd403b2801fada933f777ca33d89d0476aa0424209d85aa59ca9e21e826174af",
+    ".agents/skills/sf-tool-github-projects/github-projects-cli.sh": "498a2f49aca4bc6097594cbbd15281de132056df42e388fb402faa65cb9962b0",
     ".agents/skills/sf-tool-github-projects/SKILL.md": "ae4aa6d0ed4f51f3ccbc0dfa480869e739162a664bf6d01c37a4aba4b02209bd",
     ".agents/skills/sf-workflow/complexity/bug.yml": "696346684f60c1875b9181c6f4d720256eee2a7da3d3662c87d688a2bfab1319",
     ".agents/skills/sf-workflow/complexity/complex.yml": "0c0dda16d92bdbb1af37dbef23d05c53d01ad650cca83e77471aec31b00819d3",
@@ -162,7 +162,7 @@
     ".agents/skills/sf-workflow/scripts/plan.sh": "cec9907f9800b41a22251352ef8cc2d589a6e55212f75ce743dcbc1f7a9cbac6",
     ".agents/skills/sf-workflow/SKILL.md": "f49b7bf01b56a66cb12ef73c27551300757ef6fd797f8455a49e1052076636fa",
     ".agents/skills/sf-workflow/statuses/1-backlog.md": "8f85751b2dc1371f416d06518c5316fc213485bf6049015b7890f0c4acb1d213",
-    ".agents/skills/sf-workflow/workflow-cli.sh": "412143c83021e93e03a03bc73d0fe917eb174c9fdf25b6aae51f89b5c08c9d89",
+    ".agents/skills/sf-workflow/workflow-cli.sh": "9fe974c342104f42c05800491416c9052928247d752b1ca9cf04f699d2938ef5",
     ".claude/rules/claude-code.md": "b9a7b837945734b7caae39675a88b03b3b301e0f7d212b4bb0bd85b7a82c0a62",
     ".claude/agents/sf-light.md": "4bcd954071f58a841ee1247b81334790865ba0c0eb5d1de51578e37c4157c944",
     ".claude/agents/sf-edit.md": "829382c428dd34d33aac97e72bf2c0b39d0f3b1c54b6689efbb42b311747366a",
@@ -206,7 +206,7 @@
     ".agents/skills/sf-workflow/ticket-rules.sh": "bf3a09da3382a82d7dbb2e710b0e77c1d62d3d4bd2a38c2d3c8e88d6cd78d0d0",
     ".agents/skills/sf-workflow/reference/shared-blocker.md": "64588c095a31a418f5823c389b9ec31a785224951ed7a9b23a7aaeb5b546a266",
     ".agents/skills/sf-workflow/lib/ticket-key.sh": "222c0e1d33b33112d2a2dddc7fb1b9bf64e2268c7a9f01304da2e390449ff11c",
-    ".agents/skills/sf-workflow/reference/spikes.md": "6edf753141cc4c53cd5891411effd05dce4ad3e4eadd85009d9c4e0f6fa56fcf"
+    ".agents/skills/sf-workflow/reference/spikes.md": "d4bb5296f6a392a5f1738130ee59f722b28d32b8c7d53451796e56b1c31dec8c"
   },
   "manifestVersion": 5,
   "security": {
