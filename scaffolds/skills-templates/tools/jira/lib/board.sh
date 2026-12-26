@@ -126,11 +126,12 @@ jira_status_unread() {
   JIRA_DIE_JSON="{\"ticket\":\"$1\",\"title\":\"\",\"state\":\"\",\"status\":\"\",\"labels\":[],\"record\":null,\"drift\":\"unread\",\"error\":\"unreadable\"}"
 }
 
-# `drift` compares the status Jira holds with the last move the workflow recorded. A record of another shape is none.
+# `drift` compares the status Jira holds with the last move the workflow recorded. A record of another shape is none, and so is one whose status the workflow
+# does not have: anyone who can edit the ticket can write there, and that text would reach whoever reads the messages.
 # shellcheck disable=SC2016
 JIRA_DRIFT_JQ='
   def record:
-    if type == "object" and (.status | is_label)
+    if type == "object" and (.status | type == "string" and (ascii_downcase | IN($mapping.statuses[].logical | ascii_downcase)))
       and (.at | type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z"))
       and (.by | type == "string" and test("\\A[a-z][a-z0-9-]{0,31}\\z"))
     then {status, at, by} else null end;

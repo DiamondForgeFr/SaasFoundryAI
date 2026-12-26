@@ -31,8 +31,9 @@ if [[ -z "${NO_COLOR:-}" && -t 2 ]]; then
 fi
 
 # What a command that stops says beside its message, set by the command and never by the environment: a second line, what stdout must hold, and for a write
-# what became of it (it takes the `Error:` line, and the message comes after it as the cause).
-JIRA_DIE_NOTE='' JIRA_DIE_JSON='' JIRA_DIE_OUTCOME='' JIRA_STATUS=''
+# what became of the ticket (it takes the `Error:` line, the only one the summary of a sync keeps, and the message comes after it as the cause) and what
+# to do next (lib/move.sh).
+JIRA_DIE_NOTE='' JIRA_DIE_JSON='' JIRA_DIE_OUTCOME='' JIRA_DIE_AGAIN='' JIRA_DIE_NEEDS='' JIRA_STATUS=''
 
 jira_end() {
   [[ -z "$JIRA_DIE_JSON" ]] || printf '%s\n' "$JIRA_DIE_JSON"
@@ -44,6 +45,7 @@ jira_die() {
   printf '%b%s%b\n' "$ERR_RED" "Error: ${JIRA_DIE_OUTCOME:-$1}" "$ERR_NC" >&2
   [[ -z "$JIRA_DIE_OUTCOME" ]] || printf 'Cause: %s\n' "$1" >&2
   [[ -z "$JIRA_DIE_NOTE" ]] || printf '%s\n' "$JIRA_DIE_NOTE" >&2
+  [[ -z "$JIRA_DIE_AGAIN" ]] || jira_next_step >&2
   jira_end "${2:-1}"
 }
 
@@ -110,7 +112,7 @@ Credentials, first source that holds a token (never a mix of two):
   3. the entry `sf tools add atlassian <account>` writes, mode 0600
   4. a .env at the project root, only when Git ignores it
 
-Jira cannot be selected as the workflow tool yet: the commands that list tickets and write their text are missing.
+Jira cannot be selected as the workflow tool yet.
 HELP
 }
 
@@ -206,8 +208,8 @@ case "$COMMAND" in
     # The commands of the first sketch. `sf tools add` could not set them up, and workflow-cli.sh refuses the Jira
     # adapter since #1503: a removed command says so instead of "unknown".
     case "$COMMAND" in
-      create-subtask) replacement='`workflow-cli.sh create-subtask`, once Jira has its board commands' ;;
-      transition) replacement='`workflow-cli.sh update-status`, once Jira has its board commands' ;;
+      create-subtask) replacement='`workflow-cli.sh create-subtask`, once Jira can be the workflow tool' ;;
+      transition) replacement='`workflow-cli.sh update-status`, once Jira can be the workflow tool' ;;
     esac
     jira_die "\`$COMMAND\` was removed from jira-cli.sh. Use $replacement."
     ;;

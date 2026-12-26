@@ -231,8 +231,8 @@ Consultez l'[intégration GitHub](/fr/workflow/github-integration) pour comprend
 
 ## Se connecter à Jira
 
-L'adaptateur Jira se connecte à un projet Jira Cloud. Il sait lire un ticket, le déplacer et fixer sa complexité. Il ne sait pas encore lister les tickets ni écrire leur texte : Jira ne peut donc pas
-être choisi comme outil de workflow.
+L'adaptateur Jira se connecte à un projet Jira Cloud. Il sait lister les tickets, en lire un avec son texte, le commenter, le déplacer et fixer sa complexité. Il ne déclare pas encore son contrat :
+Jira ne peut donc pas être choisi comme outil de workflow.
 
 ```bash
 sf tools add atlassian my-account   # le libellé du compte, jamais un e-mail
@@ -254,7 +254,7 @@ Un jeton avec portées passe par la passerelle Atlassian (`api.atlassian.com`) a
 `<name>.atlassian.net`. Le jeton n'est envoyé à aucun autre hôte, aucune redirection n'est suivie, et il n'apparaît jamais dans une ligne de commande ni dans la sortie.
 
 Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s au total. Un 503 est réessayé de la même façon pour une lecture ; une écriture n'est renvoyée que si Jira le demande avec
-`Retry-After`, car elle a pu être appliquée.
+`Retry-After`, car elle a pu être appliquée. Un déplacement et un commentaire ne sont jamais renvoyés.
 
 ### Vérifier le projet
 
@@ -355,7 +355,9 @@ Toute personne qui peut modifier le ticket peut modifier cette propriété. Elle
 | Une autre personne ou une automatisation déplace le ticket entre-temps | Elle sort avec `1` et n'enregistre rien                                                                                                         |
 | Le déplacement est fait et son enregistrement ne l'est pas             | Elle sort avec `1`. La même commande, relancée, écrit seulement l'enregistrement                                                                |
 
-Une erreur se termine toujours par la commande à lancer ensuite. La relancer est sans risque : elle commence par lire le ticket.
+Une erreur dit d'abord ce qu'il est advenu du ticket, puis pourquoi, puis la commande à lancer. La relancer est sans risque : elle commence par lire le ticket. Si Jira refuse l'enregistrement à chaque
+fois (403), il manque la permission _Edit issues_ au compte, ou le statut interdit toute modification (sa propriété de workflow `jira.issue.editable`) : le ticket est bien là où vous l'avez déplacé,
+et il apparaît comme déplacé hors du workflow tant que ce n'est pas corrigé dans Jira.
 
 ### Les labels de complexité
 
