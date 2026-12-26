@@ -657,15 +657,19 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
 
       beforeEach(() => {
         writeFileSync(path.join(dir, 'guarded-12'), 'In progress')
-        wrapBoard(`if [ "$1 $3" = "status --json" ]; then
+        wrapBoard(`if [ "$1" = status ] && [ -f "$here/unread" ]; then exit 1; fi
+if [ "$1 $3" = "status --json" ]; then
   jq -nc --arg s "$(cat "$here/status-12")" --arg r "$(cat "$here/guarded-12")" '{status: $s, record: {status: $r, at: "2026-12-26T10:00:00Z"}, drift: (if $s == $r then null else "moved" end)}'
   exit
 fi
 if [ "$1" = update-status ]; then
   [ ! -f "$here/refuses" ] || { echo "Error: the board refused the move" >&2; exit 1; }
+  if [ -f "$here/directed" ]; then case "$(cat "$here/status-12") > $3" in "Done > In progress" | "Backlog > Done") echo "Error: no transition" >&2; exit 1 ;; esac; fi
   printf '%s' "$3" > "$here/guarded-12"
 fi`)
       })
+      /** A board whose Done leads only to Backlog, and whose Backlog does not lead to Done. */
+      const directed = (): void => writeFileSync(path.join(dir, 'directed'), '')
 
       it('out of In progress still owes its decision, and may go back', async () => {
         move('Backlog')
@@ -680,20 +684,45 @@ fi`)
         ['park', 'In progress'],
         ['drop', 'In progress'],
         ['drop', 'Backlog']
-      ])('after a %s, to %s, is held by the decision, finished again, then revived', async (word, to) => {
+      ])('after a %s, to %s, is held by the decision, then revived at once', async (word, to) => {
         await decide([word, '--reason', 'Not now'])
         const target = guarded()
+        directed()
         move(to)
         const kept = await run(['update-status', id, to])
         expect([kept.code, kept.stderr]).toEqual([2, expect.stringContaining(`spike revive ${id} --reason`)])
         expect(guarded()).toBe(target)
-        // Each refusal names the next command, up to the end
-        const early = await revive()
-        expect([early.code, early.stderr]).toEqual([2, expect.stringContaining(`decide ${id} ${word} --finish`)])
-        await must(['decide', id, word, '--finish'])
-        expect([status(), guarded()]).toEqual([target, target])
+        // The workflow had carried the decision out: finishing it again could have no transition to go there
         expect((await revive()).code).toBe(0)
         expect([issue().state, status(), guarded(), await moved()]).toEqual(['OPEN', 'In progress', 'In progress', false])
+      })
+
+      it('is not taken for carried out when the workflow never took it where the decision ends', async () => {
+        writeFileSync(path.join(dir, 'refuses'), '')
+        expect((await run(['decide', id, 'drop', '--reason', 'No', '--from', await token()])).code).toBe(1)
+        rmSync(path.join(dir, 'refuses'))
+        move('Backlog')
+        const early = await revive()
+        expect([early.code, early.stderr]).toEqual([2, expect.stringContaining(`decide ${id} drop --finish`)])
+      })
+
+      it('undragged, on a board whose Done does not lead to In progress, is revived by way of Backlog', async () => {
+        await drop()
+        directed()
+        const stuck = await revive()
+        expect([stuck.code, stuck.stderr]).toEqual([1, expect.stringContaining("If the board offers no such transition, take the ticket to a status it does offer, such as 'Backlog'")])
+        expect((await run(['update-status', id, 'Backlog'])).code).toBe(0)
+        expect((await revive()).code).toBe(0)
+        expect([issue().state, status(), guarded()]).toEqual(['OPEN', 'In progress', 'In progress'])
+      })
+
+      it('is not taken for already In progress when its status cannot be read', async () => {
+        await decide(['park', '--reason', 'Later'])
+        expect((await revive()).code).toBe(0)
+        writeFileSync(path.join(dir, 'unread'), '')
+        const again = await revive()
+        expect(again.stdout).not.toContain('nothing to do')
+        expect([again.code, again.stdout]).toEqual([0, expect.stringContaining('is open again, In progress')])
       })
 
       it('to In progress, after a revival that could not move it, gets its guarded move', async () => {

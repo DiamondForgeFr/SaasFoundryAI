@@ -695,12 +695,22 @@ warn_drift() {
     fi
     echo "  To go back: $(drift_way_back "$ticket")" >&2
   fi
-  explain_no_transition
+  explain_no_transition "$ticket"
 }
 
-# A board may offer only some transitions from the status it holds, and the move is then refused by the board itself
+# The type is read for the advice alone, where a drift is told and only in a project that has spikes
+ticket_is_spike() {
+  project_declares_spikes && [[ "$(get_ticket_issue_type "$1" 2>/dev/null)" == "sf-spike" ]]
+}
+
+# explain_no_transition [ticket]: a board may offer only some transitions from the status it holds, and the move is then refused by the board
+# itself. A spike leaves In progress only through its decision, so no other status of the workflow is a way round for it.
 explain_no_transition() {
   local first
+  if [[ -n "${1:-}" ]] && ticket_is_spike "$1"; then
+    echo "  If the board offers no such transition to this command, move the spike there in $(board_name) itself." >&2
+    return 0
+  fi
   first=$(manifest_statuses | head -n 1)
   echo "  If the board offers no such transition, take the ticket to a status it does offer, such as '${first:-Backlog}', the first one of the workflow, and follow the workflow from there." >&2
 }
@@ -709,8 +719,13 @@ drafting_way() {
   echo "It is a drafting ticket (srs:*), which never goes to testing nor to review: ${TICKET_MOVE_COMMAND} $1 \"In progress\", then transition-drafting $1 <phase>"
 }
 
-# The board clears the drift by itself when the ticket is back where the record says, so this way is open even where a guard refuses the command
+# The board clears the drift by itself when the ticket is back where the record says, so this way is open even where a guard refuses the command.
+# It is the only one named for a spike, which no update-status takes to Done, nor out of In progress
 drift_way_back() {
+  if [[ "$(status_slug "$TICKET_FROM")" != in-progress ]] && ticket_is_spike "$1"; then
+    echo "move it back to '${TICKET_FROM}' in $(board_name) itself"
+    return 0
+  fi
   echo "move it back to '${TICKET_FROM}' in $(board_name), or run ${TICKET_MOVE_COMMAND} $1 \"${TICKET_FROM}\""
 }
 
@@ -734,14 +749,14 @@ explain_judged_from() {
   if adopts_past_testing "$2"; then
     echo "  This move was judged as one from AI testing: no guarded move is on record, so nothing says the ticket was tested." >&2
     echo "  Record an earlier status first, and follow the workflow from there: $(adoption_command "$1" "$2")" >&2
-    explain_no_transition
+    explain_no_transition "$1"
     return 0
   fi
   [[ "$TICKET_DRIFT" == moved && "$TICKET_FROM" != "$TICKET_STATUS" ]] || return 0
   [[ -z "$TICKET_STATUS" ]] || held="'${TICKET_STATUS}'"
   echo "  The ticket was moved outside the workflow: its last guarded status is '${TICKET_FROM}', $(board_name) holds ${held}, and the guards count both." >&2
   echo "  To go back: $(drift_way_back "$1")" >&2
-  explain_no_transition
+  explain_no_transition "$1"
 }
 
 # refuse_drifted_sync <ticket> <target> <slug>...: returns 0, with the refusal printed, when a sync must not act on what
@@ -763,7 +778,7 @@ refuse_drifted_sync() {
       for slug in "$@"; do
         [[ "$(status_slug "$TICKET_FROM")" == "$slug" ]] || continue
         echo "  Then make the move yourself, and its guards run: ${TICKET_MOVE_COMMAND} ${ticket} \"${target}\"" >&2
-        explain_no_transition
+        explain_no_transition "$ticket"
         return 0
       done
       if [[ -z "$TICKET_FROM" ]]; then
@@ -775,7 +790,7 @@ refuse_drifted_sync() {
       else
         echo "  Then record the status it is at, and follow the workflow from there: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\"" >&2
       fi
-      explain_no_transition
+      explain_no_transition "$ticket"
       return 0
       ;;
   esac
@@ -1449,7 +1464,7 @@ project_declares_spikes() {
 }
 
 check_spike_guard() {
-  local ticket=$1 target=$2 normalized issue_type status
+  local ticket=$1 target=$2 normalized issue_type status code=0
   normalized=$(echo "$target" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
   is_epic_barred_target "$target" || project_declares_spikes || return 0
   issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null) || { let_unread_through "$?" "$ticket" get-issue-type; return $?; }
@@ -1463,8 +1478,9 @@ check_spike_guard() {
       status=$(echo "$TICKET_FROM" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
     fi
     if [[ -n "$status" && "$status" != "in progress" ]]; then
-      check_spike_revival_guard "$ticket" "$normalized"
-      return
+      check_spike_revival_guard "$ticket" "$normalized" || code=$?
+      # 3: dragged to In progress with no decision since, so it leaves as one the workflow put there
+      [[ "$code" -eq 3 ]] || return "$code"
     fi
   fi
 
@@ -2378,6 +2394,13 @@ decided_spike_is_at() {
   [[ "$TICKET_DRIFT" == none || -z "$TICKET_DRIFT" ]]
 }
 
+# decided_spike_left <slug>: whether the workflow took the spike there, and somebody dragged it away since
+decided_spike_left() {
+  [[ "$WORKFLOW_TOOL" != github-projects ]] || return 1
+  read_ticket_status "$DECIDE_TICKET" 2>/dev/null || return 1
+  [[ "$TICKET_DRIFT" == moved && "$(status_slug "$TICKET_FROM")" == "$1" ]]
+}
+
 decide_command() {
   local from="" finish=0 kind="" drafting="" internal="" complexity="" title="" option name recorded="" date="" revision="" created="" named="" others state board current changed=0 resumed=0 whole=0
   local -a DECIDE_ARGS=()
@@ -2582,7 +2605,8 @@ revive_usage_line() {
 
 # A spike whose decision stands does not go back to work through update-status, which would leave the record saying drop. A record that
 # cannot be read stops the move: only an adapter that has no command to read it lets it through, with a warning (one older than the
-# contract cannot say which of the two it is). Only a spike pays for this read. Parking a parked spike is no change.
+# contract cannot say which of the two it is). Only a spike pays for this read. Parking a parked spike is no change. Returns 3, without a message, for
+# a spike with no decision that somebody dragged to In progress, and that would leave it.
 check_spike_revival_guard() {
   local ticket=$1 target=$2 decided status=0 unread="Warning: whether a decision stands on spike ${TICKET_REF}$1 is not known: the '${WORKFLOW_TOOL}' adapter"
   if ! adapter_declares "$WORKFLOW_TOOL" get-ticket; then
@@ -2608,7 +2632,11 @@ check_spike_revival_guard() {
     echo "  Run it again, once what is said above is settled." >&2
     return 1
   fi
-  [[ -n "$decided" ]] || return 0
+  if [[ -z "$decided" ]]; then
+    # What check_spike_guard read, for any target but In progress: the board counts as well as the record (#1578)
+    [[ "$target" != "in progress" && "$TICKET_DRIFT" == moved && "$(status_slug "$TICKET_STATUS")" == in-progress ]] || return 0
+    return 3
+  fi
   [[ "$decided" != park || "$target" != backlog ]] || return 0
   echo "Error: the developer decided on spike ${TICKET_REF}${ticket} (${decided}): update-status does not take that back." >&2
   echo "  On their word, revive it, which keeps the decision and says what changed: $(revive_usage_line "$ticket")" >&2
@@ -2665,6 +2693,8 @@ spike_revive() {
     else
       [[ "$state" == CLOSED && "$board" == done ]] || finished=0
     fi
+    # The workflow took it where the decision ends, and somebody dragged it since: finishing it again may have no transition to go there
+    if [[ "$finished" -eq 0 ]] && decided_spike_left "$([[ "$recorded" == park ]] && echo backlog || echo done)"; then finished=1; fi
     [[ "$finished" -eq 1 || "$changed" -eq 1 ]] ||
       decide_refuse 2 "The decision ${recorded} of $(decide_ref "$DECIDE_TICKET") is not finished, or the spike was moved by hand since." "Finish it, then revive the spike: workflow-cli.sh decide ${DECIDE_TICKET} ${recorded} --finish" \
         "Moved or reopened by hand: the same. This puts it back where the decision left it, and the revival then says what changed."
@@ -2701,6 +2731,8 @@ render_revival() {
 revive_unfinished() {
   echo -e "${ERR_RED}✗ $(decide_ref "$DECIDE_TICKET") $1.${ERR_NC}" >&2
   echo "  Its revival is recorded. Finish it with the same command, which records nothing twice." >&2
+  # No decision stands any more, so another status is a way round; a GitHub board takes any move
+  [[ "$WORKFLOW_TOOL" == github-projects ]] || explain_no_transition
   return 1
 }
 

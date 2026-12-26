@@ -94,8 +94,8 @@ would otherwise be a way round it. A ticket with no record (`unrecorded`) is jud
 that no guard saw being reached. In a workflow with Human testing, a move of such a ticket to In review or Done therefore needs what the nature guard asks from AI testing (the `nature:*` label), or an
 earlier status recorded first, which the message names. A record that is no status of the workflow counts as none.
 
-The status the board holds counts as well for the nature guard: a `moved` ticket that is **at** AI testing needs its label too, whatever its record says. An exit `2` of the GitHub Projects adapter on
-a read stays a failed read, as it is the code of a cancelled `gh`.
+The status the board holds counts as well for the nature guard: a `moved` ticket that is **at** AI testing needs its label too, whatever its record says. So does the spike guard: a spike dragged to In
+progress leaves it on a decision, or on the board itself. An exit `2` of the GitHub Projects adapter on a read stays a failed read, as it is the code of a cancelled `gh`.
 
 An answer that is no readable object is `"unread"` as well, unless it has the `Status:` line of an adapter without `--json`. For the GitHub Projects adapter alone it stays an empty status. A readable
 object without `drift` is read as before.

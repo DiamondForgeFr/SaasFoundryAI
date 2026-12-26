@@ -327,8 +327,7 @@ describe.each([
       ['solo', 'AI testing', 'In review', { prs: open }, {}, null, null],
       ['solo', 'AI testing', 'Done', { prs: done }, {}, "cannot skip 'In Review'", null],
       ['solo', 'In review', 'Done', { prs: done }, {}, null, 'has no open PR'],
-      ['solo', 'In progress', 'Backlog', SPIKES, spike, "cannot enter 'Backlog'", null],
-      ['solo', 'Backlog', 'In progress', SPIKES, spike, null, null]
+      ['solo', 'In progress', 'Backlog', SPIKES, spike, "cannot enter 'Backlog'", null]
     ] as const)('%s, %s dragged to %s: each advised command ends as it would have without the drag', async (statuses, from, held, rest, env, keepRefused, backRefused) => {
       const scenario = { statuses, ...rest, prs: 'prs' in rest ? [...rest.prs] : [] }
       const warned = await run({ ...scenario, argv: ['status', '42'] }, dragged(held, from), env)
@@ -348,6 +347,30 @@ describe.each([
         if (refused !== null) expect(result.text).toContain(refused)
         if (target === held && refused !== null) expect(result.text).toContain(`its last guarded status is '${from}', Jira holds '${held}', and the guards count both.`)
       }
+    })
+
+    it.each([['Backlog'], ['Ready']])('a spike dragged from Backlog to In progress owes its decision to go to %s: only the board takes a mistake back', async (target) => {
+      const scenario = { statuses: 'team' as const, ...SPIKES }
+      const warned = await run({ ...scenario, argv: ['status', '42'] }, dragged('In progress', 'Backlog'), spike)
+      expect(advised(warned.text)).toEqual(['In progress'])
+      expect(warned.text).toContain("To go back: move it back to 'Backlog' in Jira itself\n")
+
+      const left = await run({ ...scenario, argv: ['update-status', '42', target] }, dragged('In progress', 'Backlog'), spike)
+      expect([left.code, moves(left)]).toEqual(['2', []])
+      expect(left.text).toContain(`cannot enter '${target}'`)
+      expect(left.text).toContain("To go back: move it back to 'Backlog' in Jira itself\n")
+      expect(left.text).not.toContain('take the ticket to a status it does offer')
+
+      const kept = await run({ ...scenario, argv: ['update-status', '42', 'In progress'] }, dragged('In progress', 'Backlog'), spike)
+      expect([kept.code, moves(kept).length]).toEqual(['0', 1])
+    })
+
+    it.each([['Done'], ['In review']])('sends a spike dragged to %s, where the board has no transition, to the board and to no status its guard refuses', async (held) => {
+      const warned = await run({ argv: ['status', '42'], ...SPIKES }, dragged(held), spike)
+
+      expect(advised(warned.text)).toEqual([held, 'In progress'])
+      expect(warned.text).toContain('If the board offers no such transition to this command, move the spike there in Jira itself.')
+      expect(warned.text).not.toContain('take the ticket to a status it does offer')
     })
 
     it('judges a ticket at a status that is not mapped from its record too', async () => {
