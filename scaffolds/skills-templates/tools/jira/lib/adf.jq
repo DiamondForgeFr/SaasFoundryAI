@@ -4,7 +4,8 @@
 #   jq -r -L <this folder> 'include "adf"; .fields.description | to_markdown'
 #
 # The text enters by --rawfile or inside the JSON of an answer, never by --arg (it would show in the process list) and never by -R
-# (jq 1.7 breaks a character that falls on a 64 KiB boundary). Text is data: nothing here runs it.
+# (jq 1.7 breaks a character that falls on a 64 KiB boundary). <file> is a real file, or a pipe of the shell: /dev/stdin cannot be opened
+# on Linux when the input is a socket, which is what a Node parent gives. Text is data: nothing here runs it.
 #
 # What holds, and what a change must keep:
 # - Nothing is lost. Markdown this grammar does not know is written as the text it is; an ADF node to_markdown does not know gives its
@@ -17,16 +18,27 @@
 
 # ── Text ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+# Without the tag characters nobody sees, but where they write the flag of a region (England, Scotland, Wales): a black flag, the few
+# letters of its code, and the tag that ends it.
+def adf_untag:
+  def bare: explode | map(select(. < 917504 or . > 917631)) | implode;
+  if any(explode[]; . >= 917504 and . <= 917631) | not then .
+  else
+    split("\ud83c\udff4")
+    | (.[0:1] | map(bare)) + (.[1:] | map((match("\\A[\udb40\udc30-\udb40\udc7a]{3,6}\udb40\udc7f").length // 0) as $flag | .[0:$flag] + (.[$flag:] | bare)))
+    | join("\ud83c\udff4")
+  end;
+
 # Without what a terminal would act on (C0, DEL, C1), the marks and overrides that show a text in another order than it has, nor what
-# nobody sees: the zero-width space and the tag characters. The zero-width joiner and the variation selectors stay: emoji need them.
-# A line ends with \n.
+# nobody sees. The zero-width joiner and the variation selectors stay: emoji need them. A line ends with \n.
 def adf_clean:
   explode
   | map(select(. == 9 or . == 10 or . == 13 or (. >= 32 and . < 127)
-      or (. > 159 and . != 1564 and (. < 8203 or . == 8204 or . == 8205 or (. > 8207 and . < 8234) or (. > 8238 and . < 8294) or (. > 8297 and . < 917504) or . > 917631))))
+      or (. > 159 and . != 1564 and (. < 8203 or . == 8204 or . == 8205 or (. > 8207 and . < 8234) or (. > 8238 and . < 8294) or . > 8297))))
   | implode
   | split("\r\n") | join("\n")
-  | split("\r") | join("\n");
+  | split("\r") | join("\n")
+  | adf_untag;
 
 def adf_indent: if startswith(" ") then (match("\\A +").length) else 0 end;
 
@@ -103,9 +115,21 @@ def adf_issue_key:
   then (split("/browse/")[1] | match("\\A[A-Za-z0-9_]+-[0-9]+").string)
   else null end;
 
+def adf_string: if type == "string" then adf_clean else "" end;
+
+# What comes before the account of a person, once ".atlassian." is read: a profile of Jira, of Confluence or of the Atlassian home.
+def adf_profile: "(?:net/(?:(?:jira/|wiki/)?people/|secure/ViewProfile\\.jspa\\?accountId=)|com/o/[A-Za-z0-9-]+/people/)";
+
+# A text of Jira without the accounts it holds, in [~accountid:...] or in the address of a profile.
+def adf_text:
+  def mask($at; $before): if contains($at) | not then . else
+    split($at) | .[0:1] + (.[1:] | map((capture("\\A(?<kept>" + $before + ")(?<account>[A-Za-z0-9:_%-]+)") // null) as $found
+      | if $found == null then $at + . else (if $before == "" then "" else $at + $found.kept end) + "@someone" + .[($found.kept + $found.account | length):] end)) | join("") end;
+  adf_string | mask("~accountid:"; "") | mask(".atlassian."; adf_profile);
+
 # What stands for an address that would name a site or a person: the key of an issue, "@someone" for a profile, null for another one.
 def adf_short:
-  adf_issue_key // (if test("\\A(?i:https?://[a-z0-9-]+\\.atlassian\\.net)/(?:jira/|wiki/)?people/") then "@someone" else null end);
+  adf_issue_key // (if test("\\A(?i:https?://[a-z0-9-]+\\.atlassian\\.)" + adf_profile) then "@someone" else null end);
 
 def adf_link_unit:
   .[0].h as $href
@@ -360,14 +384,7 @@ def to_adf:
 
 # ── ADF to Markdown ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-def adf_string: if type == "string" then adf_clean else "" end;
-# A text typed in Jira can hold the account of a person: [~accountid:...].
-def adf_text:
-  adf_string
-  | if contains("~accountid:") then
-      split("~accountid:") | .[0:1] + (.[1:] | map((if test("\\A[A-Za-z0-9:_-]") then "@someone" else "~accountid:" end) + .[(match("\\A[A-Za-z0-9:_-]+").length // 0):])) | join("")
-    else . end;
-def adf_attr($name): ((if type == "object" then .attrs else null end) | if type == "object" then .[$name] else null end) | if type == "number" then tostring else . end | adf_string;
+def adf_attr($name): ((if type == "object" then .attrs else null end) | if type == "object" then .[$name] else null end) | if type == "number" then tostring else . end | adf_text;
 def adf_type: (if type == "object" then .type else null end) | adf_string | if . == "" then "unknown" else . end | split("\n") | join(" ");
 def adf_not_shown: "[content not shown: " + adf_type + "]";
 def adf_children:
@@ -393,7 +410,7 @@ def adf_own_text:
     elif $type == "inlineCard" or $type == "blockCard" or $type == "embedCard" then adf_attr("url") | if . == "" then null else adf_address end
     elif $type == "emoji" then [adf_attr("text"), adf_attr("shortName")] | map(select(. != "")) | .[0]
     elif adf_children != [] then null
-    else [(if type == "object" then .text else null end | adf_string), adf_attr("text"), adf_attr("title")] | map(select(. != "")) | .[0] end;
+    else [(if type == "object" then .text else null end | adf_text), adf_attr("text"), adf_attr("title")] | map(select(. != "")) | .[0] end;
 
 # What a node that only holds others says itself: the title of an expand, the text of a macro.
 def adf_label: if adf_own_text == null then [adf_attr("title"), adf_attr("text")] | map(select(. != "")) | .[0] // "" else "" end;
@@ -440,17 +457,19 @@ def adf_join_item:
          else "\n\n" end) + $b.md]
   | join("");
 
-def adf_span($name): (.attrs | if type == "object" then .[$name] else null end) | if type == "number" then [[floor, 1] | max, 100] | min else 1 end;
+def adf_span($name): (.attrs | if type == "object" then .[$name] else null end) | if type == "number" then [floor, 1] | max else 1 end;
 
-# Rows of {md, columns, rows} to rows of texts: a merged cell leaves empty ones, so that what follows stays under its heading. `below`
-# counts, for each column, the rows a cell above still covers.
+# Rows of {md, columns, rows} to rows of texts: a merged cell leaves empty ones, so that what follows stays under its heading. `until`
+# holds, for each column, the row where the cell above ends. Past 100 columns a cell counts for one: a few bytes would else ask for
+# thousands of cells.
 def adf_table_rows:
-  [foreach .[] as $cells ({below: [], row: []};
+  . as $rows
+  | [foreach range(length) as $r ({until: [], row: []};
       .row = []
-      | reduce $cells[] as $cell (.;
-          until((.below[.row | length] // 0) == 0; .below[.row | length] -= 1 | .row += [""])
-          | reduce range($cell.columns) as $at (.; .below[.row | length] = $cell.rows - 1 | .row += [if $at == 0 then $cell.md else "" end]))
-      | reduce range(.row | length; .below | length) as $at (.; .below[$at] = ([.below[$at] - 1, 0] | max) | .row += [""]);
+      | reduce $rows[$r][] as $cell (.;
+          until((.until[.row | length] // 0) <= $r; .row += [""])
+          | (if (.row | length) + $cell.columns > 100 then $cell + {columns: 1, rows: 1} else $cell end) as $cell
+          | reduce range($cell.columns) as $at (.; (.row | length) as $c | (if $c < 100 then .until[$c] = $r + $cell.rows else . end) | .row += [if $at == 0 then $cell.md else "" end]));
       .row)];
 
 # A node, or an array of nodes, to blocks {type, md}.
@@ -491,7 +510,7 @@ def adf_block_md($depth):
           | adf_table_rows) as $rows
         | ($rows | map(length) | max // 0) as $width
         | if $width == 0 then {$type, md: adf_not_shown}
-          else {$type, md: ($rows | map("| " + (. + [range($width - length) | ""] | join(" | ")) + " |") | .[0:1] + ["|" + " --- |" * $width] + .[1:] | join("\n"))} end
+          else {$type, md: ($rows | map("| " + (. + [range(([$width, 100] | min) - length) | ""] | join(" | ")) + " |") | .[0:1] + ["|" + " --- |" * $width] + .[1:] | join("\n"))} end
       elif adf_is_inline then {type: "paragraph", md: ([.] | adf_inline_lines | join("\n"))}
       elif adf_children != [] then
         # A panel, an expand, a layout, or a node this file does not know: its title if it has one, then what it holds.
