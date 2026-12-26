@@ -182,6 +182,10 @@ dans [Ce qui marche avec Jira aujourd'hui](/fr/skills/tool-skills#ce-qui-marche-
 Dans un monorepo, la copie du skill et de l'adaptateur que contient chaque application suit aussi. Quitter Jira pour GitHub Projects met à jour les mêmes fichiers, et une exécution qui n'a pas pu
 finir est terminée par la suivante. L'adaptateur Jira reste dans `.claude/skills/sf-tool-jira`, et vous pouvez le supprimer.
 
+Dans un projet dont SaaSFoundryAI gère le harness, les commandes de l'adaptateur Jira qui ne font que lire sont ajoutées aux permissions de `.claude/settings.json` ; celles qui déplacent, étiquettent
+ou commentent un ticket demandent toujours. En quittant GitHub Projects, la commande nomme `.github/workflows/pr-review-sync.yml` s'il est là : ce job ne déplace les tickets que sur GitHub Projects,
+il échouerait donc à chaque pull request. Supprimez le fichier vous-même ; la commande ne le fait jamais.
+
 | Option                | Effet                                                                                                                                  |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `--project-key <KEY>` | La clé du projet Jira. Elle remplace celle du manifeste, et la correspondance de l'ancien projet est alors laissée de côté.            |
@@ -220,8 +224,8 @@ l'intitulé `Pull-request-ready gate:` quand il lit GitHub). Ces statuts viennen
 
 Une liste enregistrée est figée : un job ajouté ensuite à `.molten/project.json` n'est exigé qu'une fois la liste enregistrée de nouveau (`--from-molten`), ou après `--clear` pour suivre le pipeline.
 Tant qu'un pipeline qui publie vers GitHub exécute un job dont la liste omet le statut `local-<job>`, `sf status` et `sf workflow show` terminent la ligne du garde-fou de CI locale par un
-avertissement qui nomme ces statuts. La commande écrit un champ qui existe déjà dans le manifeste : aucune migration de manifeste. Versionnez la modification avec votre branche. Seul l'outil GitHub
-Projects applique le garde-fou.
+avertissement qui nomme ces statuts. La commande écrit un champ qui existe déjà dans le manifeste : aucune migration de manifeste. Versionnez la modification avec votre branche. Le garde-fou
+s'applique partout où le code est sur GitHub, quel que soit l'outil des tickets ; ailleurs, la commande dit que rien ne l'applique.
 
 ### Clés de ticket
 

@@ -176,7 +176,10 @@ export function registerNewCommandOptions(command: Command): Command {
       .option('--no-srs-ingest-enable', 'Skip existing-notes ingestion')
       .option('--srs-ingest-parent-input <urlOrId>', 'URL or ID of the Notion parent page that contains the existing notes to ingest')
       // Tools-first selection (FR-CONFIG-ENGINE-04)
-      .option('--tracker <tool>', 'Issue/project tracker: github-projects, or none (jira, notion and linear are refused until their adapter declares its contract)')
+      .option(
+        '--tracker <tool>',
+        'Issue/project tracker: github-projects, jira (then run `sf workflow use` in the project, which maps it to your Jira project) or none; notion and linear are refused until their adapter declares its contract'
+      )
       .option('--docs <tool>', 'Docs/SRS backend: notion, confluence, or local-markdown')
       .option('--design <tools>', 'Comma-separated design tools (figma,miro)')
       .option('--no-network', 'Skip live connection checks; verify credential presence only')

@@ -179,6 +179,10 @@ On a workflow whose tool is Jira, `sf workflow use <template>` also maps the wor
 In a monorepo, the copy of the skill and of the adapter that each app holds follows too. Leaving Jira for GitHub Projects updates the same files, and a run that could not finish is finished by the
 next one. The Jira adapter stays in `.claude/skills/sf-tool-jira`, and you can delete it.
 
+On a project whose harness SaaSFoundryAI manages, the commands of the Jira adapter that only read are added to the permissions of `.claude/settings.json`; the ones that move, label or comment a ticket
+still ask. Leaving GitHub Projects, the command names `.github/workflows/pr-review-sync.yml` when it is there: that job only moves tickets on GitHub Projects, so it would fail on each pull request.
+Delete the file yourself; the command never does.
+
 | Option                | Effect                                                                                                                       |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `--project-key <KEY>` | The key of the Jira project. It replaces the one of the manifest, and the mapping of the former project is then left aside.  |
@@ -217,7 +221,8 @@ The statuses come from one of three sources, in this order, and `sf workflow sho
 
 A recorded list is pinned: a job added to `.molten/project.json` afterwards is not required until you record the list again (`--from-molten`), or `--clear` it to follow the pipeline. While a pipeline
 that publishes to GitHub runs a job whose `local-<job>` status the list leaves out, `sf status` and `sf workflow show` end the local CI gate line with a warning naming those statuses. The command
-writes a field that already exists in the manifest: there is no manifest migration. Commit the change with your branch. The gate is applied by the GitHub Projects tool only.
+writes a field that already exists in the manifest: there is no manifest migration. Commit the change with your branch. The gate applies wherever the code is on GitHub, whatever tool holds the
+tickets; elsewhere the command says that nothing applies it.
 
 ### Ticket keys
 

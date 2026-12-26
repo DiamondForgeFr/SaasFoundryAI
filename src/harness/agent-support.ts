@@ -642,7 +642,7 @@ async function apply(params: SupportParams, requested?: HarnessAgent[]): Promise
       next.fileHashes = Object.fromEntries(Object.entries(next.fileHashes ?? before.manifest.fileHashes ?? {}).filter(([path]) => !released.has(path)))
     }
     const manifestChanged = await persist(root, before, next)
-    if (params.refreshSettings && !report.conflicts.length && !params.adoption && configuredAgents.includes('claude-code')) await mergeCaptureSettings(root, report)
+    if (params.refreshSettings && !report.conflicts.length && !params.adoption && configuredAgents.includes('claude-code')) await mergeCaptureSettings(root, report, next.workflow?.tool)
     let localStateChanged = false
     if (git) {
       const promoted = new Set(Object.keys(report.fileHashes))
@@ -673,11 +673,11 @@ async function apply(params: SupportParams, requested?: HarnessAgent[]): Promise
  * the permission to read and mark them. `.claude/settings.json` is project-owned: the hooks are merged
  * into what it holds, never written over it, and a link or an unreadable file is a warning, not a failure.
  */
-async function mergeCaptureSettings(root: string, report: AgentInstructionsReport): Promise<void> {
+async function mergeCaptureSettings(root: string, report: AgentInstructionsReport, tool: string | undefined): Promise<void> {
   try {
     // The merge `sf update` runs too (#935): a link or text that is not JSON is left as it is, with a proposal beside it.
     // A refresh also takes away the pre-release rules the harness keeps asking (each one is named in a warning); `sf update` never does.
-    const result = await syncHarnessSettings(root, '.', { revoke: true })
+    const result = await syncHarnessSettings(root, '.', { revoke: true, tool })
     if (result.status === 'created' || result.status === 'merged') report.written.push(result.path)
     for (const line of summarizeHarnessSettings([result])) if (line.needsAttention) report.warnings.push(line.text)
   } catch (error) {

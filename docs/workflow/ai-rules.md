@@ -69,19 +69,19 @@ the end of the parent ticket.
 **Why:** the board state must reflect reality at all times. Merging code while leaving the subtask open creates an inconsistent state: the code is done, the board says it isn't. When the parent
 transitions to Done, the child-status gate fails and the agent has to context-switch back to close every child at once — losing the link between each closure and its delivery.
 
-**How to apply:** run `workflow-cli.sh update-status <child> Done` after the child's delivery is verified and confirm `gh issue view <child> --json state` prints `CLOSED` before moving to the next
-child.
+**How to apply:** run `workflow-cli.sh update-status <child> Done` after the child's delivery is verified and confirm that the board adapter's `get-ticket <child> --json` says `CLOSED` before moving
+to the next child.
 
 ## 7. Gate parent Done on child completion
 
 Before moving a parent to `Done`, inspect every native child ticket and verify that each is already `Done`:
 
 ```bash
-.claude/skills/sf-tool-github-projects/github-projects-cli.sh list-incomplete-children <N>
+.claude/skills/sf-tool-<tool>/<tool>-cli.sh list-incomplete-children <N>   # github-projects or jira
 ```
 
-The command uses GitHub's native sub-issue relationship and returns every child whose project-board Status is not exactly `Done`. Any child in Backlog, Ready, In progress, AI testing, Human testing,
-In review, or an unknown status blocks the parent. Incomplete children do not block AI Testing, Human Testing, or In Review.
+The command reads the native children of the ticket and returns every one whose board status is not exactly `Done`. Any child in Backlog, Ready, In progress, AI testing, Human testing, In review, or
+an unknown status blocks the parent. Incomplete children do not block AI Testing, Human Testing, or In Review.
 
 **Why:** same invariant as rule 6, enforced at transition time as a last-resort check. Catches cases where rule 6 was accidentally violated.
 

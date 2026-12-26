@@ -788,6 +788,23 @@ describe('a change of tool', () => {
     expect(fileHashes).toHaveProperty(['.claude/skills/sf-tool-jira/jira-cli.sh'])
   })
 
+  it('from GitHub Projects to Jira: names the job that will fail on each pull request and leaves it, and allows the reads of the Jira board', async () => {
+    const listener = '.github/workflows/pr-review-sync.yml'
+    projectWith({ tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/9' }, { modules: { harness: { version: 1, managed: true }, advancedSkills: [] } })
+    template('jira')
+    const args = ['with-jira', '--project-key', 'PROJ', '--mapping', mappingFile(mapping('solo'))]
+
+    expect((await use(siteOf('team-managed', 'solo'), args)).code).toBe(0)
+    expect(said()).not.toContain(listener)
+    expect(JSON.parse(read('.claude/settings.json')).permissions.allow).toContain('Bash(.claude/skills/sf-tool-jira/jira-cli.sh status *)')
+
+    write(listener, 'name: PR review sync\n')
+    expect((await use(siteOf('team-managed', 'solo'), args)).code).toBe(0)
+    expect(said()).toContain(`${listener} moves tickets on GitHub Projects only`)
+    expect(said()).toContain('Remove that file yourself')
+    expect(read(listener)).toBe('name: PR review sync\n')
+  })
+
   it('from Jira to GitHub Projects: the mapping and the key go, and Jira is not read', async () => {
     projectWith({ ...manifestOf('solo').workflow })
     template('github-projects')

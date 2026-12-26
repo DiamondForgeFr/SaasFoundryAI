@@ -19,7 +19,8 @@ Turn the approved SRS page into the tickets that drive implementation. Start whe
    - it blocks on unavailable evidence, incomplete coverage, conflicting FR identities, ambiguous matches or implicit reparenting
 3. **Apply the reviewed plan:** rerun the exact command without `--dry-run` (after an uncertain create response, rerun the same command, not a changed plan, so recovery can finish).
    - it renders the ticket templates from `sf-srs/templates/tickets/`, skips delivered and superseded FRs, reuses canonical tickets and creates only the remaining children in **Backlog**
-4. **Verify the children:** `github-projects-cli.sh list-incomplete-children <epic>` (the Epic the spawn printed) lists every new child with its title and status; inspect each backend-page link.
+4. **Verify the children:** `<tool>-cli.sh list-incomplete-children <epic>`, the board adapter's (the Epic the spawn printed), lists every new child with its title and status; inspect each
+   backend-page link.
 5. **Complete the lifecycle:** `.claude/skills/sf-workflow/workflow-cli.sh transition-drafting <ticket> done`. It calls `update-status <ticket> Done` with `SF_WORKFLOW_BYPASS_SRS_GUARD=1` itself and
    keeps the `srs:*` label as provenance; do not move the drafting ticket by hand.
 

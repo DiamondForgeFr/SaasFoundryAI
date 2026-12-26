@@ -101,6 +101,20 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
   'Bash(gh project field-list *)'
 ]
 
+const JIRA_CLI = '.claude/skills/sf-tool-jira/jira-cli.sh'
+/**
+ * The same for the board of a Jira project (#1578), which alone gets them: what reads a ticket, and what reads the Jira project and writes nothing. `update-status`,
+ * `set-complexity` and `comment` write, so they ask.
+ */
+export const JIRA_ALLOWED_COMMANDS: readonly string[] = [
+  ...['help', 'capabilities', 'whoami', 'verify', 'describe', 'list'].map((command) => `Bash(${JIRA_CLI} ${command})`),
+  ...['capabilities', 'verify', 'describe', 'list', 'status', 'get-ticket', 'get-labels', 'get-complexity', 'get-parent', 'get-issue-type', 'list-incomplete-children'].map(
+    (command) => `Bash(${JIRA_CLI} ${command} *)`
+  )
+]
+
+const allowedCommandsOf = (tool: string | undefined): readonly string[] => (tool === 'jira' ? [...HARNESS_ALLOWED_COMMANDS, ...JIRA_ALLOWED_COMMANDS] : HARNESS_ALLOWED_COMMANDS)
+
 /** Rules an earlier build of this branch pre-approved and a refresh takes away again: the commands ask. */
 export const HARNESS_REVOKED_COMMANDS: readonly string[] = ['Bash(sf agents outcome mark *)', 'Bash(sf agents outcome record *)']
 
@@ -176,10 +190,10 @@ export const HARNESS_SUPERSEDED_COMMANDS: readonly ((command: unknown) => boolea
 
 export const HARNESS_SUPERSEDED_HOOKS = { supersedes: (command: string): boolean => HARNESS_SUPERSEDED_COMMANDS.some((supersedes) => supersedes(command)) }
 
-/** Merge the harness hooks and permission rules into `<targetPath>/.claude/settings.json`; an unreadable file throws. */
-export async function mergeHarnessSettings(targetPath: string): Promise<void> {
+/** Merge the harness hooks and permission rules, those of the ticket tool included, into `<targetPath>/.claude/settings.json`; an unreadable file throws. */
+export async function mergeHarnessSettings(targetPath: string, tool?: string): Promise<void> {
   await mergeClaudeSettingsHooks(targetPath, HARNESS_HOOKS, HARNESS_SUPERSEDED_HOOKS)
-  await mergeClaudeSettingsPermissions(targetPath, HARNESS_ALLOWED_COMMANDS, HARNESS_REVOKED_COMMANDS, HARNESS_ASK_COMMANDS)
+  await mergeClaudeSettingsPermissions(targetPath, allowedCommandsOf(tool), HARNESS_REVOKED_COMMANDS, HARNESS_ASK_COMMANDS)
 }
 
 export const HARNESS_SETTINGS_PATH = '.claude/settings.json'
@@ -193,6 +207,8 @@ export interface RenderHarnessSettingsOptions {
    * which rules they removed.
    */
   revoke?: boolean
+  /** `workflow.tool` of the project: a Jira project also gets the commands of its board that only read. */
+  tool?: string
 }
 
 /**
@@ -202,7 +218,7 @@ export interface RenderHarnessSettingsOptions {
  * file name: "is not valid JSON", "has `hooks` that is not an object"), never throws. `removed` names the
  * rules `revoke` took away.
  */
-export function renderHarnessSettings(existing?: string, { revoke = false }: RenderHarnessSettingsOptions = {}): { content: string; changed: boolean; removed: string[] } | { error: string } {
+export function renderHarnessSettings(existing?: string, { revoke = false, tool }: RenderHarnessSettingsOptions = {}): { content: string; changed: boolean; removed: string[] } | { error: string } {
   let settings: Record<string, unknown> = {}
   if (existing !== undefined && existing.trim()) {
     let parsed: unknown
@@ -218,7 +234,7 @@ export function renderHarnessSettings(existing?: string, { revoke = false }: Ren
   let removed: string[]
   try {
     mergeHooksInto(settings, HARNESS_HOOKS, HARNESS_SUPERSEDED_HOOKS)
-    removed = mergePermissionsInto(settings, HARNESS_ALLOWED_COMMANDS, revoke ? HARNESS_REVOKED_COMMANDS : [], HARNESS_ASK_COMMANDS).revoked
+    removed = mergePermissionsInto(settings, allowedCommandsOf(tool), revoke ? HARNESS_REVOKED_COMMANDS : [], HARNESS_ASK_COMMANDS).revoked
   } catch (error) {
     if (error instanceof ClaudeSettingsShapeError) return { error: error.message }
     throw error
@@ -275,7 +291,7 @@ export interface SyncHarnessSettingsOptions extends RenderHarnessSettingsOptions
  * would have to overwrite — is left untouched and the proposal is written next to it in
  * `settings.json.saasfoundry.new`; nothing here throws for the state of that file.
  */
-export async function syncHarnessSettings(projectDir: string, root = '.', { dryRun = false, revoke = false }: SyncHarnessSettingsOptions = {}): Promise<HarnessSettingsResult> {
+export async function syncHarnessSettings(projectDir: string, root = '.', { dryRun = false, revoke = false, tool }: SyncHarnessSettingsOptions = {}): Promise<HarnessSettingsResult> {
   const path = settingsPathOf(root)
   const settingsPath = join(projectDir, path)
   const sidecarPath = `${settingsPath}${HARNESS_SETTINGS_SIDECAR_SUFFIX}`
@@ -298,13 +314,13 @@ export async function syncHarnessSettings(projectDir: string, root = '.', { dryR
     }
   }
 
-  const rendered = renderHarnessSettings(existing, { revoke })
+  const rendered = renderHarnessSettings(existing, { revoke, tool })
   if (!('error' in rendered) && !rendered.changed) return { path, status: 'unchanged' }
   if ('error' in rendered) blocked ??= rendered.error
 
   if (blocked) {
     // A proposal needs a text to start from: the harness's own settings when the file cannot be read as settings.
-    const proposal = 'error' in rendered ? renderHarnessSettings(undefined, { revoke }) : rendered
+    const proposal = 'error' in rendered ? renderHarnessSettings(undefined, { revoke, tool }) : rendered
     if ('error' in proposal) return { path, status: 'skipped', reason: proposal.error }
     const target = await lstatOrUndefined(sidecarPath)
     if (target && (target.isSymbolicLink() || !target.isFile() || target.nlink > 1)) return { path, status: 'skipped', reason: `${sidecar} is a link or not a regular file` }
@@ -404,7 +420,7 @@ export async function syncScaffoldSettingsTemplates(projectDir: string, { dryRun
 /** Sync every root the harness keeps settings for. Nothing is written in a dry run. */
 export async function syncHarnessSettingsForProject(projectDir: string, manifest: SaaSFoundryManifest, options: SyncHarnessSettingsOptions = {}): Promise<HarnessSettingsResult[]> {
   const results: HarnessSettingsResult[] = []
-  for (const root of await claudeSettingsRoots(projectDir, manifest)) results.push(await syncHarnessSettings(projectDir, root, options))
+  for (const root of await claudeSettingsRoots(projectDir, manifest)) results.push(await syncHarnessSettings(projectDir, root, { tool: manifest.workflow?.tool, ...options }))
   return results
 }
 

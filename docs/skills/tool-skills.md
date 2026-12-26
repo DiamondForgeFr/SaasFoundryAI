@@ -238,7 +238,8 @@ A ticket that exists in Jira goes through the whole workflow, from Backlog to Do
 | See that a ticket was dragged in Jira                                   | Works: `status` and `next` say so                                                                                    |
 | Create or edit a ticket, a sub-task or an Epic, and `sf srs spawn`      | Not yet: do it in Jira, then use the key                                                                             |
 | Milestones and release lines that wait for one                          | Not yet: use the Fix versions of Jira by hand                                                                        |
-| Spikes: `create-ticket spike`, `spike`, `decide`                        | Not yet                                                                                                              |
+| Rewrite a Story after its FR changed (`sf srs resync-story`)            | Not yet: `edit-ticket` is missing, so the run stops before it writes. A Story past Backlog still gets its comment    |
+| Spikes: `create-ticket spike`, `spike`, `decide`                        | Not yet: `update-status` keeps a spike out of In progress. Explore it from Backlog and close it in Jira              |
 | Validation of a mockup                                                  | Not yet: a ticket labelled `ui` is refused on its way to the review                                                  |
 | Move a ticket by itself when its pull request leaves draft or is merged | Not yet: the job on GitHub does not sign in to Jira. Run `update-status` once the review starts, and after the merge |
 

@@ -297,9 +297,9 @@ const ASSIGNING = new Set(['export', 'declare', 'typeset', 'local', 'readonly'])
  * The scripts of the workflow skills that carry an escape hatch or a pull request command. `github-pr-cli.sh` is the
  * code-host script the pull request commands moved to (#1513): `ready-pr` and `--skip-local-ci` run through it as
  * through `workflow-cli.sh` and the forwarding shims of `github-projects-cli.sh`, so the rules that read a script's
- * arguments know all three, and a script missing here is a way past them.
+ * arguments know all of them, and a script missing here is a way past them. A board adapter is one of them, whatever its tool (`jira-cli.sh`, #1578).
  */
-const SCRIPTS = new Set(['workflow-cli.sh', 'github-projects-cli.sh', 'github-pr-cli.sh'])
+const SCRIPTS = new Set(['workflow-cli.sh', 'github-projects-cli.sh', 'jira-cli.sh', 'github-pr-cli.sh'])
 /** `NAME=value`, and `NAME+=value`, which a shell takes for an assignment as well (it sets the variable when it was not set). */
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
 const BYPASS_ASSIGNMENT = /^SF_WORKFLOW_BYPASS_([A-Za-z0-9_]*)\+?=/

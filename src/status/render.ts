@@ -401,9 +401,9 @@ export function renderJson(payload: RenderPayload): string {
     routing: report.routing ?? null,
     // Additive (#943): the local CI pipeline the project declares in .molten/project.json, null without that file
     localCi: report.localCi ?? null,
-    // Additive (#1104): the commit statuses the local CI gate requires and where that list comes from, null unless the workflow tool is github-projects
+    // Additive (#1104): the commit statuses the local CI gate requires and where that list comes from, null unless the project has a workflow and its code is on GitHub
     localCiGate: report.localCiGate ?? null,
-    // Additive (#1417): the pull-request-ready gate the placement gives (the local statuses or the required checks of the base branch on GitHub), null unless the workflow tool is github-projects
+    // Additive (#1417): the pull-request-ready gate the placement gives (the local statuses or the required checks of the base branch on GitHub), null unless the project has a workflow and its code is on GitHub
     prReadyGate: report.prReadyGate ?? null,
     // Additive (#1386): the dependency scan the project declares in its manifest and in .molten/project.json, null without a manifest
     dependencyScan: report.dependencyScan ?? null,

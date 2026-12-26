@@ -14,8 +14,9 @@ Preparation: complexity, analysis, plan, validated specs. In the solo workflow o
 1. **Detect the complexity, as a suggestion only:** `.claude/skills/sf-workflow/scripts/detect-complexity.sh <ticket>` prints a level and persists nothing.
 2. **Have the developer confirm the level.** Give the suggested level and ask the developer to confirm or change it: the developer decides, even when they already said "go". Persist nothing until they
    have answered.
-3. **Persist the confirmed level:** `.claude/skills/sf-workflow/workflow-cli.sh retag <ticket> <bug|low|medium|complex>`. Done when `get-complexity <ticket>` prints that level, not `(none)`:
-   `update-status` refuses every move out of Backlog without the `complexity: *` label, and a suggestion is not a label.
+3. **Persist the confirmed level:** `.claude/skills/sf-workflow/workflow-cli.sh retag <ticket> <bug|low|medium|complex>`. Done when the board adapter
+   (`sf-tool-<tool>/<tool>-cli.sh get-complexity <ticket>`) prints it, not `(none)`: `update-status` refuses every move out of Backlog without the `complexity: *` label, and a suggestion is not a
+   label.
 4. **Analyze:** `.claude/skills/sf-workflow/scripts/analyze.sh <ticket> <level>` with the confirmed level; follow its guidance. A delegated analysis is an `exploration`
    ([delegation.md](../reference/delegation.md)).
 5. **Plan:** `.claude/skills/sf-workflow/scripts/plan.sh <ticket> <level>` with the confirmed level; follow its guidance. On `medium` and `complex`, post the plan and wait for its approval; a

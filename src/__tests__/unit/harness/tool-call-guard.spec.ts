@@ -171,6 +171,7 @@ describe('evaluateToolCall', () => {
       ['a variable path', `"$d/workflow-cli.sh" local-ci-gate 42 --skip-local-ci=x`],
       ['behind env', `env FOO=1 ${BOARD} create-pr 1 --skip-local-ci x`],
       // #1513 — the pull request commands run through the code-host script too: a script the rule does not know is a way past it
+      ['the Jira board script', '.claude/skills/sf-tool-jira/jira-cli.sh update-status 42 Done --skip-local-ci x'],
       ['the pull request script', `${PR_CLI} ready-pr 42 --skip-local-ci x`],
       ['the pull request script through bash', `bash ${PR_CLI} local-ci-gate 42 --skip-local-ci x`],
       ['the pull request script through sh with an option', `sh -e ${PR_CLI} local-ci-gate 42 --skip-local-ci=x`],

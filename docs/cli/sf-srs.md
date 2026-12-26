@@ -218,8 +218,9 @@ with no marker has no record of what was proposed, so its label is replaced and 
 few minutes behind a new ticket), and is refused when that ticket does not link the FR's page or is the Story of an amendment. A ticket closed as not planned is ignored.
 
 Every ticket read and write goes through `workflow-cli.sh` (`get-ticket <n> --json`, `edit-ticket <n> [--title <title>] [--body-file -]`, `comment <n> -` and `retag <n> <level>`), with the texts on
-stdin. They are implemented for the GitHub Projects adapter; with any other the run exits `5` and writes nothing. Exit `5` also covers a board or an SRS that cannot be read; exit `6` is a write that
-stopped, with `applied` and `pending` in the output, and running the command again finishes it without posting the comment twice.
+stdin. GitHub Projects has them all. When the adapter does not declare a command the run needs, the run exits `2` before its first write and names it. On Jira, name the Story with `--ticket`: a Story
+past the first status gets its comment, and a rewrite is refused, since `edit-ticket` is missing. Jira does not say who maintains a project, so there any sync comment counts as the record. Exit `5`
+covers a board or an SRS that cannot be read; exit `6` is a write that stopped, with `applied` and `pending` in the output, and running the command again finishes it without posting the comment twice.
 
 ```json
 {

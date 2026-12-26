@@ -227,7 +227,7 @@
       "summary": "Close children as they land; a parent is gated by its children; one agent per ticket",
       "owner": "SKILL.md",
       "tier": "reference",
-      "tokens": ["Close each child as it lands", "gh issue view <child> --json state", "never batch closures", "One agent per ticket", "never stops delivering one ticket to start another"]
+      "tokens": ["Close each child as it lands", "get-ticket <child> --json", "never batch closures", "One agent per ticket", "never stops delivering one ticket to start another"]
     },
     {
       "id": "migration-framework-rule",

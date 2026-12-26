@@ -237,7 +237,7 @@ export async function mergeHarnessUserFiles({ targetPath, projectName, version, 
   }
 
   await assertHarnessWritePathsSafe(targetPath)
-  await mergeHarnessSettings(targetPath)
+  await mergeHarnessSettings(targetPath, workflow?.tool)
   return depositedAgentsMd ? addAgentInstructions(targetPath, resolveHarnessAgents()) : undefined
 }
 
@@ -299,7 +299,7 @@ export async function installHarness({
   }
 
   await assertHarnessWritePathsSafe(targetPath)
-  await mergeHarnessSettings(targetPath)
+  await mergeHarnessSettings(targetPath, workflow?.tool)
 
   // Fills the generated region of AGENTS.md and the declared hosts' additions.
   // Omission retains the legacy Claude-only declaration.
