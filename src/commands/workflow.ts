@@ -5,6 +5,7 @@ import { readFileSync } from 'fs'
 import path from 'path'
 import os from 'os'
 import { spawnSync } from 'child_process'
+import { isDeepStrictEqual } from 'util'
 import {
   DEFAULT_ISSUE_TYPES,
   DEFAULT_WORKING_BRANCH,
@@ -34,9 +35,8 @@ import {
   NO_JIRA_PROJECT_KEY,
   templateArgument
 } from '../utils/workflow-board'
-import { computeHarnessFileHashes } from '../installers/harness.installer'
-import { installToolSkill } from '../installers/tool-skill.installer'
-import { boardToolRefusal, installedAdapterPath } from '../utils/board-adapter-contract'
+import { refreshToolFiles } from '../installers/workflow-tool-files'
+import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, moltenPublishesToGithub, moltenStatusContexts } from '../local-ci-gate'
@@ -336,7 +336,9 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
   const refusal = boardToolRefusal(template.tool)
   if (refusal) {
     // A preset takes its tool from the manifest of the project, not from itself: say whose tool it is
-    const subject = templateFromManifest ? `The workflow tool of this project is ${template.tool}` : `Template "${templateName}" names ${template.tool}`
+    const subject = templateFromManifest
+      ? `The workflow tool of this project is ${template.tool}`
+      : `Template "${templateName}" names ${/^[A-Za-z][\w-]{0,31}$/.test(template.tool) ? template.tool : 'an unknown tool'}`
     console.error(chalk.red(`\n❌ ${subject}, which cannot be used yet.`))
     console.error(chalk.red(`   ${refusal}\n`))
     console.log('Run: sf workflow create <name> to pick a supported tool, then sf workflow use <name>\n')
@@ -361,10 +363,16 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     jiraSetup?.assertVerified(current)
   }
   let appliedManifest: SaaSFoundryManifest
-  if (jiraSetup !== undefined || (appliedTemplate.tool === 'github-projects' && !hasNumberTickets(manifest.workflow))) {
-    // The tickets become GitHub issues, or Jira keys (#1575, #1577): commitlint and the files that show a commit follow in the same write
+  const leavesJira = manifest.workflow?.tool === 'jira' && appliedTemplate.tool !== 'jira'
+  // The tickets become GitHub issues, or Jira keys (#1575, #1577): commitlint and the files that show a commit follow in the same write. A project that leaves
+  // Jira for no tool keeps its key, and goes the same way: the apps of a multirepo project follow
+  const declared = readTicketKey(manifest)
+  const key =
+    jiraSetup?.key ??
+    (appliedTemplate.tool === 'github-projects' && (leavesJira || !hasNumberTickets(manifest.workflow)) ? { style: 'number' as const } : leavesJira && declared.ok ? declared.key : undefined)
+  if (key !== undefined) {
     try {
-      const change = await applyTicketKey(process.cwd(), jiraSetup?.key ?? { style: 'number' }, { also: applyTemplate })
+      const change = await applyTicketKey(process.cwd(), key, { also: applyTemplate })
       reportTicketKeyChange(change)
       appliedManifest = change.manifest
     } catch (error) {
@@ -395,14 +403,18 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     }
   }
 
-  if (jiraSetup !== undefined && (await installJiraAdapter(process.cwd(), appliedManifest))) console.log(chalk.green('✅ Jira adapter installed (.claude/skills/sf-tool-jira)'))
+  const followed = jiraSetup === undefined && !leavesJira ? true : await followTool(process.cwd(), appliedManifest, templateName)
 
   // Align the GitHub Project board with the new status set (best-effort).
   if (appliedManifest.workflow?.tool === 'github-projects' && appliedManifest.workflow.projectUrl && appliedManifest.workflow.statuses?.length) {
     await updateGitHubProjectStatuses(appliedManifest.workflow.projectUrl, appliedManifest.workflow.statuses)
   }
 
-  console.log(chalk.green(`\n✅ Workflow template "${templateName}" applied\n`))
+  console.log(
+    followed
+      ? chalk.green(`\n✅ Workflow template "${templateName}" applied\n`)
+      : chalk.yellow(`\n⚠️  Workflow template "${templateName}" recorded, but the project does not follow it everywhere yet: see above\n`)
+  )
   if (appliedManifest.workflow && isMissingBoard(appliedManifest.workflow)) {
     console.log(chalk.yellow(`⚠️  ${missingBoardNotice(appliedManifest.workflow)}`))
     console.log(chalk.gray(`   ${boardRemediation(appliedManifest.workflow)}\n`))
@@ -412,19 +424,21 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
 type ManifestWorkflow = NonNullable<SaaSFoundryManifest['workflow']>
 
 /**
- * Installs the Jira adapter in a project that comes from another tool (#1577): the workflow scripts call the one of the project, and `sf update` adds none to a
- * project of its own version. One that is there is left to `sf update`. False when there was nothing to do.
+ * The adapter of the root and the workflow files of each app, on the way to Jira or back (#1577). False when an app or a file does not follow yet: the developer
+ * is told which, and the command does not end on a plain success.
  */
-async function installJiraAdapter(targetPath: string, applied: SaaSFoundryManifest): Promise<boolean> {
-  if (await pathExists(installedAdapterPath(targetPath, 'jira'))) return false
-  await installToolSkill({ targetPath, tool: 'jira' })
-  if (Object.keys(applied.fileHashes ?? {}).some((file) => file.startsWith(`${WORKFLOW_SKILL_DIR}/`))) {
-    const installed = Object.entries(await computeHarnessFileHashes(targetPath)).filter(([file]) => file.startsWith('.claude/skills/sf-tool-jira/'))
-    await mutateProjectManifestSafe(targetPath, (current) => {
-      current.fileHashes = { ...current.fileHashes, ...Object.fromEntries(installed) }
-    })
-  }
-  return true
+async function followTool(root: string, applied: SaaSFoundryManifest, templateName: string): Promise<boolean> {
+  const { written, kept, setAside, unfinished, failed } = await refreshToolFiles(root, applied)
+  if (written.length > 0) console.log(chalk.green(`✅ ${written.length} file(s) of the ${applied.workflow?.tool} adapter and of the apps written`))
+  for (const file of setAside) console.log(chalk.yellow(`⚠️  ${file}: edited, and this preset does not ship it. Merge what you still need, then delete it.`))
+  for (const file of kept) console.log(chalk.yellow(`⚠️  ${file} may hold your edits, so it is kept: merge ${file}.saasfoundry.new into it, then delete that file.`))
+  for (const { path: app, why } of unfinished) console.log(chalk.yellow(`⚠️  ${app} does not follow yet: ${why}.`))
+  if (unfinished.length > 0) console.log(chalk.gray(`   Once that is settled, run \`sf workflow use ${templateName}\` again in the project root.`))
+  // The root says so for its own copy, when it has one
+  const copies = await Promise.all(['api', 'web'].map((name) => pathExists(path.join(root, `apps/${applied.projectName}-${name}`, '.agents/skills/sf-workflow'))))
+  if (applied.structure === 'multirepo' && copies.some(Boolean)) console.log(chalk.gray('   The copies under .agents/skills of the apps follow with `sf agents refresh --scope shared`.'))
+  if (failed) process.exitCode = 1
+  return kept.length === 0 && unfinished.length === 0
 }
 
 /**
@@ -449,10 +463,14 @@ export async function switchWorkflowSkill(targetPath: string, previous: Manifest
   if (Object.keys(applied.fileHashes ?? {}).some((file) => file.startsWith(prefix))) {
     const written: Record<string, string> = {}
     for (const file of result.written) written[file] = hashFileContent(await fs.readFile(path.join(targetPath, file)))
+    const follow = (hashes: Record<string, string> = {}): Record<string, string> => ({
+      ...Object.fromEntries(Object.entries(hashes).filter(([file]) => !file.startsWith(`${prefix}statuses/`) || file in written)),
+      ...written
+    })
+    // Writing the same hashes again would still change the layout of the manifest
+    if (isDeepStrictEqual(follow(applied.fileHashes), applied.fileHashes)) return result
     await mutateProjectManifestSafe(targetPath, (current) => {
-      const hashes = { ...current.fileHashes }
-      for (const file of Object.keys(hashes)) if (file.startsWith(`${prefix}statuses/`) && !(file in written)) delete hashes[file]
-      current.fileHashes = { ...hashes, ...written }
+      current.fileHashes = follow(current.fileHashes)
     })
   }
   return result
@@ -497,6 +515,8 @@ export function workflowAfterUse(
   }
   if (template.tool !== 'jira') delete applied.jira
   else if (jira !== undefined) applied.jira = jira
+  // As a file holds it: a field that is undefined would make an unchanged manifest look changed
+  for (const key of Object.keys(applied) as (keyof ManifestWorkflow)[]) if (applied[key] === undefined) delete applied[key]
   if (hasNumberTickets(current)) return applied
   if (template.tool === 'github-projects') delete applied.ticketKey
   else if (readTicketKey({ workflow: applied }).ok) applied.commitFormat = commitFormatInStyle(applied.commitFormat, 'key')

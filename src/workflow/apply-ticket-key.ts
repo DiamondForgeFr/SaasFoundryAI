@@ -309,7 +309,9 @@ async function planApps({ root, manifest, next, byHand, dropped, urls }: Plan, a
     // A key needs a tool that can hold it: an app whose own tool refuses keys follows the root, and so does every app of a root on Jira
     const refusesKeys = !readTicketKey({ workflow: { ...child.workflow, ticketKey: next } }).ok
     const followsTool = next.style === 'key' && child.workflow.tool !== shared.tool && (refusesKeys || shared.tool === 'jira')
-    for (const key of new Set(followsTool ? [...altered, 'tool' as const, 'projectUrl' as const] : altered)) {
+    // An app that is behind a root on Jira gets the whole mapping, and the names it maps, not only what changed in the root (#1577)
+    const mapped = shared.tool === 'jira' && shared.jira !== undefined ? (['jira', 'statuses', 'issueTypes', 'template'] as const) : []
+    for (const key of new Set([...altered, ...mapped, ...(followsTool ? (['tool', 'projectUrl'] as const) : [])])) {
       if (shared[key] === undefined) delete child.workflow[key]
       else Object.assign(child.workflow, { [key]: clone(shared[key]) })
     }

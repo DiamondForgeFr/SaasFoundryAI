@@ -152,7 +152,8 @@ first, never repeats a move that was made, and only writes the record when nothi
 `set-complexity` exits `1` when the answer of Jira does not hold the new level and no other.
 
 `sf workflow use` on a Jira project exits `0` when the workflow is applied. It exits `2`, and writes nothing, when the key or the mapping is missing, refused or not confirmed, when `describe` exits
-`2`, when a check of `verify` fails, or when the manifest changed meanwhile. It exits `1`, and writes nothing, when the adapter could not run to its end, or for an option the tool does not take.
+`2`, when a check of `verify` fails, or when the manifest changed meanwhile. It exits `1`, and writes nothing, when the adapter could not run to its end, or for an option the tool does not take. Once
+the mapping is written, a file kept because it was edited or an app that is not here is named and leaves the exit at `0`; an adapter or an app that could not be written makes it `1`.
 
 ## The queue of full runs (`sf ci queue run`, #1330)
 

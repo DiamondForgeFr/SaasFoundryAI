@@ -57,11 +57,16 @@ export function supportedBoardTools(): string[] {
 }
 
 /**
- * Why a tracker cannot be selected, or `undefined` when it can. `none` is no adapter, so it is never refused; a name
- * the catalogue does not know is left to the caller's own validation.
+ * Why a tracker cannot be selected, or `undefined` when it can. No tool and `none` are no adapter, so they are never refused. A name the
+ * catalogue does not know is, `Jira` for `jira` included (#1577): every check that reads the tool by its name would pass it by.
  */
 export function boardToolRefusal(tool: string | undefined): string | undefined {
-  if (tool === undefined || tool === 'none' || !findTool('tracker', tool) || boardToolShipsContract(tool)) return undefined
+  if (tool === undefined || tool === 'none') return undefined
+  if (!findTool('tracker', tool)) {
+    const known = toolsByCategory('tracker').map(({ name }) => name)
+    return `This is not the name of a ticket tool, so nothing was changed. The known names are ${[...known.filter((name) => name !== 'none'), 'none'].join(', ')}, written like this.`
+  }
+  if (boardToolShipsContract(tool)) return undefined
   return `The ${tool} adapter declares no contract (no \`capabilities\` command): the workflow scripts would refuse every ticket command of a project that uses it, so nothing was changed. Supported today: ${supportedBoardTools().join(', ')}.`
 }
 

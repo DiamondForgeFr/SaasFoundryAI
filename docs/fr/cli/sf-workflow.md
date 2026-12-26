@@ -181,6 +181,11 @@ Pour un workflow dont l'outil est Jira, `sf workflow use <modèle>` associe auss
    [Vérifier le projet](/fr/skills/tool-skills#verifier-le-projet)).
 4. **L'écriture**, seulement si aucun contrôle n'échoue : la correspondance, la clé du projet, commitlint et les instructions, dans les mêmes fichiers que [`set-ticket-key`](#cles-de-ticket). Dans
    tous les autres cas, Ctrl-C compris, aucun fichier du projet ne change.
+5. **Les fichiers qui suivent l'outil** : l'adaptateur Jira dans `.claude/skills` et, dans chaque application d'un projet multirepo, l'adaptateur, le skill de workflow et la section workflow de ses
+   instructions. Un fichier manquant est remis. Un fichier que vous avez modifié est gardé, avec la nouvelle version à côté, dans `<fichier>.saasfoundry.new`. La commande nomme chaque fichier gardé et
+   chaque application qu'elle n'a pas pu terminer, par exemple une application qui n'est pas clonée ici : réglez ce point, puis relancez la commande à la racine du projet.
+
+Quitter Jira pour GitHub Projects met à jour les mêmes fichiers. L'adaptateur Jira reste dans `.claude/skills/sf-tool-jira`, et vous pouvez le supprimer.
 
 | Option                | Effet                                                                                                                                  |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -191,7 +196,8 @@ Sans terminal, la commande ne demande rien. Elle utilise `--mapping`, ou la corr
 proposer, sur stderr les choix pour chaque identifiant vide et la commande à lancer, et n'écrit rien. Un agent de code les montre au développeur, qui confirme chaque identifiant.
 
 La commande sort en `0` quand le workflow est appliqué, en `2` quand quelque chose manque, est refusé ou n'est pas confirmé, ou quand un contrôle échoue, et en `1` quand Jira n'a pas pu être contrôlé
-(pas d'identifiants, jeton refusé, pas de réseau) ou quand les options sont fausses. `--project-url` et `--create-board` sont refusées pour Jira, et les deux options ci-dessus pour tout autre outil.
+(pas d'identifiants, jeton refusé, pas de réseau) ou quand les options sont fausses. Elle sort aussi en `1` quand l'étape 5 a échoué : la correspondance est alors déjà écrite, et la sortie nomme ce
+qui reste à faire. `--project-url` et `--create-board` sont refusées pour Jira, et les deux options ci-dessus pour tout autre outil.
 
 La commande ne demande jamais le site Jira, l'e-mail ni le jeton, et n'en écrit aucun. L'adaptateur les lit dans l'environnement, le trousseau du système, l'entrée de `sf tools add atlassian` ou un
 `.env` ignoré par Git : voir [Se connecter à Jira](/fr/skills/tool-skills#se-connecter-a-jira).

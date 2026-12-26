@@ -99,12 +99,13 @@ async function collectAndVerify({ root, manifest, templateName, options, workflo
     throw new SetupStop(2, [`The Jira project ${projectKey} cannot carry this workflow yet: ${failed.join(', ')}.`, 'Fix what is named above, in Jira or in the mapping, then run:', again, ...keep])
   }
 
+  const named = namedAsInJira(jira, report.mapping?.statuses ?? [])
   return {
     key,
-    jira,
+    jira: named,
     assertVerified: (written) => {
       const now = candidateOf(written.workflow!, key, written.skillsAccounts)
-      if (!isDeepStrictEqual(plain(now), plain(candidate))) throw new TicketKeyRefusal('.saasfoundry.json changed while the Jira project was being checked', 'Run the command again.')
+      if (!isDeepStrictEqual(plain(now), plain(candidateWith(named)))) throw new TicketKeyRefusal('.saasfoundry.json changed while the Jira project was being checked', 'Run the command again.')
     }
   }
 
@@ -259,9 +260,25 @@ function parsed({ stdout }: JiraAdapterRun): unknown {
 
 const unreadable = (command: string): SetupStop => new SetupStop(1, [`The answer of the Jira adapter to ${command} could not be read.`, 'Report it with `sf feedback bug`.'])
 
-function reportOf(run: JiraAdapterRun): { ok: boolean; checks: Check[] } {
+interface Report {
+  verifyVersion?: number
+  ok: boolean
+  checks: Check[]
+  mapping?: { statuses: { id: string; name: string | null }[] } | null
+}
+
+/** The mapping with the name Jira gives to each status, whatever the file said: the id decides, and the name must not tell another story. */
+function namedAsInJira(jira: JiraMappingBlock, statuses: { id: string; name: string | null }[]): JiraMappingBlock {
+  const entryOf = (id: string): { id: string; name?: string } => {
+    const name = statuses.find((status) => status.id === id)?.name
+    return isJiraLabel(name) ? { id, name } : { id }
+  }
+  return { ...jira, statuses: Object.fromEntries(Object.entries(jira.statuses).map(([logical, { id }]) => [logical, entryOf(id)])) }
+}
+
+function reportOf(run: JiraAdapterRun): Report {
   if (run.code === 1) throw new SetupStop(1, ['The Jira project could not be checked.', ...run.message.split('\n')])
-  const report = parsed(run) as { verifyVersion?: number; ok: boolean; checks: Check[] } | undefined
+  const report = parsed(run) as Report | undefined
   if (report?.verifyVersion !== 1 || !Array.isArray(report.checks)) throw unreadable('verify')
   return report
 }

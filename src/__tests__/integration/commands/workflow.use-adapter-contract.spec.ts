@@ -133,6 +133,18 @@ describe('sf workflow use and the adapter contract', () => {
     expect(await filesUnder(HOME_DIR)).toEqual([join(HOME_DIR, '.claude', 'workflows', 'client-a-jira.json')])
   })
 
+  it('refuses a template that writes the tool with a capital, names the known ones, and writes nothing', async () => {
+    const before = JSON.stringify(manifestFor('github-projects'), null, 2)
+    await writeFile('.saasfoundry.json', before)
+    await saveTemplate('by-hand', 'Jira')
+
+    await expect(workflowCommand('use', 'by-hand')).rejects.toThrow('process.exit(1)')
+
+    expect(errors()).toContain('The known names are github-projects, jira, notion, linear, none')
+    expect(await readFile('.saasfoundry.json', 'utf8')).toBe(before)
+    expect(await readdir(projectDir)).toEqual(['.saasfoundry.json'])
+  })
+
   it('still applies a preset to a GitHub Projects manifest', async () => {
     await writeFile('.saasfoundry.json', JSON.stringify(manifestFor('github-projects'), null, 2))
 

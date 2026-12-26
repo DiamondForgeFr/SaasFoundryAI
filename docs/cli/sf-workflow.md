@@ -177,6 +177,11 @@ On a workflow whose tool is Jira, `sf workflow use <template>` also maps the wor
    [Checking the project](/skills/tool-skills#checking-the-project)).
 4. **The write**, only when no check fails: the mapping, the project key, commitlint and the instructions, in the same files as [`set-ticket-key`](#ticket-keys). In every other case, Ctrl-C included,
    no file of the project changes.
+5. **The files that follow the tool**: the Jira adapter in `.claude/skills`, and in each app of a multirepo project the adapter, the workflow skill and the workflow section of its instructions. A
+   missing file is put back. A file you edited is kept, with the new version beside it in `<file>.saasfoundry.new`. The command names every file it kept and every app it could not finish, for example
+   one that is not cloned here: settle it, then run the command again in the project root.
+
+Leaving Jira for GitHub Projects updates the same files. The Jira adapter stays in `.claude/skills/sf-tool-jira`, and you can delete it.
 
 | Option                | Effect                                                                                                                       |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -187,7 +192,8 @@ Without a terminal, the command asks nothing. It uses `--mapping`, or the mappin
 choices for each empty id and the command to run on stderr, and writes nothing. A coding agent shows them to the developer, who confirms every id.
 
 The command exits `0` when the workflow is applied, `2` when something is missing, refused or not confirmed or when a check fails, and `1` when Jira could not be checked (no credentials, a refused
-token, no network) or when the options are wrong. `--project-url` and `--create-board` are refused for Jira, and the two options above for any other tool.
+token, no network) or when the options are wrong. It also exits `1` when step 5 failed: the mapping is written by then, and the output names what is left. `--project-url` and `--create-board` are
+refused for Jira, and the two options above for any other tool.
 
 The command never asks for the Jira site, the email or the token, and writes none of them. The adapter reads them from the environment, the OS keychain, the entry of `sf tools add atlassian` or an
 ignored `.env`: see [Connecting to Jira](/skills/tool-skills#connecting-to-jira).
