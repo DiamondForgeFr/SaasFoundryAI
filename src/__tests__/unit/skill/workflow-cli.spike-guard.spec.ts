@@ -41,12 +41,13 @@ async function buildSandbox({ issueTypes = ['sf-epic', 'sf-spike'] }: { issueTyp
     `#!/bin/bash
 printf '%s\\n' "$*" >> '${toolLogPath}'
 case "$1" in
-  capabilities) echo '{"contract":1,"commands":["status","update-status","get-labels","get-issue-type","get-parent","list-incomplete-children"],"optional":{"ticket":["create-ticket","create-subtask"],"hierarchy":["link-subtask"],"pull-request":["create-pr","ready-pr","draft-pr","local-ci-gate"]}}' ;;
+  capabilities) echo '{"contract":1,"commands":["status","update-status","get-labels","get-issue-type","get-parent","list-incomplete-children"],"optional":{"ticket":["get-ticket","comment","create-ticket","create-subtask"],"close":["close-ticket"],"find-or-create":["find-tickets"],"hierarchy":["link-subtask"],"pull-request":["create-pr","ready-pr","draft-pr","local-ci-gate"]}}' ;;
   get-labels) [ -n "\${FAKE_LABELS:-}" ] && printf '%s\\n' "\${FAKE_LABELS}"; exit 0 ;;
   get-issue-type) type="\${FAKE_ISSUE_TYPE:-}"; [ "$2" = 7 ] && type="\${FAKE_PARENT_TYPE:-$type}"; [ -n "$type" ] || exit 1; printf '{"name":"%s"}\\n' "$type" ;;
   get-parent) echo '{"number":7}' ;;
   status) [ -n "\${FAKE_STATUS_ERROR:-}" ] && exit 1; printf '{"status":"%s"}\\n' "\${FAKE_STATUS:-Backlog}" ;;
   list-incomplete-children) echo '[]' ;;
+  get-ticket) echo '{"title":"Idea","state":"OPEN","comments":[]}' ;; # no decision on it (#1531)
   update-status) echo "✓ Ticket #$2 → $3" ;;
   *) exit 0 ;;
 esac

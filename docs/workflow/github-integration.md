@@ -630,13 +630,17 @@ then run `github-projects-cli.sh ensure-issue-types`.
 - map the logical `sf-spike` to a type of the tool, using an existing Spike type when the tool or the project has one, else one it creates or one the manifest declares;
 - return `sf-spike` from `get-issue-type` for such a ticket: the guards read the type through it;
 - have `create-ticket spike` give the ticket that type, and create nothing when it cannot;
+- declare the whole life of a spike: `get-ticket`, `comment`, `get-issue-type`, `update-status`, `create-ticket`, `close-ticket`, `find-tickets` and `list-incomplete-children`. On a board that lacks
+  one, a spike could enter In progress and never leave it. So every spike command is refused there before anything is sent, the message names what is missing, and `update-status` keeps a spike out of
+  In progress; one that is already there can go back to Backlog. On GitHub, it means that the adapter is older than the workflow script: run `sf update`;
 - hold its brainstorm record: `comment` posts a comment, and `get-ticket --json` returns every comment of the ticket, oldest first, with its text as it was posted (the line breaks and the `##` and
-  `###` headings included), and fails rather than leave some out. An adapter that does not declare `comment`, `get-ticket` and `get-issue-type` is refused by name before a spike is created;
+  `###` headings included), and fails rather than leave some out. A board that gives some texts back written another way declares `normal-text <file>`, which prints a text as it would come back,
+  without a call: an interrupted command recognises its own text through it;
 - say who wrote each comment, in the `authorAssociation` field of `get-ticket --json`: `OWNER`, `MEMBER` or `COLLABORATOR` for an author whose revisions count, `NONE` for any other. When everybody who
   can comment is trusted, the adapter says `MEMBER`. A revision whose author is missing is neither trusted nor left out: the command stops with exit 2 and names the adapter;
 - exit 2 from `comment` when it refuses a text before sending anything, for example one longer than the tool takes (65,536 characters on GitHub);
 - carry out its decision: `close-ticket <ticket> --reason <completed|not-planned>` closes the ticket with that reason and reads it back, does nothing on one already closed with it, and fails on one
-  closed with another. `find-tickets` finds the ticket a `go` created, by a line of its text. An adapter that lacks one of them is refused by name before a decision that needs it;
+  closed with another. `find-tickets` finds the ticket a `go` created, by a line of its text;
 - let it be found and revived: `find-tickets --type sf-spike --state all` lists every ticket of that type, open or closed, whoever opened it, as `{complete, tickets: [{number}]}`. It says
   `complete: false` when it did not reach the end, and fails for a type it does not know. `update-status <ticket> "In progress"` reopens a closed ticket, and `get-ticket --json` then answers
   `state: OPEN` with that status;

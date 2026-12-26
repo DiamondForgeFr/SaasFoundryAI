@@ -90,7 +90,29 @@ rm -f "$err"
 exit $status
 `
 
-/** Installs it in `dir` as the adapter of the tool `jira`. */
+/**
+ * A board that gives texts back written another way, as one that keeps them in a format of its own does (#1579): `* one` comes back as `- one` and
+ * `[address](address)` as the address, in a comment as in a description; quoted, `+ one` too comes back as `- one`. It declares `normal-text`, which
+ * says so without a call. To put in front of a real adapter (`$real`). FAKE_NORMAL is an exit code of `normal-text`, FAKE_MAX the bytes of the
+ * longest text it takes; each call to `normal-text`, `comment` and `close-ticket` is logged in `text-calls.log`, with the marker it received.
+ */
+export const CHANGES_TEXTS = `
+held='def held: split("\\n") | map((if startswith("> * ") or startswith("> + ") then "> - " + .[4:] elif startswith("* ") then "- " + .[2:] else . end)
+  | gsub("\\\\[(?<a>https?://[^\\\\]]+)\\\\]\\\\((?<b>https?://[^)]+)\\\\)"; if .a == .b then .a else "[\\(.a)](\\(.b))" end)) | join("\\n");'
+case "$1" in normal-text | comment | close-ticket) echo "$1 routed=$SF_WORKFLOW_ROUTED" >> text-calls.log ;; esac
+case "$1" in
+  capabilities) "$real" "$@" | jq -c '.optional.text = ["normal-text"]'; exit ;;
+  normal-text)
+    [ -z "$FAKE_NORMAL" ] || { echo "Error: the text was not converted" >&2; exit "$FAKE_NORMAL"; }
+    [ "$(wc -c < "$2")" -le "\${FAKE_MAX:-1000000}" ] || { echo "Error: the text is too long" >&2; exit 2; }
+    jq -nj --rawfile text "$2" "$held"' $text | held'; exit ;;
+  get-ticket | find-tickets)
+    out=$("$real" "$@") || exit
+    jq -c "$held"' (.. | objects | select((.body? | type) == "string") | .body) |= held' <<<"$out"; exit ;;
+esac
+`
+
+/** Installs the key-style adapter in `dir` as the adapter of the tool `jira`. */
 export function installKeyStyleAdapter(dir: string): void {
   const skill = path.join(dir, '.claude/skills/sf-tool-jira')
   mkdirSync(skill, { recursive: true })

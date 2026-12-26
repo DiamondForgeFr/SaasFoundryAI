@@ -105,10 +105,12 @@ progress leaves it on a decision, or on the board itself. An exit `2` of the Git
 An answer that is no readable object is `"unread"` as well, unless it has the `Status:` line of an adapter without `--json`. For the GitHub Projects adapter alone it stays an empty status. A readable
 object without `drift` is read as before.
 
-Two variables go to the adapter with `update-status`, set by `workflow-cli.sh` for that call. The guard hook refuses an agent that sets either.
+Two variables go to the adapter, set by `workflow-cli.sh` for that call. The guard hook refuses an agent that sets either.
 
 - `SF_WORKFLOW_ROUTED=update-status`: the move came through the guards. An adapter that keeps the record refuses a move without it (exit `2`), or it would record a move no guard saw as a guarded one.
-- `SF_WORKFLOW_SYNC_MOVE=1`: a sync makes the move and nobody watches it. The adapter refuses on a drift instead of warning, since the ticket may have moved after the check of the sync.
+  `close-ticket` receives `SF_WORKFLOW_ROUTED=close-ticket` for the same reason: on a board whose only way to close is a move to Done, a closing is a move (#1579).
+- `SF_WORKFLOW_SYNC_MOVE=1`, with `update-status`: a sync makes the move and nobody watches it. The adapter refuses on a drift instead of warning, since the ticket may have moved after the check of
+  the sync.
 
 ### Growing the list, or bumping the version
 
@@ -254,10 +256,19 @@ ticket was created or written before it, or that a ticket may exist. The remedia
 say no on purpose (`refused`: a ticket or a fix pull request that is not the one of a shared blocker, or a record that cannot be written into the body; `unsupported`: the forge or the ticket tool) and
 `1` when they cannot be used or a call to GitHub or to the ticket tool failed. Neither merges, pushes or re-runs anything, and `verify` writes one record in the ticket and nothing else.
 
-`workflow-cli.sh spike show` and `spike record` (#1529) exit `2` when they say no on purpose, and nothing was posted: the adapter does not declare `get-ticket`, `comment`, `get-issue-type` or
-`create-ticket` (a tool that cannot create a spike keeps no record of one, and none of the spike commands or `decide` runs on it, #1578), the ticket is not a spike, the update was written from another
-revision than the current one, it changes the Decision section, a revision was damaged by hand (the message names the comment and its repair), the adapter does not say who wrote a revision
-(`authorAssociation`), or its `comment` exits `2`, which means that it sent nothing (a text too long). They exit `1` for a call that cannot be used (its options, a file that does not read as
+The life of a spike asks one list of commands of an adapter (`SPIKE_LIFE_COMMANDS` in `workflow-cli.sh`, #1579): `get-ticket`, `comment`, `get-issue-type`, `update-status`, `create-ticket`,
+`close-ticket`, `find-tickets` and `list-incomplete-children`. On one that lacks any of them a spike could enter In progress and never leave it, so `create-ticket spike`, `spike show`, `spike record`,
+`spike revive`, `spike convert` and `decide` exit `2`, name every command that is missing and send nothing; `update-status` exits `2` for a spike on its way to In progress or further, and lets one
+that is there go back. A `github-projects` adapter that lacks one is a copy older than the script: the message names `sf update`, `spike show` still answers, and a recorded decision still stands.
+`spike search` asks for `find-tickets` and `get-ticket` alone.
+
+An adapter may declare `normal-text <file>` (capability `text`): it prints the text as a ticket of its board gives it back, with no call. The spike commands then compare what they read with that form
+and still post the text itself. Its exit `2` means a text longer than a ticket takes, and nothing was sent; any other failure stops the command, since a text that cannot be compared would be posted
+twice.
+
+`workflow-cli.sh spike show` and `spike record` (#1529) exit `2` when they say no on purpose, and nothing was posted: the adapter lacks a command (above), the ticket is not a spike, the update was
+written from another revision than the current one, it changes the Decision section, a revision was damaged by hand (the message names the comment and its repair), the adapter does not say who wrote a
+revision (`authorAssociation`), or its `comment` exits `2`, which means that it sent nothing (a text too long). They exit `1` for a call that cannot be used (its options, a file that does not read as
 sections), for a ticket whose type or comments could not be read, for a ticket that was read and has no record or no such revision (the message tells the two apart), and for a post that the tool did
 not confirm, whose text is not read back, or that landed at the same time as another one. `create-ticket spike` exits `1` when the ticket exists without its record, naming the command that posts it.
 An update that changes nothing, and `--empty` on a spike that has a record, exit `0` and post nothing.
@@ -274,7 +285,7 @@ or was cut short, a spike could not be read, a record is damaged. What it found 
 `workflow-cli.sh spike revive` exits `2` when it says no on purpose: the adapter lacks a command, the ticket is not a spike, it was decided `go`, its decision is not finished, `--from` names another
 revision than the current one, the revision is longer than a comment may be, or it runs in a delegated worktree. It exits `1` for a call that cannot be used, a spike with no decision, a read that
 failed, and a revival that is recorded and not carried out to its end: the same command finishes it. One already carried out exits `0`. `update-status` exits `2` on a spike whose decision stands, and
-on one whose record cannot be read. An adapter that does not declare `get-ticket` lets that move through, with a warning.
+on one whose record cannot be read.
 
 `workflow-cli.sh spike convert` (#1588) exits `2` when it says no on purpose, and nothing was done: the adapter lacks a command, the project declares no `sf-spike`, its code is not on GitHub, the
 ticket is an epic, closed, off the board, in another status than Backlog or In progress (or its last guarded status is a testing one, In review or Done, where the adapter gives a `drift`), an SRS

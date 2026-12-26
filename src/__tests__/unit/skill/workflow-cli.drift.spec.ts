@@ -30,8 +30,8 @@ esac
 
 /** What a tool that is not GitHub declares: the core and the text commands, no creation and no ui record. */
 const PLAIN: BoardContract = { ...declaredContract(), optional: { ticket: ['get-ticket', 'comment'] } }
-/** The same for a tool that has the decision of a spike, which creates a ticket. One that has not is in workflow-cli.jira.spec.ts. */
-const DECIDES: BoardContract = { ...PLAIN, optional: { ticket: ['get-ticket', 'comment', 'create-ticket'] } }
+/** The same for a tool that has the whole life of a spike (#1579). One that has not is in workflow-cli.jira.spec.ts and workflow-cli.spike-life.spec.ts. */
+const DECIDES: BoardContract = { ...PLAIN, optional: { ticket: ['get-ticket', 'comment', 'create-ticket'], close: ['close-ticket'], 'find-or-create': ['find-tickets'] } }
 
 const AT = '2026-12-26T10:00:00Z'
 interface Answer {
@@ -714,7 +714,7 @@ describe.each([
       const result = await run({ argv: ['spike', 'record', '42', '--empty'] }, guarded('In progress'))
 
       expect(result.code).toBe('2')
-      expect(result.text).toContain("do not declare 'create-ticket'")
+      expect(result.text).toContain("do not declare 'create-ticket', 'close-ticket', 'find-tickets'")
       expect(result.tool).toEqual([])
     })
   })

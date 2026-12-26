@@ -646,16 +646,18 @@ les cinq types dans `.saasfoundry.json`, puis lancez `github-projects-cli.sh ens
 - associer le type logique `sf-spike` à un type de l'outil, en reprenant un type Spike existant quand l'outil ou le projet en a un, sinon un type qu'il crée ou que le manifeste déclare ;
 - répondre `sf-spike` à `get-issue-type` pour un tel ticket : les gardes lisent le type par cette commande ;
 - faire en sorte que `create-ticket spike` donne ce type au ticket, et ne créer rien quand il ne le peut pas ;
+- déclarer toute la vie d'un spike : `get-ticket`, `comment`, `get-issue-type`, `update-status`, `create-ticket`, `close-ticket`, `find-tickets` et `list-incomplete-children`. Sur un board à qui il en
+  manque une, un spike pourrait entrer dans In progress et n'en jamais sortir. Toute commande de spike y est donc refusée avant tout envoi, le message nomme ce qui manque, et `update-status` garde un
+  spike hors de In progress ; celui qui s'y trouve déjà peut revenir dans Backlog. Sur GitHub, cela signifie que l'adaptateur est plus ancien que le script du workflow : lancez `sf update` ;
 - porter sa fiche de brainstorm : `comment` poste un commentaire, et `get-ticket --json` renvoie tous les commentaires du ticket, du plus ancien au plus récent, avec leur texte tel qu'il a été posté
-  (retours à la ligne et titres `##` et `###` compris), et échoue plutôt que d'en omettre. Un adaptateur qui ne déclare pas `comment`, `get-ticket` et `get-issue-type` est refusé nommément avant qu'un
-  spike soit créé ;
+  (retours à la ligne et titres `##` et `###` compris), et échoue plutôt que d'en omettre. Un board qui rend certains textes écrits autrement déclare `normal-text <fichier>`, qui affiche un texte tel
+  qu'il reviendrait, sans aucun appel : une commande interrompue reconnaît ainsi son propre texte ;
 - dire qui a écrit chaque commentaire, dans le champ `authorAssociation` de `get-ticket --json` : `OWNER`, `MEMBER` ou `COLLABORATOR` pour un auteur dont les révisions comptent, `NONE` pour tout
   autre. Quand tous ceux qui peuvent commenter sont de confiance, l'adaptateur répond `MEMBER`. Une révision dont l'auteur manque n'est ni acceptée ni écartée : la commande s'arrête avec le code 2 et
   nomme l'adaptateur ;
 - sortir de `comment` avec le code 2 quand il refuse un texte avant tout envoi, par exemple un texte plus long que ce que l'outil accepte (65 536 caractères sur GitHub) ;
 - exécuter sa décision : `close-ticket <ticket> --reason <completed|not-planned>` ferme le ticket avec cette raison et la relit, ne fait rien sur un ticket déjà fermé avec elle, et échoue sur un
-  ticket fermé avec une autre. `find-tickets` retrouve le ticket qu'un `go` a créé, par une ligne de son texte. Un adaptateur à qui il en manque une est refusé nommément avant toute décision qui en a
-  besoin ;
+  ticket fermé avec une autre. `find-tickets` retrouve le ticket qu'un `go` a créé, par une ligne de son texte ;
 - permettre de le retrouver et de le reprendre : `find-tickets --type sf-spike --state all` liste tous les tickets de ce type, ouverts ou fermés, quel que soit leur auteur, sous la forme
   `{complete, tickets: [{number}]}`. Il répond `complete: false` quand il n'est pas allé au bout, et échoue pour un type qu'il ne connaît pas. `update-status <ticket> "In progress"` rouvre un ticket
   fermé, et `get-ticket --json` répond alors `state: OPEN` avec ce statut ;
