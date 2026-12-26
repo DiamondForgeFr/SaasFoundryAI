@@ -736,7 +736,8 @@ It cannot see code that does not name the ticket in a way it reads. Check these 
 - a branch with the number in the middle of its description, such as `feature/offline-12-cache`, when no commit names the ticket;
 - commits that are only in another clone, or on a remote that this clone has not fetched. Only `origin` is fetched.
 
-It can also refuse too much: an issue URL counts whatever its repository, and a branch such as `chore/node-12` counts for ticket 12.
+It can also refuse too much: an issue URL counts whatever its repository, a branch such as `chore/node-12` counts for ticket 12, and so does a commit or a pull request title that names the same number
+of another project, such as a dependency's changelog pasted in a commit message.
 
 ## Other board tools
 

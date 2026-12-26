@@ -760,7 +760,8 @@ Elle ne voit pas le code qui ne nomme pas le ticket d'une façon qu'elle lit. V�
 - une branche qui porte le numéro au milieu de sa description, comme `feature/offline-12-cache`, quand aucun commit ne nomme le ticket ;
 - des commits qui ne sont que dans un autre clone, ou sur un dépôt distant que ce clone n'a pas récupéré. Seul `origin` est récupéré.
 
-Elle peut aussi refuser à tort : l'URL d'une issue compte quel que soit son dépôt, et une branche comme `chore/node-12` compte pour le ticket 12.
+Elle peut aussi refuser à tort : l'URL d'une issue compte quel que soit son dépôt, une branche comme `chore/node-12` compte pour le ticket 12, et de même un commit ou un titre de pull request qui
+nomme le même numéro d'un autre projet, comme le changelog d'une dépendance collé dans un message de commit.
 
 ## Autres outils
 
