@@ -62,7 +62,7 @@ JIRA_ISSUE_JQ='
     # The old key of a ticket moved to another project answers with the ticket under its new one
     | if ($fields.project.key | shape("string")) != $project then {other: "project"}
       elif (.key | shape("string")) != $key then {other: "ticket"}
-      else {key: $key, properties: (if .properties == null then {} else .properties | shape("object") end)}
+      else {key: $key, id, properties: (if .properties == null then {} else .properties | shape("object") end)}
         + ([$names | split(",")[] as $name | {($name): ($fields | issue_field($name))}] | add)
         + {projectType: $fields.project.projectTypeKey}
       end;'
