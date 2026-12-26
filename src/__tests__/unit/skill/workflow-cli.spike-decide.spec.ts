@@ -162,8 +162,8 @@ describe('workflow-cli.sh decide: the decision of a spike', () => {
   }
 
   /** Puts a script between the workflow and the real adapter (`$real`). */
-  function wrapBoard(script: string): void {
-    const board = path.join(dir, '.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
+  function wrapBoard(script: string, tool = 'github-projects'): void {
+    const board = path.join(dir, `.claude/skills/sf-tool-${tool}/${tool}-cli.sh`)
     const real = path.join(path.dirname(board), 'real.sh')
     writeFileSync(real, readFileSync(board, 'utf8'))
     chmodSync(real, 0o755)
@@ -818,6 +818,162 @@ describe('workflow-cli.sh decide: the decision of a spike', () => {
       expect(res.code).toBe(2)
       expect(res.stderr).toContain('already led to #45')
       expect(issue().state).toBe('OPEN')
+    })
+  })
+
+  // #1575: `#12` where tickets are numbers, `PROJ-12`, never with a `#`, where they are keys
+  describe.each([
+    { style: 'number', tool: 'github-projects', prefix: '', ref: '#', foreign: ['PROJ-45', '045', '45 46'] },
+    { style: 'key', tool: 'jira', prefix: 'PROJ-', ref: 'PROJ-', foreign: ['45', 'OTHER-45', '#PROJ-45', 'proj-45', 'PROJ-045'] }
+  ])('where a ticket is written $ref 12', ({ style, tool, prefix, ref, foreign }) => {
+    const id = `${prefix}12`
+    const go = ['go', '--drafting', 'new', '--reason', 'Yes']
+    const said: string[] = []
+    const say = async (args: string[], env: NodeJS.ProcessEnv = {}): Promise<Run> => {
+      const res = await run(args, env)
+      said.push(res.stdout + res.stderr)
+      return res
+    }
+    const keyToken = async (): Promise<string> => /--from (\S+)/.exec((await run(['spike', 'show', id])).stderr)?.[1] ?? ''
+    const take = async (args: string[], env: NodeJS.ProcessEnv = {}): Promise<Run> => say(['decide', id, ...args, '--from', await keyToken()], env)
+    const end = (word: string, env: NodeJS.ProcessEnv = {}): Promise<Run> => say(['decide', id, word, '--finish'], env)
+
+    beforeEach(() => {
+      said.length = 0
+      if (style === 'number') return
+      const file = path.join(dir, '.saasfoundry.json')
+      const project = JSON.parse(readFileSync(file, 'utf8')) as { workflow: Record<string, unknown> }
+      Object.assign(project.workflow, { tool, ticketKey: { style, projectKey: 'PROJ' } })
+      writeFileSync(file, JSON.stringify(project))
+      // The real adapter, behind a board that takes keys and answers with keys
+      const skill = path.join(dir, '.claude/skills/sf-tool-jira')
+      mkdirSync(skill, { recursive: true })
+      writeFileSync(
+        path.join(skill, 'jira-cli.sh'),
+        `#!/bin/bash
+args=()
+for a in "$@"; do [[ ! "$a" =~ ^PROJ-[0-9]+$ ]] || a=\${a#PROJ-}; args+=("$a"); done
+err=$(mktemp)
+out=$("$(dirname "$0")/../sf-tool-github-projects/github-projects-cli.sh" "\${args[@]}" 2>"$err")
+status=$?
+case "$1" in
+  create-ticket) sed -E 's/#([0-9]+)/PROJ-\\1/g; s/"ticket": ?"([0-9]+)"/"ticket":"PROJ-\\1"/' <<<"$out" ;;
+  get-ticket | find-tickets | get-parent | list-incomplete-children) jq -c 'walk(if type == "object" and has("number") then .number |= "PROJ-\\(.)" else . end)' <<<"$out" ;;
+  *) [ -z "$out" ] || sed -E 's/#([0-9]+)/PROJ-\\1/g' <<<"$out" ;;
+esac
+sed -E 's/#([0-9]+)/PROJ-\\1/g' "$err" >&2
+rm -f "$err"
+exit $status
+`
+      )
+      chmodSync(path.join(skill, 'jira-cli.sh'), 0o755)
+    })
+
+    // A key never has a `#`, in a message or on the board
+    afterEach(() => {
+      if (style === 'key') expect([...said, ...records(), ...created().map((n) => issue(n).body)].join('\n')).not.toMatch(/#(?:PROJ|\d)/)
+    })
+
+    it.each([
+      ['its object', ''],
+      ['its line', 'if [ "$1" = create-ticket ]; then for a in "$@"; do [ "$a" = --json ] || set -- "$@" "$a"; shift; done; fi']
+    ])('go reads the ticket from %s, and each names the other', async (_, script) => {
+      wrapBoard(script, tool)
+      const res = await take(go)
+      expect(res.stderr).not.toMatch(/✗|⚠|Error/)
+      expect(res.code).toBe(0)
+      expect(res.stdout).toContain(`${ref}12: go, which led to ${ref}45`)
+      expect(decision()).toContain(`\n- Ticket: ${ref}45\n`)
+      expect(issue(45).body).toContain(`Decided in revision 2 of the brainstorm of spike ${ref}12.\n`)
+      expect(issue(45).body).toContain(`spike show ${id}\``)
+      expect(status(45)).toBe('Backlog')
+      expect(issue()).toMatchObject({ state: 'CLOSED', stateReason: 'COMPLETED' })
+      // What is recorded is read back: the same decision has nothing left to do
+      expect((await end('go')).code).toBe(0)
+      expect(records()).toHaveLength(3)
+    })
+
+    it('park waits for a ticket of the project that is open', async () => {
+      save({ ...issue(), number: 30 })
+      save({ ...issue(), number: 31, state: 'CLOSED' })
+      const wait = (ticket: string): Promise<Run> => take(['park', '--reason', 'Later', '--until-ticket', ticket])
+      expect((await wait(`${prefix}31`)).stderr).toContain(`${ref}31 is already closed`)
+      expect((await wait(`${prefix}99`)).stderr).toContain(`${ref}99 could not be read`)
+      expect((await wait(id)).stderr).toContain('does not wait for itself')
+      expect(records()).toHaveLength(1)
+      const res = await wait(`${prefix}30`)
+      expect([res.code, res.stderr]).toEqual([0, ''])
+      expect(decision()).toContain(`- Wake up: ticket ${ref}30\n`)
+      expect(res.stdout).toContain(`${ref}12: park`)
+    })
+
+    it('finds the ticket of an interrupted go, and does what it lacks', async () => {
+      const cut = await take(go, { FAKE_DIES_AFTER_CREATE: '1' })
+      expect(cut.stderr).toContain(`decide ${id} go --finish`)
+      expect((await take(['drop', '--reason', 'No'])).stderr).toContain(`${ref}12 already led to ${ref}45.`)
+      const res = await end('go')
+      expect(res.code).toBe(0)
+      expect(res.stdout).toContain(`${ref}45 was already created by this decision`)
+      expect([created(), status(45), saved('type-45')]).toEqual([[45], 'Backlog', 'sf-task'])
+      expect(decision()).toContain(`- Ticket: ${ref}45\n`)
+    })
+
+    it('names both tickets of two runs', async () => {
+      expect((await take(go, { FAKE_TWIN: '1' })).stderr).toContain(`Two runs created a ticket for this decision: ${ref}45 ${ref}46 `)
+      expect((await end('go')).stderr).toContain(`Several tickets say they come from this decision: ${prefix}45 ${prefix}46.`)
+      expect(issue().state).toBe('OPEN')
+    })
+
+    it('names the spike the same way in every refusal', async () => {
+      expect((await end('drop')).stderr).toContain(`${ref}12 has no recorded decision`)
+      expect((await take(['drop', '--reason', 'No'], { FAKE_TYPE: 'sf-task' })).stderr).toContain(`✗ ${ref}12 is a sf-task`)
+      expect((await say(['decide', id, 'drop', '--reason', 'No', '--from', 'x'])).stderr).toContain(`The brainstorm of ${ref}12 is not the one`)
+      const child = await take(['drop', '--reason', 'No'], { FAKE_CHILDREN: '[[{"number":12}]]' })
+      expect(child.stderr).toContain(`Spike ${ref}12 cannot be closed`)
+      expect((await take(['drop', '--reason', 'No'], { FAKE_FAIL: 'issue close*' })).stderr).toContain(`${ref}12 was not closed`)
+      expect((await end('park')).stderr).toContain(`The recorded decision of ${ref}12 is 'drop'`)
+      expect((await end('drop')).code).toBe(0)
+      expect((await take(['park', '--reason', 'Later'])).stderr).toContain(`${ref}12 is closed, on the decision 'drop'`)
+    })
+
+    it.each(foreign)('does not take %j for the ticket that was created', async (name) => {
+      for (const [answer, shown] of [
+        [`✓ Ticket ${style === 'number' ? '#' : ''}${name} created`, true],
+        [JSON.stringify({ ticket: name }), false]
+      ] as const) {
+        wrapBoard(`if [ "$1" = create-ticket ]; then printf '%s\\n' '${answer}'; exit; fi`, tool)
+        const res = await run(records().length === 1 ? ['decide', id, ...go, '--from', await keyToken()] : ['decide', id, 'go', '--finish'])
+        expect(res.code).toBe(1)
+        expect(res.stderr).toContain('No ticket is known to have been created')
+        if (shown) expect(res.stdout).toContain(answer)
+        expect(decision()).toContain('- Ticket: none yet')
+        expect(issue().state).toBe('OPEN')
+        // The next answer is given by the board itself, not by the first wrapper
+        const real = path.join(dir, `.claude/skills/sf-tool-${tool}/real.sh`)
+        writeFileSync(path.join(path.dirname(real), `${tool}-cli.sh`), readFileSync(real, 'utf8'))
+      }
+    })
+
+    it.each(foreign)('creates nothing when the search names %j', async (name) => {
+      const body = `Decided in revision 2 of the brainstorm of spike ${ref}12.`
+      wrapBoard(`if [ "$1" = find-tickets ]; then printf '%s\\n' '${JSON.stringify({ complete: true, tickets: [{ number: name, body }] })}'; exit; fi`, tool)
+      const res = await run(['decide', id, ...go, '--from', await keyToken()])
+      expect(res.code).toBe(1)
+      expect(res.stderr).toContain('what is no ticket of this project')
+      expectUntouched()
+    })
+
+    it.each(foreign)('does not finish a go whose record names %j', async (name) => {
+      await take(go, { FAKE_FAIL: 'issue close*' })
+      const spike = issue()
+      const last = spike.comments[spike.comments.length - 1]
+      last.body = last.body.replace(`- Ticket: ${ref}45`, `- Ticket: ${name}`)
+      save(spike)
+      const res = await run(['decide', id, 'go', '--finish'])
+      expect([res.code, res.stderr]).toEqual([1, expect.stringContaining('was edited by hand and cannot be read')])
+      expect(issue().state).toBe('OPEN')
+      // What the test wrote is not what the command writes
+      save({ ...spike, comments: [] })
     })
   })
 
