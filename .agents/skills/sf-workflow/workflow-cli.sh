@@ -2281,20 +2281,23 @@ revive_usage_line() {
 # cannot be read stops the move: only an adapter that has no command to read it lets it through, with a warning (one older than the
 # contract cannot say which of the two it is). Only a spike pays for this read. Parking a parked spike is no change.
 check_spike_revival_guard() {
-  local ticket=$1 target=$2 decided unread="Warning: whether a decision stands on spike ${TICKET_REF}$1 is not known: the '${WORKFLOW_TOOL}' adapter"
+  local ticket=$1 target=$2 decided status=0 unread="Warning: whether a decision stands on spike ${TICKET_REF}$1 is not known: the '${WORKFLOW_TOOL}' adapter"
   if ! adapter_declares "$WORKFLOW_TOOL" get-ticket; then
     echo "${unread} does not declare 'get-ticket'. The move is made." >&2
     return 0
   fi
-  if ! decided=$(
+  # 3: the adapter gave no record. One that was read and is damaged, or lost a section, stops the move whatever the adapter
+  decided=$(
     make_spike_tmp
-    read_spike_records "$ticket" && check_spike_damage "$ticket" || exit 1
+    read_spike_records "$ticket" || exit 3
+    check_spike_damage "$ticket" || exit 1
     [[ -n "$SPIKE_TOKEN" ]] || exit 0
     require_spike_sections "$ticket" || exit 1
     spike_section "$SPIKE_TMP/current.md" Decision >"$SPIKE_TMP/decided.md"
     decide_field Decision
-  ); then
-    if [[ "$ADAPTER_CONTRACT_STATE" == legacy ]]; then
+  ) || status=$?
+  if [[ "$status" -ne 0 ]]; then
+    if [[ "$status" -eq 3 && "$ADAPTER_CONTRACT_STATE" == legacy ]]; then
       echo "${unread} is older than this script and did not answer (sf update). The move is made." >&2
       return 0
     fi

@@ -608,6 +608,39 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
       expect([res.code, res.stderr]).toEqual([0, expect.stringContaining("does not declare 'get-ticket'. The move is made.")])
     })
 
+    const loseSection = (name: string): void => {
+      const changed = issue()
+      changed.comments[2].body = changed.comments[2].body.replace(`### ${name}\n`, '')
+      save(changed)
+    }
+    it.each(['Size', 'Decision'])('does not reopen a dropped one whose record lost its section %s', async (name) => {
+      await drop()
+      loseSection(name)
+      const res = await run(['update-status', id, 'In progress'])
+      expect([res.code, res.stderr]).toEqual([2, expect.stringContaining(`(section "${name}")`)])
+      expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
+    })
+
+    // Only the GitHub adapter has releases older than the contract: any other tool without one is refused before the guards
+    if (style === 'number') {
+      const OLD = 'if [ "$1" = capabilities ]; then exit 1; fi'
+      it('guards a dropped one on an adapter older than the contract that answers, a record that lost a section included', async () => {
+        await drop()
+        wrapBoard(OLD)
+        expect(await run(['update-status', id, 'In progress'])).toMatchObject({ code: 2, stderr: expect.stringContaining(`spike revive ${id} --reason`) })
+        loseSection('Decision')
+        expect(await run(['update-status', id, 'In progress'])).toMatchObject({ code: 2, stderr: expect.stringContaining('(section "Decision")') })
+        expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
+      })
+
+      it('lets it through, with a warning, on an adapter older than the contract that does not answer', async () => {
+        await drop()
+        wrapBoard(`${OLD}\nif [ "$1" = get-ticket ]; then echo "Unknown command" >&2; exit 1; fi`)
+        const res = await run(['update-status', id, 'In progress'])
+        expect([res.code, res.stderr]).toEqual([0, expect.stringContaining('is older than this script and did not answer (sf update). The move is made.')])
+      })
+    }
+
     it('reads no record of a ticket that is no spike', async () => {
       writeFileSync(path.join(dir, 'gh-calls.log'), '')
       // The spike guard lets it by, and the next one, on the complexity, stops it
