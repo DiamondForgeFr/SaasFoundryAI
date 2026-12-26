@@ -101,6 +101,14 @@ jira_retry_delay() {
   printf '%s' "$((10#$after))"
 }
 
+# Whether sending the request twice changes nothing: a GET, or one of the two POSTs that only read.
+jira_only_reads() {
+  case "$1 $2" in
+    "GET "* | "POST /rest/api/3/workflows/preview" | "POST /rest/api/3/search/jql") return 0 ;;
+  esac
+  return 1
+}
+
 jira_request() {
   local method="$1" path="$2" body="${3:-}" base url delay retries=0 waited=0
   # A path that does not start with / could change the host of the URL.
@@ -118,8 +126,8 @@ jira_request() {
   while :; do
     jira_send "$url" "$method" "$body"
     [[ "$JIRA_STATUS" == 429 || "$JIRA_STATUS" == 503 ]] || return 0
-    # A 429 was not processed. A 503 may have been: a write is sent again only when Jira asks for it (DS-BRD-010). The preview of a workflow only reads.
-    if [[ "$JIRA_STATUS" == 503 && "$method" != GET && "$path" != /rest/api/3/workflows/preview ]] &&! jira_header Retry-After >/dev/null; then
+    # A 429 was not processed. A 503 may have been: a write is sent again only when Jira asks for it (DS-BRD-010).
+    if [[ "$JIRA_STATUS" == 503 ]] && ! jira_only_reads "$method" "$path" && ! jira_header Retry-After >/dev/null; then
       jira_die "Jira is unavailable (HTTP 503): the $method was not sent again, since it may have been applied. Check in Jira before retrying."
     fi
     [[ "$retries" -lt "$JIRA_MAX_RETRIES" ]] || break

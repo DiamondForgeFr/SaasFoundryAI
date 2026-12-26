@@ -88,6 +88,10 @@ network, a rate limit, a manifest that cannot be read. With `--json`, a run that
 for another one (`reason: "blocked"`, with `blockedBy`) keeps its status in the JSON; the text report groups these as `not checked` and counts them apart from the failures. `describe` exits `2` with
 no project key, or when the project or its workflows cannot be read. `jira_type_id`, in `lib/mapping.sh`, returns `2` for a type with no Jira issue type.
 
+The reads of one ticket (`status`, `get-labels`, `get-complexity`, `get-issue-type`, `get-parent`, #1578) exit `1` with nothing on stdout when Jira gave no whole answer: refused, not found, a field
+missing, a ticket that left the project. `get-parent` exits `1` too when there is no parent, and says so on stderr with no `Error:`. `status --json` still prints its object then, with `error`
+(`not-found` or `unreadable`). They exit `2`, before any call, with no project key, and `status` and `get-issue-type` with no mapping that holds.
+
 ## The queue of full runs (`sf ci queue run`, #1330)
 
 `run` exits with the code of the command it wraps, passed through. Its own codes: `75` (EX_TEMPFAIL) when no slot came in time (`--wait`) or none was free under `--no-wait`, the holders named and a

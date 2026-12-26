@@ -614,7 +614,6 @@ describe('what the adapter starts', () => {
     ['create-subtask', 'workflow-cli.sh create-subtask'],
     ['update-status', 'workflow-cli.sh update-status'],
     ['transition', 'workflow-cli.sh update-status'],
-    ['status', 'workflow-cli.sh status'],
     ['list', "Jira's own interface"]
   ])('says `%s` was removed and what replaces it, with no request', async (command, replacement) => {
     const s = await build()
@@ -666,6 +665,23 @@ describe('what the adapter starts', () => {
     expect(result.code).toBe(1)
     expect(result.stderr).toContain('HTTP 503')
     expect(requests(s)).toHaveLength(count)
+  })
+
+  it.each([
+    ['POST /rest/api/3/search/jql', 4],
+    ['POST /rest/api/3/workflows/preview', 4],
+    ['PUT /rest/api/3/search/jql', 1],
+    ['POST /rest/api/3/search/jql/x', 1],
+    ['POST /rest/api/3/search', 1]
+  ])('takes %s for a read, answered 503 without Retry-After, only when it is one', async (request, count) => {
+    const s = await build()
+    for (let n = 1; n <= 4; n++) answer(s, n, 503)
+
+    const result = await run(probe(s, [`jira_call ${request} '{"jql":"key = PROJ-1"}'`]), [], CLASSIC)
+
+    expect(result.code).toBe(1)
+    expect(requests(s)).toHaveLength(count)
+    expect(result.stderr.includes('may have been applied')).toBe(count === 1)
   })
 
   it('retries a POST answered 429 without Retry-After, which Jira did not process', async () => {

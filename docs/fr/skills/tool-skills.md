@@ -231,7 +231,7 @@ Consultez l'[intégration GitHub](/fr/workflow/github-integration) pour comprend
 
 ## Se connecter à Jira
 
-L'adaptateur Jira se connecte à un projet Jira Cloud. Il n'a pas encore de commande de tableau : Jira ne peut donc pas être choisi comme outil de workflow.
+L'adaptateur Jira se connecte à un projet Jira Cloud. Il sait lire un ticket mais pas encore le déplacer : Jira ne peut donc pas être choisi comme outil de workflow.
 
 ```bash
 sf tools add atlassian my-account   # le libellé du compte, jamais un e-mail
@@ -284,7 +284,7 @@ Elle demande plus d'accès que `whoami` :
 
 L'ancien `jira-cli.sh` lisait ses secrets dans `~/.claude/credentials/jira/` et dans `.claude/skills/sf-tool-jira/.env`. Ni l'un ni l'autre n'est plus lu : une fois que `whoami` répond depuis la
 nouvelle source, supprimez les deux. `sf tools add` ne pouvait pas configurer ses commandes (`create-subtask`, `update-status`, `transition`, `status`, `list`), et `workflow-cli.sh` refuse
-l'adaptateur Jira depuis #1503. Elles sont retirées ; chacune indique maintenant ce qui la remplace.
+l'adaptateur Jira depuis #1503. `status` a été réécrite ; les autres sont retirées, et chacune indique maintenant ce qui la remplace.
 
 ## Mettre à niveau les skills d'outils
 
