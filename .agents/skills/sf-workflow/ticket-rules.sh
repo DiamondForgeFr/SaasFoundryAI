@@ -83,12 +83,15 @@ srs_gate_refuses() {
   return 0
 }
 
+# The kinds the gate of this project exempts, to say in a refusal. `workflow-cli.sh decide` says them too (#1530).
+srs_gate_exempt_kinds() {
+  jq -r '(.tools.srs.ticketGate.exempt // ["bug", "internal-task"]) | if length == 0 then "nothing" else join(", ") end' .saasfoundry.json 2>/dev/null || echo "nothing"
+}
+
 # The end of every rule 8 refusal: what passes on this project, and who applies the hatch.
 srs_gate_refusal_tail() {
-  local exempt
-  exempt=$(jq -r '(.tools.srs.ticketGate.exempt // ["bug", "internal-task"]) | if length == 0 then "nothing" else join(", ") end' .saasfoundry.json 2>/dev/null) || exempt="nothing"
   echo "" >&2
-  echo "  This is a $1. Without an SRS page this project creates: ${exempt} (sf srs ticket-gate status)." >&2
+  echo "  This is a $1. Without an SRS page this project creates: $(srs_gate_exempt_kinds) (sf srs ticket-gate status)." >&2
   echo "  A bug is type issue or --complexity bug; an internal task is a task with --internal." >&2
   echo "  A ticket that drafts or amends the SRS is a task with --drafting <new|update>: it needs no SRS page." >&2
   developer_hatch_line "--bypass-srs <reason>"

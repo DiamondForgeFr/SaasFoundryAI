@@ -50,6 +50,9 @@ effectué.
 
 ## De l'idée à l'exigence durable
 
+Une idée nouvelle [ouvre d'abord un spike](/fr/workflow/github-integration#une-idee-ouvre-d-abord-un-spike) : sa SRS est rédigée une fois que vous avez décidé d'y aller. Le parcours ci-dessous vaut
+pour une exigence d'une fonctionnalité déjà dans la SRS.
+
 ```text
 Votre message
     │

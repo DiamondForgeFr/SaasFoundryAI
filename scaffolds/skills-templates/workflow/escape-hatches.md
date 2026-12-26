@@ -12,9 +12,8 @@ This file lists every hatch the workflow scripts accept, what each one switches 
 2. **An agent never sets a hatch on its own, and a hook enforces it.** It stops, reports the refused transition and the guard message, and asks the developer. A `PreToolUse` hook refuses the Bash call
    of an agent that sets a hatch, passes `--skip-local-ci` or labels the nature of its own ticket, and the scripts refuse the same inside the worktree of a delegated agent (see "Who applies a hatch,
    and the guard hook"). The developer's explicit instruction is what authorizes a hatch, and the developer is who applies it.
-3. **Scope it to one command, and let the developer run it.** The variable is set inline for the single command that needs it, never with `export` and never in a shell profile or a CI job. In Claude
-   Code the developer types the command in the session with a leading `!`, from the primary checkout: it runs directly, without going through the agent's Bash tool and its hook, and its output joins
-   the conversation. On any host the developer's own terminal does the same:
+3. **Scope it to one command, and let the developer run it.** The variable is set inline for the single command that needs it, never with `export` and never in a shell profile or a CI job. The
+   developer types it from the primary checkout, in Claude Code with a leading `!`, on any host in their own terminal ("How the developer applies a hatch"):
 
    ```bash
    ! SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1 SF_WORKFLOW_BYPASS_REASON="hotfix a1b2c3d pushed directly" \
@@ -22,8 +21,8 @@ This file lists every hatch the workflow scripts accept, what each one switches 
    ```
 
 4. **The environment hatches announce themselves.** When `update-status` finds a `SF_WORKFLOW_BYPASS_*` variable set to `1`, it prints a warning naming it and posts a ticket comment listing the
-   variables and `SF_WORKFLOW_BYPASS_REASON` (or "no reason given"). That comment is the minimum; complete it with the evidence (template below) and, when a pull request exists, one line in its body.
-   If the comment cannot be posted, the warning says so and the transition goes on: record it by hand.
+   variables and `SF_WORKFLOW_BYPASS_REASON` (or "no reason given"). That comment is the minimum: complete it ("Record to leave"). If the comment cannot be posted, the warning says so and the
+   transition goes on: record it by hand.
 5. **Value is exactly `1`.** `SF_WORKFLOW_BYPASS_*` variables are honored only when set to `1`.
 6. **Never bypass the CLI itself.** Editing the board by hand, or calling `gh project item-edit` or a raw GraphQL mutation, is not a hatch: it skips every guard at once and leaves no trace. A rejected
    transition is never fixed that way.
@@ -57,8 +56,7 @@ The Epic derived-status guard (an aggregate Epic cannot enter AI testing, Human 
 
 ## Record to leave
 
-`update-status` posts a short comment for every `SF_WORKFLOW_BYPASS_*` variable it honours, and `--bypass-srs` / `--skip-local-ci` record their reason. For every hatch that switches a guard off,
-complete that record with a ticket comment before or right after the command:
+For every hatch that switches a guard off, complete the automatic comment or recorded reason with a ticket comment before or right after the command:
 
 ```text
 Escape hatch used: <hatch> on #<ticket> -> <target status or command>
@@ -325,7 +323,7 @@ These are switches you may meet in the same scripts. They do not weaken a guard.
 ### `SF_DISABLE_SRS_HOOK=1`
 
 - **What it does:** silences the SRS intent-detector, a `UserPromptSubmit` hook that adds a reminder to consider the `sf-srs` skill when a prompt looks like a new requirement. The hook never blocks.
-  The persistent form is `tools.srs.intentDetectorEnabled = false` in `.saasfoundry.json` (or `tools.srs.enabled = false`), which is version-controlled.
+  The persistent forms are in the `sf-srs` skill (`reference/conversational-hook.md`).
 - **Legitimate:** a session of exploration or of SRS-tooling work where the reminder is noise.
 - **Illegitimate:** silencing it to avoid updating the SRS while implementing a real requirement.
 - **Record:** none for the variable; the manifest change is reviewed like any commit.

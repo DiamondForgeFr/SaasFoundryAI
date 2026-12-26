@@ -117,7 +117,7 @@ this clone's override.
   file, about 20 lines or fewer: a typo, a configuration value, a documentation line), in a
   worktree of its own. It keeps talking with the developer and never switches to coding a ticket
   mid-delivery; a request arriving meanwhile becomes a ticket of its own, handed to its own
-  agent.
+  agent (a spike stays in the session).
 - \`declined\`, or the current agent cannot delegate or run in the background: the session
   delivers the tickets one after the other, and says so. A host with no worktree support
   (\`worktrees: none\` in \`sf agents catalog --json\`) delegates sub-tasks only, and builds each
@@ -264,6 +264,24 @@ leave commits that are on no remote, under no ticket and in no pull request with
 `
 
 /**
+ * An idea is worth what is left of its discussion, so it gets a spike before an SRS page or a line of code (#1532). Only this
+ * text is read before any skill is, so what counts as an idea is said here, once: the workflow skill holds how to search,
+ * open and record a spike, the SRS skill what it refuses to draft. In the generated region only, like the status rules.
+ */
+export const IDEA_FIRST_INSTRUCTIONS = `## An idea opens a spike first
+
+An idea is something new the project may gain (a feature, a process change, a module) that no
+ticket or SRS page holds yet, even when it is worded as a request. Before you draft, plan or code
+it, search the spikes: offer to revive a match, else open a spike, and record the brainstorm there
+(\`reference/spikes.md\` of the workflow skill). Never draft an SRS for an idea that has no spike or
+drafting ticket.
+
+Not an idea: a bug, or upkeep that changes no behaviour, gets its ticket directly; a question gets
+an answer; a detail of the ticket in hand stays on it; a change the developer asks for in a
+feature of the SRS goes to its pages. When you cannot tell, ask.
+`
+
+/**
  * Where a project states how it shows a mockup and which design tokens it uses (#1306). The way of
  * working on a `ui` ticket lives in the workflow skill; what only the project knows lives in its own
  * AGENTS.md, outside this region. It names no host tool, so it reads the same for every agent. In the
@@ -311,6 +329,7 @@ export const GENERATED_INSTRUCTIONS = `${GENERATED_REGION_START}
 
 ${AGENT_TOOLING_HYGIENE}
 ${STATUS_OUTPUT_INSTRUCTIONS}
+${IDEA_FIRST_INSTRUCTIONS}
 ${TICKET_FIRST_INSTRUCTIONS}
 ${UI_WORK_INSTRUCTIONS}
 ${SELF_ONBOARDING_INSTRUCTIONS}

@@ -480,6 +480,17 @@ describe('evaluateToolCall', () => {
       ['merge', 'a GraphQL merge', `gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:"X"}) { clientMutationId } }'`],
       ['nature-at-creation', 'create-ticket --nature internal', `${BOARD} create-ticket task "T" --nature internal`],
       ['nature-at-creation', 'create-ticket --nature=internal', `${WORKFLOW} create-ticket task "T" --nature=internal`],
+      // R12 (#1530): what a spike leads to is the developer's decision
+      ['spike-decision', 'go', `${WORKFLOW} decide 12 go --drafting new --from 2-abc`],
+      ['spike-decision', 'answered', `${WORKFLOW} decide 12 answered --answer-file a.md --evidence-file e.md --from 2-abc`],
+      ['spike-decision', 'park through bash', `bash ${WORKFLOW} decide 12 park --reason "Later" --from 2-abc`],
+      ['spike-decision', 'drop behind env and timeout', `env A=1 timeout 60 ${WORKFLOW} decide 12 drop --reason "No" --from 2-abc`],
+      ['spike-decision', 'finishing one', `./workflow-cli.sh decide 12 drop --finish`],
+      ['spike-decision', 'a quoted command', `${WORKFLOW} 'decide' 12 drop --finish`],
+      ['spike-decision', 'the copy of another host', `.agents/skills/sf-workflow/workflow-cli.sh decide 12 drop --finish`],
+      // #1531: taking the decision back is the developer's too
+      ['spike-decision', 'a revival', `${WORKFLOW} spike revive 12 --reason "Yes" --from 3-abc`],
+      ['spike-decision', 'a revival through bash, quoted', `bash ${WORKFLOW} spike 're'vive 12 --reason-file r.md --from 3-abc`],
       // R9 (#1437): a line is created by the developer's session, never by a delegated agent
       ['line-create', 'a milestone line', 'sf workflow line create --milestone 1.8.0'],
       ['line-create', 'a stream', 'sf workflow line create --stream skylode --label stream:skylode'],
@@ -551,6 +562,10 @@ describe('evaluateToolCall', () => {
 
     it.each([
       ['the consent status', 'sf agents delegation status'],
+      ['the record of a spike', `${WORKFLOW} spike record 12 --from 2-abc --body-file decide.md`],
+      ['a search of spikes', `${WORKFLOW} spike search revive decide`],
+      ['a ticket whose title is the word of the decision', `${WORKFLOW} create-ticket task decide --complexity low`],
+      ['a search for the command', `grep -n "decide" ${WORKFLOW}`],
       ['reading the declared scan', 'sf security status'],
       ['reading the declared scan as JSON', 'sf security status --json'],
       ['reading the scan choice', 'sf security scan status'],
@@ -706,6 +721,14 @@ describe('evaluateToolCall', () => {
       const reason = reasonOf(delegated(command))
       expect(reason).toContain('a delegated agent never')
       expect(reason).toMatch(/Stop with the ticket in AI Testing|Create the ticket without it/)
+    })
+
+    // #1530 — on every host with a hook, the refusal says whose decision it is and what the agent does instead
+    it.each(['claude-code', 'codex'] as const)('leave the decision on a spike to the developer (%s)', (host) => {
+      const reason = evaluateToolCall({ host, toolName: 'Bash', command: `${WORKFLOW} decide 12 go --finish`, cwd: WORKTREE })?.reason ?? ''
+      expect(reason).toContain('a delegated agent never decides on a spike')
+      expect(reason).toContain('ask the developer')
+      expect(reason).toContain('spike show')
     })
 
     // #1455 — the refusal of a nature names the marker an agent may set instead for the SRS ticket gate

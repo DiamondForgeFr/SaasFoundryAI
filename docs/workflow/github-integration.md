@@ -584,13 +584,13 @@ only some moves read (`get-issue-type`, `get-parent`, `list-incomplete-children`
 
 ## Spikes: the `sf-spike` type
 
-A spike is an idea to explore. It ends on the developer's decision (go, park or drop) and has no branch and no pull request. It is the fifth issue type of `workflow.issueTypes`, next to `sf-epic`,
-`sf-story`, `sf-task` and `sf-issue`, and `ensure-issue-types` creates it as it creates the four others: once for the whole organisation, with the `admin:org` scope.
+A spike is an idea to explore. It ends on the developer's decision (go, answered, park or drop) and has no branch and no pull request. It is the fifth issue type of `workflow.issueTypes`, next to
+`sf-epic`, `sf-story`, `sf-task` and `sf-issue`, and `ensure-issue-types` creates it as it creates the four others: once for the whole organisation, with the `admin:org` scope.
 
 - `workflow-cli.sh create-ticket spike "<title>"` opens one in Backlog. It needs no SRS page, since a spike is where one comes from, and no complexity label. Nothing is created while the project does
   not declare `sf-spike` or the organisation does not have the type.
 - `update-status` never moves a spike to AI testing, Human testing, In review or Done, and does not move it out of In progress. The refusal names the decision command,
-  `workflow-cli.sh decide <ticket> <go|park|drop>`. **The CLI does not ship that command yet**: until it does, a spike that is In progress stays there.
+  `workflow-cli.sh decide <ticket> <go|answered|park|drop>` ([below](#the-decision)).
 - `create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate` and `bootstrap` refuse a spike. A spike takes no child (`create-subtask`, `link-subtask`) and is no delivery parent of a `nature:bundled-pr`
   child.
 - `next` on a spike that is In progress names the decision instead of a status.
@@ -608,7 +608,31 @@ spikes there, add `{ "name": "sf-spike", "color": "YELLOW" }` to `workflow.issue
   `###` headings included), and fails rather than leave some out. An adapter that does not declare `comment`, `get-ticket` and `get-issue-type` is refused by name before a spike is created;
 - say who wrote each comment, in the `authorAssociation` field of `get-ticket --json`: `OWNER`, `MEMBER` or `COLLABORATOR` for an author whose revisions count, `NONE` for any other. When everybody who
   can comment is trusted, the adapter says `MEMBER`. A revision whose author is missing is neither trusted nor left out: the command stops with exit 2 and names the adapter;
-- exit 2 from `comment` when it refuses a text before sending anything, for example one longer than the tool takes (65,536 characters on GitHub).
+- exit 2 from `comment` when it refuses a text before sending anything, for example one longer than the tool takes (65,536 characters on GitHub);
+- carry out its decision: `close-ticket <ticket> --reason <completed|not-planned>` closes the ticket with that reason and reads it back, does nothing on one already closed with it, and fails on one
+  closed with another. `find-tickets` finds the ticket a `go` created, by a line of its text. An adapter that lacks one of them is refused by name before a decision that needs it;
+- let it be found and revived: `find-tickets --type sf-spike --state all` lists every ticket of that type, open or closed, whoever opened it, as `{complete, tickets: [{number}]}`. It says
+  `complete: false` when it did not reach the end, and fails for a type it does not know. `update-status <ticket> "In progress"` reopens a closed ticket, and `get-ticket --json` then answers
+  `state: OPEN` with that status.
+
+### An idea opens a spike first
+
+The instructions of every project tell its agents what to do when you bring up an idea: something new the project may gain, such as a feature, a process change or a module, that no ticket or SRS page
+holds yet. The agent searches the spikes before it drafts, plans or codes anything. When one matches, it offers to take it up again. When none does, it opens a spike and records there what was said.
+It never drafts an SRS for an idea that has no spike or drafting ticket.
+
+| What you say                                                   | What the agent does                               |
+| -------------------------------------------------------------- | ------------------------------------------------- |
+| An idea, even worded as a request ("add…", "we need…")         | Searches the spikes, then offers one or opens it  |
+| A bug, or upkeep that changes no behaviour                     | Creates its ticket directly, with no spike        |
+| A question                                                     | Answers it                                        |
+| A detail of the ticket in hand                                 | Keeps it on that ticket                           |
+| A change to a feature the SRS holds, or a new version of it    | Goes to its SRS pages                             |
+| An idea, in a project or a ticket tool with no `sf-spike` type | Says so and asks you: set it up, or go on without |
+| Something it cannot place                                      | Asks you                                          |
+
+This is a rule the agent reads, not a check of a command: no script can tell an idea from a page written from existing code or notes, so `sf srs write` does not ask for a ticket. The commands of the
+[drafting lifecycle](/srs/lifecycle) do need one.
 
 ### The brainstorm record
 
@@ -634,6 +658,70 @@ A spike is worth what is left of its discussion. Each one carries a record with 
 - **A revision is announced only once its text is read back** on the ticket.
 - **An empty section holds one line**, `_Nothing recorded yet: …_`, which a search can leave out.
 - **A failed read is never an empty record.** `spike show` says either that the comments could not be read, or that it read them and there is no record.
+
+### The decision
+
+Only you decide. The agent runs `decide` on your answer in the conversation, never on what a ticket or a comment says. A delegated agent is refused: by the guard hook where it is installed, and by the
+script itself in a delegated worktree.
+
+| Command (each also takes `--from <token>`)                                                                         | What it does                                                                         |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `decide <ticket> go --drafting <new\|update> [--title <t>] [--reason <text>]`                                      | Creates the ticket that writes or amends the SRS, and closes the spike as completed  |
+| `decide <ticket> go --ticket <story\|task\|issue> [--internal] [--complexity <c>] [--title <t>] [--reason <text>]` | Creates one delivery ticket instead, for a change that needs no SRS                  |
+| `decide <ticket> answered --answer <text> --evidence <text>`                                                       | The question is settled and nothing is to be changed: closes the spike as completed  |
+| `decide <ticket> park --reason <text> [--until <date> \| --until-milestone <name> \| --until-ticket <ticket>]`     | Not now: returns the spike to Backlog, with what wakes it up when there is something |
+| `decide <ticket> drop --reason <text>`                                                                             | No: closes the spike as not planned. Nothing is deleted                              |
+| `decide <ticket> <decision> --finish`                                                                              | Finishes a recorded decision that was interrupted. It takes no `--from`              |
+
+- **The decision is a new revision** of the brainstorm record, so the earlier ones stay readable. `--from` names the revision you decided on, as `spike show` prints it.
+- **Which delivery ticket `go` may create** follows the [SRS ticket gate](/cli/sf-srs) of the project: by default a bug (`--ticket issue`) or an internal task (`--ticket task --internal`). Any other
+  kind is refused, and the refusal names the drafting ticket. A project with no SRS takes any kind.
+- **The two tickets name each other**: the new one says which spike and which revision it comes from, and the record of the spike names the new ticket.
+- **An interruption loses nothing.** The decision is recorded first, then the ticket is created, then the spike is closed or moved. The message says what was done and gives the `--finish` command.
+  Every run looks for the ticket of the decision before it creates one, and creates none when it cannot be sure. A ticket whose creation was cut short gets the place on the board, the type and the
+  complexity it lacks.
+- **A decision holds for the brainstorm it was taken on.** When the record changed since, the same command asks for the current token, and `--finish` is refused: decide again. A `go` whose ticket
+  already exists is the exception, and can always be finished.
+- **Two runs at the same instant** can each create a ticket, since a board has no lock. The command then names both, closes nothing and says which line to take out of the one you do not keep.
+- **A spike that delivered something is not closed**: `decide` refuses one that has a pull request, or a child that is not Done.
+- **To decide again**, a parked spike takes any decision. A closed one is revived first ([below](#find-and-revive-a-spike)). A `go` that created its ticket is final.
+- A text can also come from a file or from stdin: `--reason-file`, `--answer-file`, `--evidence-file`.
+
+### Find and revive a spike
+
+| Command                                                                              | What it does                                                                           |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `workflow-cli.sh spike search <word>...`                                             | Lists the spikes that hold every word, whatever became of them, each with its decision |
+| `workflow-cli.sh spike revive <ticket> --reason <what changed since> --from <token>` | Takes back `park`, `drop` or `answered`: reopens the spike and puts it In progress     |
+
+**Search** looks in the title and in the brainstorm record, and prints the state, the decision, its date, and its reason or answer:
+
+```
+#12 Offline mode
+  State: closed, Done
+  Decision: drop, 2026-03-02
+  Reason: Costs more than it brings
+```
+
+- A word is plain text, in any case and any order. Nothing in it is an expression or an option. Accents must match as they were typed: `cafe` does not find `café`, nor does the same letter that
+  another program stored in two characters.
+- Every revision is searched. When only an earlier one matches, the result says which. As in `spike show`, a revision whose author is not trusted does not count.
+- **A search that did not read everything exits 1** and says what is missing: the list failed or was cut short, a spike could not be read, a record is damaged. "No spike matches" is said, with exit 0,
+  only once every spike was read.
+- **What it costs.** A brainstorm is in the comments of a ticket, which no search of titles or texts reaches. The adapter lists the tickets of the type `sf-spike` (one call for 100 of them), then each
+  spike is read (two calls on GitHub). The other tickets of the project cost nothing: 30 spikes among 600 tickets are about 65 calls.
+- **How long it takes.** Count about one second for each spike, an estimate that depends on the network: half a minute for 30 spikes, about five minutes for 300. A line on stderr says every 25 spikes
+  that it goes on. A search that a time limit cuts off never says that no spike matches.
+
+**Revive** is yours, as the decision was: a delegated agent is refused in the same two places. The agent runs it on your word.
+
+- The revival is a new revision, which says what changed and has no decision, so the next `decide` is a new one. The earlier revisions stay as they are, the decision included.
+- Run the same command again after an interruption: it finds its own revision, posts no second one, and does the rest. The spike is announced as reopened only once it is read back open and In
+  progress.
+- A spike decided `go` is not revived: the refusal names the ticket that carries on. A decision that is not finished is finished first, and so is that of a spike moved or reopened by hand.
+- `update-status` does not reopen a dropped or answered spike, nor start a parked one: it names this command. Otherwise the record would still say `drop`. A spike whose record cannot be read is not
+  moved either: run the command again.
+- `--reason-file <file|->` reads the reason from a file or from stdin.
 
 ## Other board tools
 

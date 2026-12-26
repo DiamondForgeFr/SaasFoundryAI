@@ -121,7 +121,9 @@ Le ticket de rédaction est terminé et garde son label `srs:*` comme provenance
 
 ## Évaluation continue en conversation
 
-Lorsque `tools.srs.enabled = true`, l'agent détecte les formulations qui ressemblent à une nouvelle exigence, ou à un changement d'une FR existante :
+Une idée qu'aucun ticket ni aucune page SRS ne porte encore ne donne pas de diff : elle [ouvre d'abord un spike](/fr/workflow/github-integration#une-idee-ouvre-d-abord-un-spike).
+
+Lorsque `tools.srs.enabled = true`, l'agent détecte les formulations qui ajoutent une exigence à une fonctionnalité déjà dans la SRS, ou qui changent une FR existante :
 
 | Signal                          | Proposition                      |
 | ------------------------------- | -------------------------------- |

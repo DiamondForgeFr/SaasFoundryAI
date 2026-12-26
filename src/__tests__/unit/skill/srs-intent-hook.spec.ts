@@ -160,6 +160,8 @@ describe('sf-srs intent-detector hook (#316)', () => {
       expect(r.stdout).toContain('<system-reminder>')
       expect(r.stdout).toContain('signal=ur')
       expect(r.stdout).toContain('sf-srs')
+      // #1532: an idea opens a spike before the SRS skill drafts anything
+      expect(r.stdout.replace(/\s+/g, ' ')).toContain('an idea that no ticket or SRS page holds yet, open a spike first')
     })
 
     it('fires on an FR-shaped prompt', async () => {

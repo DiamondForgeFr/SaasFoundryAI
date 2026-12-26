@@ -32,13 +32,13 @@ et `codex`. Un point d'entrée personnalisé appartenant à un outil non déclar
 Le `AGENTS.md` racine se termine par une région générée, délimitée par `<!-- saasfoundry:generated:start -->` et `<!-- saasfoundry:generated:end -->`. `sf update` et `sf agents enable` ne réécrivent
 que cette région ; le reste du fichier appartient au projet. Un `AGENTS.md` sans ces marqueurs a été écrit par vous et n'est jamais réécrit.
 
-La région contient ce que tout agent lit avant d'ouvrir un skill : éditions de fichiers et appels shell, lecture du statut du projet, le ticket avant le code, le travail d'UI, l'identité de l'agent de
-code, les capacités d'exécution, qui construit un ticket (les états du consentement de la [livraison déléguée des tickets](#livraison-deleguee-des-tickets-sf-agents-delegation)) et les worktrees.
-Chaque règle n'y figure qu'une fois. Ce qu'un skill, un garde-fou ou la CLI possède déjà est un renvoi qui nomme le cas qui y envoie l'agent : la procédure de délégation (la route, le brief,
-l'enregistrement, les reprises) est `reference/delegation.md` du skill `sf-workflow`, le passage d'un projet au profil `full` est `flows/update.md` du skill `tool-saasfoundry`, et le sens de la ligne
-`local-ci:` de `sf status` est le document de statut AI Testing. Les copies de skills sous `.agents/skills/` s'ouvrent sur les capacités d'exécution et un renvoi vers les règles de délégation et de
-worktree de la région, non sur les règles elles-mêmes. Les trois ponts générés que `sf update` reconnaît à leurs octets (un `AGENTS.md` au-dessus d'un `CLAUDE.md` qui est le vôtre, sa variante
-d'adoption, un `CLAUDE.md` au-dessus d'un `AGENTS.md`) gardent leur texte inchangé.
+La région contient ce que tout agent lit avant d'ouvrir un skill : éditions de fichiers et appels shell, lecture du statut du projet, une idée avant sa SRS, le ticket avant le code, le travail d'UI,
+l'identité de l'agent de code, les capacités d'exécution, qui construit un ticket (les états du consentement de la
+[livraison déléguée des tickets](#livraison-deleguee-des-tickets-sf-agents-delegation)) et les worktrees. Chaque règle n'y figure qu'une fois. Ce qu'un skill, un garde-fou ou la CLI possède déjà est
+un renvoi qui nomme le cas qui y envoie l'agent : la procédure de délégation (la route, le brief, l'enregistrement, les reprises) est `reference/delegation.md` du skill `sf-workflow`, le passage d'un
+projet au profil `full` est `flows/update.md` du skill `tool-saasfoundry`, et le sens de la ligne `local-ci:` de `sf status` est le document de statut AI Testing. Les copies de skills sous
+`.agents/skills/` s'ouvrent sur les capacités d'exécution et un renvoi vers les règles de délégation et de worktree de la région, non sur les règles elles-mêmes. Les trois ponts générés que
+`sf update` reconnaît à leurs octets (un `AGENTS.md` au-dessus d'un `CLAUDE.md` qui est le vôtre, sa variante d'adoption, un `CLAUDE.md` au-dessus d'un `AGENTS.md`) gardent leur texte inchangé.
 
 Le `CLAUDE.md` des projets installés avant ce changement est déplacé dans `AGENTS.md` par [`sf update`](/fr/cli/sf-update#claude-md-passe-dans-agents-md-harness-v4) ; `sf agents` lui-même ne déplace
 ni ne supprime jamais un fichier d'instructions.
@@ -618,8 +618,8 @@ du skill workflow y renvoie et n'en répète rien) :
 - `allowed` : chaque ticket non trivial, de In progress à la fin d'AI Testing (plan de test, tests, rapport et pull request en brouillon), s'exécute dans un agent en arrière-plan, dans son propre
   worktree, sur le palier que `sf agents route` indique pour le type de tâche du travail. L'agent qui reçoit un ticket le construit lui-même et ne le confie jamais à un autre. La session continue de
   dialoguer avec le développeur et ne bascule jamais vers le codage d'un ticket en cours de livraison. Une demande qui arrive entre-temps et ne fait pas partie du ticket en cours devient un ticket à
-  part, confié à son propre agent. Un changement trivial reste dans la session : un seul fichier connu, environ 20 lignes au plus (une coquille, une valeur de configuration, une ligne de
-  documentation), dans un worktree à lui. Il ne justifie ni une délégation ni une installation de dépendances.
+  part, confié à son propre agent (un spike reste dans la session). Un changement trivial reste dans la session : un seul fichier connu, environ 20 lignes au plus (une coquille, une valeur de
+  configuration, une ligne de documentation), dans un worktree à lui. Il ne justifie ni une délégation ni une installation de dépendances.
 - `declined`, ou un agent qui ne peut ni déléguer ni travailler en arrière-plan : la session construit les tickets l'un après l'autre et le dit explicitement.
 
 L'accord couvre la livraison des tickets, et rien d'autre. Tout autre flux d'écriture parallèle est d'abord proposé au développeur, dont la réponse précède le démarrage des rédacteurs.
@@ -1190,6 +1190,7 @@ travail, le `cd` ou la cible de `git -C` est sous `.claude/worktrees/` ou `.code
 | Pull request prête           | `ready-pr` de l'un des trois scripts (`workflow-cli.sh`, `github-pr-cli.sh` et le raccourci de `github-projects-cli.sh`), et `gh pr ready` (pas `--undo`)                                                                             |
 | Fusion                       | `gh pr merge`, et `gh api …/pulls/<n>/merge`                                                                                                                                                                                          |
 | Nature à la création         | `create-ticket … --nature internal\|bundled-pr`, par `workflow-cli.sh` ou par `github-projects-cli.sh`                                                                                                                                |
+| Décision sur un spike        | `workflow-cli.sh decide …` et `spike revive …` ([la décision sur un spike](/fr/workflow/github-integration#la-decision))                                                                                                              |
 | Exécution complète des tests | `npm test`, `npm run test:pre-push\|test:full\|test:docker*` et `molten ci run`, hors de `sf ci queue run --` ([plus bas](#une-execution-complete-hors-de-la-file))                                                                   |
 | Limite de la file            | `sf ci queue limit <n\|default>`, qui fixe combien d'exécutions complètes des tests un clone accepte à la fois ([plus bas](#la-limite-de-la-file))                                                                                    |
 | Réécriture d'une ligne       | Un `git push` qui réécrit ou supprime une ligne, ou une branche qu'aucune commande ne réécrit : `--force`, `-f`, `--force-with-lease`, `+<refspec>`, `--mirror`, `--delete`, `:<branche>` ([plus bas](#une-ligne-reecrite-a-la-main)) |

@@ -221,6 +221,18 @@ The report of `sf status --agent-friendly --no-network` states facts. Act on the
 - Write every artefact in the `output language` the report gives: SRS pages, tickets and their comments,
   code comments, commit messages. The language of the conversation is not the signal.
 
+## An idea opens a spike first
+
+An idea is something new the project may gain (a feature, a process change, a module) that no
+ticket or SRS page holds yet, even when it is worded as a request. Before you draft, plan or code
+it, search the spikes: offer to revive a match, else open a spike, and record the brainstorm there
+(`reference/spikes.md` of the workflow skill). Never draft an SRS for an idea that has no spike or
+drafting ticket.
+
+Not an idea: a bug, or upkeep that changes no behaviour, gets its ticket directly; a question gets
+an answer; a detail of the ticket in hand stays on it; a change the developer asks for in a
+feature of the SRS goes to its pages. When you cannot tell, ask.
+
 ## Ticket first, and an unreachable tool
 
 The ticket exists before the first line of code: create it in the configured ticket tool, or
@@ -294,7 +306,7 @@ this clone's override.
   file, about 20 lines or fewer: a typo, a configuration value, a documentation line), in a
   worktree of its own. It keeps talking with the developer and never switches to coding a ticket
   mid-delivery; a request arriving meanwhile becomes a ticket of its own, handed to its own
-  agent.
+  agent (a spike stays in the session).
 - `declined`, or the current agent cannot delegate or run in the background: the session
   delivers the tickets one after the other, and says so. A host with no worktree support
   (`worktrees: none` in `sf agents catalog --json`) delegates sub-tasks only, and builds each

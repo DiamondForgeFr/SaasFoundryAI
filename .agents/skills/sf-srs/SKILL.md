@@ -26,18 +26,19 @@ Every action is `sf srs <action> [args]`; `sf srs help` lists the actions, their
 
 1. **Read `.saasfoundry.json`.** `tools.srs` holds the backend and the root page. When it is absent the user is asking to install the module, not to draft: route them to `sf update --add-modules srs`
    and stop here (#244).
-2. **Write pages in `language.srs`** (`jq -r '.language.srs // "en"' .saasfoundry.json`), never in the language of the conversation: a French chat still produces an English SRS unless the project
-   opted that surface out.
+2. **Write pages in `language.srs`** (`jq -r '.language.srs // "en"' .saasfoundry.json`), never in the language of the conversation.
 3. **Go through the adapter.** `sf srs` calls `createSrsAdapter()`, which reads `tools.srs.backend`. Never hardcode backend branches (`if backend === 'notion'`), import a concrete adapter, or call a
    backend's SDK, `gh` or CLI for SRS pages.
 4. **Run `sf srs <action>`**, which resolves the same way in a checkout, a generated project and CI. `.claude/skills/sf-srs/scripts/srs-cli.sh <action>` takes the same actions for a session where `sf`
    is not on the `PATH` (#525).
+5. **Refuse to draft a new feature that has no ticket.** Ask for the number of its spike or drafting ticket; when there is none, open a spike first (`sf-workflow`, `reference/spikes.md`). Exempt: a
+   page to change, a version of a feature of the SRS, and pages drafted from existing code, notes or an intake record.
 
 Done when `tools.srs.backend` is read and the first `sf srs` call answers.
 
 ## Write pages
 
-Trigger: the user approved the spec of a feature, a version or FRs.
+Trigger: the user approved the spec of a feature (its ticket known: step 5 above), a version or FRs.
 
 An SRS page is a **feature**, a **version** of a feature, or an **FR** of a version (Epic = feature + version). The level comes from position, never from the title: `MVP`, `V1` and `v2 — Titre` are
 all versions when they sit under a feature.
@@ -74,7 +75,7 @@ Trigger: `tools.srs.pendingIngestion` is in the manifest, because the user chose
 
 Trigger: the module is installed and the user wants SRS content from the code ("draft an SRS from my codebase", "audit the repo for SRS material"), reports drift between code and docs, asks what the
 code holds that the SRS does not, or opens a mature repository whose SRS root is empty or sparse (propose it). Skip it when existing SRS pages or notes are the source (use `draft --from notion-pages`)
-or when the feature does not exist in code yet (use the conversational hook below).
+or when the feature does not exist in code yet (step 5 above).
 
 1. Run `sf srs draft --from codebase [--path <dir>]` (the working directory by default). The CLI honours `.gitignore`, calls no LLM and prints `ScannerFinding[]`. On a CLI, library or template project
    pass `--path src`: a whole-repository scan drowns the findings in fixture code and `scaffolds/` (#238). `.srsignore` (gitignore syntax, at the scan root) and `tools.srs.scan.exclude` in the
@@ -139,15 +140,14 @@ Interpreting the findings, the matcher layers or a `--review-packet`: read `refe
 
 ## Conversational eval hook
 
-Trigger: `tools.srs.enabled` is true and a turn reads like a new requirement (UR, FR, DS, TC, NFR) or a revision of an existing FR. A `UserPromptSubmit` hook may remind you of this section; it acts on
-nothing.
+Trigger: `tools.srs.enabled` is true and a turn adds a requirement (UR, FR, DS, TC, NFR) to a feature of the SRS or revises an FR. An idea opens a spike first (project instructions): propose no patch
+for it. A `UserPromptSubmit` hook may remind you of this section; it acts on nothing.
 
 1. Load the rules once per session with `scripts/detect-eval-signals.sh --rules`: the detection rules and the patch shape, as JSON. `--classify "<text>"` (or stdin) is a cheap prefilter that returns
    `{signal, confidence, target}`; the call stays yours.
 2. Propose once per conversation turn at most: show the diff in plain text and wait for `accept / edit / reject`.
-3. On accept, pipe the patch through `sf srs apply-update`. A UR / DS / TC / NFR is added; an FR is added or changed in place. An `add-*` patch lands where `write` puts it: in the feature's tables,
-   with the version of the target page, and an FR also in the version's FR table and change list. Only a page outside the SRS, or a missing table, falls back to an "Added …" heading at the end of the
-   page; the result's `placed` and `notPlaced` say which.
+3. On accept, pipe the patch through `sf srs apply-update`. A UR / DS / TC / NFR is added; an FR is added or changed in place. An `add-*` patch lands where `write` puts it, as the rules of step 1
+   detail; the result's `placed` and `notPlaced` say where.
 4. A revision of an FR (its description reworded, a criterion added or dropped, its priority moved) is an `update-fr` patch, applied where the FR is listed and never appended as a design item:
 
    ```json
