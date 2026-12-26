@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -104,6 +104,8 @@ class Board {
   readonly writes: Write[] = []
   readonly reads: string[] = []
   failOn: 'comment' | 'edit' | 'label' | 'read' | 'inspect' | undefined
+  /** The adapter commands the ticket tool does not declare, or the error reading its declaration gives. */
+  undeclared: string[] | Error = []
   /** Replaces what a read returns, by the number of the read (1-based), to model an edit made while the command runs. */
   readHook: ((ticket: TicketRecord, nth: number) => TicketRecord) | undefined
   private readCount = 0
@@ -177,6 +179,11 @@ class Board {
         const ticket = this.get(number)
         ticket.labels = [...ticket.labels.filter((label) => !label.startsWith('complexity:')), `complexity: ${level}`]
         this.writes.push({ kind: 'label', ticket: number, detail: level })
+      },
+      undeclaredCommands: (commands) => {
+        if (this.undeclared instanceof Error) throw this.undeclared
+        const undeclared = this.undeclared
+        return commands.filter((command) => undeclared.includes(command))
       }
     }
   }
@@ -931,6 +938,79 @@ describe('sf srs resync-story', () => {
     })
   })
 
+  // A tool that posts a comment and cannot edit a ticket (Jira today): "its body was re-synced" was posted, the edit refused, and again on every retry
+  describe('a ticket tool that does not declare what the run needs', () => {
+    const jira = { workflow: { tool: 'jira', statuses: STATUSES } }
+
+    it.each([
+      ['edit-ticket', 'the title and body of #1017 (`edit-ticket`)'],
+      ['set-complexity', 'the complexity label of #1017 (`set-complexity`)'],
+      ['comment', 'the comment of #1017 (`comment`)']
+    ])('refuses before any write when %s is missing, and names it', async (command, named) => {
+      writeManifest(jira)
+      board.undeclared = [command]
+      await spawnInto()
+      await amend({ description: 'Routes by the cost of delivering a ticket.', complexity: 'low' })
+
+      const { code, stderr, stdout } = await resync()
+
+      expect(code).toBe(2)
+      expect(board.writes).toEqual([])
+      expect(stdout).toBe('')
+      expect(stderr).toContain(named)
+      expect(stderr).toContain('a limit of the jira adapter')
+      expect(stderr).toContain('Nothing was written, and no comment was posted')
+    })
+
+    it('still shows the plan with --dry-run, and says that the run is refused', async () => {
+      writeManifest(jira)
+      board.undeclared = ['edit-ticket']
+      await spawnInto()
+      await amendRouting()
+      const { code, json, stderr } = await resync({ dryRun: true })
+      expect(code).toBe(0)
+      expect(json.stories[0].body.status).toBe('would-write')
+      expect(stderr).toContain('The run without --dry-run is refused')
+    })
+
+    it('still tells a Story past Backlog, which needs only a comment, and once', async () => {
+      writeManifest(jira)
+      board.undeclared = ['edit-ticket']
+      const story = await spawnInto({ boardStatus: 'In progress' })
+      await amendRouting()
+      expect((await resync()).code).toBe(0)
+      // Jira says of no author what they are to the project
+      story.comments[0].authorAssociation = null
+
+      const { code, json } = await resync()
+
+      expect(code).toBe(0)
+      expect(json.stories[0].comment.status).toBe('present')
+      expect(board.writes.map((write) => write.kind)).toEqual(['comment'])
+    })
+
+    it('does not take an author GitHub says nothing of for a maintainer', async () => {
+      writeManifest({ workflow: { tool: 'github-projects', statuses: STATUSES } })
+      const story = await spawnInto({ boardStatus: 'In progress' })
+      await amendRouting()
+      await resync()
+      story.comments[0].authorAssociation = null
+      await resync()
+      expect(board.writesOf('comment')).toHaveLength(2)
+    })
+
+    it('writes nothing when what the adapter declares cannot be read', async () => {
+      writeManifest(jira)
+      board.undeclared = new Error('Unexpected token')
+      await spawnInto()
+      await amendRouting()
+      const { code, stderr } = await resync()
+      expect(code).toBe(5)
+      expect(stderr).toContain('Nothing was written')
+      expect(board.writes).toEqual([])
+    })
+  })
+
   describe('a run that stops halfway', () => {
     it('reports what was written and what is left, and the same command finishes it', async () => {
       await spawnInto()
@@ -1036,6 +1116,29 @@ describe('sf srs resync-story', () => {
       process.chdir(previousCwd)
       rmSync(project, { recursive: true, force: true })
       jest.restoreAllMocks()
+    })
+
+    it('asks the installed adapter what it declares, and posts nothing when it cannot edit a ticket', async () => {
+      const story = await spawnedStory(srs)
+      writeFileSync(join(project, 'ticket.json'), JSON.stringify({ ...story, number: 1017, state: 'OPEN', labels: ['complexity: complex'], boardStatus: 'Backlog', comments: [] }))
+      const cli = join(project, '.claude/skills/sf-workflow/workflow-cli.sh')
+      writeFileSync(cli, '#!/usr/bin/env bash\necho "$1" >> calls.log\ntr -d "\\n" < ticket.json\n')
+      chmodSync(cli, 0o755)
+      cpSync(join(__dirname, '../../../../../scaffolds/skills-templates/tools/jira'), join(project, '.claude/skills/sf-tool-jira'), { recursive: true })
+      writeManifest({ workflow: { tool: 'jira', statuses: STATUSES } })
+      await amendRouting()
+      process.chdir(project)
+      const err: string[] = []
+      jest.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        err.push(String(chunk))
+        return true
+      })
+
+      const code = await runResyncStory({ frId: FR_ID, ticket: '1017', dryRun: false, manifestPath })
+
+      expect(err.join('')).toContain('the title and body of #1017 (`edit-ticket`)')
+      expect(code).toBe(2)
+      expect(new Set(readFileSync(join(project, 'calls.log'), 'utf8').trim().split('\n'))).toEqual(new Set(['get-ticket']))
     })
 
     it('searches, reads, comments, edits and relabels with the commands the CLI documents, and sends texts on stdin', async () => {

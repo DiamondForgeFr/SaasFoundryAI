@@ -3,6 +3,8 @@ import { resolve } from 'node:path'
 
 import { isOwnTicket, ownTickets } from '../../builders/srs/ticket-refs'
 import { SrsAdapter } from '../../builders/srs/types'
+import { CAPABILITIES_TIMEOUT_MS, declaredCommands } from '../../security/blocker/ticket/board'
+import { installedAdapterPath, LEGACY_UNDECLARED_TOOL } from '../../utils/board-adapter-contract'
 import { expectedForm, readTicketKey, showTicket, TicketKeyStyle } from '../../workflow/ticket-key'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { parseEpicPage, parseFrPage } from '../spawn/page-content'
@@ -31,7 +33,7 @@ export interface ResyncOptions {
 /** The manifest, as far as a re-sync reads it: the SRS backend and the statuses of the workflow. */
 interface ResyncManifest extends SrsManifestSubset {
   tools?: { srs?: { backend?: string; rootPage?: { id?: string } } }
-  workflow?: { statuses?: Array<{ name?: string } | string> }
+  workflow?: { tool?: string; statuses?: Array<{ name?: string } | string> }
 }
 
 export interface ResyncIO extends TicketIO {
@@ -109,7 +111,27 @@ function readTicketAnswer(output: string): TicketRecord {
   }
 }
 
-function defaultIO(): ResyncIO {
+/**
+ * What the adapter of the project declares it does not implement among these commands. The GitHub adapter that predates the contract
+ * declares nothing and implements them all; any other tool that does not answer stops the run, before a write.
+ */
+function undeclaredByAdapter(tool: string | undefined, commands: string[]): string[] {
+  if (tool === undefined || tool === 'none') return []
+  const legacy = tool === LEGACY_UNDECLARED_TOOL
+  let answer: string
+  try {
+    answer = execFileSync('bash', [resolve(installedAdapterPath('.', tool)), 'capabilities', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: CAPABILITIES_TIMEOUT_MS })
+  } catch (error) {
+    if (legacy) return []
+    throw error
+  }
+  if (legacy && answer.trim() === '') return []
+  const declared = declaredCommands(JSON.parse(answer))
+  if (declared === undefined) throw new Error('its declaration is not a contract this command reads')
+  return commands.filter((command) => !declared.has(command))
+}
+
+function defaultIO(tool: string | undefined): ResyncIO {
   return {
     stdout: (chunk) => process.stdout.write(chunk),
     stderr: (chunk) => process.stderr.write(chunk),
@@ -128,7 +150,8 @@ function defaultIO(): ResyncIO {
     },
     setComplexity: (number, level) => {
       callWorkflow(['retag', number, level])
-    }
+    },
+    undeclaredCommands: (commands) => undeclaredByAdapter(tool, commands)
   }
 }
 
@@ -170,7 +193,8 @@ function summarize(story: ResyncStory, dryRun: boolean): string {
   return `  ${showTicket(story.number)} (${place}; ${story.mode}): ${what}; comment ${story.comment.status}\n`
 }
 
-export async function runResyncStory(options: ResyncOptions, io: ResyncIO = defaultIO()): Promise<number> {
+export async function runResyncStory(options: ResyncOptions, given?: ResyncIO): Promise<number> {
+  let io = given ?? defaultIO(undefined)
   const manifestPath = resolve(options.manifestPath)
   let manifest: ResyncManifest
   try {
@@ -179,6 +203,9 @@ export async function runResyncStory(options: ResyncOptions, io: ResyncIO = defa
     io.stderr(`resync-story: could not read ${manifestPath} — ${messageOf(error)}\n`)
     return 2
   }
+
+  const tool = manifest.workflow?.tool
+  io = given ?? defaultIO(tool)
 
   const style = readTicketKey(manifest)
   if (!style.ok) {
@@ -261,10 +288,13 @@ export async function runResyncStory(options: ResyncOptions, io: ResyncIO = defa
 
   const statuses = statusNames(manifest)
   if (statuses.length === 0) io.stderr('resync-story: warning — the manifest declares no workflow.statuses: only a Story that is not on the board is rewritten, the others are commented.\n')
-  const outcome = runResync({ frId: fresh.frId, frPageUrl, fresh, statuses, refs: selection.refs, dryRun: options.dryRun }, io)
+  // GitHub says of every author what they are to the repository, which may be public; a tool that says it of none is one whose people write
+  const authorsUntold = tool !== undefined && tool !== 'none' && tool !== LEGACY_UNDECLARED_TOOL
+  const outcome = runResync({ frId: fresh.frId, frPageUrl, fresh, statuses, refs: selection.refs, dryRun: options.dryRun, tool, authorsUntold }, io)
   if (outcome.code === 0) {
     io.stderr(`resync-story: ${fresh.frId} (${frPageUrl})${options.dryRun ? ' — dry run, nothing written' : ''}\n`)
     for (const story of outcome.result.stories) io.stderr(summarize(story, options.dryRun))
+    if (outcome.warning) io.stderr(outcome.warning)
     io.stdout(`${JSON.stringify(outcome.result, null, 2)}\n`)
     return 0
   }

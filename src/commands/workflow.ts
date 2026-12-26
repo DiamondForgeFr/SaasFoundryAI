@@ -36,10 +36,13 @@ import {
   templateArgument
 } from '../utils/workflow-board'
 import { refreshToolFiles, tracesOfJira } from '../installers/workflow-tool-files'
+import { claudeSettingsRoots, logHarnessSettings, syncHarnessSettings } from '../harness/harness-settings'
+import { REVIEW_LISTENER_PATH } from '../installers/harness.migrations'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
 import { AGENT_LOCAL_CI_CONTEXT, moltenPublishesToGithub, moltenStatusContexts } from '../local-ci-gate'
+import { pullRequestGateApplies } from '../lines/pull-requests'
 import { readLineSettings } from '../lines/settings'
 import { applyTicketKey } from '../workflow/apply-ticket-key'
 import { commitPatternInStyle } from '../workflow/commitlint-config'
@@ -407,6 +410,15 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
 
   const followed = jiraSetup === undefined && !leavesJira && !traces?.files ? true : await followTool(process.cwd(), appliedManifest, templateName)
 
+  // The commands of the Jira board that only read are allowed like those of the GitHub one. The merge adds, and takes nothing away
+  if (appliedManifest.workflow?.tool === 'jira') {
+    // An app that is a link belongs to another checkout, and is not touched
+    for (const root of await claudeSettingsRoots(process.cwd(), appliedManifest)) {
+      if (!(await fs.lstat(path.join(process.cwd(), root))).isSymbolicLink()) logHarnessSettings([await syncHarnessSettings(process.cwd(), root, { tool: 'jira' })])
+    }
+    await warnOfReviewListeners(process.cwd(), appliedManifest)
+  }
+
   // Align the GitHub Project board with the new status set (best-effort).
   if (appliedManifest.workflow?.tool === 'github-projects' && appliedManifest.workflow.projectUrl && appliedManifest.workflow.statuses?.length) {
     await updateGitHubProjectStatuses(appliedManifest.workflow.projectUrl, appliedManifest.workflow.statuses)
@@ -424,6 +436,21 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
 }
 
 type ManifestWorkflow = NonNullable<SaaSFoundryManifest['workflow']>
+
+/**
+ * The job that moves a ticket when its pull request goes to review or is merged reads the ticket tool, and signs in to GitHub alone (#1578): on a Jira project it
+ * fails on each pull request. The file is the project's own, so it is named and left.
+ */
+async function warnOfReviewListeners(root: string, applied: SaaSFoundryManifest): Promise<void> {
+  const apps = applied.structure === 'multirepo' ? ['api', 'web'].map((name) => `apps/${applied.projectName}-${name}/`) : []
+  for (const folder of ['', ...apps]) {
+    const file = `${folder}${REVIEW_LISTENER_PATH}`
+    if (!(await pathExists(path.join(root, file)))) continue
+    console.log(
+      chalk.yellow(`⚠️  ${file} moves tickets on GitHub Projects only, and does not sign in to Jira: it will fail on each pull request. Remove that file yourself; this command deletes nothing.`)
+    )
+  }
+}
 
 /**
  * The adapter of the root and the workflow files of each app, on the way to Jira or back (#1577). False when an app or a file does not follow yet: the developer
@@ -700,8 +727,8 @@ async function setLocalCi(manifest: SaaSFoundryManifest, args: string[]) {
       console.log(chalk.gray(`   The list is pinned: a job added to ${MOLTEN_PROJECT_FILE} later is not required until you record it again (or run --clear to follow the pipeline).`))
     }
   }
-  if (manifest.workflow.tool !== 'github-projects') {
-    console.log(chalk.yellow(`⚠️  The gate reads GitHub commit statuses; it is applied by the github-projects tool only (this project uses ${manifest.workflow.tool}).`))
+  if (!pullRequestGateApplies(process.cwd(), manifest.workflow.tool)) {
+    console.log(chalk.yellow(`⚠️  The gate reads commit statuses on GitHub, and this project has no pull request there (no workflow tool, or an origin that is not on GitHub): it is not applied.`))
   }
   // The workflow GitHub runs waits for these statuses when the pull-request-ready check is on this computer (#1419): say when it no longer matches them.
   const definitions = await definitionsStatus({ root: process.cwd() }, { readFacts: () => readRepositoryFacts({ cwd: process.cwd() }) }).catch(() => undefined)

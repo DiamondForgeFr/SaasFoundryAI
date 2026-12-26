@@ -237,17 +237,18 @@ L'adaptateur Jira se connecte à un projet Jira Cloud. Jira peut être l'outil d
 
 Un ticket qui existe dans Jira suit tout le workflow, de Backlog à Done, avec les mêmes garde-fous que sur GitHub Projects. Le code reste sur GitHub.
 
-| Ce que vous faites                                                               | Avec Jira                                                                                                                   |
-| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Lire et lister les tickets, commenter, fixer la complexité                       | Marche : `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                         |
-| Déplacer un ticket, avec ses garde-fous, et faire suivre son parent              | Marche : `update-status`                                                                                                    |
-| Ouvrir la pull request d'un ticket et la sortir du brouillon                     | Marche : `create-pr`, `ready-pr`                                                                                            |
-| Voir qu'un ticket a été déplacé à la main dans Jira                              | Marche : `status` et `next` le disent                                                                                       |
-| Créer ou modifier un ticket, une sous-tâche ou un Epic, et `sf srs spawn`        | Pas encore : faites-le dans Jira, puis utilisez la clé                                                                      |
-| Les jalons, et les lignes de version qui en attendent un                         | Pas encore : utilisez à la main les versions de correction de Jira                                                          |
-| Les spikes : `create-ticket spike`, `spike`, `decide`                            | Pas encore                                                                                                                  |
-| La validation d'une maquette                                                     | Pas encore : un ticket qui porte le label `ui` est refusé à l'entrée en revue                                               |
-| Déplacer seul un ticket quand sa pull request sort du brouillon ou est fusionnée | Pas encore : le job sur GitHub ne se connecte pas à Jira. Lancez `update-status` au début de la revue, puis après la fusion |
+| Ce que vous faites                                                               | Avec Jira                                                                                                                                |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Lire et lister les tickets, commenter, fixer la complexité                       | Marche : `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                                      |
+| Déplacer un ticket, avec ses garde-fous, et faire suivre son parent              | Marche : `update-status`                                                                                                                 |
+| Ouvrir la pull request d'un ticket et la sortir du brouillon                     | Marche : `create-pr`, `ready-pr`                                                                                                         |
+| Voir qu'un ticket a été déplacé à la main dans Jira                              | Marche : `status` et `next` le disent                                                                                                    |
+| Créer ou modifier un ticket, une sous-tâche ou un Epic, et `sf srs spawn`        | Pas encore : faites-le dans Jira, puis utilisez la clé                                                                                   |
+| Les jalons, et les lignes de version qui en attendent un                         | Pas encore : utilisez à la main les versions de correction de Jira                                                                       |
+| Réécrire une Story après la modification de sa FR (`sf srs resync-story`)        | Pas encore : `edit-ticket` manque, donc la commande s'arrête avant d'écrire. Une Story sortie de Backlog reçoit toujours son commentaire |
+| Les spikes : `create-ticket spike`, `spike`, `decide`                            | Pas encore : `update-status` garde un spike hors de In progress. Explorez-le depuis Backlog et fermez-le dans Jira                       |
+| La validation d'une maquette                                                     | Pas encore : un ticket qui porte le label `ui` est refusé à l'entrée en revue                                                            |
+| Déplacer seul un ticket quand sa pull request sort du brouillon ou est fusionnée | Pas encore : le job sur GitHub ne se connecte pas à Jira. Lancez `update-status` au début de la revue, puis après la fusion              |
 
 `workflow-cli.sh` refuse avec le code `2` une commande qui n'existe pas encore, nomme ce qui manque et n'envoie rien à Jira.
 

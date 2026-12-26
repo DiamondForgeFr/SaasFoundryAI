@@ -231,8 +231,10 @@ remettre en phase, évite la recherche (qui peut avoir quelques minutes de retar
 ticket fermé comme non planifié est ignoré.
 
 Toute lecture et toute écriture de ticket passent par `workflow-cli.sh` (`get-ticket <n> --json`, `edit-ticket <n> [--title <title>] [--body-file -]`, `comment <n> -` et `retag <n> <level>`), les
-textes arrivant sur l’entrée standard. Elles existent pour l’adaptateur GitHub Projects ; avec un autre, l’exécution sort avec le code `5` et n’écrit rien. Le code `5` couvre aussi un board ou un SRS
-illisible ; le code `6` est une écriture interrompue, avec `applied` et `pending` dans la sortie, et relancer la commande la termine sans reposter le commentaire.
+textes arrivant sur l’entrée standard. GitHub Projects les a toutes. Quand l’adaptateur ne déclare pas une commande nécessaire, l’exécution sort avec le code `2` avant sa première écriture et la
+nomme. Avec Jira, désignez la Story par `--ticket` : une Story sortie du premier statut reçoit son commentaire, et une réécriture est refusée, car `edit-ticket` manque. Jira ne dit pas qui maintient
+un projet : tout commentaire de remise en phase y vaut donc trace. Le code `5` couvre un board ou un SRS illisible ; le code `6` est une écriture interrompue, avec `applied` et `pending` dans la
+sortie, et relancer la commande la termine sans reposter le commentaire.
 
 ```json
 {

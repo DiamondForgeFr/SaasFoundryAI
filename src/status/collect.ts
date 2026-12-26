@@ -21,6 +21,7 @@ import { isRoutingProvider, ROUTING_GRID_VERSION, shipsFamilyAliases, type Routi
 import { appliedMove, emptyLocalRouting, listLocalAdjustments, listLocalHolds, readLocalRouting } from '../harness/routing-local'
 import { pricingOf } from '../harness/routing-runtime'
 import { estimatedPrices, notEstimatedPrices, versionlessRuns, type EstimatedPrice, type NotEstimatedPrice } from '../harness/routing-versions'
+import { pullRequestGateApplies } from '../lines/pull-requests'
 import { type LocalCiGateResult, resolveLocalCiGate } from '../local-ci-gate'
 import { readMoltenCiJobs } from '../molten-pipeline'
 import { canConnect, DEFAULT_PORTS } from '../ports'
@@ -88,7 +89,7 @@ export interface StatusReport {
   routing?: StatusRouting
   /** The local CI pipeline the project declares in `.molten/project.json` (#943); absent without that file. */
   localCi?: StatusLocalCi
-  /** The commit statuses the local CI gate requires and where that list comes from (#1104); absent unless the workflow tool is github-projects. */
+  /** The commit statuses the local CI gate requires and where that list comes from (#1104); absent unless the project has a workflow and its code is on GitHub. */
   localCiGate?: LocalCiGateResult
   /**
    * The pull-request-ready gate the placement gives (#1417): which check makes a pull request ready (the local statuses, or the required checks of the
@@ -727,9 +728,10 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
   const routing = await collectRouting(projectRoot, manifest, instructions.agents, options.captureProbe, options.now, options.guardProbe ?? options.captureProbe)
   const localCi = collectLocalCi(projectRoot)
   const dependencyScan = manifest ? await collectDependencyScan(projectRoot, manifest).catch(() => undefined) : undefined
-  // The gate is applied by the github-projects tool's pull request commands only
-  const localCiGate = manifest?.workflow?.tool === 'github-projects' ? resolveLocalCiGate(projectRoot, manifest) : undefined
-  const prReadyGate = manifest?.workflow?.tool === 'github-projects' ? resolvePrReadyGate(projectRoot, manifest) : undefined
+  // The pull request commands apply the gate wherever the code is on GitHub, whatever tool holds the tickets
+  const gated = manifest !== null && pullRequestGateApplies(projectRoot, manifest.workflow?.tool)
+  const localCiGate = gated ? resolveLocalCiGate(projectRoot, manifest) : undefined
+  const prReadyGate = gated ? resolvePrReadyGate(projectRoot, manifest) : undefined
   const cli = collectCli(projectRoot, options)
   // Asked here and awaited at the end: the registry answers while the rest of the report is read
   const release = collectCliRelease(cli, options)

@@ -1,3 +1,5 @@
+import { execFileSync } from 'child_process'
+
 import chalk from 'chalk'
 import { mkdtemp, realpath, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
@@ -92,7 +94,20 @@ describe('the pull-request-ready gate in sf status (#1417)', () => {
     expect(json.prReadyGate.fallback).toEqual(expect.stringContaining('mac-mini'))
   })
 
-  it('has no gate line at all on a project that does not use GitHub Projects, and prReadyGate is null', async () => {
+  // The pull request commands apply the gate wherever the code is on GitHub (#1578)
+  it.each([
+    ['on GitHub', 'https://github.com/sample/app.git', true],
+    ['elsewhere', 'https://gitlab.com/sample/app.git', false]
+  ])('shows the gate of a Jira project by where its code is: %s', async (_where, origin, shown) => {
+    await write(undefined, 'jira')
+    execFileSync('git', ['init', '-q', root])
+    execFileSync('git', ['-C', root, 'remote', 'add', 'origin', origin])
+    const json = JSON.parse(await render(renderJson))
+    expect([json.localCiGate !== null, json.prReadyGate !== null]).toEqual([shown, shown])
+    expect((await render(renderAgentFriendly)).includes('- local-ci-gate: 2 statuses from workflow.localCi.requiredStatuses')).toBe(shown)
+  })
+
+  it('has no gate line at all on a project with no workflow tool, and prReadyGate is null', async () => {
     await write({ placement: { prReady: 'github' } }, 'none')
     expect((await report()).prReadyGate).toBeUndefined()
     expect(await render(renderAgentFriendly)).not.toContain('local-ci-gate:')

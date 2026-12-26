@@ -654,6 +654,21 @@ describe('claudeSettingsRoots (#935)', () => {
     expect(await claudeSettingsRoots(dir, manifest({ structure: 'multirepo' }))).toEqual(['.', 'apps/acme-api'])
   })
 
+  // #1578 — the commands of the Jira board that only read, for a Jira project alone
+  it('allows the reads of the Jira board on a Jira project, and none of its writes', async () => {
+    await mkdir(join(dir, '.claude'), { recursive: true })
+    const allowed = async (): Promise<string[]> => (JSON.parse(await readFile(join(dir, '.claude/settings.json'), 'utf8')) as Settings).permissions!.allow!
+    await syncHarnessSettingsForProject(dir, manifest())
+    expect(await allowed()).toEqual([...HARNESS_ALLOWED_COMMANDS])
+
+    await syncHarnessSettingsForProject(dir, manifest({ workflow: { tool: 'jira' } as SaaSFoundryManifest['workflow'] }))
+
+    const added = (await allowed()).slice(HARNESS_ALLOWED_COMMANDS.length)
+    expect(added).toContain('Bash(.claude/skills/sf-tool-jira/jira-cli.sh get-ticket *)')
+    expect(added.every((entry) => entry.includes('/jira-cli.sh '))).toBe(true)
+    expect(added.filter((entry) => /update-status|set-complexity|comment|jira-cli\.sh \*/.test(entry))).toEqual([])
+  })
+
   it('syncs every one of its roots', async () => {
     await mkdir(join(dir, '.claude'), { recursive: true })
     await mkdir(join(dir, 'apps/acme-api/.claude'), { recursive: true })

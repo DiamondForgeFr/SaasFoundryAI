@@ -30,6 +30,8 @@ export interface TicketIO {
   editTicket: (number: string, change: { title?: string; body?: string }) => void
   comment: (number: string, body: string) => void
   setComplexity: (number: string, level: Complexity) => void
+  /** Those of these adapter commands the ticket tool does not declare. Throws when what it declares cannot be read. */
+  undeclaredCommands: (commands: string[]) => string[]
 }
 
 export type StoryMode = 'rewrite' | 'comment-only'
@@ -113,18 +115,21 @@ function tokensOf(fields: FieldResult[], complexity: ComplexityPlan): string[] {
 /**
  * The tokens the latest sync comment of a maintainer records for this FR. The repository may be public and the marker is plain
  * text: a comment of anyone else never counts, or a stranger could keep a change from being recorded.
+ * `authorsUntold`: the ticket tool never says what its authors are to the project (Jira, where the people of the site write). A comment
+ * with no word on its author then counts, or every run would post the same comment again.
  */
-function recordedTokens(ticket: TicketRecord, frId: string): Set<string> | undefined {
+function recordedTokens(ticket: TicketRecord, frId: string, authorsUntold: boolean): Set<string> | undefined {
   for (let index = ticket.comments.length - 1; index >= 0; index--) {
     const comment = ticket.comments[index]
-    if (!MAINTAINER_ASSOCIATIONS.has((comment.authorAssociation ?? '').toUpperCase())) continue
+    const untold = authorsUntold && comment.authorAssociation === null
+    if (!untold && !MAINTAINER_ASSOCIATIONS.has((comment.authorAssociation ?? '').toUpperCase())) continue
     const match = SYNC_COMMENT.exec(comment.body.trimStart())
     if (match && sameText(match[1], frId)) return new Set(match[2].trim().split(/\s+/).filter(Boolean))
   }
   return undefined
 }
 
-export function planStory(ticket: TicketRecord, fresh: FreshStory, frPageUrl: string, statuses: string[]): StoryPlan {
+export function planStory(ticket: TicketRecord, fresh: FreshStory, frPageUrl: string, statuses: string[], authorsUntold = false): StoryPlan {
   const { mode, reason } = modeOf(ticket.boardStatus, statuses)
   const marker = parseStoryBody(ticket.body).marker
   const complexity = planComplexity(complexityOf(ticket.labels), fresh, mode, marker)
@@ -149,7 +154,7 @@ export function planStory(ticket: TicketRecord, fresh: FreshStory, frPageUrl: st
     }
   }
   if (tokens.length > 0) {
-    const recorded = recordedTokens(ticket, fresh.frId)
+    const recorded = recordedTokens(ticket, fresh.frId, authorsUntold)
     plan.comment = recorded && tokens.every((token) => recorded.has(token)) ? 'present' : 'would-post'
     plan.commentBody = renderSyncComment(plan, fresh, frPageUrl)
   }
@@ -310,7 +315,7 @@ export interface ResyncFailure {
   rollbackHint: string
 }
 
-export type ResyncOutcome = { code: 0; result: ResyncResult } | { code: 5; message: string } | { code: 6; message: string; payload: ResyncFailure }
+export type ResyncOutcome = { code: 0; result: ResyncResult; warning?: string } | { code: 2 | 5; message: string } | { code: 6; message: string; payload: ResyncFailure }
 
 const CLOSED_HINT = 'A closed Story is not touched. An amendment of delivered work goes through an `srs:update` ticket and `sf srs spawn --amendment`.'
 
@@ -338,6 +343,29 @@ export interface ResyncRun {
   statuses: string[]
   refs: StoryRef[]
   dryRun: boolean
+  /** The ticket tool, as the manifest names it, for what a refusal says. */
+  tool?: string
+  /** The ticket tool never says what the author of a comment is to the project. */
+  authorsUntold?: boolean
+}
+
+/** The adapter command each step is written with (`retag` sets the label with `set-complexity`). */
+const STEP_COMMANDS: Record<string, string> = { comment: 'comment', 'title and body': 'edit-ticket', 'complexity label': 'set-complexity' }
+
+/** Why these plans cannot be written with what the ticket tool declares, or `undefined` when they can. */
+function undeclaredRefusal(plans: StoryPlan[], tool: string | undefined, io: TicketIO): { code: 2; message: string } | undefined {
+  const wanted = plans.flatMap((plan) => stepsOf(plan).map((step) => ({ step, command: STEP_COMMANDS[step], ticket: showTicket(plan.ticket.number) })))
+  if (wanted.length === 0) return undefined
+  const missing = new Set(io.undeclaredCommands([...new Set(wanted.map(({ command }) => command))]))
+  const blocked = wanted.filter(({ command }) => missing.has(command))
+  if (blocked.length === 0) return undefined
+  const what = blocked.map(({ step, command, ticket }) => `the ${step} of ${ticket} (\`${command}\`)`).join(', ')
+  return {
+    code: 2,
+    message:
+      `✗ resync-story: the ${tool ?? 'ticket tool'} adapter does not declare what this run needs, so it cannot write ${what}. Nothing was written, and no comment was posted.\n` +
+      `  This is a limit of the ${tool ?? 'ticket tool'} adapter, not of the ticket. \`--dry-run\` shows what the FR page says now: change the ticket by hand in ${tool ?? 'the ticket tool'}.\n`
+  }
 }
 
 /** The steps a plan would write, in the order they are written. */
@@ -360,7 +388,7 @@ export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
     for (const ref of run.refs) {
       if (ref.state === 'CLOSED') continue
       const ticket = io.readTicket(ref.number)
-      if (ticket.state === 'OPEN') plans.set(ref.number, planStory(ticket, run.fresh, run.frPageUrl, run.statuses))
+      if (ticket.state === 'OPEN') plans.set(ref.number, planStory(ticket, run.fresh, run.frPageUrl, run.statuses, run.authorsUntold))
     }
   } catch (error) {
     return { code: 5, message: `✗ resync-story: could not read the Story of ${run.frId} — ${messageOf(error)}. Nothing was written.\n` }
@@ -383,7 +411,15 @@ export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
     }
   })
   const result: ResyncResult = { kind: 'resync-story', frId: run.frId, frPage: run.frPageUrl, dryRun: run.dryRun, stories }
-  if (run.dryRun) return { code: 0, result }
+  let refusal: { code: 2 | 5; message: string } | undefined
+  try {
+    refusal = undeclaredRefusal([...plans.values()], run.tool, io)
+  } catch (error) {
+    refusal = { code: 5, message: `✗ resync-story: could not read what the adapter of the ticket tool declares — ${messageOf(error)}. Nothing was written.\n` }
+  }
+  if (run.dryRun) return { code: 0, result, ...(refusal ? { warning: `The run without --dry-run is refused:\n${refusal.message}` } : {}) }
+  // Before the first write: the comment says the body was re-synced, so it must not be posted when the body cannot be
+  if (refusal) return refusal
 
   const applied: string[] = []
   const toWrite = stories.filter((story) => plans.has(story.number))

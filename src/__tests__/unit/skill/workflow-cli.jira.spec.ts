@@ -224,6 +224,64 @@ describe('what Jira has a command for', () => {
   })
 })
 
+// The decision of a spike needs a command Jira has not: one made by hand there entered In progress and could never leave it
+describe('a spike made by hand in Jira, which has no spike decision yet', () => {
+  const SPIKE = { type: '10015', labels: [] }
+  const spikes = { issueTypes: [...WORKFLOW.issueTypes, { name: 'sf-spike' }], jira: { ...WORKFLOW.jira, types: { ...WORKFLOW.jira?.types, 'sf-spike': { id: '10015' } } } }
+  const spike = (site: Site, ...argv: string[]): Promise<Run> => run(site, { argv }, spikes)
+
+  it('does not enter In progress, and the refusal names the limit and what to do', async () => {
+    const refused = await spike(siteAt('Backlog', 'Backlog', SPIKE), 'update-status', '42', 'In progress')
+
+    expect([refused.code, refused.writes]).toEqual([2, []])
+    expect(refused.text).toContain("The 'jira' adapter has no spike decision yet (its capabilities do not declare 'create-ticket')")
+    expect(refused.text).toContain('write the decision in a comment and close the ticket there')
+    expect(refused.text).not.toContain('workflow-cli.sh decide')
+  })
+
+  it.each([
+    ['AI testing', 'AI Testing'],
+    ['Done', 'In Progress']
+  ])('does not enter %s either', async (target, held) => {
+    const refused = await spike(siteAt(held, held, SPIKE), 'update-status', '42', target)
+    expect([refused.code, refused.writes]).toEqual([2, []])
+    expect(refused.text).toContain('no spike decision yet')
+  })
+
+  it.each([
+    ['Backlog', 'Backlog'],
+    ['In Progress', 'In Progress']
+  ])('is told so by next, in %s, which names no command Jira has not', async (held, last) => {
+    const next = await spike(siteAt(held, last, SPIKE), 'next', '42')
+    expect([next.code, next.writes]).toEqual([0, []])
+    expect(next.text).toContain('Next: nothing through this workflow for a spike')
+    expect(next.text).toContain(`update-status ${TICKET} "Backlog"`)
+    expect(next.text).not.toMatch(/workflow-cli\.sh (decide|spike show)/)
+  })
+
+  it.each([
+    ['taken there before', 'In Progress', 'In Progress'],
+    ['dragged there', 'In Progress', 'Backlog'],
+    ['dragged there with no record', 'In Progress', undefined],
+    ['dragged out of it', 'AI Testing', 'In Progress']
+  ])('goes back to Backlog when it was %s: the way out the messages name', async (_name, held, last) => {
+    const site = siteAt(held, last, SPIKE)
+    // A ticket the board moved is told the same way back by the drift warning
+    if (last !== undefined && last !== held) expect((await spike(site, 'status', '42')).text).toContain(`update-status ${TICKET} "Backlog"`)
+    const back = await spike(site, 'update-status', '42', 'Backlog')
+    expect([back.code, now(site)]).toEqual([0, [STATUS_IDS.Backlog, 'Backlog']])
+  })
+
+  it('follows the ordinary guards once Jira gives it another type: the other way out', async () => {
+    const site = siteAt('In Progress', 'In Progress', { ...SPIKE, type: '10011' })
+    const unlabelled = await spike(site, 'update-status', '42', 'AI testing')
+    expect([unlabelled.code, unlabelled.writes]).toEqual([2, []])
+    expect(unlabelled.text).toContain('has no complexity label')
+    site.issues[TICKET].labels = ['complexity:low']
+    expect((await spike(site, 'update-status', '42', 'AI testing')).code).toBe(0)
+  })
+})
+
 describe('the syncs of a pull request', () => {
   const ready = (): Scenario => review('ready', { closes: [], body: 'Resolves #42' }, {}, { defaultBranch: 'master' })
   const merged = (): Scenario => mergeSync('merged', { body: 'Resolves #42' })

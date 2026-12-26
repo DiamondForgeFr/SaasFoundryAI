@@ -28,8 +28,8 @@ The lifecycle of a ticket on GitHub Projects, driven by `.claude/skills/sf-workf
 1. **Read the status.** `workflow-cli.sh status <ticket>` prints the status of the ticket and its document: read all of it and follow it (`workflow-cli.sh next <ticket>` names the next status). Done
    when you can state its exit conditions.
 2. **Settle the complexity** before the ticket leaves Backlog: `workflow-cli.sh detect-complexity <ticket>` suggests a level (`bug`, `low`, `medium`, `complex`), the developer decides, and
-   `workflow-cli.sh retag <ticket> <level>` records it. Done when `get-complexity <ticket>` prints the level. More complexity means more rigor; each level is a YAML profile in `complexity/`, which
-   [complexity/README.md](complexity/README.md) documents.
+   `workflow-cli.sh retag <ticket> <level>` records it. Done when the board adapter (`sf-tool-<tool>/<tool>-cli.sh`) prints it with `get-complexity <ticket>`. More complexity means more rigor; each
+   level is a YAML profile, documented in [complexity/README.md](complexity/README.md).
 3. **Move it** with `workflow-cli.sh update-status <ticket> "<status>"` once the document's exit conditions hold, one status at a time. Relay the `▶ AI` / `⏳ Dev` banner it prints. Done when the CLI
    prints the new status.
 4. **A guard refuses the move?** Satisfy it with the command it names ("Guards"). When you cannot, stop, report the refusal and ask the developer.
@@ -94,9 +94,8 @@ ticket", which is how the agent that holds the ticket works.
 - **Child ticket**: a native sub-issue made with `workflow-cli.sh create-subtask <parent> "<title>"`. A normal child owns its branch and PR; a `nature:bundled-pr` child lands one atomic commit on the
   parent's branch.
 
-Close each child as it lands: a normal child reaches `Done` after its own PR is verified merged, a bundled child after its commit is validated on the parent's branch. Check
-`gh issue view <child> --json state` prints `CLOSED` before the next sibling; never batch closures. A parent or an Epic reaches `Done` only when `github-projects-cli.sh list-incomplete-children <N>`
-returns `[]`.
+Close each child as it lands: a normal child reaches `Done` after its own PR is verified merged, a bundled child after its commit is validated on the parent's branch. Check that the board adapter's
+`get-ticket <child> --json` says `CLOSED` before the next sibling; never batch closures. A parent or an Epic reaches `Done` only when its `list-incomplete-children <N>` returns `[]`.
 
 ## One agent per ticket
 

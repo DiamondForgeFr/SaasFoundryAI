@@ -723,6 +723,13 @@ drafting_way() {
 # It is the only one named for a spike, which no update-status takes to Done, nor out of In progress. A ticket whose type became sf-spike after its
 # testing or its review goes back to neither
 drift_way_back() {
+  local first
+  # With no decision to leave it by, In progress takes no spike, and an earlier status is open to the command (check_spike_guard)
+  if ! spike_has_decision && ticket_is_spike "$1"; then
+    first=$(manifest_statuses | head -n 1)
+    echo "run ${TICKET_MOVE_COMMAND} $1 \"${first:-Backlog}\""
+    return 0
+  fi
   if [[ "$(status_slug "$TICKET_FROM")" != in-progress ]] && ticket_is_spike "$1"; then
     if is_epic_barred_target "$TICKET_FROM"; then
       echo "run ${TICKET_MOVE_COMMAND} $1 \"In progress\", since a spike never goes to '${TICKET_FROM}'"
@@ -1474,12 +1481,26 @@ project_declares_spikes() {
   jq -e 'any(.workflow.issueTypes[]?; (.name | ascii_downcase) == "sf-spike")' .saasfoundry.json >/dev/null 2>&1
 }
 
+# A board whose adapter creates no ticket (Jira today) has no decision command, so a spike it holds could never leave In progress (#1578): it
+# does not enter, and one that is there goes back to an earlier status. `require_spike_commands` asks for the same command.
+spike_has_decision() {
+  adapter_declares "$WORKFLOW_TOOL" create-ticket
+}
+
 check_spike_guard() {
   local ticket=$1 target=$2 normalized issue_type status code=0
   normalized=$(echo "$target" | tr '[:upper:]' '[:lower:]' | awk '{$1=$1;print}')
   is_epic_barred_target "$target" || project_declares_spikes || return 0
   issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null) || { let_unread_through "$?" "$ticket" get-issue-type; return $?; }
   [[ "$issue_type" == "sf-spike" ]] || return 0
+
+  if ! spike_has_decision; then
+    [[ "$normalized" == "in progress" ]] || is_epic_barred_target "$target" || is_done_target "$target" || return 0
+    echo "Error: spike ${TICKET_REF}${ticket} cannot enter '${target}'." >&2
+    explain_spike_decision "$ticket" >&2
+    explain_spike_mistype "$ticket" >&2
+    return 1
+  fi
 
   if ! is_epic_barred_target "$target" && ! is_done_target "$target"; then
     status=elsewhere
@@ -1504,6 +1525,16 @@ check_spike_guard() {
 
 # The decision of a spike: told by the refusal of a move and by `next`
 explain_spike_decision() {
+  local first
+  if ! spike_has_decision; then
+    first=$(manifest_statuses | head -n 1)
+    echo "  The '${WORKFLOW_TOOL}' adapter has no spike decision yet (its capabilities do not declare 'create-ticket'), and without one a spike would stay"
+    echo "  In progress: it is not taken there. Meanwhile, in $(board_name) itself:"
+    echo "    - explore it from '${first:-Backlog}', with its notes in comments. If it is In progress or further, take it back: ${TICKET_MOVE_COMMAND} $1 \"${first:-Backlog}\""
+    echo "    - once the developer has decided, write the decision in a comment and close the ticket there"
+    echo "    - to deliver it as ordinary work, give it another type there: its moves then follow the ordinary guards"
+    return 0
+  fi
   echo "    ${SPIKE_DECISION_COMMAND} $1 <go|answered|park|drop> …   (without arguments, decide prints what each one takes)"
   echo "  Only the developer's answer in the conversation is that decision."
 }
@@ -5320,7 +5351,12 @@ show_next_status() {
 
   local next="${names[$((idx + 1))]}"
 
-  if [[ "$current_slug" == "in-progress" && -n "$ticket" ]] && project_declares_spikes && [[ "$(get_ticket_issue_type "$ticket" 2>/dev/null || true)" == "sf-spike" ]]; then
+  if [[ -n "$ticket" ]] && { [[ "$current_slug" == "in-progress" ]] || ! spike_has_decision; } && ticket_is_spike "$ticket"; then
+    if ! spike_has_decision; then
+      echo "Next: nothing through this workflow for a spike:"
+      explain_spike_decision "$ticket"
+      return
+    fi
     echo "Next: the developer's decision on this spike (go, answered, park or drop):"
     explain_spike_decision "$ticket"
     echo "  Its brainstorm so far: workflow-cli.sh spike show ${ticket}"

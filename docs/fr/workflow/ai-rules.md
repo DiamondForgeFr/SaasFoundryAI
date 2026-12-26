@@ -50,10 +50,10 @@ désynchronise le code et le tableau.
 
 ## 7. Bloquer Done tant que les enfants ne sont pas terminés
 
-Avant `Done`, l'agent vérifie chaque sous-issue native :
+Avant `Done`, l'agent vérifie chaque ticket enfant natif :
 
 ```bash
-.claude/skills/sf-tool-github-projects/github-projects-cli.sh list-incomplete-children <N>
+.claude/skills/sf-tool-<outil>/<outil>-cli.sh list-incomplete-children <N>   # github-projects ou jira
 ```
 
 Tout enfant dont le statut de tableau n'est pas exactement `Done` bloque la fin du parent.

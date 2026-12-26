@@ -1,4 +1,9 @@
-import { buildPrefillFromOptions, parseAgentsOption, NewCommandOptions } from '../../../commands/new.options'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+
+import { Command } from 'commander'
+
+import { buildPrefillFromOptions, parseAgentsOption, NewCommandOptions, registerNewCommandOptions } from '../../../commands/new.options'
 
 describe('buildPrefillFromOptions', () => {
   it('returns an empty prefill when no options are provided', () => {
@@ -344,6 +349,16 @@ describe('buildPrefillFromOptions — output language', () => {
     it.each(['notion', 'linear'])('refuses %s, naming the tools it can use instead', (tracker) => {
       expect(() => buildPrefillFromOptions({ tracker })).toThrow(`--tracker ${tracker}: The ${tracker} adapter declares no contract`)
       expect(() => buildPrefillFromOptions({ tracker })).toThrow('Supported today: github-projects, jira')
+    })
+
+    it('says in the help and in the flag reference that sf workflow use finishes the setup of jira', () => {
+      const help = registerNewCommandOptions(new Command()).options.find(({ long }) => long === '--tracker')!.description
+      const reference = JSON.parse(readFileSync(join(__dirname, '../../../../scaffolds/skills-templates/tool-saasfoundry/reference/new-flags.json'), 'utf8'))
+      for (const text of [help, reference.fields.tracker.description as string]) {
+        expect(text).toContain('`sf workflow use')
+        expect(text).not.toMatch(/jira[^.;]* refused/)
+        expect(text).toContain('notion and linear are refused')
+      }
     })
 
     it('accepts github-projects, jira and none, and a docs backend named like a refused tracker', () => {

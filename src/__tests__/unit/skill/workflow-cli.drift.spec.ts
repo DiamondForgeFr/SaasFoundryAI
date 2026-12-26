@@ -30,6 +30,8 @@ esac
 
 /** What a tool that is not GitHub declares: the core and the text commands, no creation and no ui record. */
 const PLAIN: BoardContract = { ...declaredContract(), optional: { ticket: ['get-ticket', 'comment'] } }
+/** The same for a tool that has the decision of a spike, which creates a ticket. One that has not is in workflow-cli.jira.spec.ts. */
+const DECIDES: BoardContract = { ...PLAIN, optional: { ticket: ['get-ticket', 'comment', 'create-ticket'] } }
 
 const AT = '2026-12-26T10:00:00Z'
 interface Answer {
@@ -78,7 +80,7 @@ describe.each([
 ] as const)('a ticket moved outside the workflow, where %s', (_style, ref, id, inStyle) => {
   jest.setTimeout(SCENARIO_LIMIT_MS)
 
-  async function run(scenario: Partial<Scenario>, statusJson: string, env: Record<string, string> = {}, contract: BoardContract = PLAIN): Promise<Run> {
+  async function run(scenario: Partial<Scenario>, statusJson: string, env: Record<string, string> = {}, contract: BoardContract = env.TYPE_42 === 'sf-spike' ? DECIDES : PLAIN): Promise<Run> {
     const text = await world.run(
       inStyle({
         name: 'drift',

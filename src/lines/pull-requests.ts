@@ -165,6 +165,14 @@ export function codeHostPullRequestSource(projectRoot: string, ticketTool: strin
   return unsupportedPullRequestSource('the code of the project is not on GitHub (its origin is not a repository of github.com), and only GitHub has a pull request list this reads')
 }
 
+/**
+ * Whether the checks a pull request passes before review (the local CI gate, #1104, and where it is placed, #1417) apply to the project (#1578): it has a
+ * workflow, and its pull requests are on GitHub. The tool that holds the tickets does not matter, as for the scripts that apply them (`code_host_is_github`).
+ */
+export function pullRequestGateApplies(projectRoot: string, ticketTool: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  return ticketTool !== undefined && ticketTool !== 'none' && pullRequestsAreOnGithub(projectRoot, ticketTool, env)
+}
+
 /** The open pull requests of each line, by the branch they go into; a branch no pull request goes into has an empty list. */
 export function groupByBase(pullRequests: LinePullRequest[], branches: string[]): Map<string, LinePullRequest[]> {
   const grouped = new Map(branches.map((branch) => [branch, [] as LinePullRequest[]]))
