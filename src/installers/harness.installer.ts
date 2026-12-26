@@ -13,6 +13,7 @@ import { injectWorkflowSection, installWorkflowSkill } from './workflow-skill.in
 import { AgentInstructionsReport, HarnessAgent, installAgentInstructions } from '../harness/agent-instructions'
 import { needsSharedInstructions, resolveHarnessAgents } from '../harness/agent-registry'
 import { mergeHarnessSettings } from '../harness/harness-settings'
+import { parseManifestText } from '../manifest-text'
 import type { ModuleInstaller } from '../migrations/module/types'
 import type { SecurityConfig } from '../security/scan-declaration'
 import { SaaSFoundryManifest, WorkflowConfig, skillsTemplatesPath } from '../types'
@@ -320,7 +321,7 @@ async function decideDependencySecurity(targetPath: string, projectName: string,
 
 async function addAgentInstructions(targetPath: string, agents: HarnessAgent[]): Promise<AgentInstructionsReport> {
   const manifestPath = join(targetPath, '.saasfoundry.json')
-  const manifest: SaaSFoundryManifest | undefined = (await fileExists(manifestPath)) ? JSON.parse(await readFile(manifestPath, 'utf8')) : undefined
+  const manifest: SaaSFoundryManifest | undefined = (await fileExists(manifestPath)) ? parseManifestText(await readFile(manifestPath, 'utf8')) : undefined
   const report = await installAgentInstructions({ targetPath, agents, manifest })
   for (const warning of report.warnings) console.warn(warning)
   for (const conflict of report.conflicts) console.warn(`Agent instructions need reconciliation: ${conflict}`)

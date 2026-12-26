@@ -192,6 +192,11 @@ must align `workflow.commitFormat.pattern` with a key calls `commitPatternInStyl
 #1577 added `workflow.jira` and the Jira skill's `lib/mapping.sh`, which `jira-cli.sh` sources. It ships **no migration** for the same reason: the block is optional and additive, and only a Jira
 project, which no release can set up yet, is asked for it. The refresh deposits the new file with the script that sources it.
 
+The project key a Jira manifest holds in `workflow.projectUrl` is another matter: the field stops being allowed there, so **migration 007** (`007-jira-project-key`) moves the key to
+`workflow.ticketKey` and removes the URL. It touches the manifest only, and `sf update` then calls `applyTicketKey` (`src/commands/update.ticket-key.ts`) for commitlint, the instructions and the apps
+of a multirepo project. That step runs on every update and compares the files with the key, not with the migration: a run cut short between the two is finished by the next one. A URL that names no
+key, or another one than `workflow.ticketKey`, is kept and reported: a key is never guessed.
+
 Boundaries to respect:
 
 - The `sf-` prefix under `.claude/skills/` is reserved for deposits — user-authored skills outside it are never tracked nor touched.
@@ -228,6 +233,7 @@ src/migrations/
 │   ├── 004-ticket-scoped-branch-naming.ts
 │   ├── 005-declare-ci-placement.ts
 │   ├── 006-declare-spike-type.ts
+│   ├── 007-jira-project-key.ts
 │   ├── index.ts            # exports `manifestMigrations` array
 │   ├── registry.ts         # `runManifestMigrations`, `targetManifestVersion`
 │   └── types.ts            # `ManifestMigration`

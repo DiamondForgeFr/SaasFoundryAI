@@ -41,8 +41,6 @@ export interface SpikeTypeReport {
   tool: string
   board: SpikeTypeBoardStatus
   organisation?: string
-  /** The host of the board, for `unsupported-host`. */
-  host?: string
   /** For `apps`: the apps that hold a manifest, from the root. `sf update` has to run in each. */
   apps?: string[]
   /** What creates the type when the update does not: a command that runs from the project root on any machine. */
@@ -91,8 +89,9 @@ export function spikeTypeReport(before: SaaSFoundryManifest, after: SaaSFoundryM
   const url = after.workflow?.projectUrl ?? ''
   const [, kind, organisation] = BOARD_URL.exec(url) ?? []
   if (!kind) {
+    // Which host is not said: it may be the site of a Jira project, whatever the tool (#1577)
     const host = URL_HOST.exec(url)?.[1].toLowerCase()
-    if (host && host !== 'github.com') return { ...report, board: 'unsupported-host', host }
+    if (host && host !== 'github.com') return { ...report, board: 'unsupported-host' }
     return { ...report, board: 'no-board', ...(adapter ? { command: adapter } : {}) }
   }
   if (kind === 'users') return { ...report, board: 'no-organisation' }
@@ -128,7 +127,7 @@ function logBoardLeftAlone(report: SpikeTypeReport): void {
     warn(
       `workflow.projectUrl names no GitHub board: the board scripts read https://github.com/orgs/<owner>/projects/<number>.${command ? ` Once it does, create the missing issue types with: ${command}` : ''}`
     )
-  if (board === 'unsupported-host') warn(`The board is on ${report.host}, and the board scripts read github.com only: this host is not supported, and create-ticket spike refuses on this board.`)
+  if (board === 'unsupported-host') warn('The board of workflow.projectUrl is not on github.com, the only host the board scripts read: create-ticket spike refuses on this board.')
   if (board === 'no-organisation') warn('The board belongs to a personal account, and GitHub has issue types in organisations only: create-ticket spike refuses on this board.')
   if (board === 'other-tool') warn(`sf update creates no ticket type in ${report.tool}: give ${report.type} a type there before you open a spike.`)
 }

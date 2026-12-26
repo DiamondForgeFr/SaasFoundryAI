@@ -5,7 +5,7 @@ jest.mock('inquirer')
 jest.mock('../../../prompts/workflow.board-view', () => ({ configureBoardView: jest.fn(() => ({ created: true, visible: [], missing: [] })) }))
 jest.mock('child_process', () => ({ ...jest.requireActual('child_process'), execFileSync: jest.fn() }))
 
-import { ghRemedy, ghState, githubOwnerOf, setupGitHubProjectWithAutoCreation } from '../../../prompts/workflow.prompts'
+import { ghRemedy, ghState, githubOwnerOf, setupGitHubProjectWithAutoCreation, updateGitHubProjectStatuses } from '../../../prompts/workflow.prompts'
 
 const mockedExecFile = execFileSync as unknown as jest.Mock
 const mockedPrompt = inquirer.prompt as unknown as jest.Mock
@@ -106,6 +106,17 @@ describe('setupGitHubProjectWithAutoCreation without prompts (--create-board)', 
 
     expect(mockedPrompt).toHaveBeenCalledWith([expect.objectContaining({ name: 'confirmOwner' })])
   })
+})
+
+// #1577 — `sf workflow use` on a GitHub Projects project whose URL is still the one of a Jira site
+it('leaves the statuses of a URL that is no GitHub Project alone, and does not show it', async () => {
+  mockedExecFile.mockImplementation(fakeGh)
+  const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+  expect(await updateGitHubProjectStatuses('https://your-domain.atlassian.net/browse/PROJ', [])).toBe(false)
+  const said = logSpy.mock.calls.flat().join('\n')
+  logSpy.mockRestore()
+  expect(said).toContain('workflow.projectUrl is not the URL of a GitHub Project')
+  expect(said).not.toMatch(/your-domain|atlassian/)
 })
 
 // #898 — a machine without gh was told to run `gh auth login`

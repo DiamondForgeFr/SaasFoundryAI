@@ -146,7 +146,7 @@ jira_describe() {
   jira_manifest_readable
   key="$(jira_declared_key)"
   if [[ -z "$key" ]]; then
-    printf '✗ workflow.ticketKey holds no Jira project key.\n  Write {"style":"key","projectKey":"PROJ"} there.\n' >&2
+    printf '✗ workflow.ticketKey holds no Jira project key.\n  Run `sf workflow set-ticket-key <KEY>`.\n' >&2
     return 2
   fi
   jira_resolve_credentials

@@ -16,7 +16,7 @@ import {
   holdsKeySentence,
   renderCommitlintConfig
 } from './commitlint-config'
-import { boardUrlOf, withoutJiraSite } from './jira-url'
+import { boardUrlOf, legacyJiraUrl, withoutJiraSite } from './jira-url'
 import { readTicketKey, type TicketKeyStyle } from './ticket-key'
 
 type ManifestWorkflow = NonNullable<SaaSFoundryManifest['workflow']>
@@ -52,6 +52,10 @@ export interface TicketKeyChange {
 export interface ApplyTicketKeyOptions {
   /** Changes the caller makes in the same write of the manifest, before the style is checked against the tool (`sf workflow use`). */
   also?: (manifest: SaaSFoundryManifest) => void | Promise<void>
+  /** Hands the manifest to the change, then writes it. `sf update` gives its own: it holds the lock already, and a dry run has the migrated manifest in memory only. */
+  mutate?: (change: (manifest: SaaSFoundryManifest) => Promise<void>) => Promise<unknown>
+  /** Plans and checks the change, and writes nothing: `written` names what a run would write. */
+  dryRun?: boolean
 }
 
 /** Ends the manifest mutation without a write. */
@@ -147,15 +151,16 @@ async function replaceFile(path: string, content: string | Buffer): Promise<void
  * A generated file is written only when `fileHashes` tracks it. An edited one is kept and gets a sidecar. A multirepo app has a manifest of its own, which its
  * hooks read first, so what changes in the root's workflow follows there.
  */
-export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, { also }: ApplyTicketKeyOptions = {}): Promise<TicketKeyChange> {
+export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, options: ApplyTicketKeyOptions = {}): Promise<TicketKeyChange> {
   const root = resolve(projectRoot)
+  const { also, dryRun = false, mutate = (step) => mutateProjectManifestSafe(root, step) } = options
   const manifestPath = join(root, '.saasfoundry.json')
   const journal = new WriteJournal()
   const change: Omit<TicketKeyChange, 'manifest'> = { key: next, switched: false, written: [], sidecars: [], byHand: [], dropped: [] }
   let result: SaaSFoundryManifest | undefined
 
   try {
-    await mutateProjectManifestSafe(root, async (manifest) => {
+    await mutate(async (manifest) => {
       const before = clone(manifest)
       const styleBefore = readTicketKey(before)
       await also?.(manifest)
@@ -178,6 +183,12 @@ export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, 
       // Back to numbers, commitlint goes last: it is what tells a switch that was cut short
       plan.writes = next.style === 'key' ? [...generated.writes, ...sentences] : [...sentences, ...generated.writes]
       await checkWrites(plan)
+      if (dryRun) {
+        const files = plan.writes.map((write) => write.path).filter((path) => !path.endsWith(SIDECAR))
+        change.written.push(...files, ...apps.writes.map((app) => app.path), ...(isDeepStrictEqual(manifest, before) ? [] : ['.saasfoundry.json']))
+        result = manifest
+        throw new NothingToWrite()
+      }
       await removeLeftovers(plan, directories)
 
       for (const write of plan.writes) {
@@ -297,8 +308,11 @@ async function planApps({ root, manifest, next, byHand, dropped }: Plan, altered
       else Object.assign(child.workflow, { [key]: clone(shared[key]) })
     }
     setTicketKey(child, next, rootHadNumbers && childHadNumbers, `${path}: `)
+    // The URL an older manifest holds has nothing left to say once its key is the one of the project (#1577): no loss either
+    const spent = next.style === 'key' && legacyJiraUrl(child).action === 'remove'
+    if (spent) delete child.workflow.projectUrl
     if (isDeepStrictEqual(child, childBefore)) continue
-    for (const field of ['tool', 'projectUrl'] as const) {
+    for (const field of spent ? (['tool'] as const) : (['tool', 'projectUrl'] as const)) {
       const value = childBefore.workflow![field]
       // What the app only had from the root is no loss. The site of a Jira project is not repeated
       if (value && value !== child.workflow[field] && value !== rootBefore?.[field]) dropped.push({ path, field, value: field === 'tool' ? value : boardUrlOf(childBefore.workflow) })
@@ -323,9 +337,17 @@ async function rootAround(root: string): Promise<SaaSFoundryManifest | undefined
   return bytes === undefined ? undefined : parseManifest(bytes.toString('utf8'))
 }
 
+const isAppOf = (manifest: SaaSFoundryManifest, around: SaaSFoundryManifest | undefined): boolean =>
+  manifest.projection?.kind === 'multirepo-child' && around?.structure === 'multirepo' && around.projectName === manifest.projection.rootProjectName
+
+/** Whether a folder is an app of a multirepo project whose root is there, two folders up. */
+export async function isAppBesideRoot(projectRoot: string, manifest: SaaSFoundryManifest): Promise<boolean> {
+  return isAppOf(manifest, await rootAround(resolve(projectRoot)))
+}
+
 /** In a multirepo app beside its root, the key is the root's to set: it tracks commitlint and the other app follows it. */
 function refuseInApp(manifest: SaaSFoundryManifest, around: SaaSFoundryManifest | undefined): void {
-  if (manifest.projection?.kind !== 'multirepo-child' || around?.structure !== 'multirepo' || around.projectName !== manifest.projection.rootProjectName) return
+  if (!isAppOf(manifest, around)) return
   throw new TicketKeyRefusal('This folder is one app of a multirepo project, and the ticket key is set for the whole project', 'Run the command in the project root, two folders up.')
 }
 
@@ -400,8 +422,15 @@ async function planGeneratedFiles({ root, manifest, next, switched, sidecars, by
       manifest.fileHashes![path] = hashFileContent(target)
     } else if (hashFileContent(target) === baseline) {
       // The proposal would be what the project already edited from: it says nothing, and an earlier one of ours says the style the project leaves
-      byHand.push(path)
-      if (proposed !== undefined && (proposed === target || (isCommitlint && isRendered(proposed, shipped)))) writes.push({ path: sidecar, before: proposed, after: undefined })
+      const ours = proposed !== undefined && (proposed === target || (isCommitlint && isRendered(proposed, shipped)))
+      if (ours && next.style === 'key') {
+        // The file still has to be merged with it: it stays, in the key asked for
+        sidecars.push(path)
+        if (proposed !== target) writes.push({ path: sidecar, before: proposed, after: target })
+      } else {
+        byHand.push(path)
+        if (ours) writes.push({ path: sidecar, before: proposed, after: undefined })
+      }
     } else {
       sidecars.push(path)
       const foreign = proposed !== undefined && !(isCommitlint && isRendered(proposed, shipped))
@@ -443,16 +472,32 @@ async function planSentences({ root, manifest, next, byHand }: Plan, directories
     // An unedited file, or one a switch that was cut short left in this style with the baseline of the other
     const left = commitSentencesInStyle(written, other)
     const leftWithPattern = earlier.map((each) => left.replace(SECTION, (section) => section.split(`Pattern: \`${pattern}\``).join(`Pattern: \`${each}\``)))
-    const unedited = [text, left, ...leftWithPattern].flatMap((each) => (styleBefore.ok ? [each, withKeyLine(each, styleBefore.key)] : [each]))
+    const unedited = [text, left, ...leftWithPattern].flatMap((each) => [
+      each,
+      ...(styleBefore.ok ? [withKeyLine(each, styleBefore.key)] : []),
+      // The manifest can have the key already while the baseline is of the file without its line (#1577)
+      ...(next.style === 'key' ? [withKeyLine(each, { style: 'number' })] : [])
+    ])
     if (baseline !== undefined && unedited.some((each) => hashFileContent(each) === baseline)) manifest.fileHashes![path] = hashFileContent(written)
   }
   return writes
 }
 
-/** The line of the workflow section that names a Jira project by its key (#1577), under the tool, where the installer writes it: it comes, changes and goes with the key. */
+/**
+ * The line of the workflow section that names a Jira project by its key (#1577), under the tool, where the installer writes it: it comes, changes and goes with
+ * the key. It takes the place of the `Project URL` line an earlier installer wrote there, a URL and nothing else, right between the tool and the working branch.
+ */
 function projectKeyLine(section: string, key: TicketKeyStyle): string {
   const without = section.replace(/^(- \*\*Tool\*\*: jira\r?\n)- \*\*Project Key\*\*: [A-Z][A-Z0-9_]+\r?\n/m, '$1')
-  return key.style === 'number' ? without : without.replace(/^(- \*\*Tool\*\*: jira(\r?\n))/m, `$1- **Project Key**: ${key.projectKey}$2`)
+  if (key.style === 'number') return without
+  return without
+    .replace(/^(- \*\*Tool\*\*: jira\r?\n)- \*\*Project URL\*\*: https?:\/\/\S+\r?\n(?=- \*\*Working Branch\*\*: )/m, '$1')
+    .replace(/^(- \*\*Tool\*\*: jira(\r?\n))/m, `$1- **Project Key**: ${key.projectKey}$2`)
+}
+
+/** The instructions with the project key in their workflow section, as a switch to that key writes them. */
+export function withProjectKeyLine(text: string, projectKey: string): string {
+  return text.replace(SECTION, (section) => projectKeyLine(section, { style: 'key', projectKey }))
 }
 
 /** A link to one of the files this command writes in the same folder. */
@@ -466,7 +511,7 @@ async function linksToSibling(root: string, path: string): Promise<boolean> {
 }
 
 /** The folders under `apps/`, each a workspace or a repository of the project. A linked one is read, and never written. */
-async function appDirectories(root: string): Promise<string[]> {
+export async function appDirectories(root: string): Promise<string[]> {
   const names = await readdir(join(root, 'apps')).catch(() => [])
   const found: string[] = []
   for (const name of names.sort()) {

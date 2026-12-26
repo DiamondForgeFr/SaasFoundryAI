@@ -41,7 +41,7 @@ import { readLineSettings } from '../lines/settings'
 import { applyTicketKey } from '../workflow/apply-ticket-key'
 import { commitPatternInStyle } from '../workflow/commitlint-config'
 import { readJiraMapping } from '../workflow/jira-mapping'
-import { boardUrlOf } from '../workflow/jira-url'
+import { boardUrlOf, withoutJiraSite } from '../workflow/jira-url'
 import { expectedForm, readTicketKey, type TicketKeyStyle } from '../workflow/ticket-key'
 import { definitionsStatus } from '../ci/generate'
 import { readCiPlacement } from '../ci/placement'
@@ -438,7 +438,7 @@ export function workflowAfterUse(current: ManifestWorkflow | undefined, template
     ...current,
     ...conventions,
     tool: template.tool,
-    projectUrl: boardUrlOf({ tool: template.tool, projectUrl }),
+    projectUrl: withoutJiraSite({ tool: template.tool, projectUrl }).projectUrl,
     template: template.name ?? templateName,
     statuses: template.statuses && keepStatusSpelling(template.statuses, current?.statuses),
     issueTypes: template.issueTypes,

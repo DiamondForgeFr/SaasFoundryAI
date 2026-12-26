@@ -9,13 +9,13 @@ import { deliveryPatterns } from '../lines/move'
 import type { GithubRepository } from '../lines/protection'
 import { runWorkflowCli } from '../lines/run-workflow-cli'
 import { readManifestFileSafe } from '../manifest-file'
+import { parseManifestText } from '../manifest-text'
 import { ghApiIn, type GhApi } from '../security/blocker/forge'
 import { clean } from '../security/blocker/text'
 import { scriptBoard, withoutEscapeHatches, type TicketBoard } from '../security/blocker/ticket/board'
 import { UNBLOCK_EXIT_CODES, UNBLOCK_VERSION, type UnblockAnswer, type UnblockFailure } from '../security/blocker/unblock/contract'
 import { describeUnblockAnswer } from '../security/blocker/unblock/render'
 import { listUnblock, verifyUnblock, type GateResult, type UnblockDeps } from '../security/blocker/unblock/run'
-import type { SaaSFoundryManifest } from '../types'
 import { fileExists } from '../utils'
 
 const MANIFEST_FILE = '.saasfoundry.json'
@@ -71,7 +71,7 @@ async function unblock(step: 'list' | 'verify', options: SecurityUnblockOptions,
     const ticket = numberOf(options.ticket, '--ticket', 'the ticket of the shared blocker')
     const fix = numberOf(options.fix, '--fix', 'the pull request that fixes it')
     if (!(await fileExists(MANIFEST_FILE))) throw new Error(`No ${MANIFEST_FILE} found in the current directory: run this from the root of a SaaSFoundryAI project.`)
-    const manifest = JSON.parse((await readManifestFileSafe(MANIFEST_FILE)).bytes.toString('utf8')) as SaaSFoundryManifest
+    const manifest = parseManifestText((await readManifestFileSafe(MANIFEST_FILE)).bytes.toString('utf8'))
 
     const run: UnblockDeps = {
       gh: deps.gh ?? ghApiIn(process.cwd()),

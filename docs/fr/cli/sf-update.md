@@ -73,7 +73,8 @@ L'aperçu liste chaque fichier que la vraie mise à jour écrit, sous la section
 Un rapport de simulation porte aussi `dependencyScan` (les contrôles que le projet a déjà, et si une vraie exécution demanderait : voir
 [Un projet qui a déjà un contrôle](#un-projet-qui-a-deja-un-controle)), et `spikeType` quand la mise à jour apporte le type `sf-spike` : `addedToManifest`, et `board`, qui vaut `to-check` (une vraie
 exécution interactive lit les types d'`organisation` et demande avant d'en créer un), `apps` (la racine d'un projet multirepo : lancez `sf update` dans chaque chemin d'`apps`), `no-board`,
-`unsupported-host`, `no-organisation`, `unreadable-list` ou `other-tool` (voir [Les spikes dans un projet existant](#les-spikes-dans-un-projet-existant)).
+`unsupported-host`, `no-organisation`, `unreadable-list` ou `other-tool` (voir [Les spikes dans un projet existant](#les-spikes-dans-un-projet-existant)). Un projet Jira porte `ticketKey` quand la
+mise à jour a quelque chose à faire ou à dire de sa clé de projet (voir [La clé d'un projet Jira](#la-cle-d-un-projet-jira)).
 
 `agentInstructions` est rendu à partir du projet tel que le rafraîchissement des templates ou du harness le laisserait : un fichier de skill que le rafraîchissement ajoute montre aussi sa copie
 partagée sous `.agents/skills/`. Chaque liste (`update`, `add`, `conflict`, `remove`) contient des chemins relatifs au projet, si bien que les fichiers de chaque hôte se lisent sous leur répertoire.
@@ -218,7 +219,7 @@ pas de type. La migration ne s'exécute qu'une fois : si vous retirez ensuite `s
 | `--non-interactive`, ou sans terminal                                        | N'appelle pas GitHub, et affiche la commande à lancer.                                                                                                            |
 | `--dry-run`                                                                  | N'appelle pas GitHub. Dit ce que ferait la vraie exécution ; avec `--json`, sous `spikeType`.                                                                     |
 | Le board appartient à un compte personnel                                    | Ne crée rien : GitHub n'a de types d'issue que dans les organisations, donc `create-ticket spike` y refuse.                                                       |
-| Pas de board, un board sur un autre hôte GitHub, ou un autre outil           | Ne crée rien, et dit pourquoi ou ce qu'il reste à faire.                                                                                                          |
+| Pas de board, un board qui n'est pas sur github.com, ou un autre outil       | Ne crée rien, et dit pourquoi ou ce qu'il reste à faire, sans nommer l'hôte.                                                                                      |
 | La racine d'un projet multirepo                                              | Ne regarde pas le board : les tickets s'ouvrent depuis les applications. Nomme chaque application où lancer `sf update` ; c'est sa mise à jour qui demande.       |
 | Une entrée de la liste n'est pas un objet avec un nom                        | Ne regarde pas le board, et le dit : les scripts du workflow refusent une telle liste.                                                                            |
 | Un script du workflow que vous avez modifié ne connaît pas encore les spikes | Ne regarde pas le board : un type créé là ne servirait à rien ici. Nomme chaque proposition `.saasfoundry.new` à fusionner d'abord, puis la commande.             |
@@ -233,6 +234,29 @@ La question porte sur tous les types déclarés qui manquent à l'organisation, 
 
 Un projet sans le skill de board GitHub reçoit à la place une commande `gh api`, qui crée `sf-spike` seul. Dans un projet multirepo, chaque application a son propre manifeste : lancez aussi
 `sf update` dans chacune.
+
+### La clé d'un projet Jira
+
+Un ancien manifeste désigne son projet Jira par une URL, `https://your-domain.atlassian.net/browse/ABC`. Un projet Jira est maintenant désigné par sa clé, et l'adresse du site reste hors du dépôt. La
+migration 007 (`jira-project-key`) lit la clé dans `workflow.projectUrl`, l'écrit dans `workflow.ticketKey` et retire l'URL. Dans la même exécution, commitlint, les instructions générées et les
+applications d'un projet multirepo suivent la clé, comme avec [`sf workflow set-ticket-key`](/fr/cli/sf-workflow#cles-de-ticket) : les commits et les branches s'écrivent alors avec `ABC-12`, et non
+plus avec `#12`.
+
+Une clé n'est jamais devinée, et aucune sortie ne montre l'URL :
+
+| Cas                                                                         | Ce que fait `sf update`                                                                                                        |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `workflow.ticketKey` contient déjà la même clé                              | Retire l'URL.                                                                                                                  |
+| L'URL ne nomme aucune clé, un tableau de bord par exemple                   | Garde l'URL. Dit de lancer `sf workflow set-ticket-key <KEY>`, puis de retirer `workflow.projectUrl`.                          |
+| `workflow.ticketKey` contient une autre clé, ou des numéros d'issue         | Garde les deux, et dit la même chose.                                                                                          |
+| Une application d'un projet multirepo nomme une autre clé ou un autre outil | N'aligne aucun fichier, nomme l'application et donne la commande qui aligne tout le projet sur la racine.                      |
+| Une application contient encore une URL qui ne nomme aucune clé             | Nomme le manifeste de cette application, où vous retirez l'URL (`appsWithUrl`).                                                |
+| Les instructions contiennent la ligne `Project URL` écrite par le CLI       | La remplace par la ligne `Project Key`, à la racine et dans chaque application.                                                |
+| La section workflow contient une autre ligne `Project URL`                  | La garde, et nomme le fichier et la ligne, pas le contenu (`siteLines`).                                                       |
+| `sf update` est lancé dans une application à côté de sa racine              | Dit de le lancer à la racine, qui fixe la clé de tout le projet (`runInRoot`).                                                 |
+| Vous avez modifié un fichier qui suit la clé                                | Garde votre fichier, avec la nouvelle version dans `<fichier>.saasfoundry.new`.                                                |
+| L'exécution a été coupée après le manifeste                                 | Le prochain `sf update` la termine.                                                                                            |
+| `--dry-run`                                                                 | N'écrit rien. Dit quels fichiers suivraient ; avec `--json`, sous `ticketKey` (`written`, `sidecars`, `byHand`, `urlKept`, …). |
 
 ### CLAUDE.md passe dans AGENTS.md (harness v4)
 
