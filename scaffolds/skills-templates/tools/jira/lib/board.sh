@@ -27,7 +27,11 @@ jira_ticket_key() {
 # Jira leaves `parent` out when there is none, on a sub-task too: it is the one field whose absence is an answer. failFast covers one that failed to load.
 # shellcheck disable=SC2016
 JIRA_ISSUE_JQ='
-  def text: shape("string") | explode | map(select(. >= 32 and (. < 127 or . > 159))) | implode;
+  # One line, without what adf_clean of lib/adf.jq removes: controls, marks that change the order a text is shown in, and what nobody sees
+  def text: shape("string") | explode
+    | map(select(. >= 32 and (. < 127 or . > 159) and . != 1564 and . != 65279 and (. < 917504 or . > 917631)
+        and (. < 8203 or . == 8204 or . == 8205 or (. > 8207 and . < 8234) or (. > 8238 and . < 8294) or . > 8297)))
+    | implode;
   def ticket: if type == "string" and test("\\A[A-Z][A-Z0-9_]+-[1-9][0-9]*\\z") then . else error("shape") end;
   # Jira refuses a label with a space, so a level is stored without it, and it keeps the case a label was typed in, where GitHub has one spelling for each.
   # The labels the workflow reads are given as it writes them; every other one is as stored.

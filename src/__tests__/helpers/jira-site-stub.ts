@@ -440,8 +440,10 @@ function answerRequest(site: Site, method: string, at: string, body: string, ref
   return key === undefined ? 404 : issueAnswer(site, key, url.searchParams)
 }
 
+/** Each one gives its environment too, when asked: what it holds is what the adapter lets a child see. */
 const stub = (file: string, lines: string[]): void => {
-  writeFileSync(file, ['#!/bin/bash', ...lines, ''].join('\n'))
+  const log = path.join(path.dirname(file), '../log/environment')
+  writeFileSync(file, ['#!/bin/bash', `[ -z "$LOG_ENVIRONMENT" ] || /usr/bin/env >> "${log}"`, ...lines, ''].join('\n'))
   chmodSync(file, 0o755)
 }
 const realTool = (name: string): string => execFileSync('/usr/bin/which', [name], { encoding: 'utf8' }).trim()

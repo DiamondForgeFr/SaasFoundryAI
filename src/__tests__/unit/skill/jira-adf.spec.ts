@@ -180,6 +180,7 @@ describe('hostile text', () => {
     ['a fence in a list, closed outside it', '- a\n  ```\n  x\n```\ny'],
     ['control characters', 'a\u0000b\u001b[31mc\u0007 \u009b2J \u202egnp.exe\u202c **d\u0001**'],
     ['control characters between backticks', '`\u0001``\u0001``` a `'],
+    ['byte order marks before a title', '\ufeff\u0001\ufeff## a\n\n\ufeff\ufeffb **\ufeffc**'],
     ['500 nested lists', nested],
     ['500 list markers on a line', `${'- '.repeat(500)}x`],
     ['500 quote markers', `${'> '.repeat(500)}x`],

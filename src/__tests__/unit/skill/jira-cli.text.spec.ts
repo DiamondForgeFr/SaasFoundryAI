@@ -1,9 +1,10 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import path from 'path'
 
 import { execFileSync } from '../../helpers/bounded-child'
 import { stubDeclares } from '../../helpers/board-contract'
 import records from '../../fixtures/adf/records.json'
+import { modeOf } from '../../../srs/story-resync'
 import {
   allowComments,
   buildSandbox,
@@ -71,6 +72,7 @@ const before = (calls: Record<number, SiteEvent | ((site: Site) => void)>): Site
 }
 
 interface Ticket {
+  boardStatus: string | null
   title: string
   body: string
   comments: { body: string; authorAssociation: unknown }[]
@@ -128,9 +130,14 @@ describe('jira-cli.sh get-ticket', () => {
     }
   })
 
-  it('gives completed for a closed ticket, and null for a status the workflow does not map', async () => {
+  it('gives completed for a closed ticket, and never null for a status the workflow does not map', async () => {
     expect(await ticketOf(siteWith({ status: '10007' }))).toMatchObject({ state: 'CLOSED', stateReason: 'completed', boardStatus: 'Done' })
-    expect(await ticketOf(siteWith({ status: '10042' }))).toMatchObject({ state: 'OPEN', boardStatus: null })
+    const parked = await ticketOf(siteWith({ status: '10042' }))
+    expect(parked).toMatchObject({ state: 'OPEN', boardStatus: 'not mapped: 10042' })
+    // null means "not started" to the re-sync of a Story, which would rewrite the body somebody is building from
+    const statuses = manifestOf('solo').workflow.statuses.map(({ name }) => name)
+    expect(modeOf(parked.boardStatus, statuses).mode).toBe('comment-only')
+    expect(modeOf((await ticketOf(siteWith({ status: '10001' }))).boardStatus, statuses).mode).toBe('rewrite')
   })
 
   it.each([
@@ -431,6 +438,10 @@ describe('jira-cli.sh comment', () => {
     it.each<[string, string | Buffer, string]>([
       ['nothing', '', 'the comment is empty'],
       ['blank lines', ' \n\t\r\n\u200b\n', 'the comment is empty'],
+      ['a byte order mark alone', '\ufeff', 'the comment is empty'],
+      ['two of them on two lines', '\ufeff\n \ufeff\n', 'the comment is empty'],
+      ['a word joiner', '\u2060\n', 'the comment is empty'],
+      ['a soft hyphen', '\u00ad', 'the comment is empty'],
       ['a NUL', 'a\0b', 'not a text in UTF-8'],
       ['broken UTF-8', Buffer.from([0x61, 0xe2, 0x82, 0x62]), 'not a text in UTF-8'],
       ['Latin-1', Buffer.from('déjà vu', 'latin1'), 'not a text in UTF-8'],
@@ -459,7 +470,7 @@ describe('jira-cli.sh comment', () => {
         for (const [file, says] of cases) {
           const result = await runOnSite(sandbox, open(), manifestOf('solo'), ['comment', 'PROJ-12', file], {})
           expect(result).toMatchObject({ code: 1, stdout: '', requests: [] })
-          expect(result.stderr).toMatch(new RegExp(`^Error: the file of the comment ${says}. Nothing was sent.\n$`))
+          expect(result.stderr).toBe(`Error: the file of the comment ${says}. Nothing was sent.\nGive the path of a text file you can read, or - to give the text on stdin.\n`)
         }
       } finally {
         rmSync(closed)
@@ -594,6 +605,46 @@ describe('jira-cli.sh comment', () => {
     }
   })
 
+  it('keeps the title of a report behind a byte order mark', async () => {
+    const site = open()
+    expect((await post(site, '\ufeff## Test report\n\nAll is well.')).code).toBe(0)
+    expect(commentsOf(site)).toEqual([adfOf('## Test report\n\nAll is well.')])
+    expect(JSON.stringify(commentsOf(site))).toContain('"heading"')
+  })
+
+  /** The adapter behind another command line, `$CLI` being the real one. */
+  const through = (line: string): Sandbox => {
+    const cli = path.join(sandbox.dir, 'through.sh')
+    writeFileSync(cli, `CLI='${sandbox.cli}'\n${line}\n`)
+    return { ...sandbox, cli }
+  }
+  const run = (line: string, site: Site, args: string[]): Promise<Run> => runOnSite(through(line), site, manifestOf('solo'), ['comment', 'PROJ-12', ...args], CLASSIC, 'x')
+
+  it('refuses a closed stdin instead of waiting for ever, and does not need one for a file', async () => {
+    const closed = await run('exec /bin/bash "$CLI" "$@" <&-', open(), ['-'])
+    expect(closed).toMatchObject({ code: 2, stdout: '', requests: [] })
+    expect(closed.stderr).toContain('Error: stdin is closed, so there is no text to read. Nothing was sent.\nGive the path of a text file')
+
+    const site = open()
+    const file = inProject('closed.md', 'x')
+    expect(await run('exec /bin/bash "$CLI" "$@" <&-', site, [file])).toMatchObject({ code: 0, stdout: DONE })
+    expect(commentsOf(site)).toEqual([said('x')])
+    rmSync(path.join(sandbox.project, file))
+  })
+
+  it.each([
+    ['a closed stdout', 'exec /bin/bash "$CLI" "$@" >&-'],
+    ['a reader that left', '/bin/bash "$CLI" "$@" | true\nexit "${PIPESTATUS[0]}"']
+  ])('is no failure once the comment is recorded, with %s', async (_name, line) => {
+    const site = open()
+    const result = await run(line, site, ['-'])
+    expect(result).toMatchObject({ code: 0, stdout: '', requests: [READ, SEND] })
+    expect(result.stderr).not.toContain('Error')
+    expect(commentsOf(site)).toHaveLength(1)
+    // A comment that is not recorded is still one
+    expect((await run(line, { ...open(), before: before({ 2: { gives: 403 } }) }, ['-'])).code).toBe(1)
+  })
+
   it('takes nothing of what it sends or says from the environment', async () => {
     const env = { ...CLASSIC, _body: '{"body":"canary"}', JIRA_COMMENT_LIMIT: '1', JIRA_DIE_OUTCOME: 'canary', JIRA_FACT_INCLUDE: 'canary' }
     const site = open()
@@ -601,6 +652,26 @@ describe('jira-cli.sh comment', () => {
     expect(commentsOf(site)).toEqual([said('x')])
     expect((await post(open(), '', env)).stderr).toBe('Error: the comment is empty. Nothing was sent.\n')
   })
+})
+
+it('gives no process it starts the token, a text it reads, or a name the caller exported', async () => {
+  const scripts = [sandbox.cli, ...readdirSync(path.join(path.dirname(sandbox.cli), 'lib')).map((name) => path.join(path.dirname(sandbox.cli), 'lib', name))]
+  // Every variable the adapter uses: all of them are exported by the caller, so each one would stay exported when it takes a value
+  const names = scripts.filter((file) => file.endsWith('.sh')).flatMap((file) => [...readFileSync(file, 'utf8').matchAll(/\$\{?#?(JIRA_[A-Z_]+|_?[a-z][a-z_]*)/g)].map(([, name]) => name))
+  expect(names).toEqual(expect.arrayContaining(['JIRA_COMMENTS', 'JIRA_FACT', '_jira_config', '_jira_token', 'response', 'body']))
+  const env = { ...CLASSIC, ...Object.fromEntries(names.map((name) => [name, 'canary-exported'])), LOG_ENVIRONMENT: '1', https_proxy: 'http://proxy.example.com' }
+  const seen = (): string => readFileSync(path.join(sandbox.log, 'environment'), 'utf8')
+  const isClean = (): void => {
+    expect(seen()).toContain('LOG_ENVIRONMENT=1')
+    expect(seen()).toContain('https_proxy=http://proxy.example.com')
+    expect(seen()).not.toMatch(/canary|dummy-token|dev@example\.com|placeholder-site/i)
+  }
+
+  const site = allowComments(siteWith({ summary: 'CANARY-TITLE', description: said('CANARY-BODY'), comments: [{ id: '30001', body: said('CANARY-COMMENT') }] }))
+  expect((await get(site, ['--json'], env)).stdout).toContain('CANARY-COMMENT')
+  isClean()
+  expect(await post(site, 'CANARY-SENT', env)).toMatchObject({ code: 0, stdout: DONE })
+  isClean()
 })
 
 it('says that the converter is missing, instead of calling every answer cut', async () => {
