@@ -18,7 +18,7 @@ jira_project_needed() {
   command -v jq >/dev/null 2>&1 || jira_die "jq is required"
   jira_manifest_readable
   JIRA_KEY="$(jira_declared_key)"
-  [[ -n "$JIRA_KEY" ]] || jira_die 'workflow.ticketKey of .saasfoundry.json holds no Jira project key: write {"style":"key","projectKey":"PROJ"} there' 2
+  [[ -n "$JIRA_KEY" ]] || jira_die 'workflow.ticketKey of .saasfoundry.json holds no Jira project key. Run `sf workflow set-ticket-key <KEY>`.' 2
 }
 
 jira_ticket_key() {
