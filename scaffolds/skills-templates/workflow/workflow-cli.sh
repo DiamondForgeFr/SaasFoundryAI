@@ -2893,14 +2893,21 @@ check_convert_ticket() {
   convert_field "The description" '.body | type == "string"' >/dev/null || exit 1
 
   [[ "$state" == OPEN ]] || decide_refuse 2 "${ref} is closed: only an open ticket becomes a spike."
+  # Before the status, whose refusals say to run this again: it never converts such a ticket
+  label=$(grep -E "$SRS_DRAFTING_LABELS_REGEX" <<<"$labels" | head -n 1)
+  [[ -z "$label" ]] || decide_refuse 2 "${ref} carries '${label}': it drafts the SRS, and ends with it."
+  ! grep -qx 'nature:bundled-pr' <<<"$labels" || decide_refuse 2 "${ref} carries 'nature:bundled-pr': it is delivered on the pull request of its parent."
   # Judged by the last guarded status too, or dragging a ticket back from testing would be a way round this (#1578). GitHub gives no drift
   if [[ "$WORKFLOW_TOOL" != github-projects ]]; then
     read_ticket_status "$CONVERT_TICKET" 2>/dev/null || [[ -z "$status" ]] ||
       decide_refuse 1 "The board status of ${ref} could not be read, nor whether the workflow put it there." ${TICKET_STATUS_WHY:+"$TICKET_STATUS_WHY"}
     if [[ "$TICKET_DRIFT" == moved && -z "$TICKET_STATUS" ]]; then
       warn_drift "$CONVERT_TICKET"
-      decide_refuse 2 "${ref} is in a status the workflow does not map: only a ticket in Backlog or In progress becomes a spike."
+      decide_refuse 2 "${ref} is in a status the workflow does not map: only a ticket in Backlog or In progress becomes a spike." \
+        "Take it to Backlog or In progress, then run this again: ${TICKET_MOVE_COMMAND} ${CONVERT_TICKET} <status>"
     fi
+    # The later of the two reads: the ticket may have moved in between
+    [[ -z "$TICKET_STATUS" ]] || status=$TICKET_STATUS
   fi
   [[ -n "$status" ]] || decide_refuse 2 "${ref} is not on the board: only a ticket in Backlog or In progress becomes a spike." "Add it first: workflow-cli.sh add-to-project ${CONVERT_TICKET}"
   case "$(status_slug "$status")" in
@@ -2908,15 +2915,13 @@ check_convert_ticket() {
     *) decide_refuse 2 "${ref} is in '$(spike_clean <<<"$status")': only a ticket in Backlog or In progress becomes a spike." ;;
   esac
   case "$TICKET_DRIFT $(status_slug "$TICKET_FROM")" in
-    "moved backlog" | "moved in-progress") ;;
+    # Nothing was worked on in Ready either
+    "moved backlog" | "moved ready" | "moved in-progress") ;;
     moved*)
       warn_drift "$CONVERT_TICKET"
       decide_refuse 2 "The last guarded status of ${ref} is '${TICKET_FROM}': only a ticket in Backlog or In progress becomes a spike." "If its work was taken back, keep the move with the command above, then run this one again."
       ;;
   esac
-  label=$(grep -E "$SRS_DRAFTING_LABELS_REGEX" <<<"$labels" | head -n 1)
-  [[ -z "$label" ]] || decide_refuse 2 "${ref} carries '${label}': it drafts the SRS, and ends with it."
-  ! grep -qx 'nature:bundled-pr' <<<"$labels" || decide_refuse 2 "${ref} carries 'nature:bundled-pr': it is delivered on the pull request of its parent."
 
   children=$(route_to_tool "$WORKFLOW_TOOL" list-children "$CONVERT_TICKET" </dev/null 2>/dev/null) &&
     children=$(jq -ers 'if length == 1 and (.[0] | type) == "array" then .[0] | length else error("no list") end' <<<"$children" 2>/dev/null) ||

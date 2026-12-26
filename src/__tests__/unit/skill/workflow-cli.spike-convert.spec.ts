@@ -720,11 +720,13 @@ describe.each(STYLES)('workflow-cli.sh spike convert, a ticket written $ref 12',
         put('guarded-12', guarded)
         wrapBoard(`if [ "$1" = status ] && [ -f unread ]; then echo "Error: the site did not answer" >&2; exit 1; fi
 if [ "$1 $3" = "status --json" ]; then
+  [ ! -f moves-to ] || { cp moves-to status-12; cp moves-to guarded-12; }
   jq -nc --arg s "$(cat status-12)" --arg r "$(cat guarded-12)" '{status: $s, statusId: "10042", record: (if $r == "" then null else {status: $r, at: "2026-12-26T10:00:00Z"} end), drift: (if $r == "" and $s != "" then "unrecorded" elif $s == $r then null else "moved" end)}'
   exit
 fi
 [ "$1" != get-labels ] || { jq -r '.labels[].name' issue-12.json; exit; }
-[ "$1" != update-status ] || printf '%s' "$3" > guarded-12`)
+# Off the GitHub board stands for a status that is not mapped, which the Jira adapter moves a ticket from
+[ "$1" != update-status ] || { printf '%s' "$3" > guarded-12; [ -s status-12 ] || { printf '%s' "$3" > status-12; exit; }; }`)
       }
 
       it.each([
@@ -733,7 +735,9 @@ fi
         ['Backlog', '', 'has no guarded move on record'],
         ['In progress', '', 'has no guarded move on record'],
         ['In progress', 'Backlog', 'was moved outside the workflow'],
-        ['Backlog', 'In progress', 'was moved outside the workflow']
+        ['Backlog', 'In progress', 'was moved outside the workflow'],
+        ['Backlog', 'Ready', 'was moved outside the workflow'],
+        ['In progress', 'Ready', 'was moved outside the workflow']
       ])('held in %s, last guarded in %j: is converted, records no move, and tells the drift', async (held, guarded, told) => {
         place(held, guarded)
         const res = await convert()
@@ -774,7 +778,32 @@ fi
         const res = await convert()
         expect([res.code, res.stderr]).toEqual([2, expect.stringContaining('holds a status the workflow does not map (10042)')])
         expect(res.stderr).not.toContain('add-to-project')
+        expect(res.stderr).toContain('Take it to Backlog or In progress, then run this again: .claude/skills/sf-workflow/workflow-cli.sh update-status PROJ-12 <status>')
         expectUntouched(before)
+
+        const taken = await run(['update-status', id, 'Backlog'])
+        expect([taken.code, taken.stderr]).toEqual([0, ''])
+        expect([(await convert()).code, type(), at()]).toEqual([0, 'sf-spike', ['Backlog', 'Backlog']])
+      })
+
+      it('moved on by the workflow between the two reads of its status: is refused for the later one', async () => {
+        place('In progress', 'In progress')
+        put('moves-to', 'AI testing')
+        const before = issue()
+        const res = await convert()
+        expect([res.code, res.stderr]).toEqual([2, expect.stringContaining("PROJ-12 is in 'AI testing': only a ticket in Backlog or In progress")])
+        expectUntouched(before)
+      })
+
+      it.each([
+        ['srs:drafting', 'it drafts the SRS'],
+        ['nature:bundled-pr', 'it is delivered on the pull request of its parent']
+      ])('labelled %s and dragged back: is refused for its label, and never told to run it again', async (label, why) => {
+        place('Backlog', 'AI testing')
+        save({ ...issue(), labels: [{ name: label }] })
+        const res = await convert()
+        expect([res.code, res.stderr]).toEqual([2, expect.stringContaining(why)])
+        expect(res.stderr).not.toContain('again')
       })
 
       it('is refused when it cannot be told whether the workflow put it there', async () => {
