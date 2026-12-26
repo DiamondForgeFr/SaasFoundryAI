@@ -54,6 +54,8 @@ export interface ApplyTicketKeyOptions {
   also?: (manifest: SaaSFoundryManifest) => void | Promise<void>
   /** Hands the manifest to the change, then writes it. `sf update` gives its own: it holds the lock already, and a dry run has the migrated manifest in memory only. */
   mutate?: (change: (manifest: SaaSFoundryManifest) => Promise<void>) => Promise<unknown>
+  /** `workflow.projectUrl` of the root before a migration removed it: the `Project URL` line that holds it gives its place to the key. */
+  formerUrl?: string
   /** Plans and checks the change, and writes nothing: `written` names what a run would write. */
   dryRun?: boolean
 }
@@ -86,6 +88,8 @@ interface Plan {
   sidecars: string[]
   byHand: string[]
   dropped: TicketKeyChange['dropped']
+  /** The `workflow.projectUrl` each folder had, the one of the root for all of them. */
+  urls: { root: (string | undefined)[]; apps: Map<string, string | undefined> }
 }
 
 /** The bytes of the files about to be written, to put them back if a later step fails. */
@@ -153,7 +157,7 @@ async function replaceFile(path: string, content: string | Buffer): Promise<void
  */
 export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, options: ApplyTicketKeyOptions = {}): Promise<TicketKeyChange> {
   const root = resolve(projectRoot)
-  const { also, dryRun = false, mutate = (step) => mutateProjectManifestSafe(root, step) } = options
+  const { also, dryRun = false, formerUrl, mutate = (step) => mutateProjectManifestSafe(root, step) } = options
   const manifestPath = join(root, '.saasfoundry.json')
   const journal = new WriteJournal()
   const change: Omit<TicketKeyChange, 'manifest'> = { key: next, switched: false, written: [], sidecars: [], byHand: [], dropped: [] }
@@ -174,7 +178,8 @@ export async function applyTicketKey(projectRoot: string, next: TicketKeyStyle, 
       if (change.switched || next.style === 'key') change.patternLeft = unreadPattern(manifest.workflow.commitFormat?.pattern, next)
 
       // Everything is read and checked before the first write
-      const plan: Plan = { root, manifest, next, switched: change.switched, writes: [], sidecars: change.sidecars, byHand: change.byHand, dropped: change.dropped }
+      const urls = { root: [formerUrl, before.workflow?.projectUrl], apps: new Map() }
+      const plan: Plan = { root, manifest, next, switched: change.switched, writes: [], sidecars: change.sidecars, byHand: change.byHand, dropped: change.dropped, urls }
       const directories = ['.', ...(await appDirectories(root))]
       const apps = await planApps(plan, altered, hadNumbers, before.workflow)
       const generated = await planGeneratedFiles(plan)
@@ -278,7 +283,7 @@ interface PlannedApps {
 }
 
 /** The manifests of the multirepo apps, with what changed in the workflow of the root. Those that change nothing are left out. */
-async function planApps({ root, manifest, next, byHand, dropped }: Plan, altered: (keyof ManifestWorkflow)[], rootHadNumbers: boolean, rootBefore?: ManifestWorkflow): Promise<PlannedApps> {
+async function planApps({ root, manifest, next, byHand, dropped, urls }: Plan, altered: (keyof ManifestWorkflow)[], rootHadNumbers: boolean, rootBefore?: ManifestWorkflow): Promise<PlannedApps> {
   const planned: PlannedApps = { writes: [], keyed: false }
   if (manifest.structure !== 'multirepo') return planned
   const shared = withoutJiraSite(manifest.workflow!)
@@ -291,6 +296,7 @@ async function planApps({ root, manifest, next, byHand, dropped }: Plan, altered
     if (!child) throw new TicketKeyRefusal(`${path} is not valid JSON`, 'Fix it first: the hooks of that app read it.')
     if (child.workflow === undefined || child.workflow === null) continue
     refuseMalformed(child.workflow, path)
+    urls.apps.set(dirname(path), child.workflow.projectUrl)
     const childStyle = readTicketKey(child)
     const childHadNumbers = childStyle.ok && childStyle.key.style === 'number'
     if (!own) {
@@ -444,7 +450,7 @@ async function planGeneratedFiles({ root, manifest, next, switched, sidecars, by
  * The sentences the CLI wrote, wherever they still stand; the rest of the file is the project's. A baseline follows only an unedited file. With numbers, a
  * sentence in key form is the project's own words unless something says a switch was cut short (`keyed`, or the file itself).
  */
-async function planSentences({ root, manifest, next, byHand }: Plan, directories: string[], before: SaaSFoundryManifest, keyed: boolean): Promise<PlannedWrite[]> {
+async function planSentences({ root, manifest, next, byHand, urls }: Plan, directories: string[], before: SaaSFoundryManifest, keyed: boolean): Promise<PlannedWrite[]> {
   const pattern = manifest.workflow?.commitFormat?.pattern
   const other = next.style === 'key' ? 'number' : 'key'
   const earlier = pattern === undefined ? [] : [before.workflow?.commitFormat?.pattern, commitPatternInStyle(pattern, other)].filter((each) => each !== undefined && each !== pattern)
@@ -461,7 +467,7 @@ async function planSentences({ root, manifest, next, byHand }: Plan, directories
     const numbered = commitSentencesInStyle(text, 'number')
     const ours = next.style === 'key' || keyed || holdsKeySentence(text) || baseline === hashFileContent(numbered)
     const inWords = inPattern(ours ? commitSentencesInStyle(text, next.style) : text)
-    const named = withKeyLine(inWords, next)
+    const named = next.style === 'key' ? withProjectKeyLine(inWords, next.projectKey, [...urls.root, urls.apps.get(dirname(path))]) : withKeyLine(inWords, next)
     // With numbers, a project key line is the project's own too, unless a switch wrote it: the file without it is then the one the baseline records
     const written = next.style === 'key' || keyed || holdsKeySentence(text) || baseline === hashFileContent(named) ? named : inWords
     if (written !== text) {
@@ -485,19 +491,19 @@ async function planSentences({ root, manifest, next, byHand }: Plan, directories
 
 /**
  * The line of the workflow section that names a Jira project by its key (#1577), under the tool, where the installer writes it: it comes, changes and goes with
- * the key. It takes the place of the `Project URL` line an earlier installer wrote there, a URL and nothing else, right between the tool and the working branch.
+ * the key. It takes the place of the `Project URL` line an earlier installer wrote there, which holds one of `urls`, those of the manifest, and nothing else.
  */
-function projectKeyLine(section: string, key: TicketKeyStyle): string {
+function projectKeyLine(section: string, key: TicketKeyStyle, urls: (string | undefined)[] = []): string {
   const without = section.replace(/^(- \*\*Tool\*\*: jira\r?\n)- \*\*Project Key\*\*: [A-Z][A-Z0-9_]+\r?\n/m, '$1')
   if (key.style === 'number') return without
   return without
-    .replace(/^(- \*\*Tool\*\*: jira\r?\n)- \*\*Project URL\*\*: https?:\/\/\S+\r?\n(?=- \*\*Working Branch\*\*: )/m, '$1')
+    .replace(/^(- \*\*Tool\*\*: jira\r?\n)- \*\*Project URL\*\*: (https?:\/\/.*?)\r?\n/im, (line, tool: string, url: string) => (urls.some((each) => each?.trim() === url.trim()) ? tool : line))
     .replace(/^(- \*\*Tool\*\*: jira(\r?\n))/m, `$1- **Project Key**: ${key.projectKey}$2`)
 }
 
 /** The instructions with the project key in their workflow section, as a switch to that key writes them. */
-export function withProjectKeyLine(text: string, projectKey: string): string {
-  return text.replace(SECTION, (section) => projectKeyLine(section, { style: 'key', projectKey }))
+export function withProjectKeyLine(text: string, projectKey: string, urls: (string | undefined)[]): string {
+  return text.replace(SECTION, (section) => projectKeyLine(section, { style: 'key', projectKey }, urls))
 }
 
 /** A link to one of the files this command writes in the same folder. */

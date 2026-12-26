@@ -233,25 +233,25 @@ A project without the GitHub board skill gets a `gh api` command instead, which 
 
 ### The project key of a Jira project
 
-An older manifest names its Jira project by a URL, `https://your-domain.atlassian.net/browse/ABC`. A Jira project is now named by its key, and the address of the site stays outside the repository.
-Migration 007 (`jira-project-key`) reads the key in `workflow.projectUrl`, writes it in `workflow.ticketKey` and removes the URL. In the same run, commitlint, the generated instructions and the apps
-of a multirepo project follow the key, as with [`sf workflow set-ticket-key`](/cli/sf-workflow#ticket-keys): commits and branches are then written with `ABC-12`, no longer with `#12`.
+An older manifest names its Jira project by a URL, `https://your-domain.atlassian.net/browse/ABC`. A Jira project is now named by its key. Migration 007 (`jira-project-key`) reads the key in
+`workflow.projectUrl`, writes it in `workflow.ticketKey` and removes the URL. In the same run, commitlint, the generated instructions and the apps of a multirepo project follow the key, as with
+[`sf workflow set-ticket-key`](/cli/sf-workflow#ticket-keys): commits and branches are then written with `ABC-12`, no longer with `#12`.
 
 A key is never guessed, and no output shows the URL:
 
-| Case                                                       | What `sf update` does                                                                                                            |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `workflow.ticketKey` already has the same key              | Removes the URL.                                                                                                                 |
-| The URL names no key, such as a dashboard                  | Keeps the URL. Says to run `sf workflow set-ticket-key <KEY>`, then to remove `workflow.projectUrl`.                             |
-| `workflow.ticketKey` has another key, or issue numbers     | Keeps both, and says the same.                                                                                                   |
-| An app of a multirepo project names another key or tool    | Brings no file to the key, names the app and gives the command that makes the whole project follow the root.                     |
-| An app still holds a URL that names no key                 | Names the manifest of that app, where you remove the URL (`appsWithUrl`).                                                        |
-| The instructions hold the `Project URL` line the CLI wrote | Replaces it with the `Project Key` line, at the root and in each app.                                                            |
-| The workflow section holds another `Project URL` line      | Keeps it, and names the file and the line, not the content (`siteLines`).                                                        |
-| `sf update` runs in an app beside its root                 | Says to run it in the root, which sets the key for the whole project (`runInRoot`).                                              |
-| You edited a file that follows the key                     | Keeps your file, with the new version in `<file>.saasfoundry.new`.                                                               |
-| The run was cut short after the manifest                   | The next `sf update` finishes it.                                                                                                |
-| `--dry-run`                                                | Writes nothing. Says which files would follow; with `--json`, under `ticketKey` (`written`, `sidecars`, `byHand`, `urlKept`, …). |
+| Case                                                                                                                            | What `sf update` does                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workflow.ticketKey` already has the same key                                                                                   | Removes the URL.                                                                                                                                     |
+| The URL names no key, such as a dashboard                                                                                       | Keeps the URL. Says to run `sf workflow set-ticket-key <KEY>`, then to remove `workflow.projectUrl`.                                                 |
+| `workflow.ticketKey` has another key, or issue numbers                                                                          | Keeps both, and says the same.                                                                                                                       |
+| An app of a multirepo project names another key or tool                                                                         | Brings no file to the key, names the app and gives the command that makes the whole project follow the root.                                         |
+| An app still holds a URL that names no key                                                                                      | Names the manifest of that app, where you remove the URL (`appsWithUrl`).                                                                            |
+| The workflow section has the URL of the manifest in its `Project URL` line                                                      | Replaces the line with the `Project Key` line, at the root and in each app.                                                                          |
+| `AGENTS.md`, `CLAUDE.md` or `README.md` has the host of the old URL elsewhere, or another `Project URL` in the workflow section | Keeps the line, and names the file and the line number, not the content (`siteLines`). The host is searched only while a manifest still has the URL. |
+| `sf update` runs in an app beside its root                                                                                      | Says to run it in the root, which sets the key for the whole project (`runInRoot`).                                                                  |
+| You edited a file that follows the key                                                                                          | Keeps your file, with the new version in `<file>.saasfoundry.new`.                                                                                   |
+| The run was cut short after the manifest                                                                                        | The next `sf update` finishes it.                                                                                                                    |
+| `--dry-run`                                                                                                                     | Writes nothing. Says which files would follow; with `--json`, under `ticketKey` (`written`, `sidecars`, `byHand`, `urlKept`, …).                     |
 
 ### CLAUDE.md moves to AGENTS.md (harness v4)
 

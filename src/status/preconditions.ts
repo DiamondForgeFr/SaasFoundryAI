@@ -141,8 +141,13 @@ function checkJiraSite(report: StatusReport): Precondition | undefined {
   const inManifest = holdsJiraSite(workflow)
   const migrates = (report.manifest?.manifestVersion ?? 0) < migration007.to && legacyJiraUrl(report.manifest).action === 'remove'
   const lines = (report.jiraSiteLines ?? []).map(({ file, line }) => `\`${file}\` (line ${line})`)
-  if (!inManifest && lines.length === 0) return { ...check, status: 'ok' }
-  const found = [...(inManifest ? ['`workflow.projectUrl` of `.saasfoundry.json`'] : []), ...lines.map((line) => `the workflow section of ${line}`)]
+  const apps = (report.jiraSiteManifests ?? []).map((file) => `\`${file}\``)
+  if (!inManifest && lines.length === 0 && apps.length === 0) return { ...check, status: 'ok' }
+  const found = [
+    ...(inManifest ? ['`workflow.projectUrl` of `.saasfoundry.json`'] : []),
+    ...apps.map((app) => `\`workflow.projectUrl\` of ${app}`),
+    ...lines.map((line) => `the workflow section of ${line}`)
+  ]
   return {
     ...check,
     status: 'warn',
@@ -151,6 +156,7 @@ function checkJiraSite(report: StatusReport): Precondition | undefined {
       // The URL is what named the project, so a manifest without a key needs one in its place. `sf update` does both when it can read the key
       ...(inManifest && migrates ? ['Run `sf update`: it writes the project key and removes the URL.'] : []),
       ...(inManifest && !migrates ? ['Remove `workflow.projectUrl` from `.saasfoundry.json`.', ...(missingJiraSetup(workflow).projectKey ? [JIRA_PROJECT_KEY_STEP] : [])] : []),
+      ...(apps.length > 0 ? [`Remove \`workflow.projectUrl\` from ${apps.join(' and ')}.`] : []),
       ...(lines.length > 0 ? [`Remove the \`Project URL\` line from ${lines.join(' and ')}.`] : [])
     ].join(' ')
   }

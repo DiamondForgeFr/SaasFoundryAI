@@ -32,7 +32,7 @@ import { type DependencyScanDeclaration, type ScanChoiceRecord, harnessScanDecla
 import type { HarnessAgent, SaaSFoundryManifest } from '../types'
 import { readManifest } from '../utils'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
-import { findJiraSiteLines, type JiraSiteLine } from './jira-site'
+import { findJiraSiteLines, findJiraSiteManifests, type JiraSiteLine } from './jira-site'
 import { collectInstructionDiagnostics, type InstructionDiagnostics } from './instruction-diagnostics'
 import { collectStatusLines, type CollectLinesOptions, type StatusLines } from './lines'
 import { collectPersonalSkills, type StatusPersonalSkills } from './personal-skills'
@@ -80,6 +80,8 @@ export interface StatusReport {
   instructions?: InstructionDiagnostics
   /** Where the workflow section of an instruction file still holds a `Project URL` line (#1577); absent unless the workflow tool is jira. */
   jiraSiteLines?: JiraSiteLine[]
+  /** The manifests of the apps that still hold the URL of a site (#1577); absent unless the workflow tool is jira. */
+  jiraSiteManifests?: string[]
   /** The developer's consent to delegate ticket delivery (#1026); absent on a project without a harness block. */
   delegation?: StatusDelegation
   /** The automatic routing of this clone (#1035); absent on a project without a harness block. */
@@ -714,6 +716,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
   const appDirs = apps ? [apps.api, apps.web] : []
   const instructions = await collectInstructionDiagnostics(projectRoot, appDirs, findGitDir(projectRoot))
   const jiraSiteLines = manifest?.workflow?.tool === 'jira' ? findJiraSiteLines(projectRoot, appDirs) : undefined
+  const jiraSiteManifests = jiraSiteLines ? findJiraSiteManifests(projectRoot, appDirs) : undefined
 
   const tools: ToolAvailability[] = []
   if (options.checkGh) tools.push(checkTool('gh', 'gh --version', projectRoot))
@@ -755,6 +758,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
     capabilities,
     instructions,
     ...(jiraSiteLines ? { jiraSiteLines } : {}),
+    ...(jiraSiteManifests ? { jiraSiteManifests } : {}),
     ...(delegation ? { delegation } : {}),
     ...(routing ? { routing } : {}),
     ...(localCi ? { localCi } : {}),

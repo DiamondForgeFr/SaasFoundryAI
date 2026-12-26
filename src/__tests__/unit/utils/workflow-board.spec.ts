@@ -1,6 +1,6 @@
 import type { WorkflowConfig } from '../../../types'
 import { assertBoardUrl, createBoardRefusal, isMissingBoard, missingBoardWarning, missingJiraSetup } from '../../../utils/workflow-board'
-import { boardUrlOf, holdsJiraSite, withoutJiraSite } from '../../../workflow/jira-url'
+import { boardUrlOf, holdsJiraSite, siteHostPattern, withoutJiraSite } from '../../../workflow/jira-url'
 
 const JIRA_URL = 'https://your-domain.atlassian.net/browse/PROJ'
 const GITHUB_URL = 'https://github.com/orgs/FakeOrg/projects/9'
@@ -110,6 +110,14 @@ describe('the URL of a Jira manifest (#1577)', () => {
       expect(boardUrlOf({ tool: 'github-projects', projectUrl })).toBeUndefined()
     }
   )
+
+  it('gives what finds its host in a text, and a host of one word is found only as an address', () => {
+    const finds = (url: string, text: string): boolean | undefined => siteHostPattern(url)?.test(text)
+    expect(finds('http://jira:8080/browse/ABC', 'http://me@JIRA/x')).toBe(true)
+    expect(finds('http://jira:8080/browse/ABC', '- **Tool**: jira')).toBe(false)
+    expect(finds('https://your-domain.atlassian.net./x', 'on your-domain.atlassian.net.')).toBe(true)
+    expect([siteHostPattern(GITHUB_URL), siteHostPattern('')]).toEqual([undefined, undefined])
+  })
 
   it('is left out of a copy, and the block it was read from is not changed', () => {
     const workflow: WorkflowConfig = { tool: 'jira', projectUrl: JIRA_URL, ticketKey }

@@ -311,11 +311,13 @@ describe('after the review of the first version', () => {
   const LINTS = { 'apps/acme-api/commitlint.config.mjs': SHIPPED, 'apps/acme-web/commitlint.config.js': SHIPPED }
   const API = 'apps/acme-api/.saasfoundry.json'
   const WEB = 'apps/acme-web/.saasfoundry.json'
-  const OLD_LINE = '- **Project URL**: https://someone:secret@your-domain.atlassian.net/browse/ABC\n'
+  const OLD_URL = 'HTTPS://someone:secret@your-domain.atlassian.net/browse/ABC'
+  const APP_URL = 'https://jira.example.com/browse/ABC'
+  const lineOf = (url: string): string => `- **Project URL**: ${url}\n`
   const KEY_LINE = '- **Project Key**: ABC\n'
   const section = (line: string, after = ''): string => `# acme\n\n## Workflow System\n\n- **Tool**: jira\n${line}- **Working Branch**: \`develop\`\n${after}\n## Next\n`
   const app = (workflow: Partial<Workflow>): string => JSON.stringify({ ...manifestFor(workflow), projection: { kind: 'multirepo-child', app: 'api', rootProjectName: 'acme' }, modules: {} })
-  const STAYS = 'the site of Jira stays outside the repository'
+  const LEFT = 'These lines still hold the address of a site, and are kept as they are: '
 
   const record = (path: string, content: string): void => {
     const manifest = manifestOf()
@@ -323,29 +325,62 @@ describe('after the review of the first version', () => {
   }
 
   it('the Project URL line the CLI wrote becomes the key line, at the root and in the apps', async () => {
-    light({}, LINTS, 'multirepo')
-    for (const [path, workflow] of [
-      [API, {}],
-      [WEB, {}]
-    ] as const)
-      write(path, app(workflow))
-    const files = ['AGENTS.md', 'apps/acme-api/AGENTS.md', 'apps/acme-web/CLAUDE.md']
-    for (const path of files) write(path, section(OLD_LINE))
-    record('AGENTS.md', section(OLD_LINE))
+    light({ projectUrl: OLD_URL }, LINTS, 'multirepo')
+    write(API, app({ projectUrl: APP_URL }))
+    write(WEB, app({}))
+    // The line of an app is the one of its root or its own
+    const files = { 'AGENTS.md': OLD_URL, 'apps/acme-api/AGENTS.md': APP_URL, 'apps/acme-web/CLAUDE.md': OLD_URL }
+    for (const [path, url] of Object.entries(files)) write(path, section(lineOf(url)))
+    record('AGENTS.md', section(lineOf(OLD_URL)))
 
     const report = (await dryRun()).ticketKey
-    expect(report?.written).toEqual(expect.arrayContaining(files))
+    expect(report?.written).toEqual(expect.arrayContaining(Object.keys(files)))
     expect(report).not.toHaveProperty('siteLines')
-    for (const path of files) expect(read(path)).toBe(section(OLD_LINE))
+    for (const [path, url] of Object.entries(files)) expect(read(path)).toBe(section(lineOf(url)))
 
     const text = await update()
-    for (const path of files) expect(read(path)).toBe(section(KEY_LINE))
+    for (const path of Object.keys(files)) expect(read(path)).toBe(section(KEY_LINE))
     expect(manifestOf().fileHashes?.['AGENTS.md']).toBe(hashFileContent(section(KEY_LINE)))
-    expect(text).toContain(STAYS)
+    expect(text).toContain('Removed workflow.projectUrl from .saasfoundry.json: the key names the project.')
+    expect(text).not.toContain(LEFT)
+    expect(text).not.toMatch(/outside the repository|jira\.example/)
     noSiteIn(text)
   })
 
-  it('a line the project wrote is kept and named by its place, and the site is not said to be outside', async () => {
+  it('a Project URL line changed to another address is kept, and named by its place', async () => {
+    light()
+    const changed = 'https://wiki.example.com/acme'
+    write('AGENTS.md', section(lineOf(changed)))
+    expect((await dryRun()).ticketKey?.siteLines).toEqual([{ file: 'AGENTS.md', line: 7 }])
+    const text = await update()
+    expect(read('AGENTS.md')).toBe(section(`${KEY_LINE}${lineOf(changed)}`))
+    expect(text).toContain(`${LEFT}AGENTS.md (line 7)`)
+    expect(text).not.toContain('wiki.example')
+  })
+
+  it('names every line that holds the old host, in the instructions and README.md of the root and of each app', async () => {
+    light({}, LINTS, 'multirepo')
+    write(API, app({ projectUrl: APP_URL }))
+    write(WEB, app({}))
+    write('AGENTS.md', '# acme\n\nURL du projet: https://your-domain.atlassian.net/browse/ABC\n')
+    write('README.md', '# acme\n\nhttps://other-your-domain.atlassian.net\nhttps://your-domain.atlassian.net.example.com\n[board](HTTPS://me@Your-Domain.Atlassian.NET:443/x)\n')
+    write('apps/acme-api/README.md', 'see jira.example.com\n')
+    write('apps/acme-web/CLAUDE.md', section('').replace('## Next\n', '## Next\n\n- **Project URL**: https://your-domain.atlassian.net\n'))
+    const lines = [
+      { file: 'AGENTS.md', line: 3 },
+      { file: 'README.md', line: 5 },
+      { file: 'apps/acme-api/README.md', line: 1 }
+    ]
+    const report = (await dryRun()).ticketKey
+    expect(report?.siteLines).toEqual([...lines, { file: 'apps/acme-web/CLAUDE.md', line: 11 }])
+    const kept = read('README.md')
+    const text = await update()
+    expect(text).toContain(`${LEFT}AGENTS.md (line 3), README.md (line 5), apps/acme-api/README.md (line 1), apps/acme-web/CLAUDE.md (line 11)`)
+    expect(read('README.md')).toBe(kept)
+    for (const said of [text, JSON.stringify(report)]) expect(said).not.toMatch(/your-domain|jira\.example/i)
+  })
+
+  it('a line the project wrote in the workflow section is kept and named by its place', async () => {
     light()
     const own = section('', '- **Project URL**: https://your-domain.atlassian.net/browse/ABC, ask us for access\n')
     const kept = own.replace('jira\n', `jira\n${KEY_LINE}`)
@@ -365,8 +400,7 @@ describe('after the review of the first version', () => {
 
     for (let run = 0; run < 2; run++) {
       const text = await update()
-      expect(text).toContain('A `Project URL` line still holds the site of Jira: AGENTS.md (line 8), apps/api/AGENTS.md (line 8)')
-      expect(text).not.toContain(STAYS)
+      expect(text).toContain(`${LEFT}AGENTS.md (line 8), apps/api/AGENTS.md (line 8)`)
       noSiteIn(text)
       expect(read('AGENTS.md')).toBe(kept)
     }
@@ -380,7 +414,6 @@ describe('after the review of the first version', () => {
     for (let run = 0; run < 2; run++) {
       const text = await update()
       expect(text).toContain(`workflow.projectUrl still holds the address of a site in ${API}. Remove it there.`)
-      expect(text).not.toContain(STAYS)
       noSiteIn(text)
     }
     expect(manifestOf(WEB).workflow).not.toHaveProperty('projectUrl')
