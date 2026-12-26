@@ -22,6 +22,7 @@ case "$1" in
   get-issue-type) type="TYPE_$(printf '%s' "$2" | tr -c 'A-Za-z0-9_' '_')"; printf '{"name":"%s"}\\n' "\${!type:-sf-story}" ;;
   get-parent) [ -n "\${PARENT:-}" ] || exit 1; printf '%s\\n' "$PARENT" ;;
   list-incomplete-children) echo '[]' ;;
+  get-ticket) echo '{"title":"Delivery","state":"OPEN","boardStatus":"In progress","comments":[]}' ;; # no decision on it (#1531)
   update-status) echo "✓ Ticket $2 → $3" ;;
   *) echo "ok: $*" ;;
 esac

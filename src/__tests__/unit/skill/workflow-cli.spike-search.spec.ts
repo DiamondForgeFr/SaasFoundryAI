@@ -648,4 +648,65 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
       expect(readFileSync(path.join(dir, 'gh-calls.log'), 'utf8')).not.toMatch(/issue view .*comments/)
     })
   })
+
+  // Two guards meet on a spike (#1578): the drift says where it comes from, then a standing decision holds it. Only an adapter that keeps the record knows
+  if (style === 'key') {
+    describe('a spike somebody dragged', () => {
+      const guarded = (): string => readFileSync(path.join(dir, 'guarded-12'), 'utf8')
+      const moved = async (): Promise<boolean> => (await run(['status', id])).stderr.includes('outside the workflow')
+
+      beforeEach(() => {
+        writeFileSync(path.join(dir, 'guarded-12'), 'In progress')
+        wrapBoard(`if [ "$1 $3" = "status --json" ]; then
+  jq -nc --arg s "$(cat "$here/status-12")" --arg r "$(cat "$here/guarded-12")" '{status: $s, record: {status: $r, at: "2026-12-26T10:00:00Z"}, drift: (if $s == $r then null else "moved" end)}'
+  exit
+fi
+if [ "$1" = update-status ]; then
+  [ ! -f "$here/refuses" ] || { echo "Error: the board refused the move" >&2; exit 1; }
+  printf '%s' "$3" > "$here/guarded-12"
+fi`)
+      })
+
+      it('out of In progress still owes its decision, and may go back', async () => {
+        move('Backlog')
+        const kept = await run(['update-status', id, 'Backlog'])
+        expect([kept.code, kept.stderr]).toEqual([2, expect.stringContaining("its last guarded status is 'In progress'")])
+        expect(kept.stderr).toContain('leaves In progress only through it')
+        expect((await run(['update-status', id, 'In progress'])).code).toBe(0)
+        expect([status(), guarded(), await moved()]).toEqual(['In progress', 'In progress', false])
+      })
+
+      it.each([
+        ['park', 'In progress'],
+        ['drop', 'In progress'],
+        ['drop', 'Backlog']
+      ])('after a %s, to %s, is held by the decision, finished again, then revived', async (word, to) => {
+        await decide([word, '--reason', 'Not now'])
+        const target = guarded()
+        move(to)
+        const kept = await run(['update-status', id, to])
+        expect([kept.code, kept.stderr]).toEqual([2, expect.stringContaining(`spike revive ${id} --reason`)])
+        expect(guarded()).toBe(target)
+        // Each refusal names the next command, up to the end
+        const early = await revive()
+        expect([early.code, early.stderr]).toEqual([2, expect.stringContaining(`decide ${id} ${word} --finish`)])
+        await must(['decide', id, word, '--finish'])
+        expect([status(), guarded()]).toEqual([target, target])
+        expect((await revive()).code).toBe(0)
+        expect([issue().state, status(), guarded(), await moved()]).toEqual(['OPEN', 'In progress', 'In progress', false])
+      })
+
+      it('to In progress, after a revival that could not move it, gets its guarded move', async () => {
+        await decide(['park', '--reason', 'Later'])
+        writeFileSync(path.join(dir, 'refuses'), '')
+        expect((await revive()).code).toBe(1)
+        rmSync(path.join(dir, 'refuses'))
+        move('In progress')
+        const written = bodies().length
+        expect((await revive()).code).toBe(0)
+        expect([guarded(), bodies().length, await moved()]).toEqual(['In progress', written, false])
+        expect((await revive()).stdout).toContain('already revived and In progress: nothing to do')
+      })
+    })
+  }
 })

@@ -2369,7 +2369,7 @@ reopening_command() {
   fi
 }
 
-# Whether the spike is already where its decision takes it (`board`, of decide_command), put there by the workflow: one that was dragged
+# Whether the spike is already where its decision or its revival takes it (`board`, of the caller), put there by the workflow: one that was dragged
 # there is moved all the same, so that the move is recorded (#1578). The GitHub adapter gives no drift, and is not asked again.
 decided_spike_is_at() {
   [[ "$board" == "$1" ]] || return 1
@@ -2646,7 +2646,8 @@ spike_revive() {
     revived=$(decide_field Revived)
     [[ -n "$revived" && "$(render_revival "$revived" "$revision")" == "$(cat "$SPIKE_TMP/decided.md")" ]] ||
       decide_refuse 1 "$(decide_ref "$DECIDE_TICKET") has no decision to take back." "If it is not In progress, put it back to work with: workflow-cli.sh update-status ${DECIDE_TICKET} \"In progress\""
-    if [[ "$state" == OPEN && "$board" == "in progress" ]]; then
+    # A spike dragged there after its revival still gets its guarded move (#1578)
+    if [[ "$state" == OPEN ]] && decided_spike_is_at "in progress"; then
       echo "$(decide_ref "$DECIDE_TICKET") is already revived and In progress: nothing to do."
       return 0
     fi
