@@ -37,7 +37,7 @@ const status = async (site: Site, manifest?: unknown) => {
 
 const ISSUE = 'GET /rest/api/3/issue/PROJ-12'
 const MYSELF = 'GET /rest/api/3/myself'
-const COMMANDS = ['status', 'get-labels', 'get-complexity', 'get-issue-type', 'get-parent']
+const COMMANDS = ['status', 'get-labels', 'get-complexity', 'get-issue-type', 'get-parent', 'get-ticket']
 const unread = (ticket: string, error = 'unreadable') => ({ ticket, title: '', state: '', status: '', labels: [], record: null, drift: 'unread', error })
 
 /** An answer of the stub site for PROJ-12, changed by hand. */
@@ -78,7 +78,7 @@ describe('every read of a ticket', () => {
     ['moved to another project', (site) => Object.assign(site, { moved: { 'PROJ-12': 'OTHER-3' }, issues: { 'OTHER-3': issue() } }), 'is not in project PROJ any more'],
     ['that answers with another number', (site) => Object.assign(site, { moved: { 'PROJ-12': 'PROJ-4' } }), 'Jira answered with another ticket than PROJ-12'],
     ['whose project is another one under the same key', (site) => (site.issues['PROJ-12'].project = 'OTHER'), 'is not in project PROJ any more'],
-    ['with a field Jira fails to load', (site) => (site.issues['PROJ-12'].failing = ['labels', 'issuetype', 'parent']), 'HTTP 500'],
+    ['with a field Jira fails to load', (site) => (site.issues['PROJ-12'].failing = ['labels', 'issuetype', 'parent', 'description']), 'HTTP 500'],
     ['that is not there', (site) => delete site.issues['PROJ-12'], 'PROJ-12 was not found'],
     ['behind a token Jira answers with 404', (site) => (delete site.issues['PROJ-12'], (site.answers = { [MYSELF]: 401 })), 'token expired or lacks a scope (HTTP 401)'],
     ['behind an expired token', (site) => (site.answers = { [ISSUE]: 401 }), 'token expired or lacks a scope (HTTP 401)'],

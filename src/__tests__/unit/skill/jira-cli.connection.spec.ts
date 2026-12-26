@@ -684,6 +684,17 @@ describe('what the adapter starts', () => {
     expect(result.stderr.includes('may have been applied')).toBe(count === 1)
   })
 
+  it('never sends a comment again after a 503, even when Jira says when to', async () => {
+    const s = await build()
+    for (let n = 1; n <= 4; n++) answer(s, n, 503, { 'retry-after': '1' })
+
+    const result = await run(probe(s, [`jira_call POST /rest/api/3/issue/PROJ-1/comment '{"body":{}}'`]), [], CLASSIC)
+
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('may have been applied')
+    expect(requests(s)).toHaveLength(1)
+  })
+
   it('retries a POST answered 429 without Retry-After, which Jira did not process', async () => {
     const s = await build()
     answer(s, 1, 429)
