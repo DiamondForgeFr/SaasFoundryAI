@@ -93,6 +93,7 @@ describe('installToolSkill (integration)', () => {
     await expectFileNotExists(join(toolPath, '.env'))
     await expectFileExists(join(toolPath, 'lib/credentials.sh'))
     await expectFileExists(join(toolPath, 'lib/http.sh'))
+    await expectFileExists(join(toolPath, 'lib/adf.jq'))
   })
 
   // ── Does NOT Create .env Without Credentials ──────────────

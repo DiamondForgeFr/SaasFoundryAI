@@ -1,0 +1,463 @@
+# Markdown to ADF (Atlassian Document Format, the text of a Jira description or comment) and back (DS-BRD-007).
+#
+#   jq -n -L <this folder> --rawfile text <file> 'include "adf"; $text | to_adf'
+#   jq -r -L <this folder> 'include "adf"; .fields.description | to_markdown'
+#
+# The text enters by --rawfile or inside the JSON of an answer, never by --arg (it would show in the process list) and never by -R
+# (jq 1.7 breaks a character that falls on a 64 KiB boundary). Text is data: nothing here runs it.
+#
+# What holds, and what a change must keep:
+# - Nothing is lost. Markdown this grammar does not know is written as the text it is; an ADF node to_markdown does not know gives its
+#   text, or says "[content not shown: <type>]".
+# - to_markdown(to_adf(x)) is a normal form: once more changes nothing.
+# - The time is linear. No regular expression is searched along a line (each is anchored with \A), none is global (`gsub` and `match`
+#   with "g" are quadratic in jq 1.7), and the nesting is bounded.
+# - jq 1.7 and 1.8 give the same answer: no builtin newer than 1.7.0 (`trim` and `ltrim` came with 1.7.1). jq 1.7 itself refuses, with an
+#   error, a JSON nested deeper than about 80 nodes.
+
+# ── Text ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# Without what a terminal would act on (C0, DEL, C1) nor the bidirectional overrides that show a text in another order than it has.
+# A line ends with \n.
+def adf_clean:
+  explode
+  | map(select(. == 9 or . == 10 or . == 13 or (. >= 32 and . < 127) or (. > 159 and . < 8234) or (. > 8238 and . < 8294) or . > 8297))
+  | implode
+  | split("\r\n") | join("\n")
+  | split("\r") | join("\n");
+
+def adf_indent: if startswith(" ") then (match("\\A +").length) else 0 end;
+
+def adf_rtrim:
+  if endswith(" ") then
+    explode as $c | .[0:(first(range(($c | length) - 1; -1; -1) | select($c[.] != 32)) // -1) + 1]
+  else . end;
+
+def adf_trim: adf_rtrim | .[adf_indent:];
+
+# The consecutive elements with the same f, as arrays.
+def adf_runs(f):
+  . as $all
+  | map(f) as $of
+  | [range(length) | select(. == 0 or $of[.] != $of[. - 1])] as $starts
+  | range($starts | length)
+  | $all[$starts[.]:($starts[. + 1] // ($all | length))];
+
+# "a``b" cut at the runs of one character: {t: "a"}, {n: 2}, {t: "b"}.
+def adf_cut($char):
+  split($char) as $parts
+  | ($parts | length) as $count
+  | (if $count > 0 and $parts[0] != "" then {t: $parts[0]} else empty end),
+    (foreach range(1; $count) as $i (0;
+      if $i > 1 and $parts[$i - 1] == "" then . + 1 else 1 end;
+      if $parts[$i] != "" then {n: .}, {t: $parts[$i]} elif $i == $count - 1 then {n: .} else empty end));
+
+# ── A line of text to Markdown ───────────────────────────────────────────────────────────────────────────────────────────────────
+#
+# A line is an array of atoms: {v: text, c: code, s: strong, e: em, x: strike, h: address of a link}.
+
+# The shortest fence that is not in the code; a space on each side where Markdown would take one away.
+def adf_code_md:
+  . as $code
+  | (reduce (adf_cut("`") | .n // empty) as $n ({}; .[$n | tostring] = true)) as $used
+  | ("`" * first(range(1; ($used | length) + 2) | select($used[tostring] | not))) as $fence
+  | (if startswith("`") or endswith("`") or (startswith(" ") and endswith(" ") and test("\\A +\\z") == false) then " " else "" end) as $pad
+  | $fence + $pad + $code + $pad + $fence;
+
+# A mark never touches a space: "_ a_" is no emphasis.
+def adf_wrap($mark):
+  adf_trim as $text
+  | if $text == "" then . else .[0:adf_indent] + $mark + $text + $mark + .[adf_rtrim | length:] end;
+
+# {md, k: "S" strong | "N" code, which is never strong | "P" plain}. Bold spreads over the code between two strong texts, or next to one
+# that has a space on that side, which is how "**a `b` c**" is read.
+def adf_strong_md:
+  . as $u
+  | length as $count
+  | [foreach .[] as $x (false; $x.k != "P" and (. or $x.k == "S"); .)] as $before
+  | ([foreach (reverse | .[]) as $x (false; $x.k != "P" and (. or $x.k == "S"); .)] | reverse) as $after
+  | [range($count) | . as $i
+      | ($before[$i] and $after[$i])
+        or ($u[$i].k == "N"
+          and (($i + 1 < $count and $u[$i + 1].k == "S" and ($u[$i + 1].md | startswith(" ")))
+            or ($i > 0 and $u[$i - 1].k == "S" and ($u[$i - 1].md | endswith(" ")))))] as $in
+  | [range($count) | . as $i
+      | ($in[$i] and ($i == 0 or ($in[$i - 1] | not))) as $open
+      | ($in[$i] and ($i + 1 == $count or ($in[$i + 1] | not))) as $close
+      | $u[$i].md
+      | if $open and $close then adf_wrap("**")
+        elif $open then .[0:adf_indent] + "**" + .[adf_indent:]
+        elif $close then adf_rtrim + "**" + .[adf_rtrim | length:]
+        else . end]
+  | join("");
+
+def adf_atom_unit:
+  if .c then {md: (.v | adf_code_md), k: "N"}
+  else {md: (.v as $v | . as $a | $v | if $a.e then adf_wrap("_") else . end | if $a.x then adf_wrap("~~") else . end), k: (if .s then "S" else "P" end)} end;
+
+# PROJ-1 for the address (http or https) of an issue of any Jira Cloud site, null for another address.
+def adf_issue_key:
+  if test("\\A(?i:https?://[a-z0-9-]+\\.atlassian\\.net)/browse/[A-Za-z][A-Za-z0-9_]*-[0-9]+(?:[/?#]|\\z)")
+  then (split("/browse/")[1] | match("\\A[A-Za-z0-9_]+-[0-9]+").string)
+  else null end;
+
+def adf_link_unit:
+  .[0].h as $href
+  | (map(.v) | join("")) as $text
+  | ($href | adf_issue_key) as $key
+  | any(.[]; .c) as $code
+  | map(adf_atom_unit) as $units
+  | (if any($units[]; .k == "P") then "P" elif any($units[]; .k == "S") then "S" else "N" end) as $k
+  | (if $k == "P" then ($units | adf_strong_md) else ($units | map(.md) | join("")) end) as $md
+  | {k: $k, md: (
+      if $key != null then (if $text == $href then $key elif $text == $key then $md else "[" + $md + "](" + $key + ")" end)
+      elif $text == $href and ($code | not) then $href
+      else "[" + $md + "](" + $href + ")" end)};
+
+def adf_line_md:
+  [adf_runs(.h) | if .[0].h == null then .[] | adf_atom_unit else adf_link_unit end] | adf_strong_md;
+
+# ── A line of Markdown to atoms ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+# Code first: nothing inside it is Markdown. A run of backticks closes at the next run of the same length; without one it is text.
+def adf_read_code:
+  if contains("`") | not then [{t: .}]
+  else
+    [adf_cut("`")] as $k
+    | ($k | length) as $count
+    | ([foreach range($count - 1; -1; -1) as $i ({seen: {}, at: null};
+          ($k[$i].n | if . == null then null else tostring end) as $n
+          | if $n == null then .at = null else .at = .seen[$n] | .seen[$n] = $i end;
+          .at)] | reverse) as $end
+    | [foreach range($count) as $i ({skip: -1, out: null};
+          if $i <= .skip then .out = null
+          elif $k[$i].t != null then .out = $k[$i]
+          elif $end[$i] == null then .out = {t: ("`" * $k[$i].n)}
+          else
+            .skip = $end[$i]
+            | .out = {c: ($k[$i + 1:$end[$i]] | map(.t // ("`" * .n)) | join("")
+                | if startswith(" ") and endswith(" ") and (test("\\A +\\z") | not) then .[1:-1] else . end)}
+          end;
+          .out // empty)]
+  end;
+
+def adf_cut_brackets:
+  if .t == null then .
+  else
+    .t | split("[") | . as $parts
+    | range(length) as $i
+    | (if $i > 0 then {b: "["} else empty end),
+      ($parts[$i] | split("]") | . as $in | range(length) as $j
+        | (if $j > 0 then {b: "]"} else empty end), (if $in[$j] != "" then {t: $in[$j]} else empty end))
+  end;
+
+# [text](address), for http, https and mailto only. The text holds no bracket outside code; an image is not a link.
+def adf_read_links:
+  if any(.[]; .t != null and (.t | contains("]("))) | not then .
+  else
+    [.[] | adf_cut_brackets] as $k
+    | ($k | length) as $count
+    | ([foreach range($count - 1; -1; -1) as $i ({open: null, out: null};
+          if $k[$i].b == "]" then
+            .out = null
+            | .open = (($k[$i + 1].t // "")
+                | if startswith("(") then (capture("\\A\\((?<href>(?i:https?://|mailto:)(?>(?:[^\\s()<>]|\\([^\\s()<>]*\\))+))\\)") // null) else null end
+                | if . == null then null else {href, end: $i, cut: ((.href | length) + 2)} end)
+          elif $k[$i].b == "[" then
+            .out = (if .open != null
+                and (($i > 0 and ($k[$i - 1].t // "" | endswith("!"))) | not)
+                and any($k[$i + 1:.open.end][]; .c != null or (.t | test("\\A *[^ ]")))
+              then .open else null end)
+            | .open = null
+          else .out = null end;
+          .out)] | reverse) as $links
+    | [foreach range($count) as $i ({in: null, id: null, cut: 0, out: null};
+          $k[$i] as $x
+          | if $links[$i] != null then .in = $links[$i] | .id = $i | .out = null
+            elif .in != null and .in.end == $i then .cut = .in.cut | .in = null | .id = null | .out = null
+            elif .cut > 0 then .out = {t: $x.t[.cut:]} | .cut = 0
+            else .out = (if $x.b != null then {t: $x.b} else $x end) + (if .in != null then {h: .in.href, id: .id} else {} end) end;
+          .out // empty | select(.t != ""))]
+  end;
+
+# **bold**, inside a link or around it, never across its edge. An opening ** has no space after it, a closing one none before.
+def adf_read_strong:
+  if any(.[]; .t != null and (.t | contains("**"))) | not then map({v: (.c // .t), c: (.c != null), s: false, h})
+  else
+    [.[] | . as $x | if .t == null then . else .t | adf_cut("*") | (if .n == 1 then {t: "*"} else . end) + ($x | {h, id}) end] as $k
+    | ($k | length) as $count
+    | def beside($i; $j; blank):
+        if $j < 0 or $j >= $count then false
+        elif $k[$j].id != $k[$i].id then $k[$i].id == null
+        elif $k[$j].t != null then $k[$j].t | blank | not
+        else true end;
+      ([foreach range($count - 1; -1; -1) as $i ({id: null, line: null, link: null, out: null};
+          $k[$i] as $x
+          | (if $x.id == null then "line" else "link" end) as $scope
+          | (if $x.id != .id then .link = null | .id = $x.id else . end)
+          | if $x.n == null then .out = null
+            else .out = .[$scope] | if beside($i; $i - 1; endswith(" ")) then .[$scope] = $i else . end end;
+          .out)] | reverse) as $end
+    | [foreach range($count) as $i ({line: null, link: null, out: null};
+          $k[$i] as $x
+          | (if $x.id == null then "line" else "link" end) as $scope
+          | if $x.n == null then .out = {v: ($x.c // $x.t), c: ($x.c != null), s: ($x.c == null and (.line != null or .link != null))}
+            elif .[$scope] == $i then .out = {v: ("*" * ($x.n - 2)), c: false, s: true} | .[$scope] = null
+            elif .[$scope] == null and $end[$i] != null and beside($i; $i + 1; startswith(" ")) then
+              .[$scope] = $end[$i] | .out = {v: ("*" * ($x.n - 2)), c: false, s: true}
+            else .out = {v: ("*" * $x.n), c: false, s: (.line != null or .link != null)} end
+          | .out.h = $x.h;
+          .out | select(.v != null and .v != ""))]
+  end;
+
+def adf_read_line:
+  adf_read_code | adf_read_links | adf_read_strong
+  | [adf_runs([.c, .s, .h]) | .[0] + {v: (map(.v) | join(""))}];
+
+# The atoms of a line. When its Markdown would not be read again as itself (marks that touch once others are gone), the whole line stays
+# text: that is what makes the normal form stable, whatever the line.
+def adf_atoms:
+  if (contains("`") or contains("**") or contains("](")) | not then [{v: ., c: false, s: false, h: null}]
+  else
+    . as $line
+    | adf_read_line as $atoms
+    | ($atoms | adf_line_md) as $md
+    | def marks: [adf_runs([.c, .s]) | .[0] | [.c, .s]];
+      if $md == $line or ($md | adf_read_line | adf_line_md == $md and marks == ($atoms | marks)) then $atoms else [{v: $line, c: false, s: false, h: null}] end
+  end;
+
+def adf_text_nodes:
+  if . == "" then empty
+  else
+    adf_atoms[]
+    | [(if .h != null then {type: "link", attrs: {href: .h}} else empty end), (if .c then {type: "code"} else empty end), (if .s then {type: "strong"} else empty end)] as $marks
+    | {type: "text", text: .v} + (if $marks == [] then {} else {$marks} end)
+  end;
+
+# ── Blocks of Markdown ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+#
+# Two contexts, as the schema wants them: the document, and the inside of a quote or of a list item, which takes paragraphs, lists and
+# code only. A heading, a rule or a quote stays text there, and so does a list below the sixth level.
+
+def adf_marker($indent; $width; $of):
+  ((.[$width:] | adf_indent)) as $spaces
+  | if .[$width + $spaces:] == "" then $of + {k: "list", c: ($indent + $width + 1), t: ""}
+    elif $spaces > 4 then $of + {k: "list", c: ($indent + $width + 1), t: .[$width + 1:]}
+    else $of + {k: "list", c: ($indent + $width + $spaces), t: .[$width + $spaces:]} end;
+
+# The block a line opens, null for text.
+def adf_opens($indent; $inside; $depth):
+  if $indent > 3 then null
+  else
+    .[$indent:]
+    | .[0:1] as $c
+    | if $c == "`" and test("\\A`{3,}[^`]*\\z") or $c == "~" and startswith("~~~") then
+        match(if $c == "`" then "\\A`+" else "\\A~+" end).length as $n
+        | {k: "code", open: true, char: $c, n: $n, indent: $indent, info: (.[$n:] | adf_trim), fence: true}
+      elif ($inside | not) and $c == "#" and test("\\A#{1,6}(?: |\\z)") then
+        match("\\A#+").length as $n | {k: "heading", level: $n, t: (.[$n:] | adf_trim)}
+      elif ($inside | not) and $c == ">" then {k: "quote", t: (.[1:] | ltrimstr(" "))}
+      elif ($inside | not) and ($c == "-" or $c == "*" or $c == "_") and test("\\A(?:-{3,}|\\*(?: *\\*){2,}|_(?: *_){2,}) *\\z") then {k: "rule"}
+      elif $depth < 6 and ($c == "-" or $c == "*" or $c == "+") and (.[1:2] == " " or .[1:2] == "") then
+        adf_marker($indent; 1; {ordered: false})
+      elif $depth < 6 and test("\\A[0-9]{1,9}\\.(?: |\\z)") then
+        match("\\A[0-9]+").length as $n | adf_marker($indent; $n + 1; {ordered: true, order: (.[0:$n] | tonumber)})
+      else null end
+  end;
+
+# | --- | :--: |
+def adf_table_rule:
+  contains("|") and contains("-") and test("\\A[ |:-]+\\z")
+  and (split("|")
+    | (if (.[0] | adf_trim) == "" then .[1:] else . end)
+    | (if length > 0 and (.[-1] | adf_trim) == "" then .[0:-1] else . end)
+    | length > 0 and all(.[]; test("\\A *:?-+:? *\\z")));
+
+# Each line with the block it belongs to: `new` opens a block, `item` an item of the list.
+def adf_scan($inside; $depth):
+  . as $lines
+  | foreach range(length) as $i ({k: "none"};
+      . as $was
+      | $lines[$i] as $l
+      | ($l | adf_indent) as $indent
+      | if $was.open then
+          if $indent < 4 and ($l[$indent:] | startswith($was.char * $was.n) and (adf_rtrim | split($was.char) | all(.[]; . == "")))
+          then {k: "code", fence: true}
+          else $was | del(.new, .fence) | .t = $l[([$indent, .indent] | min):] end
+        elif $indent == ($l | length) then
+          if $was.k == "list" then {k: "list", ordered: $was.ordered, c: $was.c, t: $l[$was.c:]} else {k: "none"} end
+        # Four spaces are enough to stay in an item: a paragraph that far in would be read as part of it.
+        elif $was.k == "list" and $indent >= ([$was.c, 4] | min) then {k: "list", ordered: $was.ordered, c: $was.c, t: $l[([$was.c, $indent] | min):]}
+        else
+          ($l | adf_opens($indent; $inside; $depth)) as $opens
+          | if $opens != null and ($was.k == "paragraph" and $opens.k == "list" and ($opens.t == "" or ($opens.ordered and $opens.order != 1)) | not) then
+              if $opens.k == "list" and $was.k == "list" and $opens.ordered == $was.ordered then $opens + {item: true}
+              elif $opens.k == "quote" and $was.k == "quote" then $opens
+              else $opens + {new: true} end
+            elif $opens == null and $indent < 4 and $was.k != "table" and ($l | contains("|")) and $i + 1 < ($lines | length) and ($lines[$i + 1] | adf_table_rule)
+            then {k: "table", new: true, t: $l}
+            elif $was.k == "table" and ($l | contains("|")) then {k: "table", t: $l}
+            elif $was.k == "paragraph" then {k: "paragraph", t: $l}
+            else {k: "paragraph", new: true, t: $l} end
+        end);
+
+# A cut before each element where f holds.
+def adf_cut_before(f):
+  . as $all
+  | [range(length) | select($all[.] | f)] as $starts
+  | range($starts | length)
+  | $all[$starts[.]:($starts[. + 1] // ($all | length))];
+
+def adf_code_node($language):
+  {type: "codeBlock"} + (if $language == null then {} else {attrs: {$language}} end) + {content: (if . == "" then [] else [{type: "text", text: .}] end)};
+
+def adf_blocks($inside; $depth):
+  [adf_scan($inside; $depth)]
+  | adf_cut_before(.new)
+  | .[0] as $first
+  | if $first.k == "paragraph" then
+      [.[] | select(.k == "paragraph") | .t | adf_rtrim]
+      | (if (.[0] | adf_indent) < 4 then .[0] |= .[adf_indent:] else . end)
+      | . as $lines
+      | {type: "paragraph", content: [range(length) | (if . > 0 then {type: "hardBreak"} else empty end), ($lines[.] | adf_text_nodes)]}
+    elif $first.k == "heading" then {type: "heading", attrs: {level: $first.level}, content: [$first.t | adf_text_nodes]}
+    elif $first.k == "rule" then {type: "rule"}
+    elif $first.k == "table" then map(select(.k == "table") | .t) | join("\n") | adf_code_node(null)
+    elif $first.k == "code" then
+      # What follows the language on the line of the fence has no place in ADF: it goes before the block, as code.
+      (($first.info | split(" ") | .[0] // "") | if test("\\A[A-Za-z0-9+#._-]{1,30}\\z") then . else null end) as $language
+      | ($first.info[($language // "" | length):] | adf_trim) as $rest
+      | (if $rest == "" then empty else {type: "paragraph", content: [{type: "text", text: $rest, marks: [{type: "code"}]}]} end),
+        (map(select(.k == "code" and (.fence | not)) | .t) | join("\n") | adf_code_node($language))
+    elif $first.k == "quote" then
+      {type: "blockquote", content: ([.[] | select(.k == "quote") | .t] | [adf_blocks(true; $depth)] | if . == [] then [{type: "paragraph", content: []}] else . end)}
+    else
+      {type: (if $first.ordered then "orderedList" else "bulletList" end)}
+      + (if $first.ordered then {attrs: {order: $first.order}} else {} end)
+      + {content: [adf_cut_before(.new or .item)
+          | {type: "listItem", content: ([.[] | select(.k == "list") | .t] | [adf_blocks(true; $depth + 1)] | if . == [] then [{type: "paragraph", content: []}] else . end)}]}
+    end;
+
+# Markdown (a string, null for none) to an ADF document.
+def to_adf:
+  (. // "") | adf_clean | split("\t") | join("    ") | split("\n")
+  | {version: 1, type: "doc", content: [adf_blocks(false; 0)]};
+
+# ── ADF to Markdown ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def adf_string: if type == "string" then adf_clean else "" end;
+def adf_attr($name): ((if type == "object" then .attrs else null end) | if type == "object" then .[$name] else null end) | if type == "number" then tostring else . end | adf_string;
+def adf_type: (if type == "object" then .type else null end) | adf_string | if . == "" then "unknown" else . end | split("\n") | join(" ");
+def adf_children: if type == "object" and (.content | type) == "array" then .content else [] end;
+def adf_not_shown: "[content not shown: " + adf_type + "]";
+
+def adf_is_inline:
+  adf_type | . == "text" or . == "hardBreak" or . == "mention" or . == "emoji" or . == "date" or . == "status" or . == "inlineCard" or . == "placeholder"
+    or . == "mediaInline" or . == "inlineExtension";
+
+def adf_address: split("\n") | join("") | adf_trim | adf_issue_key // .;
+
+# The text a node gives by itself; null when it only holds others, or when nothing here knows it.
+def adf_own_text:
+  adf_type as $type
+  | if $type == "text" then .text | adf_string
+    elif $type == "hardBreak" then "\n"
+    elif $type == "rule" then ""
+    elif $type == "mention" then "@someone"
+    elif $type == "media" or $type == "mediaInline" then "[attachment]"
+    elif $type == "date" then
+      adf_attr("timestamp") as $at | (try ($at | tonumber / 1000 | floor | todate | .[0:10]) catch $at) | if . == "" then null else . end
+    elif $type == "inlineCard" or $type == "blockCard" or $type == "embedCard" then adf_attr("url") | if . == "" then null else adf_address end
+    elif $type == "emoji" then [adf_attr("text"), adf_attr("shortName")] | map(select(. != "")) | .[0]
+    elif adf_children != [] then null
+    else [(if type == "object" then .text else null end | adf_string), adf_attr("text"), adf_attr("title")] | map(select(. != "")) | .[0] end;
+
+def adf_may_be_empty:
+  adf_type | . == "paragraph" or . == "heading" or . == "codeBlock" or . == "listItem" or . == "tableCell" or . == "tableHeader" or . == "taskItem"
+    or . == "decisionItem" or . == "caption" or . == "layoutColumn" or . == "doc" or . == "text" or . == "expand" or . == "nestedExpand" or . == "panel";
+
+# Everything below a node on one line, for what is nested too deep or has no other place.
+def adf_flat:
+  [recurse(adf_children[]) | . as $node | adf_own_text // (if adf_children == [] and (adf_may_be_empty | not) then adf_not_shown else empty end)
+    | split("\n") | join(" ") | select(. != "")]
+  | join(" ");
+
+def adf_node_atoms:
+  if adf_type == "text" then
+    [.marks | arrays | .[] | objects] as $marks
+    | (.text | adf_string) as $text
+    | ([$marks[] | select(.type == "link") | adf_attr("href") | split("\n") | join("") | adf_trim | select(. != "")] | .[0]) as $href
+    | {v: $text, c: any($marks[]; .type == "code"), s: any($marks[]; .type == "strong"), e: any($marks[]; .type == "em"), x: any($marks[]; .type == "strike"), h: $href}
+  elif adf_is_inline then {v: (adf_own_text // (adf_flat | if . == "" then null else . end) // adf_not_shown)}
+  else {v: adf_flat} end;
+
+# Inline nodes to an array of lines.
+def adf_inline_lines:
+  [.[] | adf_node_atoms | . as $atom | .v | split("\n") | . as $parts | range(length) | (if . > 0 then {cut: true} else empty end), ($atom + {v: $parts[.]})
+    | select(.cut or .v != "")]
+  | [{cut: true}] + .
+  | [adf_cut_before(.cut) | .[1:] | [adf_runs([.c, .s, .e, .x, .h]) | .[0] + {v: (map(.v) | join(""))}] | adf_line_md];
+
+def adf_indented($width): (" " * $width) as $pad | split("\n") | .[0:1] + (.[1:] | map(if . == "" then . else $pad + . end)) | join("\n");
+
+def adf_item($marker): if startswith("\n") or . == "" then $marker + adf_indented($marker | length + 1) else $marker + " " + adf_indented($marker | length + 1) end;
+
+def adf_is_list: . == "bulletList" or . == "orderedList" or . == "taskList" or . == "decisionList";
+
+# A list goes right under its paragraph only where Markdown lets it interrupt one.
+def adf_join_item:
+  . as $all
+  | [range(length) | $all[.] as $b
+      | (if . == 0 then ""
+         elif $all[. - 1].type == "paragraph" and ($b.type | adf_is_list) and ($b.md | test("\\A(?:- |1\\. )")) then "\n"
+         else "\n\n" end) + $b.md]
+  | join("");
+
+# A node, or an array of nodes, to blocks {type, md}.
+def adf_block_md($depth):
+  def inside: adf_children | adf_block_md($depth + 1);
+  def item($marker): [inside] | (.[0:1] + (.[1:] | map(select(.md != "")))) | adf_join_item | adf_item($marker);
+  if type == "array" then
+    adf_runs(adf_is_inline)
+    | if .[0] | adf_is_inline then {type: "paragraph", md: (adf_inline_lines | join("\n"))} else .[] | adf_block_md($depth) end
+  else
+    adf_type as $type
+    | if $depth > 20 then {$type, md: adf_flat}
+      elif $type == "paragraph" then {$type, md: (adf_children | adf_inline_lines | join("\n"))}
+      elif $type == "heading" then
+        (.attrs | if type == "object" then .level else null end | if type == "number" then [[floor, 1] | max, 6] | min else 1 end) as $level
+        | {$type, md: ("#" * $level + " " + (adf_children | adf_inline_lines | join(" ")) | adf_rtrim)}
+      elif $type == "codeBlock" then
+        ([adf_children[] | adf_own_text // adf_flat] | join("")) as $code
+        | ("`" * ([3, ($code | adf_cut("`") | .n // empty | . + 1)] | max)) as $fence
+        | {$type, md: ($fence + (adf_attr("language") | if test("\\A[A-Za-z0-9+#._-]{1,30}\\z") then . else "" end) + "\n" + (if $code == "" then "" else $code + "\n" end) + $fence)}
+      elif $type == "rule" then {$type, md: "---"}
+      elif $type == "blockquote" then
+        {$type, md: ([inside | .md] | join("\n\n") | if . == "" then ">" else split("\n") | map(if . == "" then ">" else "> " + . end) | join("\n") end)}
+      elif $type == "bulletList" or $type == "decisionList" then {$type, md: ([adf_children[] | item("-")] | join("\n"))}
+      elif $type == "orderedList" then
+        (.attrs | if type == "object" then .order else null end | if type == "number" and . >= 0 then floor else 1 end) as $order
+        | adf_children as $items
+        | {$type, md: ([range($items | length) as $i | $items[$i] | item(([$order + $i, 999999999] | min | tostring) + ".")] | join("\n"))}
+      elif $type == "taskList" then
+        {$type, md: ([adf_children[]
+          | if adf_type == "taskList" then adf_block_md($depth + 1).md | split("\n") | map("  " + .) | join("\n")
+            else (if adf_attr("state") == "DONE" then "[x]" else "[ ]" end) as $box | [inside | .md] | join("\n\n") | $box + " " + . | adf_item("-") end] | join("\n"))}
+      elif $type == "table" then
+        [adf_children[] | [adf_children[] | [inside | .md | select(. != "")] | join(" ") | split("\n") | join(" ") | split("|") | join("\\|")]] as $rows
+        | ($rows | map(length) | max // 0) as $width
+        | if $width == 0 then {$type, md: adf_not_shown}
+          else {$type, md: ($rows | map("| " + (. + [range($width - length) | ""] | join(" | ")) + " |") | .[0:1] + ["|" + " --- |" * $width] + .[1:] | join("\n"))} end
+      elif adf_is_inline then {type: "paragraph", md: ([.] | adf_inline_lines | join("\n"))}
+      elif adf_children != [] then
+        # A panel, an expand, a layout, or a node this file does not know: its title if it has one, then what it holds.
+        (adf_attr("title") | select(. != "") | {type: "paragraph", md: .}), ([inside] | if any(.[]; .md != "") or ($type | {type: .} | adf_may_be_empty) then .[] else {type: "paragraph", md: ({$type} | adf_not_shown)} end)
+      else {type: "paragraph", md: (adf_own_text // (if adf_may_be_empty then "" else adf_not_shown end))} end
+  end;
+
+# An ADF document to Markdown. Jira answers null where there is no text; a plain string is given back without control characters.
+def to_markdown:
+  if . == null then ""
+  elif type == "string" then adf_clean
+  elif type == "object" then [(if adf_type == "doc" then adf_children else [.] end) | adf_block_md(0) | .md | select(. != "")] | join("\n\n")
+  else [adf_block_md(0) | .md | select(. != "")] | join("\n\n") end;
