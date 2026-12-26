@@ -27,6 +27,8 @@ interface Ticket {
   /** Its description and its comments, as Markdown. Every one of them is text that is a paragraph in Jira. */
   body?: string
   comments?: string[]
+  /** Its children, numbered from 21. */
+  children?: Partial<Ticket>[]
 }
 const TICKET: Ticket = { title: 'Sample ticket', status: 'In Progress', labels: ['complexity: medium', 'nature:internal', 'ui'], type: 'sf-story', parent: 'Sample epic' }
 /** Ticket 12 as both tools hold it, or no such ticket, or a tool that answers nothing. */
@@ -46,8 +48,12 @@ for arg in "$@"; do [ "$previous" = --jq ] && filter="$arg"; previous="$arg"; do
 case "$*" in
   "repo view"*) echo '{"nameWithOwner":"FakeOrg/FakeRepo"}' | jq -r "\${filter:-.}"; exit 0 ;;
   *issueType*) file=type ;;
-  *projectItems*) file=board ;;
+  *projectItems*) [[ "$*" =~ \\ n=([0-9]+) ]]; file="board-\${BASH_REMATCH[1]}" ;;
   *"/issues/12/parent"*) file=parent ;;
+  *"/issues/12/sub_issues"*) file=children ;;
+  "project item-list 42 "*) file=items ;;
+  "project view 42 "*) echo '{"id":"dummy"}'; exit 0 ;;
+  "project field-list 42 "*) echo '{"fields":[{"name":"Status","id":"dummy","options":[]}]}'; exit 0 ;;
   "issue view 12 --json labels"*) file=labels ;;
   "issue view 12 --json title,body" | "issue view 12 --json number,title,body,state,"*) file=ticket ;;
   "issue comment 12 --body-file "*) [ -f "${github}/labels" ] && grep -q '[^[:space:]]' "$5"; exit ;;
@@ -79,24 +85,19 @@ async function onGithub(world: World, args: string[]): Promise<Output> {
     if (body !== null) writeFileSync(path.join(github, file), JSON.stringify(body))
   }
   const ticket = typeof world === 'string' ? null : { ...TICKET, ...world }
-  const column = ticket?.column ?? ticket?.status
-  const field = column ? { name: column } : null
   const absent = { data: { repository: { issue: null } } }
+  const boardOf = ({ title, status, column }: Ticket): unknown => {
+    const name = column ?? status
+    const nodes = [{ id: 'x', project: { number: 42 }, fieldValueByName: name ? { name } : null }]
+    return { data: { repository: { issue: { title, state: status === 'Done' ? 'CLOSED' : 'OPEN', projectItems: { nodes } } } } }
+  }
   put('type', ticket ? { data: { repository: { issue: { issueType: { name: ticket.type } } } } } : world === 'absent' ? absent : null)
-  put(
-    'board',
-    ticket
-      ? {
-          data: {
-            repository: {
-              issue: { title: ticket.title, state: ticket.status === 'Done' ? 'CLOSED' : 'OPEN', projectItems: { nodes: [{ id: 'x', project: { number: 42 }, fieldValueByName: field }] } }
-            }
-          }
-        }
-      : world === 'absent'
-        ? absent
-        : null
-  )
+  put('board-12', ticket ? boardOf(ticket) : world === 'absent' ? absent : null)
+  const children = (ticket?.children ?? []).map((child, index) => ({ number: 21 + index, ticket: { ...TICKET, ...child } }))
+  for (const child of children) put(`board-${child.number}`, boardOf(child.ticket))
+  put('children', ticket ? [children.map(({ number }) => ({ number }))] : null)
+  const items = (ticket ? [{ number: 12, ticket }, ...children] : []).map(({ number, ticket: { title, status, column } }) => ({ status: column ?? status ?? undefined, content: { number, title } }))
+  put('items', world === 'down' ? null : { totalCount: items.length, items })
   put('labels', ticket ? { labels: ticket.labels.map((name) => ({ name })) } : null)
   put('parent', ticket?.parent ? { number: 4, title: ticket.parent } : null)
   put(
@@ -115,7 +116,7 @@ async function onGithub(world: World, args: string[]): Promise<Output> {
       : null
   )
   try {
-    const env = { ...process.env, PATH: `${github}/bin:${process.env.PATH}`, NO_COLOR: '1' }
+    const env = { ...process.env, PATH: `${github}/bin:${process.env.PATH}`, NO_COLOR: '1', SF_CACHE_DIR: path.join(github, 'cache') }
     return { code: 0, stdout: (await execFileP('/bin/bash', [GITHUB, ...args.map((arg) => arg.replace('PROJ-', ''))], { cwd: github, env })).stdout }
   } catch (error) {
     const failed = error as { code: number; stdout: string }
@@ -128,21 +129,24 @@ const adf = (text: string): unknown => ({ version: 1, type: 'doc', content: [{ t
 async function onJira(world: World, args: string[]): Promise<Output> {
   const manifest = manifestOf('solo')
   const site: Site = siteOf('team-managed', 'solo')
-  if (world === 'down') site.answers = { 'GET /rest/api/3/issue/': 500 }
+  if (world === 'down') site.answers = { 'GET /rest/api/3/issue/': 500, 'POST /rest/api/3/search/jql': 500 }
   if (typeof world !== 'string') {
-    const ticket = { ...TICKET, ...world }
     const jira = manifest.workflow.jira as NonNullable<typeof manifest.workflow.jira>
-    const status = ticket.status === null ? '10042' : jira.statuses[ticket.status].id
-    const issue: SiteIssue = {
+    // Two statuses the workflow does not map, the second one in the Done category
+    site.statuses.push({ id: '10043', name: 'Abandon', category: 'DONE' })
+    const issueOf = (ticket: Ticket): SiteIssue => ({
       summary: ticket.title,
-      status,
       type: jira.types[ticket.type]?.id ?? '10042',
+      status: ticket.column === 'Cancelled' ? '10043' : ticket.status === null ? '10042' : jira.statuses[ticket.status].id,
       labels: ticket.typed ?? ticket.labels.map((label) => label.replace(': ', ':')),
       description: ticket.body === undefined ? null : adf(ticket.body),
       comments: (ticket.comments ?? []).map((body, index) => ({ id: String(30001 + index), body: adf(body) })),
       properties: { 'sf.workflow': { status: ticket.status, at: '2026-12-26T10:00:00Z', by: 'workflow-cli' } }
-    }
+    })
+    const ticket = { ...TICKET, ...world }
+    const issue = issueOf(ticket)
     site.issues = { 'PROJ-12': issue }
+    ticket.children?.forEach((child, index) => (site.issues[`PROJ-${21 + index}`] = { ...issueOf({ ...TICKET, ...child }), parent: 'PROJ-12' }))
     if (ticket.parent !== null) {
       issue.parent = 'PROJ-4'
       site.issues['PROJ-4'] = { ...issue, summary: ticket.parent, parent: undefined }
@@ -168,6 +172,11 @@ function differences(before: Output, after: Output): string[] {
   if (before.code !== after.code) found.push(`exit ${before.code} is ${after.code}`)
   const [a, b] = [parsed(before.stdout), parsed(after.stdout)]
   if (before.stdout === '' && typeOf(b) === 'object') return [...found, `an object with error ${String((b as { error?: unknown }).error)}: only in Jira`]
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return [...found, `${a.length} in the list, ${b.length} in Jira`]
+    const pairs = a.map((entry, index) => differences({ code: 0, stdout: JSON.stringify(entry) }, { code: 0, stdout: JSON.stringify(b[index]) }))
+    return [...new Set([...found, ...pairs.flat()])]
+  }
   if (typeOf(a) !== 'object' || typeOf(b) !== 'object') {
     if (canonical(before.stdout) !== canonical(after.stdout)) found.push(`${JSON.stringify(before.stdout)} is ${JSON.stringify(after.stdout)}`)
     return found
@@ -188,6 +197,8 @@ const text = (ticket: string, status: string): string => JSON.stringify(`Issue $
 /** The address of a Jira ticket would name the site. */
 const TICKET_JSON = ['number: number is string', 'url: string is null']
 const AUTHORS = `comments: ${JSON.stringify(['one', 'two'].map((body) => ({ body, authorAssociation: 'MEMBER' })))} is ${JSON.stringify(['one', 'two'].map((body) => ({ body, authorAssociation: null })))}`
+const row = (ticket: string, status: string): string => JSON.stringify(`${ticket} [${status}] Sample ticket\n`)
+const LISTED: World = { parent: null, children: [{ status: 'Done' }] }
 const NO_LABELS: World = { labels: [] }
 const PARKED: World = { status: null, column: 'Parked' }
 const TWO_LEVELS: World = { labels: ['complexity: low', 'ui', 'complexity: complex'] }
@@ -255,12 +266,28 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     // GitHub says no after the call, Jira before it: exit 2 is "nothing was sent"
     ['comment PROJ-12 blank.md', 'an empty text', {}, ['exit 1 is 2']],
     ['comment PROJ-12 long.md', 'a text too long for both', {}, []],
-    ['comment PROJ-12', 'no text', {}, []]
+    ['comment PROJ-12', 'no text', {}, []],
+    ['list-incomplete-children PROJ-12', 'a ticket with no child', {}, []],
+    ['list-incomplete-children PROJ-12', 'open and finished children', { children: [{}, { status: 'Done' }, { status: 'Backlog' }] }, ['number: number is string']],
+    ['list-incomplete-children PROJ-12', 'finished children only', { children: [{ status: 'Done' }, { status: 'Done' }] }, []],
+    ['list-incomplete-children PROJ-12', 'a child on no column', { children: [{ status: null }] }, ['number: number is string']],
+    ['list-incomplete-children PROJ-12', 'a child on a column the workflow does not declare', { children: [PARKED] }, ['number: number is string', 'status: string is null']],
+    // DS-BRD-008: in Jira a child is finished when its status is in the Done category, whatever the status
+    ['list-incomplete-children PROJ-12', 'a child given up', { children: [{ status: null, column: 'Cancelled' }] }, ['1 in the list, 0 in Jira']],
+    ['list-incomplete-children PROJ-12', 'no such ticket', 'absent', []],
+    ['list-incomplete-children PROJ-12', 'a failed read', 'down', []],
+    ['list', 'two tickets', LISTED, []],
+    ['list', 'a ticket on no column', { ...LISTED, status: null, children: [] }, [`${row('#12', 'no status')} is ${row('PROJ-12', 'not mapped: 10042')}`]],
+    ['list', 'no ticket', 'absent', []],
+    ['list', 'a failed read', 'down', []],
+    ['list done', 'a status in another case', LISTED, []],
+    // A status that does not exist is a mistake of the reader, not an empty column
+    ['list Parked', 'a status the workflow does not declare', LISTED, ['exit 0 is 1']]
   ])('%s, for %s', async (command, _name, world, expected) => {
     const args = command.split(' ')
     const before = await onGithub(world, args)
     // A stub of GitHub that broke would agree with a Jira that fails
-    if (typeof world !== 'string' && world.parent !== null && !/(missing|blank|long)\.md$|^comment PROJ-12$/.test(command)) expect(before).toMatchObject({ code: 0 })
+    if (typeof world !== 'string' && (args[0] !== 'get-parent' || world.parent !== null) && !/(missing|blank|long)\.md$|^comment PROJ-12$/.test(command)) expect(before).toMatchObject({ code: 0 })
     expect(differences(before, await onJira(world, args)).sort()).toEqual([...expected].sort())
   })
 })

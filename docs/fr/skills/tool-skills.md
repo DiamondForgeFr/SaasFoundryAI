@@ -311,11 +311,28 @@ du statut Jira.
 | Jira le refuse                                                             | Elle sort avec `1`, et dit que rien n'a été enregistré et pourquoi                                                                    |
 | La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx, un signal) | Elle sort avec `1`, et dit qu'elle ne sait pas. Elle ne renvoie jamais le commentaire : lisez le ticket avant de relancer la commande |
 
+### Lister les tickets
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh list "In progress"                  # les tickets du projet ; sans statut, tous
+.claude/skills/sf-tool-jira/jira-cli.sh list-incomplete-children PROJ-4     # les enfants d'un ticket qui ne sont pas terminés, en JSON
+```
+
+Un enfant est terminé quand son statut est dans la catégorie Terminé de Jira, quel que soit son nom : un ticket en `Cancelled` compte comme terminé si vous avez mis ce statut dans la catégorie. Un
+enfant d'un autre projet compte aussi, sous sa propre clé.
+
+La recherche de Jira peut avoir quelques secondes de retard. `list` montre ce qu'elle contient. `list-incomplete-children` demande à Jira de relire chaque enfant : un ticket qui vient d'être terminé
+ou rouvert est donc juste. Un cas demeure : un ticket créé sous un Epic il y a quelques secondes peut manquer à la liste. Attendez donc un instant avant de fermer cet Epic ou son dernier ticket
+ouvert. Jira cache aussi les tickets que le compte ne peut pas voir : donnez au compte du jeton le droit de parcourir tout le projet.
+
+Quand une page de la recherche ne peut pas être lue en entier, les deux commandes sortent avec `1` et n'affichent aucune liste, pas même la partie déjà lue. Elles s'arrêtent après 50 pages, soit
+environ 5 000 tickets : donnez un statut à `list` dans un projet plus grand.
+
 ### Venir du premier script Jira
 
 L'ancien `jira-cli.sh` lisait ses secrets dans `~/.claude/credentials/jira/` et dans `.claude/skills/sf-tool-jira/.env`. Ni l'un ni l'autre n'est plus lu : une fois que `whoami` répond depuis la
 nouvelle source, supprimez les deux. `sf tools add` ne pouvait pas configurer ses commandes (`create-subtask`, `update-status`, `transition`, `status`, `list`), et `workflow-cli.sh` refuse
-l'adaptateur Jira depuis #1503. `status` a été réécrite ; les autres sont retirées, et chacune indique maintenant ce qui la remplace.
+l'adaptateur Jira depuis #1503. `status` et `list` ont été réécrites ; les autres sont retirées, et chacune indique maintenant ce qui la remplace.
 
 ## Mettre à niveau les skills d'outils
 

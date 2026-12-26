@@ -88,9 +88,23 @@ export interface SiteEvent {
   applied?: boolean
   gives: SiteAnswer | 'lost' | NodeJS.Signals
 }
+/** The body of a search, as the adapter sent it. */
+export interface SearchBody {
+  jql: string
+  fields: string[]
+  maxResults?: number
+  nextPageToken?: string
+  reconcileIssues?: number[]
+}
 export interface Site {
   /** By key. */
   issues: Record<string, SiteIssue>
+  /** What the search index still holds of an issue, when it is late: older values, or null for an issue it does not know. */
+  indexed: Record<string, Partial<SiteIssue> | null>
+  /** The most issues one page of a search holds, whatever is asked. */
+  searchPageSize: number
+  /** Called for each page of a search: it can change the site before it answers, or answer something else. */
+  onSearch?: (page: { asked: SearchBody | undefined; answer: () => SiteAnswer; site: Site }) => SiteAnswer
   /** Old key to new key, for an issue moved between projects: Jira answers both. */
   moved: Record<string, string>
   /** `software` without one. */
@@ -213,6 +227,8 @@ export function siteOf(kind: Kind, preset: Preset): Site {
       : targets.map((to) => ({ type: 'DIRECTED', to: idOf(to), from: MOVES[preset].filter(([, target]) => target === to).map(([from]) => idOf(from)) }))
   return {
     issues: {},
+    indexed: {},
+    searchPageSize: 100,
     moved: {},
     writes: {},
     kind,
@@ -279,6 +295,8 @@ export function manifestOf(preset: Preset): Manifest {
 }
 
 const PROJECT_ID = '10100'
+/** A page token is given with a quote and a backslash in front: a body that is not built as JSON breaks on it. */
+const TOKEN_START = 'dummy-page-'
 /** A reference is not the id: it only joins the parts of one answer. */
 const reference = (id: string): string => `ref-${id}`
 
@@ -334,7 +352,72 @@ function previewAnswer(site: Site, asked = site.types.map(({ id }) => id)): unkn
   }
 }
 
-/** One issue as `GET /issue/{key}` gives it: the fields asked for, one that fails left out, and no `parent` when there is none. */
+/** The id of an issue, which every read of it gives. */
+export const issueId = (key: string): string => String(Number(key.split('-')[1]) + (key.startsWith('PROJ-') ? 20000 : 70000))
+
+function statusOf(site: Site, id: string): unknown {
+  const { name, category } = site.statuses.find((status) => status.id === id) ?? { name: 'Statut factice', category: 'IN_PROGRESS' }
+  const categoryKey = { TODO: 'new', IN_PROGRESS: 'indeterminate', DONE: 'done' }[category] ?? 'undefined'
+  return { self: PERSONAL.self, id, name, description: '', statusCategory: { self: PERSONAL.self, id: 4, key: categoryKey, name: 'Categorie factice' } }
+}
+
+const isSubtask = (site: Site, { type }: SiteIssue): boolean => site.types.find(({ id }) => id === type)?.level === -1
+/** An issue inside another one: its parent, or a sub-task. */
+const linked = (site: Site, key: string): unknown => {
+  const { summary, status } = site.issues[key]
+  return { id: issueId(key), key, self: PERSONAL.self, fields: { summary, status: statusOf(site, status) } }
+}
+
+/** Every field of an issue. `parent` is left out when there is none. */
+function fieldsOf(site: Site, key: string, issue: SiteIssue): Record<string, unknown> {
+  return {
+    project: { self: PERSONAL.self, id: PROJECT_ID, key: issue.project ?? key.split('-')[0], name: 'Projet factice', projectTypeKey: site.projectType ?? 'software', simplified: site.kind === 'team-managed' },
+    summary: issue.summary,
+    description: issue.description ?? null,
+    status: statusOf(site, issue.status),
+    labels: issue.labels,
+    issuetype: { self: PERSONAL.self, id: issue.type, name: 'Type factice', subtask: isSubtask(site, issue) },
+    ...(issue.parent !== undefined && site.issues[issue.parent] ? { parent: linked(site, issue.parent) } : {}),
+    subtasks: Object.keys(site.issues)
+      .filter((child) => site.issues[child].parent === key && isSubtask(site, site.issues[child]))
+      .map((child) => linked(site, child)),
+    assignee: PERSONAL
+  }
+}
+const only = (from: Record<string, unknown>, wanted: string[]): Record<string, unknown> => Object.fromEntries(Object.entries(from).filter(([name]) => wanted.includes(name)))
+
+/** What the adapter may send to the search, and nothing else: another JQL, or a list of ids Jira does not take, is refused. */
+const JQL = /^(?:parent = "([A-Z]+-\d+)"|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+))?)(?: ORDER BY key)?$/
+
+/**
+ * One page of `POST /search/jql`. The index answers with what it holds (`indexed`), but for the issues named in `reconcileIssues`, which are read as they are.
+ * As on the real site, a page is the last one when it is not full, so the last one can be empty, and only a page before it gives a token.
+ */
+function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
+  const jql = JQL.exec(asked?.jql ?? '')
+  const known = asked?.reconcileIssues ?? []
+  if (!asked || !jql || known.length > 50 || known.some((id) => !Number.isInteger(id))) return 400
+  const [, parent, ids, project, status] = jql
+  const from = asked.nextPageToken === undefined ? 0 : Number(new RegExp(`^${TOKEN_START}(\\d+)$`).exec(asked.nextPageToken.replace(/[\\"]/g, ''))?.[1] ?? NaN)
+  if (Number.isNaN(from)) return 400
+  const found = Object.keys(site.issues)
+    .map((key) => ({ key, id: issueId(key), late: known.includes(Number(issueId(key))) ? undefined : site.indexed[key] }))
+    .filter(({ late }) => late !== null)
+    .map(({ key, id, late }) => ({ key, id, issue: { ...site.issues[key], ...late } }))
+    .filter(({ key, id, issue }) =>
+      parent !== undefined ? issue.parent === parent : ids !== undefined ? ids.split(',').includes(id) : key.startsWith(`${project}-`) && (status === undefined || issue.status === status)
+    )
+  const size = Math.min(asked.maxResults ?? 50, site.searchPageSize)
+  const page = found.slice(from, from + size)
+  return {
+    body: {
+      issues: page.map(({ key, id, issue }) => (asked.fields.join() === 'id' ? { id } : { ...PERSONAL, expand: '', id, key, fields: only(fieldsOf(site, key, issue), asked.fields) })),
+      ...(page.length < size ? { isLast: true } : { isLast: false, nextPageToken: `"\\${TOKEN_START}${from + size}` })
+    }
+  }
+}
+
+/** One issue as `GET /issue/{key}` gives it: the fields asked for, and one that fails left out. */
 function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAnswer {
   const key = site.moved[asked.toUpperCase()] ?? asked.toUpperCase()
   const issue = site.issues[key]
@@ -342,32 +425,14 @@ function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAns
   const failing = issue.failing ?? []
   const names = (query.get('fields') ?? '').split(',')
   if (query.get('failFast') === 'true' && failing.some((name) => names.includes(name))) return 500
-  const statusOf = (id: string): unknown => {
-    const { name, category } = site.statuses.find((status) => status.id === id) ?? { name: 'Statut factice', category: 'IN_PROGRESS' }
-    const categoryKey = { TODO: 'new', IN_PROGRESS: 'indeterminate', DONE: 'done' }[category] ?? 'undefined'
-    return { self: PERSONAL.self, id, name, description: '', statusCategory: { self: PERSONAL.self, id: 4, key: categoryKey, name: 'Categorie factice' } }
-  }
-  const projectKey = issue.project ?? key.split('-')[0]
-  const parent = issue.parent === undefined ? undefined : site.issues[issue.parent]
-  const values: Record<string, unknown> = {
-    project: { self: PERSONAL.self, id: PROJECT_ID, key: projectKey, name: 'Projet factice', projectTypeKey: site.projectType ?? 'software', simplified: site.kind === 'team-managed' },
-    summary: issue.summary,
-    description: issue.description ?? null,
-    status: statusOf(issue.status),
-    labels: issue.labels,
-    issuetype: { self: PERSONAL.self, id: issue.type, name: 'Type factice', subtask: site.types.find(({ id }) => id === issue.type)?.level === -1 },
-    ...(parent ? { parent: { id: '1', key: issue.parent, self: PERSONAL.self, fields: { summary: parent.summary, status: statusOf(parent.status) } } } : {}),
-    assignee: PERSONAL
-  }
-  const only = (from: Record<string, unknown>, wanted: string[]): unknown => Object.fromEntries(Object.entries(from).filter(([name]) => wanted.includes(name)))
   const properties = query.get('properties')
   return {
     body: {
       ...PERSONAL,
-      id: '10500',
+      id: issueId(key),
       key,
       fields: only(
-        values,
+        fieldsOf(site, key, issue),
         names.filter((name) => !failing.includes(name))
       ),
       ...(properties === null ? {} : { properties: only(issue.properties, properties.split(',')) })
@@ -419,12 +484,18 @@ const insteadOf = (site: Site, request: string): SiteAnswer | undefined => Objec
 
 function answerRequest(site: Site, method: string, at: string, body: string, refuse: (request: string) => void): SiteAnswer {
   const request = `${method} ${at}`
-  if (method !== 'GET' && !site.writes[request]) {
+  const search = request === 'POST /rest/api/3/search/jql'
+  if (method !== 'GET' && !search && !site.writes[request]) {
     refuse(request)
     return 405
   }
   const instead = insteadOf(site, request)
   if (instead !== undefined) return instead
+  if (search) {
+    const asked = body === '' ? undefined : (JSON.parse(body) as SearchBody)
+    const answer = (): SiteAnswer => searchPage(site, asked)
+    return site.onSearch ? site.onSearch({ asked, answer, site }) : answer()
+  }
   if (method !== 'GET') {
     try {
       return site.writes[request](body === '' ? undefined : (JSON.parse(body) as unknown), site)

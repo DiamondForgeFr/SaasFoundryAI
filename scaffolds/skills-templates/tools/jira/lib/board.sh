@@ -1,6 +1,7 @@
 # The reads of one Jira issue (FR-BRD-004, #1578). Sourced by jira-cli.sh after lib/project.sh.
 #
-#   jira_ticket_key <key>                              ends the script unless it is a ticket of the declared project; sets JIRA_KEY to the project key
+#   jira_project_needed                                ends the script when the manifest names no Jira project; sets JIRA_KEY to its key
+#   jira_ticket_key <key>                            ends the script unless it is a ticket of the declared project; sets JIRA_KEY to the project key
 #   jira_issue <key> <fields> <properties> <filter>    the one way to read a ticket, in one call; sets JIRA_ANSWER to the text the filter makes of it
 #   jira_show_status, jira_show_labels, jira_show_complexity, jira_show_issue_type, jira_show_parent      the commands
 #
@@ -11,13 +12,16 @@
 
 JIRA_KEY='' JIRA_ANSWER=''
 
+jira_project_needed() {
+  [[ -z "$JIRA_KEY" ]] || return 0
+  command -v jq >/dev/null 2>&1 || jira_die "jq is required"
+  jira_manifest_readable
+  JIRA_KEY="$(jira_declared_key)"
+  [[ -n "$JIRA_KEY" ]] || jira_die 'workflow.ticketKey of .saasfoundry.json holds no Jira project key: write {"style":"key","projectKey":"PROJ"} there' 2
+}
+
 jira_ticket_key() {
-  if [[ -z "$JIRA_KEY" ]]; then
-    command -v jq >/dev/null 2>&1 || jira_die "jq is required"
-    jira_manifest_readable
-    JIRA_KEY="$(jira_declared_key)"
-    [[ -n "$JIRA_KEY" ]] || jira_die 'workflow.ticketKey of .saasfoundry.json holds no Jira project key: write {"style":"key","projectKey":"PROJ"} there' 2
-  fi
+  jira_project_needed
   # A range such as [0-9] follows the locale in some C libraries. What was given is not repeated: it may be the address of a ticket.
   local LC_ALL=C
   [[ "$1" =~ ^$JIRA_KEY-[1-9][0-9]*$ ]] || jira_die "that is not a ticket of project $JIRA_KEY: write $JIRA_KEY-<number>"
@@ -39,6 +43,9 @@ JIRA_ISSUE_JQ='
     | if $low | IN("complexity:bug", "complexity:low", "complexity:medium", "complexity:complex") then $low | sub(":"; ": ")
       elif $low | IN("srs:drafting", "srs:update", "srs:new", "srs:reviewed", "nature:internal", "nature:user-facing", "nature:bundled-pr", "ui", "internal") then $low
       else . end;
+  # A ticket inside a list. It is finished in the Done category only: one whose category cannot be read is open.
+  def child: {id: (.id | id), key: (.key | ticket), title: (.fields.summary | text), status: (.fields.status.id | id),
+    open: ([.fields.status.statusCategory | objects | .key] != ["done"])};
   def issue_field($name):
     if $name == "parent" then .parent | if . == null then null else {key: (.key | ticket), title: (.fields.summary | text)} end
     elif has($name) | not then error("missing")
@@ -48,6 +55,7 @@ JIRA_ISSUE_JQ='
     elif $name == "issuetype" then .issuetype.id | id
     # An ADF document, null for none: lib/text.sh makes Markdown of it
     elif $name == "description" then .description | if . == null then . else shape("object") end
+    elif $name == "subtasks" then [.subtasks | shape("array")[] | child]
     else error("unknown field") end;
   def issue($key; $project; $names):
     (.fields | shape("object")) as $fields

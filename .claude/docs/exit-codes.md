@@ -99,6 +99,11 @@ the comment. It exits `2` when it says no before it sends anything: a text that 
 exits `1` for a wrong argument, a file or a ticket it cannot read, a refusal of Jira ("was not recorded"), and an answer that was lost ("it is not known whether"). Only that last one may have left a
 comment: it is never sent again, and the ticket is read before the command is run again.
 
+`list-incomplete-children` and `list` need the mapping too, exit `2` without one. They exit `1` with nothing on stdout when one page of one search was refused, cut or of another shape, when Jira warns
+that a result is cut, and after 50 pages: `[]` with exit `0` closes a parent, so it is printed only when everything was read. A child is open unless its status is in the Done category. Each one is
+read again by its id (`reconcileIssues`), since the search index is late, and one that is not given back is exit `1`, or keeps the state its parent gives when it is a sub-task. A child of another
+project is listed by its own key. What stays: a child of an Epic created some seconds before is not listed yet. `list` with a status the workflow does not declare exits `1`, before any call.
+
 ## The queue of full runs (`sf ci queue run`, #1330)
 
 `run` exits with the code of the command it wraps, passed through. Its own codes: `75` (EX_TEMPFAIL) when no slot came in time (`--wait`) or none was free under `--no-wait`, the holders named and a
