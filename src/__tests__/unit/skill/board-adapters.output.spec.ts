@@ -244,8 +244,8 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     // Jira does not say whether an author is a member, and an account is not printed: every reader then takes the comment for one of nobody
     ['get-ticket PROJ-12 --json', 'a ticket with comments', { comments: ['one', 'two'] }, [...TICKET_JSON, AUTHORS]],
     ['get-ticket PROJ-12 --json', 'a closed ticket', { status: 'Done' }, TICKET_JSON],
-    ['get-ticket PROJ-12 --json', 'a ticket on no column', { status: null }, TICKET_JSON],
-    ['get-ticket PROJ-12 --json', 'a ticket on a column the workflow does not declare', PARKED, [...TICKET_JSON, 'boardStatus: string is null']],
+    ['get-ticket PROJ-12 --json', 'a ticket on no column', { status: null }, [...TICKET_JSON, 'boardStatus: null is string']],
+    ['get-ticket PROJ-12 --json', 'a ticket on a column the workflow does not declare', PARKED, [...TICKET_JSON, 'boardStatus: "Parked" is "not mapped: 10042"']],
     ['get-ticket PROJ-12 --json', 'no such ticket', 'absent', []],
     ['get-ticket PROJ-12 --json', 'a failed read', 'down', []],
     ['comment PROJ-12 note.md', 'a ticket', {}, []],

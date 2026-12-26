@@ -31,14 +31,18 @@ def adf_untag:
 
 # Without what a terminal would act on (C0, DEL, C1), the marks and overrides that show a text in another order than it has, nor what
 # nobody sees. The zero-width joiner and the variation selectors stay: emoji need them. A line ends with \n.
+# The byte order marks some editors write first are dropped, all of them: a title behind one would be plain text.
 def adf_clean:
+  def unmarked:
+    if startswith("\ufeff") then explode | .[(first(range(length) as $at | select(.[$at] != 65279) | $at) // length):] | implode else . end;
   explode
   | map(select(. == 9 or . == 10 or . == 13 or (. >= 32 and . < 127)
       or (. > 159 and . != 1564 and (. < 8203 or . == 8204 or . == 8205 or (. > 8207 and . < 8234) or (. > 8238 and . < 8294) or . > 8297))))
   | implode
   | split("\r\n") | join("\n")
   | split("\r") | join("\n")
-  | adf_untag;
+  | adf_untag
+  | unmarked;
 
 def adf_indent: if startswith(" ") then (match("\\A +").length) else 0 end;
 

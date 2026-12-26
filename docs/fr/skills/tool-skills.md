@@ -297,7 +297,8 @@ forme. Un tableau devient un bloc de code. Tout le reste demeure du texte : `@no
 `@someone`, un fichier donne `[attachment]`.
 
 `get-ticket --json` donne tous les commentaires, ou sort avec `1` sans rien afficher. C'est le cas quand une page est illisible, ou quand un commentaire est supprimé pendant la lecture : relancez la
-commande. Elle ne dit jamais qui a écrit un commentaire (`authorAssociation` vaut `null`), ni l'adresse du ticket.
+commande. Elle ne dit jamais qui a écrit un commentaire (`authorAssociation` vaut `null`), ni l'adresse du ticket. Un statut que le workflow ne connaît pas donne `not mapped: <id>`, avec l'identifiant
+du statut Jira.
 
 `comment` demande la permission _Add comments_, et la portée `write:jira-work` pour un jeton avec portées. Elle envoie un seul commentaire, jamais une mention, et ces cas diffèrent de GitHub :
 

@@ -62,7 +62,8 @@ JIRA_TICKET_JQ='
       stateReason: (if .status.state == "CLOSED" then "completed" else null end),
       url: null,
       labels,
-      boardStatus: (.status.id as $id | first($mapping.statuses[] | select(.id == $id) | .logical) // null),
+      # Never null: a reader takes null for a ticket nobody started, and a Story in progress would have its body rewritten
+      boardStatus: (.status.id as $id | first($mapping.statuses[] | select(.id == $id) | .logical) // "not mapped: \($id)"),
       comments: [$comments[] | {body, authorAssociation: null}]
     }'
 
@@ -100,7 +101,8 @@ JIRA_COMMENT_JQ='
   if ($text | utf8bytelength) > $bytes then "huge"
   # jq reads what is not UTF-8 as this character: a text that holds it lost something, here or before
   elif any($text | explode[]; . == 0 or . == 65533) then "binary"
-  elif $text | adf_clean | test("\\A\\s*\\z") then "blank"
+  # Nor is a text of characters nobody sees one: soft hyphen, joiners, word joiner, byte order mark
+  elif $text | adf_clean | test("\\A[\\s\u00ad\u200c\u200d\u2060\ufeff]*\\z") then "blank"
   else
     ($text | adf_clean | rtrimstr("\n")) as $clean
     | {version: 1, type: "doc", content: [$clean | adf_code_node("markdown")]} as $code
@@ -113,12 +115,17 @@ JIRA_COMMENT_JQ='
 # jira_comment_body <file|->: sets _body, or ends the script with nothing sent. The text goes through a pipe, which jq opens as a file: no copy of it is made.
 jira_comment_body() {
   local answer way
-  if [[ "$1" != - ]]; then
+  JIRA_DIE_NOTE="Give the path of a text file you can read, or - to give the text on stdin."
+  if [[ "$1" == - ]]; then
+    # On a closed stdin, the pipe below would wait for ever. Copied to another descriptor: bash takes 0 to 0 for nothing to do
+    { : 3<&0; } 2>/dev/null || jira_die "stdin is closed, so there is no text to read. Nothing was sent." 2
+  else
     [[ -e "$1" ]] || jira_die "the file of the comment does not exist. Nothing was sent."
     [[ ! -d "$1" ]] || jira_die "the file of the comment is a directory. Nothing was sent."
     [[ -r "$1" ]] || jira_die "the file of the comment cannot be read. Nothing was sent."
     exec 0<"$1" || jira_die "the file of the comment cannot be read. Nothing was sent."
   fi
+  JIRA_DIE_NOTE=''
   answer="$(
     set -o pipefail
     head -c "$((JIRA_COMMENT_MAX_BYTES + 1))" 2>/dev/null |
@@ -192,6 +199,7 @@ jira_comment() {
     esac
   fi
   [[ "$code" -eq 0 ]] || jira_die "${why:-no answer}"
-  trap - HUP INT TERM
-  printf '%b✓ Comment recorded on %s%b\n' "$GREEN" "$1" "$NC"
+  # The comment is there: a closed stdout, a reader that left or a late signal does not make a failure of it, or it would be sent a second time
+  trap '' HUP INT TERM PIPE
+  printf '%b✓ Comment recorded on %s%b\n' "$GREEN" "$1" "$NC" 2>/dev/null || :
 }
