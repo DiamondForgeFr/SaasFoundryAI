@@ -70,7 +70,8 @@ The preview lists every file the real update writes, under the section that writ
 
 A dry-run report also carries `dependencyScan` (the scans the project already has and whether a real run would ask: see [A project that already has a scan](#a-project-that-already-has-a-scan)), and
 `spikeType` when the update brings the `sf-spike` type: `addedToManifest`, and `board`, which is `to-check` (a real interactive run reads the types of `organisation` and asks before it creates one),
-`no-board`, `no-organisation` or `other-tool` (see [Spikes in an existing project](#spikes-in-an-existing-project)).
+`apps` (the root of a multirepo project: `sf update` has to run in each path of `apps`), `no-board`, `unsupported-host`, `no-organisation`, `unreadable-list` or `other-tool` (see
+[Spikes in an existing project](#spikes-in-an-existing-project)).
 
 `agentInstructions` is rendered from the project as the template or harness refresh would leave it: a skill file the refresh adds also shows its shared copy under `.agents/skills/`. Each list
 (`update`, `add`, `conflict`, `remove`) holds project-relative paths, so the files of each host read under their directory. The human-readable preview counts them per host, and the real update closes
@@ -208,14 +209,17 @@ migration runs once: if you remove `sf-spike` afterwards, no later update adds i
 
 **On the board.** A GitHub issue type belongs to the organisation, so creating one changes every repository of it. `sf update` never does it without your answer:
 
-| Case                                        | What `sf update` does                                                                                                                            |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| In a terminal                               | Reads the types of the organisation, names those your manifest declares and it lacks, and asks before it creates them. The default answer is No. |
-| `--non-interactive`, or no terminal         | Does not call GitHub, and prints the command to run.                                                                                             |
-| `--dry-run`                                 | Does not call GitHub. Says what the real run would do; with `--json`, under `spikeType`.                                                         |
-| The board belongs to a personal account     | Creates nothing: GitHub has issue types in organisations only, so `create-ticket spike` refuses there.                                           |
-| No board, or a tool other than GitHub       | Creates nothing, and says what is left to do.                                                                                                    |
-| No network, or no right on the organisation | Prints the reason and the command. The rest of the update is not affected, and its exit code does not change.                                    |
+| Case                                                      | What `sf update` does                                                                                                                            |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| In a terminal                                             | Reads the types of the organisation, names those your manifest declares and it lacks, and asks before it creates them. The default answer is No. |
+| `--non-interactive`, or no terminal                       | Does not call GitHub, and prints the command to run.                                                                                             |
+| `--dry-run`                                               | Does not call GitHub. Says what the real run would do; with `--json`, under `spikeType`.                                                         |
+| The board belongs to a personal account                   | Creates nothing: GitHub has issue types in organisations only, so `create-ticket spike` refuses there.                                           |
+| No board, a board on another GitHub host, or another tool | Creates nothing, and says why or what is left to do.                                                                                             |
+| The root of a multirepo project                           | Does not look at the board: tickets are opened from the apps. Names each app where `sf update` has to run; its own update asks.                  |
+| An entry of the list is not an object with a name         | Does not look at the board, and says so: the workflow scripts refuse such a list.                                                                |
+| No network, or no right on the organisation               | Prints the reason and the command. The rest of the update is not affected, and its exit code does not change.                                    |
+| The update fails, or you press Ctrl-C at the question     | Prints the command before it ends, since no later update comes back to it, and names the `--add-modules` it did not add when you interrupted it. |
 
 The question covers every declared type the organisation lacks, `sf-spike` or another. The command it prints does the same work later, and needs the `admin:org` scope:
 
@@ -223,7 +227,7 @@ The question covers every declared type the organisation lacks, `sf-spike` or an
 .claude/skills/sf-tool-github-projects/github-projects-cli.sh ensure-issue-types
 ```
 
-In a multirepo project each app has its own manifest: run `sf update` in each app too.
+A project without the GitHub board skill gets a `gh api` command instead, which creates `sf-spike` alone. In a multirepo project each app has its own manifest: run `sf update` in each app too.
 
 ### CLAUDE.md moves to AGENTS.md (harness v4)
 

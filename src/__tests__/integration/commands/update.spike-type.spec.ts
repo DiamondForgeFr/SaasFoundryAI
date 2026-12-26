@@ -6,6 +6,8 @@ import inquirer from 'inquirer'
 
 import { spawnSync } from '../../helpers/bounded-child'
 import type { UpdateDryRunReport } from '../../../commands/update.options'
+import { manifestMigrations } from '../../../migrations/manifest'
+import { migration006 } from '../../../migrations/manifest/006-declare-spike-type'
 import { targetManifestVersion } from '../../../migrations/manifest/registry'
 import { SaaSFoundryManifest, manifestSchemaUrl, type HarnessAgent } from '../../../types'
 import { hashFileContent } from '../../../utils'
@@ -30,8 +32,12 @@ jest.mock('ora', () => () => {
 })
 
 import { updateCommand } from '../../../commands/update'
+import { BOARD_LIMITS, ensureSpikeTypeOnBoard, logSpikeTypeReport, spikeTypeReport } from '../../../commands/update.issue-types'
+import { projectMultirepoChildManifest } from '../../../installers/agent-topology'
 import { computeHarnessFileHashes, harnessInstallerMeta, installHarness } from '../../../installers/harness.installer'
+import { getModuleSelections } from '../../../prompts/update.prompts'
 import { workflowConfigFromPreset } from '../../../prompts/workflow.prompts'
+import * as claudeSettings from '../../../utils/claude-settings'
 
 const mockedPrompt = inquirer.prompt as unknown as jest.Mock
 
@@ -64,7 +70,7 @@ describe('updateCommand — spikes in an existing project (#1533)', () => {
   const answer = (create: boolean): void => void mockedPrompt.mockImplementation((_questions: unknown, answers: object) => Promise.resolve({ create, ...answers }))
 
   /** The organisation, and what goes wrong with it. */
-  async function organisation(types: string[], failure: 'none' | 'read' | 'scope' = 'none'): Promise<void> {
+  async function organisation(types: string[], failure: 'none' | 'read' | 'scope' | 'slow-read' | 'slow-creation' = 'none'): Promise<void> {
     await writeFile(file('bin/types.json'), JSON.stringify(types.map((name) => ({ id: `IT_${name}`, name }))))
     await writeFile(
       file('bin/gh'),
@@ -88,12 +94,14 @@ case "$1 $2" in
     case "$*" in
       *createIssueType*)
         [ '${failure}' = scope ] && { echo '{"errors":[{"type":"INSUFFICIENT_SCOPES","message":"admin:org scope required"}]}'; exit 1; }
+        [ '${failure}' = slow-creation ] && sleep 30
         for arg in "$@"; do case "$arg" in n=*) name=\${arg#n=} ;; esac; done
         jq --arg n "$name" '. + [{id: ("IT_" + $n), name: $n}]' "$types" > "$types.new"
         mv "$types.new" "$types"
         echo '{"data":{"createIssueType":{"issueType":{"id":"IT_NEW"}}}}' ;;
       *"issueTypes(first"*)
         [ '${failure}' = read ] && exit 1
+        [ '${failure}' = slow-read ] && sleep 30
         jq '{data: {organization: {issueTypes: {nodes: .}}}}' "$types" ;;
       *updateIssueIssueType*) echo '{"data":{"updateIssueIssueType":{"issue":{"number":12,"issueType":{"name":"sf-spike"}}}}}' ;;
       *"organization(login"*) echo '{"data":{"organization":{"id":"O_FAKE"}}}' ;;
@@ -196,7 +204,7 @@ esac
     // Refused: the manifest keeps the entry, the organisation is as it was, and the command is there for later
     expect(await creations()).toBe(0)
     expect((await readManifest()).workflow.issueTypes).toEqual([...EARLIER, SPIKE])
-    expect(logged()).toContain('ensure-issue-types')
+    expect(logged()).toContain('gh api --method POST orgs/FakeOrg/issue-types')
   })
 
   it('asks nothing when the organisation already has every declared type', async () => {
@@ -223,7 +231,7 @@ esac
     expect(questions()).toEqual([])
     expect((await readManifest()).workflow.issueTypes).toEqual([...EARLIER, SPIKE])
     expect(logged()).toContain('a scripted update creates none')
-    expect(logged()).toContain('ensure-issue-types')
+    expect(logged()).toContain('gh api --method POST orgs/FakeOrg/issue-types')
   })
 
   it.each([
@@ -239,7 +247,7 @@ esac
     expect(process.exitCode).toBeUndefined()
     expect(logged()).toContain(reason)
     expect(logged()).toContain('The rest of the update is not affected.')
-    expect(logged()).toContain('ensure-issue-types')
+    expect(logged()).toContain('gh api --method POST orgs/FakeOrg/issue-types')
     expect(await creations()).toBe(attempts)
     expect(logged()).not.toContain("Created in 'FakeOrg'")
     expect((await readManifest()).workflow.issueTypes).toEqual([...EARLIER, SPIKE])
@@ -247,7 +255,8 @@ esac
 
   it.each([
     ['a personal account', { projectUrl: 'https://github.com/users/someone/projects/3' }, 'organisations only'],
-    ['no board', { projectUrl: undefined }, 'No GitHub board is attached'],
+    ['no board', { projectUrl: undefined }, 'workflow.projectUrl names no GitHub board.'],
+    ['a board on another host', { projectUrl: 'https://github.example.com/orgs/FakeOrg/projects/42' }, 'The board is on github.example.com, and the board scripts read github.com only'],
     ['another ticket tool', { tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ' }, 'creates no ticket type in jira']
   ])('declares the type and leaves the board alone with %s', async (_name, workflow, message) => {
     await project({ issueTypes: EARLIER, ...workflow })
@@ -256,8 +265,126 @@ esac
 
     expect((await readManifest()).workflow.issueTypes).toEqual([...EARLIER, SPIKE])
     expect(logged()).toContain(message)
+    expect(logged()).not.toContain('can be opened')
     expect(await ghCalls()).toBe('')
     expect(questions()).toEqual([])
+  })
+
+  it.each<[string, unknown[]]>([
+    ['sf-spike as a bare name', [...EARLIER, 'sf-spike']],
+    ['another type as a bare name', ['sf-epic', ...EARLIER.slice(1)]]
+  ])('warns that the scripts refuse a list with %s, and does not look at the board', async (_name, issueTypes) => {
+    await project({ issueTypes })
+
+    await updateCommand({})
+
+    expect(logged()).toContain('holds an entry that is not an object with a name')
+    expect(logged()).toContain('{ "name": "sf-spike", "color": "YELLOW" }')
+    expect(await ghCalls()).toBe('')
+    expect(questions()).toEqual([])
+  })
+
+  it('says that a spike can be opened only once the board has the type', async () => {
+    answer(false)
+    await project({ issueTypes: EARLIER })
+    await updateCommand({})
+    expect(logged()).toContain('Added sf-spike to workflow.issueTypes.')
+    expect(logged()).not.toContain('can be opened')
+
+    logSpy.mockClear()
+    answer(true)
+    await project({ issueTypes: EARLIER })
+    await updateCommand({})
+    expect(logged()).toMatch(/Created in 'FakeOrg'[\s\S]*An idea can be opened as a ticket with create-ticket spike/)
+  })
+
+  describe('an update that stops before the board', () => {
+    it('names the command when it fails after the manifest was saved, which the second update no longer does', async () => {
+      await project({ issueTypes: EARLIER })
+      const failure = jest.spyOn(claudeSettings, 'reconcileSrsIntentHook').mockRejectedValueOnce(new Error('disk full'))
+      try {
+        await expect(updateCommand({})).rejects.toThrow('disk full')
+      } finally {
+        failure.mockRestore()
+      }
+      expect((await readManifest()).workflow.issueTypes).toEqual([...EARLIER, SPIKE])
+      expect(logged()).toContain('This update stopped before the board of sf-spike')
+      expect(logged()).toContain('gh api --method POST orgs/FakeOrg/issue-types')
+
+      logSpy.mockClear()
+      await updateCommand({})
+      expect(logged()).not.toContain('sf-spike')
+      expect(await ghCalls()).toBe('')
+    })
+
+    it('says nothing of the board when it fails after the board had its turn', async () => {
+      await project({ issueTypes: EARLIER })
+      jest.mocked(getModuleSelections).mockRejectedValueOnce(new Error('later'))
+
+      await expect(updateCommand({})).rejects.toThrow('later')
+
+      expect(logged()).not.toContain('This update stopped before the board')
+    })
+
+    it('ends at Ctrl-C as every question does, and says what is left: the types and the modules asked for', async () => {
+      await project({ issueTypes: EARLIER })
+      const interrupted = new Error('User force closed the prompt with SIGINT')
+      mockedPrompt.mockRejectedValue(interrupted)
+
+      await expect(updateCommand({ addModules: 'sf-skill-context7' })).rejects.toBe(interrupted)
+
+      expect(logged().split('This update stopped before the board of sf-spike')).toHaveLength(2)
+      expect(logged()).toContain('gh api --method POST orgs/FakeOrg/issue-types')
+      expect(logged()).toContain('Not added: sf-skill-context7. Run the same sf update command again to add them.')
+      expect(await creations()).toBe(0)
+    })
+  })
+
+  describe('the time GitHub may take', () => {
+    const report = { type: 'sf-spike', addedToManifest: true, tool: 'github-projects', board: 'to-check', organisation: 'FakeOrg', command: COMMAND } as const
+
+    it('is 30 seconds to read and two minutes to create', () => {
+      expect(BOARD_LIMITS).toEqual({ readMs: 30_000, createMs: 120_000 })
+    })
+
+    it.each([
+      ['read', { readMs: 300, createMs: 60_000 }, 'could not be read, so none was created', 0],
+      ['creation', { readMs: 60_000, createMs: 2_000 }, 'Not every issue type was created', 1]
+    ] as const)('bounds the %s, and says what to run', async (failure, limits, message, asked) => {
+      await organisation(['sf-epic'], failure === 'read' ? 'slow-read' : 'slow-creation')
+      await project({ issueTypes: [...EARLIER, SPIKE] })
+
+      const started = Date.now()
+      await ensureSpikeTypeOnBoard(report, { interactive: true, limits })
+      expect(Date.now() - started).toBeLessThan(20_000)
+
+      expect(logged()).toContain(message)
+      expect(logged()).toContain(failure === 'read' ? 'No answer after 0.3 s.' : 'No answer after 2 s.')
+      expect(logged()).toContain(COMMAND)
+      expect(questions()).toHaveLength(asked)
+      expect(await orgTypes()).toEqual(['sf-epic'])
+    })
+  })
+
+  describe('the command of a project without the adapter', () => {
+    const commandFor = (spike: object, projectUrl = ORG_BOARD): string | undefined => {
+      const manifest = { structure: 'cli', projectName: 'acme', workflow: { tool: 'github-projects', projectUrl, issueTypes: [spike] } } as unknown as SaaSFoundryManifest
+      return spikeTypeReport(manifest, manifest, manifestMigrations)?.command
+    }
+
+    it('creates the type as the manifest describes it, and the shell reads it back word for word', () => {
+      const command = commandFor({ name: 'SF-Spike', description: "Our team's $(way)", color: 'PINK' })!
+      const read = spawnSync('/bin/bash', ['-c', `gh() { printf '%s\\n' "$@"; }\n${command}`], { encoding: 'utf8' })
+      expect(read.stdout.trim().split('\n')).toEqual(
+        ['api', '--method', 'POST', 'orgs/FakeOrg/issue-types', '-f', 'name=SF-Spike', '-f', "description=Our team's $(way)", '-f', 'color=pink', '-F', 'is_enabled=true'] // prettier-ignore
+      )
+    })
+
+    it('quotes an organisation the shell would read, and leaves out a colour GitHub does not have and a control character', () => {
+      expect(commandFor({ name: 'sf-spike', color: 'TEAL', description: 'a\u001bb' }, 'https://github.com/orgs/a$(b)/projects/1')).toBe(
+        "gh api --method POST 'orgs/a$(b)/issue-types' -f name=sf-spike -F is_enabled=true"
+      )
+    })
   })
 
   it.each([
@@ -346,9 +473,28 @@ esac
       expect(await ghCalls()).toBe('')
     })
 
+    it('gives a command that runs on any machine when the project has no adapter', async () => {
+      await project({ issueTypes: EARLIER })
+      expect((await dryRunReport()).spikeType?.command).toBe(
+        "gh api --method POST orgs/FakeOrg/issue-types -f name=sf-spike -f 'description=An idea to explore, which ends on a decision (no PR, no branch)' -f color=yellow -F is_enabled=true"
+      )
+    })
+
+    it('names the apps of a multirepo root, in the JSON plan and in words', async () => {
+      await multirepoRoot()
+      expect((await dryRunReport()).spikeType).toEqual({ type: 'sf-spike', addedToManifest: true, tool: 'github-projects', board: 'apps', apps: ['apps/acme-api', 'apps/acme-web'] })
+
+      await updateCommand({ dryRun: true, nonInteractive: true })
+      expect(logged()).toContain('cd apps/acme-api && sf update')
+      expect(logged()).toContain('cd apps/acme-web && sf update')
+      expect(await ghCalls()).toBe('')
+    })
+
     it.each([
       ['a personal account', { issueTypes: EARLIER, projectUrl: 'https://github.com/users/someone/projects/3' }, 'no-organisation'],
       ['another tool', { issueTypes: EARLIER, tool: 'jira' }, 'other-tool'],
+      ['another host', { issueTypes: EARLIER, projectUrl: 'https://github.example.com/orgs/FakeOrg/projects/42' }, 'unsupported-host'],
+      ['a bare name in the list', { issueTypes: ['sf-spike'] }, 'unreadable-list'],
       ['no issue types', {}, undefined],
       ['no ticket tool', { issueTypes: EARLIER, tool: 'none' }, undefined]
     ])('says what applies with %s', async (_name, workflow, board) => {
@@ -371,6 +517,69 @@ esac
     expect(logged()).toContain('still has unresolved changes')
     expect(questions()).toHaveLength(1)
     expect(await orgTypes()).toContain('sf-spike')
+  })
+
+  /** The root of a multirepo project, with the harness in both apps, which are one release behind. */
+  async function multirepoRoot(): Promise<void> {
+    const workflow = { ...workflowConfigFromPreset('solo', 'github-projects').workflow!, projectUrl: ORG_BOARD, issueTypes: EARLIER }
+    const agents: HarnessAgent[] = ['claude-code']
+    const harness = { version: harnessInstallerMeta.currentVersion, managed: true, agents }
+    await writeManifest({
+      structure: 'multirepo',
+      workflow,
+      modules: { email: { provider: 'none', version: 1 }, s3Setup: 'manual', dbSetup: 'manual', includeAnalytics: false, advancedSkills: [], harness }
+    })
+    for (const app of ['api', 'web'] as const) {
+      const path = `apps/acme-${app}`
+      await mkdir(file(path), { recursive: true })
+      const installed = await installHarness({ targetPath: file(path), projectName: `acme-${app}`, version: cliVersion, workflow, agents })
+      const manifest = { ...projectMultirepoChildManifest(await readManifest(), app), manifestVersion: 4, fileHashes: installed?.fileHashes ?? {} }
+      await writeFile(file(`${path}/.saasfoundry.json`), JSON.stringify(manifest, null, 2))
+    }
+  }
+
+  it('sends the root of a multirepo project to its apps without asking, and the update of the app does the rest', async () => {
+    await multirepoRoot()
+
+    await updateCommand({})
+
+    expect((await readManifest()).workflow.issueTypes).toEqual([...EARLIER, SPIKE])
+    expect((await readManifest('apps/acme-api/.saasfoundry.json')).workflow.issueTypes).toEqual(EARLIER)
+    expect(logged()).toContain('cd apps/acme-api && sf update')
+    expect(logged()).toContain('cd apps/acme-web && sf update')
+    expect(logged()).not.toContain('can be opened')
+    expect(questions()).toEqual([])
+    expect(await ghCalls()).toBe('')
+
+    process.chdir(file('apps/acme-api'))
+    await updateCommand({})
+
+    expect((await readManifest('apps/acme-api/.saasfoundry.json')).workflow.issueTypes).toEqual([...EARLIER, SPIKE])
+    expect(questions()).toHaveLength(1)
+    const created = spawnSync('/bin/bash', [WORKFLOW_SCRIPT, 'create-ticket', 'spike', 'Offline mode'], { cwd: file('apps/acme-api'), encoding: 'utf8', env: process.env })
+    expect(created.stderr).toBe('')
+    expect(created.stdout).toContain("→ type 'sf-spike'")
+  })
+
+  it('names only the app that is there when the update of the root stops on the missing one', async () => {
+    await multirepoRoot()
+    await rm(file('apps/acme-web'), { recursive: true })
+
+    await expect(updateCommand({})).rejects.toThrow('ENOENT')
+
+    expect(logged()).toContain('This update stopped before the board of sf-spike')
+    expect(logged()).toContain('cd apps/acme-api && sf update')
+    expect(logged()).not.toContain('acme-web')
+  })
+
+  it('tells a multirepo root with no app checked out to update each app where it is', async () => {
+    await multirepoRoot()
+    await rm(file('apps'), { recursive: true })
+    const manifest = await readManifest()
+    const { board, apps } = spikeTypeReport(manifest, migration006.up(manifest), [migration006])!
+    expect({ board, apps }).toEqual({ board: 'apps', apps: [] })
+    logSpikeTypeReport({ type: 'sf-spike', addedToManifest: true, tool: 'github-projects', board, apps })
+    expect(logged()).toContain('Run sf update in the checkout of each app')
   })
 
   // Each app of a multirepo project is a checkout of its own, with its own manifest: it gets the type from its own update
