@@ -237,7 +237,9 @@ exit "\${FAKE_LATE_EXIT:-0}"
     it('keeps the failure of another step, and still posts the record', async () => {
       const res = await run(['create-ticket', 'spike', 'Offline mode'], { FAKE_ASSIGN_FAILS: '1' })
       expect(res.code).toBe(1)
-      expect(res.stderr).toContain('assign-type 12 sf-spike')
+      // #1588: the type command does not give this type by hand, the conversion does
+      expect(res.stderr).toContain('workflow-cli.sh spike convert 12 --reason "')
+      expect(res.stderr).not.toContain('assign-type 12')
       expect(records()).toHaveLength(1)
     })
   })

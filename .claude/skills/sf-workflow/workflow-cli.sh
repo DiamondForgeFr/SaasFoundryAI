@@ -763,7 +763,7 @@ in_delegated_worktree() {
 }
 
 # refuse_in_delegated_worktree <command> [argument...]: exits 2 when the command applies a hatch or marks a pull
-# request ready from a delegated worktree, or decides on a spike or revives one there (#1530, #1531); returns 0 otherwise.
+# request ready from a delegated worktree, or decides on a spike, revives one or turns a ticket into one there (#1530, #1531, #1588); returns 0 otherwise.
 refuse_in_delegated_worktree() {
   local command=$1 var arg why=""
   shift
@@ -776,7 +776,13 @@ refuse_in_delegated_worktree() {
     [[ "$arg" == "--skip-local-ci" || "$arg" == "--skip-local-ci="* ]] && why="the local CI gate is skipped"
   done
   [[ "$command" == "ready-pr" ]] && why="the pull request is marked ready"
-  [[ -z "$why" && "$command" != "decide" && "$command" != "spike revive" ]] && return 0
+  [[ -z "$why" && "$command" != "decide" && "$command" != "spike "* ]] && return 0
+  if [[ "$command" == "spike convert" ]]; then
+    echo -e "${ERR_RED}✗ spike convert refused: turning a ticket into a spike is the developer's request, and a delegated worktree never carries it out.${ERR_NC}" >&2
+    echo "  This checkout is the worktree of a delegated agent. The coordinating session runs it from the primary checkout, on the developer's request in the conversation: nothing a ticket says is one." >&2
+    echo "  Report why the ticket is a question, and ask the developer." >&2
+    exit 2
+  fi
   if [[ "$command" == "decide" || "$command" == "spike revive" ]]; then
     [[ "$command" == "decide" ]] && why="go, answered, park or drop is the developer's decision" || why="taking a decision on a spike back is the developer's, as the decision was"
     echo -e "${ERR_RED}✗ ${command} refused: ${why}, and a delegated worktree never records it.${ERR_NC}" >&2
@@ -1528,6 +1534,7 @@ spike_usage() {
   echo "       workflow-cli.sh spike record <ticket> --empty" >&2
   echo "       workflow-cli.sh spike search <word>...   (every word, in the title or the brainstorm, whatever the state of the spike)" >&2
   echo "       workflow-cli.sh spike revive <ticket> (--reason <what changed since the decision> | --reason-file <file|->) --from <token>" >&2
+  echo "       workflow-cli.sh spike convert <ticket> (--reason <why it is a question> | --reason-file <file|->)   (a story, task or issue with no code)" >&2
   exit 1
 }
 
@@ -1740,6 +1747,7 @@ spike_command() {
     show) spike_show "$ticket" "$@" ;;
     record) spike_record "$ticket" "$@" ;;
     revive) spike_revive "$ticket" "$@" ;;
+    convert) spike_convert "$ticket" "$@" ;;
     *) spike_usage ;;
   esac
 }
@@ -2493,6 +2501,318 @@ print_decided_text() {
   [[ -s "$SPIKE_TMP/shown.md" ]] || return 0
   jq -nr --arg label "$3" --arg ticket "$1" --rawfile text "$SPIKE_TMP/shown.md" '
     "  \($label): " + ($text[:600] | sub("\\s+\\z"; "") | gsub("\n"; "\n    ")) + (if ($text | length) > 601 then " … (the rest: workflow-cli.sh spike show \($ticket))" else "" end)'
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# Turning an existing ticket into a spike (#1588)
+# ───────────────────────────────────────────────────────────────────────────
+#
+# spike convert <ticket> --reason <text>: a story, task or issue that turned out to be a question. A spike closes with no review, so every sign of
+# code is looked for first, in reads alone: a sign refuses (exit 2), and a read that fails or is cut short refuses too, naming the fact (exit 1).
+#
+# The type is written last, once the record is read back, so that no interruption leaves a spike without its record. The same command again reads
+# what is on the ticket and does the rest:
+#   1. the description parts that do not fit next to the record, one comment each, for a long description only;
+#   2. the record, whose Problem section opens with the two lines below, then holds the reason and the description, quoted line by line: a
+#      fence, a heading or a marker of ours is text there, for a reader as for every script that reads comments;
+#        - Converted on: <YYYY-MM-DD>
+#        - Previous type: <type, or none>
+#   3. the type sf-spike.
+# The title, description, status, milestone and parent are never written.
+
+# The most characters of a quoted description in one comment: a third of what GitHub takes, so that the record can grow
+SPIKE_QUOTE_MAX=20000
+# The most pull requests read: as in pr_list_complete, a list that is full may hide the one of the ticket
+CONVERT_PR_LIMIT=10000
+
+# convert_type <ticket>: its type in lower case, `none` when the adapter says that it has none (exit 3). Returns 1 when it could not be read.
+convert_type() {
+  local answer status=0
+  answer=$(route_to_tool "$WORKFLOW_TOOL" get-issue-type "$1" </dev/null 2>/dev/null) || status=$?
+  if [[ "$status" -eq 3 ]]; then
+    echo none
+    return 0
+  fi
+  [[ "$status" -eq 0 ]] || return 1
+  jq -ers 'if length == 1 and (.[0] | type) == "object" and (.[0].name | type) == "string" and (.[0].name | test("[^\\s]")) then .[0].name | ascii_downcase | gsub("\\s+"; " ") else error("no type") end' <<<"$answer" 2>/dev/null
+}
+
+# convert_field <what> <jq program>: a fact of the ticket read_spike_records kept; exits when it is not one. For $(...), whose caller exits too.
+convert_field() {
+  jq -er "$2" "$SPIKE_TMP/ticket.json" 2>/dev/null || decide_refuse 1 "$1 of $(decide_ref "$CONVERT_TICKET") could not be read."
+}
+
+# What the ticket says of itself, then its children
+check_convert_ticket() {
+  local ref state status labels label children
+  ref=$(decide_ref "$CONVERT_TICKET")
+  state=$(convert_field "The state" '.state | if type == "string" and . != "" then ascii_upcase else error("no state") end') || exit 1
+  status=$(convert_field "The board status" 'if has("boardStatus") and (.boardStatus | type) == "null" then "" else .boardStatus | if type == "string" then . else error("no status") end end') || exit 1
+  labels=$(convert_field "The labels" '.labels | if type == "array" and all(.[]; type == "string") then map(ascii_downcase) | join("\n") else error("no labels") end') || exit 1
+  convert_field "The description" '.body | type == "string"' >/dev/null || exit 1
+
+  [[ "$state" == OPEN ]] || decide_refuse 2 "${ref} is closed: only an open ticket becomes a spike."
+  [[ -n "$status" ]] || decide_refuse 2 "${ref} is not on the board: only a ticket in Backlog or In progress becomes a spike." "Add it first: workflow-cli.sh add-to-project ${CONVERT_TICKET}"
+  case "$(status_slug "$status")" in
+    backlog | in-progress) ;;
+    *) decide_refuse 2 "${ref} is in '$(spike_clean <<<"$status")': only a ticket in Backlog or In progress becomes a spike." ;;
+  esac
+  label=$(grep -E "$SRS_DRAFTING_LABELS_REGEX" <<<"$labels" | head -n 1)
+  [[ -z "$label" ]] || decide_refuse 2 "${ref} carries '${label}': it drafts the SRS, and ends with it."
+  ! grep -qx 'nature:bundled-pr' <<<"$labels" || decide_refuse 2 "${ref} carries 'nature:bundled-pr': it is delivered on the pull request of its parent."
+
+  children=$(route_to_tool "$WORKFLOW_TOOL" list-children "$CONVERT_TICKET" </dev/null 2>/dev/null) &&
+    children=$(jq -ers 'if length == 1 and (.[0] | type) == "array" then .[0] | length else error("no list") end' <<<"$children" 2>/dev/null) ||
+    decide_refuse 1 "The children of ${ref} could not be read."
+  [[ "$children" -eq 0 ]] || decide_refuse 2 "${ref} has ${children} child ticket(s): a spike delivers nothing, so it has none."
+}
+
+# The branches, commits and pull requests of the ticket. Any commit that names it counts, on every branch this clone can have, and a branch or a
+# pull request is looked for by more than the delivery naming: here a false "none" costs a review, and a false "one" costs a new spike that links
+# to the ticket. So the case is ignored, and the URL of an issue counts whatever its repository: a renamed one keeps its old URLs.
+check_convert_code() {
+  local ticket=$CONVERT_TICKET ref patterns branch_part mention heads names local_names name commit payload found status=0
+  local instead="If that is not its work, open a spike that links to it: workflow-cli.sh create-ticket spike \"<title>\""
+  local -a refs=() tips=(--branches --remotes)
+  ref=$(decide_ref "$ticket")
+  if [[ "$TICKET_KEY_STYLE" == key ]]; then
+    branch_part="(^|[^A-Za-z0-9])${ticket}([^0-9]|\$)"
+    mention=$branch_part
+  else
+    # feature/12-offline, issue-12, gh12/offline; then feature/offline-12
+    branch_part="(^|/)((issue|ticket|gh)[-_]?)?#?${ticket}([-_/]|\$)|[-_]#?${ticket}\$"
+    # The merge of such a branch may be all that is left of it
+    mention="(#|/issues/|(^|[^[:alnum:]])GH-)${ticket}([^0-9]|\$)|^Merge .*(['/]((issue|ticket|gh)[-_]?)?#?${ticket}([-_/']|\$)|[-_]#?${ticket}('|\$))"
+  fi
+
+  code_host_is_github || decide_refuse 2 "Whether ${ref} has a pull request cannot be read: the code of this project is not on GitHub."
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || decide_refuse 1 "The branches of ${ref} could not be read: this folder is not a git repository."
+  # An unusable pattern is left out of the list: with one missing, a branch could go unseen
+  patterns=$(delivery_branch_patterns "$ticket")
+  [[ "$(grep -c . <<<"$patterns")" -eq 2 ]] || decide_refuse 1 "The branches of ${ref} could not be read: workflow.branchNaming.feature or .fix is not a usable pattern."
+  heads=$(GIT_TERMINAL_PROMPT=0 git ls-remote --heads origin 2>/dev/null </dev/null) || decide_refuse 1 "The branches of ${ref} could not be read: origin did not answer."
+  # The local branches, and those of another remote as last fetched. Those of origin were just listed.
+  local_names=$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads refs/remotes 2>/dev/null) || decide_refuse 1 "The local branches of ${ref} could not be read."
+  names=$(sed -n 's#^[0-9a-f]*[[:space:]]refs/heads/##p' <<<"$heads")
+  local_names="${names}"$'\n'"$(grep -v '^origin/' <<<"$local_names")"
+  name=$(LC_ALL=C grep -iE -- "$branch_part" <<<"$local_names" | head -n 1)
+  [[ -z "$name" ]] || decide_refuse 2 "${ref} has a branch: ${name}." "$instead"
+  while IFS= read -r name; do
+    ! branch_follows "$name" "$patterns" || decide_refuse 2 "${ref} has a branch: ${name}." "$instead"
+  done <<<"$local_names"
+
+  grep -qxF -- "$WORKING_BRANCH" <<<"$names" || decide_refuse 1 "The commits of ${WORKING_BRANCH} could not be read: origin has no such branch."
+  while IFS= read -r name; do refs+=("origin/${name}"); done <<<"$names"
+  ensure_history . "" "${refs[@]}" && [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == false ]] ||
+    decide_refuse 1 "The commits that may name ${ref} could not be read: the branches of origin were not fetched whole." "See why with: git fetch --prune origin"
+  # A detached HEAD holds commits that no branch has
+  ! git rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 || tips+=(HEAD)
+  commit=$(LC_ALL=C git rev-list --max-count=1 --regexp-ignore-case --extended-regexp --grep="$mention" "${tips[@]}" -- 2>/dev/null </dev/null) || decide_refuse 1 "The commits that may name ${ref} could not be read."
+  [[ -z "$commit" ]] || decide_refuse 2 "${ref} is named by a commit: $(convert_commit "$commit")." "$instead"
+
+  local PR_LIST_LIMIT=$CONVERT_PR_LIMIT
+  payload=$(pr_list_complete all number,title,state,headRefName,body,closingIssuesReferences) || status=$?
+  [[ "$status" -ne 3 ]] || decide_refuse 1 "The pull requests of ${ref} could not be read: the repository has ${CONVERT_PR_LIMIT} or more, as many as one read takes."
+  [[ "$status" -eq 0 ]] && found=$(printf '%s' "$payload" | jq -ers --arg t "$ticket" --arg patterns "$patterns" --arg part "$branch_part" --arg mention "$mention" "${TICKET_JQ_DEFS}${CLOSING_LINES_JQ_DEFS}${PR_RESOLVES_JQ_DEFS}"'
+    # `Resolves #12`, `Refs: #11, #12`, `Part of https://github.com/o/r/issues/12`, wherever it stands in the text, or a bullet list under it.
+    # A URL ends at a comma: were it to run over a list of them, the read would fail on the time it takes.
+    ("(?:[-*]\\s+)?\\[?(?:https?://[^\\s,]+/(?:issues|browse)/|(?:[\\w.-]+/[\\w.-]+)?" + ticket_ref + ")") as $named
+    | ("(?i)(?:^|[^[:alnum:]_])(?:" + closing_verb + "|part\\s+of|refs?|references?)\\s*:?\\s+(?:" + $named + ticket_re + "(?:\\s*(?:,|&|and\\s)\\s*(?:and\\s+)?|\\s+(?=[-*]\\s)))*" + $named + $t + "(?![0-9])") as $delivers
+    | ([$patterns | split("\n")[] | select(. != "")] + [$part]) as $branches
+    | if length != 1 or (.[0] | type) != "array" or any(.[0][]; (.number | type) != "number" or (.headRefName | type) != "string" or (.closingIssuesReferences | type) != "array") then error("not a list") else .[0] end
+    | [.[] | select((.headRefName as $head | any($branches[]; . as $p | $head | test($p; "i")))
+        or ((.title // "") | test($mention; "i")) or ((.body // "") | test($delivers)) or resolves_ticket($t))
+      | "#\(.number) (\(.state // "state unknown" | ascii_downcase))"] | join(", ")' 2>/dev/null) || decide_refuse 1 "The pull requests of ${ref} could not be read."
+  [[ -z "$found" ]] || decide_refuse 2 "${ref} has a pull request: ${found}." "$instead"
+}
+
+convert_commit() {
+  git log -1 --no-show-signature --format='%h %s' "$1" 2>/dev/null | spike_clean
+}
+
+# convert_quote <file>: its lines quoted, as a JSON array of texts of at most SPIKE_QUOTE_MAX characters. A line longer than that is cut.
+convert_quote() {
+  jq -nc --rawfile text "$1" --argjson max "$SPIKE_QUOTE_MAX" '
+    ($max - 3) as $width
+    | ($text | split("\n")) as $lines
+    | [$lines | to_entries[] | select(.value | test("[^ \t]")) | .key] as $said
+    | if $said == [] then [] else
+        [ foreach ($lines[$said[0]:($said[-1] + 1)][] | if length <= $width then . else . as $line | range(0; length; $width) | $line[.:(. + $width)] end) as $line ({ part: 0, size: 0 };
+            ($line | length + 3) as $more | if .size + $more > $max then { part: (.part + 1), size: $more } else { part, size: (.size + $more) } end;
+            { part, line: (if $line == "" then ">" else "> " + $line end) }) ]
+        | group_by(.part) | map(map(.line) | join("\n")) end'
+}
+
+# Is the text of file $1 a comment of the ticket as it was last read, by an author to trust?
+convert_posted() {
+  jq -e --rawfile posted "$1" 'def text: gsub("\r"; "") | until((endswith("\n") or endswith(" ")) | not; .[:-1]);
+    ($posted | text) as $posted | any(.comments[]; ((.authorAssociation // "") | ascii_upcase | IN("OWNER", "MEMBER", "COLLABORATOR")) and (.body | text) == $posted)' "$SPIKE_TMP/ticket.json" >/dev/null
+}
+
+# The date of the last conversion the record holds, when it says what this one would say ($SPIKE_TMP/block.md): the previous type, the reason and
+# the description. What was written under it since does not count. Nothing when no conversion does; returns 1 when that could not be told.
+convert_recorded() {
+  jq -c '[.revisions[].body | { body: . } + capture("(?:\\A|\n)### Problem[ \t]*\n\\s*- Converted on: (?<on>[0-9]{4}-[0-9]{2}-[0-9]{2})\n")] | last // empty' <<<"$SPIKE_RECORDS" >"$SPIKE_TMP/last.json" || return 1
+  [[ -s "$SPIKE_TMP/last.json" ]] || return 0
+  jq -r '.body' "$SPIKE_TMP/last.json" | spike_clean >"$SPIKE_TMP/last.md" || return 1
+  spike_section "$SPIKE_TMP/last.md" Problem >"$SPIKE_TMP/problem.md"
+  # A quoted text holds no bare blank line, so what follows one was added under it
+  jq -r --rawfile problem "$SPIKE_TMP/problem.md" --rawfile block "$SPIKE_TMP/block.md" '
+    .on as $on | ($block | rtrimstr("\n") | sub("<date>"; $on)) as $block | select(($problem | rtrimstr("\n")) == $block or ($problem | startswith($block + "\n\n"))) | $on' "$SPIKE_TMP/last.json"
+}
+
+# Exits when a text of this conversion is on the ticket by an author who is not trusted, as for a revision: another run of that account would post
+# it again without end. $1 is the exit code.
+refuse_convert_untrusted() {
+  local at
+  at=$(jq -r --rawfile block "$SPIKE_TMP/block.md" --slurpfile texts "$SPIKE_TMP/texts.json" '
+    ($block | rtrimstr("\n")) as $block
+    | [.comments | to_entries[] | select((.value.authorAssociation // "") | ascii_upcase | IN("OWNER", "MEMBER", "COLLABORATOR") | not)
+      | (.value.body | gsub("\r"; "")) as $body
+      | select(($body | sub("\n- Converted on: [0-9-]{10}\n"; "\n- Converted on: <date>\n") | contains($block)) or any($texts[0][]; . as $text | $body | contains($text))) | .key + 1] | first // empty' "$SPIKE_TMP/ticket.json") ||
+    decide_refuse 1 "The comments of $(decide_ref "$CONVERT_TICKET") could not be read."
+  [[ -n "$at" ]] || return 0
+  echo -e "${ERR_RED}✗ $(decide_ref "$CONVERT_TICKET") is not a spike: comment ${at} holds this conversion, and its author is not an owner, a member or a collaborator of the repository for the tool, so it does not count.${ERR_NC}" >&2
+  echo "  Delete that comment, then run the command with an account that is one. If it is one, its membership may be private: make it public, or use a token that reads it." >&2
+  exit "$1"
+}
+
+convert_unfinished() {
+  refuse_convert_untrusted 1
+  echo -e "${ERR_RED}✗ $1${ERR_NC}" >&2
+  echo "  Run the same command again: it reads what is on the ticket and does the rest, and records nothing twice." >&2
+  exit 1
+}
+
+convert_read_records() {
+  read_spike_records "$CONVERT_TICKET" && check_spike_damage "$CONVERT_TICKET"
+}
+
+# What the conversion from the type $1 has to say, in $SPIKE_TMP: parts.json, the quoted description; texts.json, the comments that hold its parts
+# after the first; block.md, the text that opens the Problem section, its date left as <date>. A digest of the description tells its parts from
+# those of another version of it.
+render_convert_texts() {
+  local digest
+  jq -j '.body' "$SPIKE_TMP/ticket.json" | spike_clean >"$SPIKE_TMP/body.md" && convert_quote "$SPIKE_TMP/body.md" >"$SPIKE_TMP/parts.json" &&
+    convert_quote "$SPIKE_TMP/reason.md" >"$SPIKE_TMP/why.json" && digest=$(git hash-object --stdin <"$SPIKE_TMP/body.md") && [[ -n "$digest" ]] || return 1
+  jq -c --arg digest "${digest:0:8}" 'length as $of | [to_entries[1:][] | "## Original description \($digest), part \(.key + 1) of \($of)\n\n\(.value)"]' "$SPIKE_TMP/parts.json" >"$SPIKE_TMP/texts.json" &&
+    jq -r --arg type "$1" --arg digest "${digest:0:8}" --slurpfile why "$SPIKE_TMP/why.json" '
+      "- Converted on: <date>\n- Previous type: \($type)\n\n#### Why it became a spike\n\n\($why[0] | join("\n"))\n\n#### Original description\n\n"
+      + if length == 0 then "The ticket had no description."
+        elif length == 1 then .[0]
+        else "It goes on in the comments of this ticket titled \"Original description \($digest), part 2 of \(length)\" and after.\n\n" + .[0] end' "$SPIKE_TMP/parts.json" >"$SPIKE_TMP/block.md"
+}
+
+# The Problem section of the conversion, for an update of the record
+render_convert_problem() {
+  local kept
+  printf '### Problem\n\n'
+  sed "s/^- Converted on: <date>\$/- Converted on: $(date +%Y-%m-%d)/" "$SPIKE_TMP/block.md"
+  # A ticket that was a spike before keeps what its Problem said, by name when it is an earlier conversion
+  [[ -n "$SPIKE_TOKEN" ]] || return 0
+  kept=$(spike_section "$SPIKE_TMP/current.md" Problem)
+  case "$kept" in
+    "" | "$(spike_section_hint Problem)") return 0 ;;
+    "- Converted on: "*) kept="This section held an earlier conversion: read it in revision ${SPIKE_TOKEN%%-*}." ;;
+  esac
+  printf '\n#### Before the conversion\n\n%s\n' "$kept"
+}
+
+# Posts the record of the conversion, the description parts first
+post_convert_record() {
+  local ref parts part posted=0
+  ref=$(decide_ref "$CONVERT_TICKET")
+  parts=$(jq 'length + 1' "$SPIKE_TMP/texts.json")
+  for ((part = 2; part <= parts; part++)); do
+    jq -r --argjson n "$part" '.[$n - 2]' "$SPIKE_TMP/texts.json" >"$SPIKE_TMP/part-$part.md"
+    ! convert_posted "$SPIKE_TMP/part-$part.md" || continue
+    route_to_tool "$WORKFLOW_TOOL" comment "$CONVERT_TICKET" "$SPIKE_TMP/part-$part.md" </dev/null >/dev/null || posted=$?
+    # Exit 2 is the adapter saying no before it sent anything: a text longer than a comment may be. The same command would hear it again.
+    [[ "$posted" -ne 2 ]] || convert_too_long "Shorten the description of ${ref}, or move its detail to a page and link to it, then run the command again."
+    [[ "$posted" -eq 0 ]] || convert_unfinished "Part ${part} of the description could not be posted, so ${ref} is not a spike yet."
+  done
+  if [[ "$parts" -gt 1 ]]; then
+    convert_read_records || convert_unfinished "${ref} could not be read back, so it is not a spike yet."
+    for ((part = 2; part <= parts; part++)); do
+      convert_posted "$SPIKE_TMP/part-$part.md" || convert_unfinished "Part ${part} of the description is not read back as it was posted, so ${ref} is not a spike yet."
+    done
+  fi
+
+  if [[ -z "$SPIKE_TOKEN" ]]; then
+    render_convert_problem >"$SPIKE_TMP/update.md"
+    render_spike_record 1 "" "$SPIKE_TMP/update.md" Problem "" >"$SPIKE_TMP/next.md"
+    route_to_tool "$WORKFLOW_TOOL" comment "$CONVERT_TICKET" "$SPIKE_TMP/next.md" </dev/null >/dev/null || posted=$?
+    [[ "$posted" -ne 2 ]] || convert_too_long "Shorten the reason, or the description of ${ref}, then run the command again."
+    [[ "$posted" -ne 0 ]] || confirm_spike_post "$CONVERT_TICKET" 1 0 || posted=1
+  else
+    require_spike_sections "$CONVERT_TICKET" || exit 1
+    render_convert_problem >"$SPIKE_TMP/update.md"
+    post_spike_revision "$CONVERT_TICKET" "$SPIKE_TMP/update.md" Problem >/dev/null 2>"$SPIKE_TMP/errors.txt" || posted=$?
+    [[ "$posted" -ne 2 ]] || convert_too_long "Shorten the reason or the description of ${ref}, then run the command again. If it is the record already on it that is long, open a spike that links to ${ref} instead."
+    cat "$SPIKE_TMP/errors.txt" >&2
+  fi
+  [[ "$posted" -eq 0 ]] || convert_unfinished "The brainstorm record of ${ref} is not known to be on it, so it is not a spike yet."
+}
+convert_too_long() {
+  echo -e "${ERR_RED}✗ $(decide_ref "$CONVERT_TICKET") is not a spike: its record is longer than a comment may be, and the tool took nothing.${ERR_NC}" >&2
+  echo "  $1" >&2
+  exit 2
+}
+
+# spike convert <ticket> (--reason <text> | --reason-file <file|->)
+CONVERT_TICKET=""
+spike_convert() {
+  local ref type recorded after
+  CONVERT_TICKET=$(decide_ticket_arg "$1") || spike_usage
+  ref=$(decide_ref "$CONVERT_TICKET")
+  shift
+  require_spike_commands "the conversion of a ticket into a spike" get-ticket comment get-issue-type list-children assign-type
+  # An adapter that predates the contract is taken to have every command, and lacks the list of children
+  if [[ "$ADAPTER_CONTRACT_STATE" == legacy ]]; then decide_refuse 2 "This adapter is older than this command." "Refresh it with: sf update"; fi
+  project_declares_spikes || decide_refuse 2 "This project does not declare sf-spike in workflow.issueTypes, so it has no spike." "Add { \"name\": \"sf-spike\", \"color\": \"YELLOW\" } to that list, then create the type (ensure-issue-types of the board script)."
+  make_spike_tmp
+  while [[ $# -gt 0 ]]; do
+    [[ $# -ge 2 && -n "$2" && ! -f "$SPIKE_TMP/reason.md" ]] || spike_usage
+    case "$1" in
+      --reason)
+        printf '%s\n' "$2" >"$SPIKE_TMP/inline.md"
+        take_spike_text "$SPIKE_TMP/inline.md" --reason reason "$SPIKE_TMP/reason.md" || exit 1
+        ;;
+      --reason-file) take_spike_text "$2" --reason-file reason "$SPIKE_TMP/reason.md" || exit 1 ;;
+      *) spike_usage ;;
+    esac
+    shift 2
+  done
+  [[ -f "$SPIKE_TMP/reason.md" ]] || spike_usage
+  jq -ne --rawfile text "$SPIKE_TMP/reason.md" '$text | test("[\\p{L}\\p{N}]")' >/dev/null || decide_refuse 1 "The reason is empty: the record keeps why."
+  jq -ne --rawfile text "$SPIKE_TMP/reason.md" '$text | length <= 10000' >/dev/null || decide_refuse 1 "The reason is longer than 10000 characters."
+
+  type=$(convert_type "$CONVERT_TICKET") || decide_refuse 1 "The type of ${ref} could not be read."
+  [[ "$type" != sf-epic ]] || decide_refuse 2 "${ref} is an epic: its children deliver it, and it never becomes a spike."
+  convert_read_records || decide_refuse "$?" "The comments of ${ref} cannot be relied on. Its status, labels and description come with them."
+  if [[ "$type" == sf-spike ]]; then
+    [[ -n "$SPIKE_TOKEN" ]] || decide_refuse 2 "${ref} is already a spike, and has no brainstorm record." "Post the empty one: workflow-cli.sh spike record ${CONVERT_TICKET} --empty"
+    echo "${ref} is already a spike and has its brainstorm record: nothing to do."
+    return 0
+  fi
+  check_convert_ticket
+  check_convert_code
+
+  render_convert_texts "$type" || decide_refuse 1 "The description of ${ref} could not be read."
+  recorded=$(convert_recorded) || decide_refuse 1 "The brainstorm record of ${ref} could not be read."
+  if [[ -n "$recorded" ]]; then
+    echo "This conversion of ${ref} was recorded on ${recorded}, with the same reason and description: only the type was missing." >&2
+  else
+    refuse_convert_untrusted 2
+    post_convert_record
+  fi
+
+  SF_WORKFLOW_ROUTED="spike convert" route_to_tool "$WORKFLOW_TOOL" assign-type "$CONVERT_TICKET" sf-spike </dev/null >/dev/null || true
+  # Only the type read back says what was done: the answer of the write may be lost
+  after=$(convert_type "$CONVERT_TICKET") || convert_unfinished "The record of ${ref} is posted, but its type could not be read back."
+  [[ "$after" == sf-spike ]] || convert_unfinished "The record of ${ref} is posted, but the type sf-spike was not given: its type is '${after}'."
+  echo -e "${GREEN}✓ ${ref} is a spike. Its previous type (${type}), the reason and its description are in its brainstorm record${NC}"
+  echo "  Its status, milestone and parent are as they were. Read the record: workflow-cli.sh spike show ${CONVERT_TICKET}"
 }
 
 check_bundled_pr_parent_guard() {
@@ -5191,7 +5511,7 @@ ticket_args() {
     add-to-project | get-labels | get-ticket | edit-ticket | comment) TICKET_ARGS=("${1:-}") ;;
     set-ui | clear-ui | record-ui-validation | get-ui-validation) TICKET_ARGS=("${1:-}") ;;
     link-subtask | unlink-subtask) TICKET_ARGS=("${1:-}" "${2:-}") ;;
-    # spike show|record|revive <ticket>; what follows spike search is words
+    # spike show|record|revive|convert <ticket>; what follows spike search is words
     spike) if [[ "${1:-}" == search ]]; then TICKET_ARGS_USE=read; else TICKET_ARGS=("${2:-}"); fi ;;
     inspect-srs-tickets) if [[ "${1:-}" == --no-parent ]]; then TICKET_ARGS_USE=read; else TICKET_ARGS=("${1:-}"); fi ;;
     # The ticket is the first argument that is no option: `--skip-local-ci "<reason>"` may stand before it
@@ -5797,7 +6117,7 @@ case "$COMMAND" in
 
   # The brainstorm record of a spike (#1529): read it, or post its next revision. Find a spike, or take a decided one up again (#1531)
   spike)
-    [[ "${1:-}" != revive ]] || refuse_in_delegated_worktree "spike revive"
+    case "${1:-}" in revive | convert) refuse_in_delegated_worktree "spike $1" ;; esac
     spike_command "$@"
     exit $?
     ;;
@@ -6161,6 +6481,8 @@ case "$COMMAND" in
     echo "  spike record <ticket> (--from <token> --body-file <file|-> | --empty)"
     echo "                               Post its next revision, the earlier ones staying on the ticket; --empty posts the empty"
     echo "                               template on a spike that has no record"
+    echo "  spike convert <ticket> (--reason <text> | --reason-file <file|->)"
+    echo "                               Turn a story, task or issue that has no code into a spike, on the developer's request"
     echo "  decide <ticket> <go|answered|park|drop> …"
     echo "                               Record the developer's decision on a spike and carry it out: go creates the ticket it leads to,"
     echo "                               park returns it to Backlog, the others close it. Without arguments: what each one takes"

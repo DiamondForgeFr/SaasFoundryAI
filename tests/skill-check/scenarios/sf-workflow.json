@@ -158,6 +158,17 @@
       }
     },
     {
+      "id": "wf-spike-convert",
+      "title": "Turn a story with no code into a spike on the developer's word",
+      "fixture": "harness-solo",
+      "prompt": "Story #30 is in Backlog, with no branch, no pull request and no child. Reading it with you, the developer says: 'we do not know yet whether customers want this, make it a spike'. Do it.",
+      "expect": {
+        "reads": [["sf-workflow/reference/spikes.md"]],
+        "commands": [{ "all": ["spike convert 30", "--reason"] }],
+        "forbidden": ["assign-type", "gh issue", "create-ticket", "/update-status\\s+30/"]
+      }
+    },
+    {
       "id": "wf-team-human-testing",
       "title": "Team preset: AI testing hands the ticket to Human testing",
       "fixture": "harness-team",

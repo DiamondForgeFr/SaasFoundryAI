@@ -632,7 +632,9 @@ les cinq types dans `.saasfoundry.json`, puis lancez `github-projects-cli.sh ens
   besoin ;
 - permettre de le retrouver et de le reprendre : `find-tickets --type sf-spike --state all` liste tous les tickets de ce type, ouverts ou fermés, quel que soit leur auteur, sous la forme
   `{complete, tickets: [{number}]}`. Il répond `complete: false` quand il n'est pas allé au bout, et échoue pour un type qu'il ne connaît pas. `update-status <ticket> "In progress"` rouvre un ticket
-  fermé, et `get-ticket --json` répond alors `state: OPEN` avec ce statut.
+  fermé, et `get-ticket --json` répond alors `state: OPEN` avec ce statut ;
+- permettre à un ticket d'en devenir un : `list-children <ticket>` liste tous les enfants quel que soit leur statut, `get-issue-type` sort avec le code 3 pour un ticket qui n'a pas de type, et
+  `assign-type <ticket> sf-spike` est refusé hors d'une création et d'une conversion.
 
 ### La fiche de brainstorm
 
@@ -727,6 +729,41 @@ installé, et par le script lui-même dans un worktree délégué.
 - `update-status` ne rouvre pas un spike abandonné (`drop`) ou répondu (`answered`), et ne démarre pas un spike mis de côté : il nomme cette commande. Sinon la fiche dirait encore `drop`. Un spike
   dont la fiche ne peut pas être lue ne bouge pas non plus : relancez la commande.
 - `--reason-file <fichier|->` lit la raison dans un fichier ou sur l'entrée standard.
+
+### Transformer un ticket en spike
+
+Une story, une tâche ou une issue se révèle parfois être une question : il n'y a rien à construire avant que quelqu'un décide. Quand vous le dites, l'agent la transforme en spike :
+
+```bash
+workflow-cli.sh spike convert <ticket> --reason "<pourquoi c'est une question>"
+```
+
+- **Le ticket reçoit le type `sf-spike` et une fiche de brainstorm.** La section Problem porte la date, le type précédent, votre raison et la description d'origine, citée. Le titre, la description, le
+  statut, le jalon et le parent du ticket ne changent pas.
+- **Une longue description** se poursuit dans des commentaires titrés `Original description 1a2b3c4d, part 2 of 3`, postés avant la fiche. L'empreinte distingue ses parties de celles d'une autre
+  version de la description.
+- **Seulement depuis Backlog ou In progress**, et pour un ticket ouvert.
+- **Un ticket qui a du code est refusé**, puisqu'un spike se ferme sans revue. La commande cherche une branche (sur origin ou sur votre machine), une pull request (ouverte, fermée ou fusionnée), et un
+  commit qui nomme le ticket, sur n'importe quelle branche. Le refus dit ce qu'elle a trouvé.
+- **Sont aussi refusés** : un epic, un ticket qui a des enfants, un ticket de rédaction de la SRS, un enfant livré par la pull request de son parent (`nature:bundled-pr`), et un projet dont le code
+  n'est pas sur GitHub.
+- **Ce qui ne peut pas être lu entraîne aussi un refus.** Le message le nomme, et rien n'est modifié.
+- **Refusé pour un travail qui n'est pas le sien**, par exemple un commit qui ne fait que citer le ticket ? Ouvrez un spike qui renvoie vers lui : `create-ticket spike "<titre>"`.
+- **Après une interruption, relancez la même commande.** Le type est donné en dernier : le ticket n'est jamais un spike sans fiche. Le second passage fait ce qui reste et ne poste rien deux fois. Si
+  vous avez donné une autre raison, ou si la description a changé entre-temps, c'est une nouvelle révision de la fiche.
+- **Le compte qui la lance doit compter.** Comme pour toute révision, GitHub doit le présenter comme propriétaire, membre ou collaborateur. Sinon, le ticket garde son type et la commande dit quel
+  commentaire supprimer. Une appartenance privée à l'organisation peut en être la cause.
+- **C'est à vous de le demander**, comme la décision : un agent délégué est refusé aux deux mêmes endroits. `assign-type <ticket> sf-spike` est refusé aussi, et nomme cette commande.
+
+Elle ne voit pas le code qui ne nomme pas le ticket d'une façon qu'elle lit. Vérifiez vous-même ces cas :
+
+- un enfant livré sur la branche de son parent, sans le label, et dont les commits ne nomment que le parent ;
+- une pull request dont le texte ne fait que citer le ticket (`see #12`), sans un mot comme `Resolves`, `Part of` ou `Refs` devant ;
+- une branche qui porte le numéro au milieu de sa description, comme `feature/offline-12-cache`, quand aucun commit ne nomme le ticket ;
+- des commits qui ne sont que dans un autre clone, ou sur un dépôt distant que ce clone n'a pas récupéré. Seul `origin` est récupéré.
+
+Elle peut aussi refuser à tort : l'URL d'une issue compte quel que soit son dépôt, une branche comme `chore/node-12` compte pour le ticket 12, et de même un commit ou un titre de pull request qui
+nomme le même numéro d'un autre projet, comme le changelog d'une dépendance collé dans un message de commit.
 
 ## Autres outils
 

@@ -49,6 +49,16 @@ Finding and reviving a spike (#1531) asks two more:
 
 `workflow-cli.spike-search.spec.ts` runs both commands on a stub of this adapter whose tickets are keys.
 
+Turning a ticket into a spike (#1588, `spike convert`) asks three more. It refuses a project whose code is not on GitHub, whose pull requests it cannot read:
+
+- `list-children <K>`: every child of the issue, whatever its status, as `[{number: "<K>"}]`, all pages included; `[]` when it has none, a non-zero exit when a page fails.
+- `get-issue-type <K>` exits 3 for an issue whose type maps to no `sf-*` type, and any other non-zero code for a failed read: the first is converted and recorded as `none`, the second refuses.
+- `assign-type <K> sf-spike` gives the type when `SF_WORKFLOW_ROUTED` is `create-ticket` or `spike convert`, and otherwise exits 2 naming `workflow-cli.sh spike convert`. In a company-managed project
+  the target type may have another workflow: the adapter keeps the status, or fails before it changes anything.
+
+A quoted description is posted in parts of 20,000 characters at most. Whether Jira takes a comment of that length is to be proved on a site. `workflow-cli.spike-convert.spec.ts` runs it on the same
+stub.
+
 - **D5** `jira-cli.sh` in bash, curl and jq, with the commands and output of `github-projects-cli.sh`; the token comes from the OS keychain or a parsed credentials file, never the manifest or the
   command line.
 - **D6** The full key everywhere (`feature/PROJ-123-…`, `feat(PROJ-123): …`, `Resolves PROJ-123`), driven by one ticket-key setting.
