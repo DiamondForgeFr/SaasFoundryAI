@@ -743,7 +743,7 @@ workflow-cli.sh spike convert <ticket> --reason "<why it is a question>"
   status, milestone and parent stay as they were.
 - **A long description** goes on in comments titled `Original description 1a2b3c4d, part 2 of 3`, posted before the record. The digest tells its parts from those of another version of the description.
 - **Only from Backlog or In progress**, and only for an open ticket. On a board that records the guarded moves, such as Jira, the last guarded status counts too: a ticket dragged back from testing,
-  review or Done is refused, and the message names the move that takes it back. A conversion records no move, so a ticket dragged between Backlog and In progress is converted with the warning.
+  review or Done is refused, and the message names the move that takes it back. A conversion records no move, so a ticket dragged between Backlog, Ready and In progress is converted with the warning.
 - **A ticket that has code is refused**, since a spike closes with no review. The command looks for a branch (on origin or on your machine), a pull request (open, closed or merged), and a commit that
   names the ticket on any branch. The refusal says what it found.
 - **Also refused**: an epic, a ticket that has children, an SRS drafting ticket, a child delivered on its parent's pull request (`nature:bundled-pr`), and a project whose code is not on GitHub.
