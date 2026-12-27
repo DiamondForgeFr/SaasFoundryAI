@@ -54,11 +54,11 @@ a manifest that names one as `fail`, and an installed adapter that is not the Gi
 an adapter that lacks a core command every move of a ticket reads (`update-status`, `status`, `get-labels`: `WF_EVERY_MOVE_COMMANDS` in `workflow-cli.sh`), since no ticket can move; the others it
 lacks are a `warn`.
 
-The Jira adapter (#1578, #1579) declares the core, the creations, `add-to-project`, `get-ticket`, `comment`, `list`, `set-complexity`, `get-complexity` and `normal-text` (the capability `text`: a tool
-that declares none gives a text back as it is). So these exit `2` on a Jira project, with nothing sent to Jira: `create-ticket spike`, `edit-ticket`, `link-subtask`, `unlink-subtask`,
-`inspect-srs-tickets`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe`, `provision` and
-`capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is refused whole until `sf update`
-refreshes it.
+The Jira adapter (#1578, #1579) declares the core, the creations, `add-to-project`, `get-ticket`, `comment`, `list`, `set-complexity`, `get-complexity`, `link-subtask`, `unlink-subtask`,
+`list-children`, `inspect-srs-tickets` and `normal-text` (the capability `text`: a tool that declares none gives a text back as it is). So these exit `2` on a Jira project, with nothing sent to Jira:
+`create-ticket spike`, `edit-ticket`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe`, `provision`
+and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is refused whole until
+`sf update` refreshes it.
 
 A creation on Jira exits `0` when the ticket was read back as it was asked, and `2` when it was refused before the ticket was sent. Exit `1` is one of three things, which its message names: nothing
 was created (a wrong usage, a parent that is not found, a refusal of Jira), a ticket may exist (the answer was lost and the ticket was not found by its random number: no key is printed, so look in
@@ -68,6 +68,11 @@ Jira), or the ticket exists and is not whole. Only in the last case is its key o
 (`saasfoundry/jira-created` in its Git folder) that is there and cannot be read, a line of that list that is not `<id> <key> <time>` (remove it once you looked in Jira), or a clone Git does not open.
 A time in the future is no fault. `workflow-cli.sh update-status <ticket> Done` then exits `2`: run `jira-cli.sh list-incomplete-children <ticket>` to see the reason. In two cases a child can be
 missed for some minutes with no notice: a ticket made in another clone or by hand is not in that list, and a clock set forward by more than an hour after a creation makes its line read as old.
+
+`inspect-srs-tickets` on Jira exits `1` the same way, with nothing on stdout, and `sf srs spawn` then exits `10` and creates nothing. It has one more reason: a creation of this clone got no answer (a
+file of `saasfoundry/jira-sent` in its Git folder, written before each creation and removed once its outcome is known) and the search does not show the ticket yet. After 14 minutes the search is
+believed. `link-subtask` and `unlink-subtask` exit `2` when the change is not one to make (another parent, a parent that is no Epic, a sub-task), with nothing sent, and `1` when Jira refused it or its
+outcome is not known; the message names the ticket and the command that finishes.
 
 The pull request commands (`create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`) are not in that table: they are the code host's, not the board's (`github-pr-cli.sh`, #1513). Their refusal tests the
 host of `origin`, never `workflow.tool`: exit `2` with "needs the code on GitHub" when `origin` is not a repository of GitHub (nothing is sent to it). Whatever the board, they run when the code is on

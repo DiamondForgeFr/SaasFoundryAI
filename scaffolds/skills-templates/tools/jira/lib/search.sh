@@ -2,7 +2,8 @@
 #
 #   jira_search <jql> <fields> <ids> <filter> [properties]
 #                                               every page of one search; sets JIRA_FOUND to an array with one array per page, each issue cut by the filter
-#   jira_show_open_children                     `list-incomplete-children`
+#   jira_show_children                          `list-incomplete-children` and `list-children`
+#   jira_read_alone                             issues read one by one, for a search Jira refuses
 #   jira_list                                   `list`
 #
 # A parent is closed when it has no open child, so an empty list is an answer only when every page of every search was read whole. Anything else ends with
@@ -53,7 +54,7 @@ JIRA_ROWS_JQ='
 # The ids to read again, 50 on a line, without the ones read alone. The last line tells no id from a jq that gave nothing.
 JIRA_BATCHES_JQ='([.issue.subtasks[].id, .found[][]] | unique) - [.alone[].id] | (range(0; length; 50) as $from | .[$from:$from + 50] | join(",")), "end"'
 
-# Every child listed must have been read again. A sub-task the second read does not give back, not in the index yet or hidden from the account, keeps what its
+# Every child listed must have been read again. `every` keeps the finished ones. A sub-task the second read does not give back, not in the index yet or hidden from the account, keeps what its
 # parent says of it, which is read without the index.
 # A child is left out when it is finished, or when it is now under another parent, told by its id: a key changes with the project. One with no parent stays.
 # shellcheck disable=SC2016
@@ -67,36 +68,42 @@ JIRA_CHILDREN_JQ="$JIRA_ROWS_JQ"'
   | [$ids[] as $id
       | [$read[] | select(.id == $id)]
       | if length > 0 then first(.[] | select(.open)) // .[0] else first($all.issue.subtasks[] | select(.id == $id)) // error("not read") end
-      | select(.open and (.parent == null or .parent == $all.issue.id or ($own | index($id)) != null))]
+      | select((.open or $all.every) and (.parent == null or .parent == $all.issue.id or ($own | index($id)) != null))]
   | by_number
-  | map({number: .key, title, status: logical($all.mapping)})'
+  | map({number: .key} + if $all.every then {} else {title, status: logical($all.mapping)} end)'
 
 # A child read again, with the id of its parent
 JIRA_CHILD_JQ='child + {parent: (.fields.parent | if . == null then null else .id | id end)}'
 
-# jira_read_alone <ids>: adds each of these issues to `alone`, read by itself. One that is not there any more has nothing to hold: a notice names it, since
-# Jira answers the same for a ticket the account may not see.
+# jira_read_alone <ids> <fields> <filter> [properties]: adds what the filter makes of each of these issues to `alone`, read by itself. One that is not there any
+# more has nothing to hold: a notice names it, since Jira answers the same for a ticket the account may not see.
 jira_read_alone() {
   local id key child newline=$'\n'
   while IFS= read -r id; do
-    jira_fact "$JIRA_ISSUE_JQ $JIRA_CHILD_JQ" GET "/rest/api/3/issue/$id?fields=summary,status,parent&failFast=true"
+    jira_fact "$JIRA_ISSUE_JQ $3" GET "/rest/api/3/issue/$id?fields=$2${4:+&properties=$4}&failFast=true"
     if [[ "$JIRA_STATUS" == 404 ]]; then
       # Jira can answer a bad token with 404. One answer is enough for them all.
       [[ -n "$_token_checked" ]] || jira_call GET /rest/api/3/myself
       _token_checked=yes
-      key="${_recent_keys#* "$id":}"
-      printf 'Notice: %s, which this clone just created, is not found: it was deleted, or your account cannot see it. It is not counted.\n' "${key%% *}" >&2
+      key="the ticket with the id $id, which the search of Jira still lists,"
+      if [[ "$_recent_keys" == *" $id:"* ]]; then
+        key="${_recent_keys#* "$id":}"
+        key="${key%% *}, which this clone just created,"
+      fi
+      printf 'Notice: %s is not found: it was deleted, or your account cannot see it. It is not counted.\n' "$key" >&2
       continue
     fi
     [[ "$JIRA_STATUS" == 2?? ]] || jira_fail_status
-    [[ "$JIRA_FACT" == *'"data":'* ]] || jira_die "Jira did not give the ticket $id whole, which this clone just created"
-    child="$(printf '%s' "$JIRA_FACT" | jq -c .data 2>/dev/null)" && [[ "$child" == "{"*"}" ]] || jira_die "the ticket $id could not be read (jq failed)"
+    [[ "$JIRA_FACT" == *'"data":'* ]] || jira_die "Jira did not give the ticket with the id $id whole"
+    child="$(printf '%s' "$JIRA_FACT" | jq -c .data 2>/dev/null)" && [[ "$child" == "{"*"}" ]] || jira_die "the ticket with the id $id could not be read (jq failed)"
     alone+=",$child"
   done < <(printf '%s\n' "${1//,/$newline}")
 }
 
-jira_show_open_children() {
-  local parent issue found='' alone='' batches ids read='' facts _recent _recent_ids _recent_keys _recent_why _refusable _token_checked=''
+# `list-incomplete-children`, and `list-children`, which gives the number of every child, a finished one too
+jira_show_children() {
+  local parent issue found='' alone='' batches ids read='' facts every=false _recent _recent_ids _recent_keys _recent_why _refusable _token_checked=''
+  [[ "$COMMAND" != list-children ]] || every=true
   jira_one_ticket "$@"
   jira_need_mapping
   jira_resolve_credentials
@@ -117,7 +124,7 @@ jira_show_open_children() {
       # One of them, deleted for example, would otherwise keep every parent of the project open for an hour (live check of #1579)
       _refusable=''
       printf 'Notice: Jira refused a search that names the tickets this clone just created. Each one is read by itself.\n' >&2
-      jira_read_alone "$ids"
+      jira_read_alone "$ids" summary,status,parent "$JIRA_CHILD_JQ"
     fi
     _refusable=''
   done < <(printf '%s\n' "$_recent_ids")
@@ -138,7 +145,7 @@ jira_show_open_children() {
     read+=",${JIRA_FOUND%]}"
   done < <(printf '%s\n' "$batches")
 
-  facts="{\"mapping\":$JIRA_MAPPING,\"issue\":$issue,\"found\":$found,\"alone\":$alone,\"read\":[${read#,}]}"
+  facts="{\"every\":$every,\"mapping\":$JIRA_MAPPING,\"issue\":$issue,\"found\":$found,\"alone\":$alone,\"read\":[${read#,}]}"
   JIRA_ANSWER="$(printf '%s' "$facts" | jq -c "$JIRA_CHILDREN_JQ" 2>/dev/null)" || JIRA_ANSWER=''
   [[ "$JIRA_ANSWER" == "["*"]" ]] || jira_die "Jira listed a child and did not give its status: it was just deleted, or the search is late. Run the command again in a minute"
   printf '%s\n' "$JIRA_ANSWER"

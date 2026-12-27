@@ -23,8 +23,9 @@ import {
   ReconciliationRequirement
 } from '../spawn/reconciliation'
 import { storySpecFromPages } from '../spawn/story-spec'
+import { HeldText, heldStoryBody, heldTextOf } from '../held-text'
 import { samePage } from '../page-key'
-import { appendStoryMarker, freshStory, markerOf } from '../story-body'
+import { appendStoryMarker, FreshStory, freshStory, markerOf } from '../story-body'
 import { parseFrPageTitle } from '../tree/fr-title'
 import { readManifestJson, rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 
@@ -143,6 +144,8 @@ export interface SpawnIO {
   associateMilestone: (name: string, versionPageUrl: string) => void
   /** Label a Story with its complexity, which the workflow requires before it leaves Backlog. */
   setComplexity: (ticket: string, level: Complexity) => void
+  /** The text as the ticket tool will give it back (#1579), or an error when it cannot hold it. Without one, the text is given back as it is. */
+  heldText?: HeldText
 }
 
 function takeValue(argv: string[], i: number, flag: string): string {
@@ -222,9 +225,10 @@ export function parseArgs(argv: string[]): SpawnOptions {
 // every real id like FR-LIVE-007 failed it and got fabricated into a ticket from
 // its raw title. One grammar, one parser.
 
-/** `ticketKey` is asked at each creation: the style is known once the manifest is read. */
-function defaultIO(ticketKey: () => TicketKeyStyle): SpawnIO {
+/** `ticketKey` is asked at each creation, and `heldText` at each body: both are known once the manifest is read. */
+function defaultIO(ticketKey: () => TicketKeyStyle, heldText: HeldText): SpawnIO {
   return {
+    heldText,
     stdout: (chunk) => process.stdout.write(chunk),
     stderr: (chunk) => process.stderr.write(chunk),
     createSubtask: (parent, title, body, bypassReason) => {
@@ -400,9 +404,15 @@ function describeMatch(ticket: ExistingSrsTicket | undefined, blocked: string | 
 
 export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<number> {
   let ticketKey = NUMBER_STYLE
-  const io = given ?? defaultIO(() => ticketKey)
+  let toolHolds: HeldText | undefined
+  const io =
+    given ??
+    defaultIO(
+      () => ticketKey,
+      (text) => (toolHolds ??= heldTextOf(manifest.workflow?.tool))(text)
+    )
   const manifestPath = resolve(options.manifestPath)
-  let manifest: SrsManifestSubset
+  let manifest: SrsManifestSubset & { workflow?: { tool?: string } }
   try {
     manifest = readManifestJson(manifestPath, 'spawn')
   } catch (error) {
@@ -527,6 +537,8 @@ export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<
   // Never fabricate. At this point every child must be an FR: either the feature
   // holds them directly, or we descended into the selected version.
   const planned: PlannedCreation[] = []
+  /** What each marker is worked out from again, once it is known which Stories are created (#1579). */
+  const unmarked = new Map<PlannedCreation, { text: string; proposed: FreshStory }>()
   for (const child of children) {
     const parsed = parseFrPageTitle(child.title)
     if (!parsed) {
@@ -544,8 +556,31 @@ export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<
       holderPageUrl,
       fallbackComplexity: options.complexity
     })
-    const body = appendStoryMarker(renderStoryTicketBody(story.spec), markerOf(freshStory(parsed.id, story)))
-    planned.push({ frId: parsed.id, title: story.title, frPageUrl: child.url, body, complexity: story.complexity })
+    const text = renderStoryTicketBody(story.spec)
+    const proposed = freshStory(parsed.id, story)
+    const item: PlannedCreation = { frId: parsed.id, title: story.title, frPageUrl: child.url, body: appendStoryMarker(text, markerOf(proposed)), complexity: story.complexity }
+    planned.push(item)
+    unmarked.set(item, { text, proposed })
+  }
+
+  const epicBodyOf = (): string => {
+    // The version states what this Epic delivers; the feature, why, when the version does not
+    const scope = holderContent.scope ?? featureContent.scope
+    const scopeIncluded = [...(scope ? [scope] : []), ...holderContent.changes]
+    const body = renderEpicTicketBody({
+      epic: {
+        title: holderTitle,
+        parentPageId: epicPageId,
+        urs: [],
+        frs: planned.map((p) => ({ id: p.frId, title: p.title })),
+        businessValue: holderContent.businessValue ?? featureContent.businessValue
+      },
+      epicPageUrl: holderPageUrl,
+      frPages: planned.map((p) => ({ frId: p.frId, frTitle: p.title, pageUrl: p.frPageUrl })),
+      scopeIncluded: scopeIncluded.length > 0 ? scopeIncluded : undefined,
+      definitionOfDone: ['Every Story below is Done, its acceptance criteria met.']
+    })
+    return options.draftingTicket ? `${body}\n\n_Drafted in ${show(options.draftingTicket)}._` : body
   }
 
   // The board is read in every mode, plan or not: an FR whose canonical ticket already exists
@@ -636,6 +671,35 @@ export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<
     return 0
   }
 
+  // The body of the Epic this run creates, if it creates one
+  const epicBody = existingEpic ? undefined : epicBodyOf()
+
+  // Every text goes past the ticket tool before anything is created: it may take no text that long, and what it gives back is what
+  // the marker of a Story must match (#1579). An FR that already has its ticket asks for nothing.
+  if (io.heldText) {
+    const refused: string[] = []
+    const held = io.heldText
+    const check = (what: string, run: () => void): void => {
+      try {
+        run()
+      } catch (error) {
+        refused.push(`${what}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    if (epicBody !== undefined) check(`the Epic « ${holderTitle} »`, () => void held(epicBody))
+    for (const item of fresh) {
+      const { text, proposed } = unmarked.get(item)!
+      check(item.frId, () => {
+        item.body = heldStoryBody(text, proposed, held)
+      })
+    }
+    if (refused.length > 0) {
+      for (const line of refused) io.stderr(`✗ spawn: ${line}\n`)
+      io.stderr(`  Nothing was created. If a text is too long, shorten its SRS page, then spawn again.\n`)
+      return 2
+    }
+  }
+
   if (options.dryRun) {
     io.stdout(`\n[dry-run] No tickets created. Re-run without --dry-run to apply.\n`)
     return 0
@@ -659,29 +723,12 @@ export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<
   // Without --ticket, spawn owns the Epic too. Creating it here is what turns the
   // `<feature> - <version>` convention from something the agent has to remember
   // into something the tool guarantees.
-  let parentTicket = options.ticket ?? adoptedEpic
+  let parentTicket = existingEpic
   if (!parentTicket) {
-    // The version states what this Epic delivers; the feature, why, when the version does not
-    const scope = holderContent.scope ?? featureContent.scope
-    const scopeIncluded = [...(scope ? [scope] : []), ...holderContent.changes]
-    const body = renderEpicTicketBody({
-      epic: {
-        title: holderTitle,
-        parentPageId: epicPageId,
-        urs: [],
-        frs: planned.map((p) => ({ id: p.frId, title: p.title })),
-        businessValue: holderContent.businessValue ?? featureContent.businessValue
-      },
-      epicPageUrl: holderPageUrl,
-      frPages: planned.map((p) => ({ frId: p.frId, frTitle: p.title, pageUrl: p.frPageUrl })),
-      scopeIncluded: scopeIncluded.length > 0 ? scopeIncluded : undefined,
-      definitionOfDone: ['Every Story below is Done, its acceptance criteria met.']
-    })
-    const referenced = options.draftingTicket ? `${body}\n\n_Drafted in ${show(options.draftingTicket)}._` : body
     // The body of the Epic links every FR page: one of them is enough to find it
     const epicMayExist = mayExistHint(null, planned[0])
     try {
-      const { epicNumber, incomplete } = io.createEpic(holderTitle, referenced, options.bypassReason)
+      const { epicNumber, incomplete } = io.createEpic(holderTitle, epicBody ?? '', options.bypassReason)
       if (!epicNumber) {
         io.stderr(`✗ spawn: could not determine the new Epic number from create-epic output\n${epicMayExist}`)
         return 8

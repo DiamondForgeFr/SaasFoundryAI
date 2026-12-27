@@ -370,6 +370,14 @@ async function spawnAmendment({ options, io, adapter, ticketKey, feature, childr
   )
   const body = renderAmendmentStoryBody({ ticket, frs: entries, mainSpecUrl: holderPageUrl })
   const complexity = options.complexity ?? highest(amended.map((entry) => entry.content.complexity))
+  // Before anything is created, a dry run included: the ticket tool may take no text that long (#1579)
+  if (!existing && io.heldText) {
+    try {
+      io.heldText(body)
+    } catch (error) {
+      throw new Refusal(2, [`✗ spawn: the amendment Story: ${messageOf(error)}`, '  Nothing was created. Amend fewer FRs in one run with --fr, or shorten their pages, then spawn again.'])
+    }
+  }
   const notCovered = existing ? amended.filter((entry) => !existing.srsLinks.some((link) => canonicalSrsIdentity(link) === canonicalSrsIdentity(entry.page.url))) : []
 
   io.stdout(`spawn: amendment for ${show(ticket)} — « ${holderTitle} » — ${amended.length} FR page(s) amended; planning one Story under Epic ${show(parent)}\n`)

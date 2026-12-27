@@ -218,9 +218,10 @@ with no marker has no record of what was proposed, so its label is replaced and 
 few minutes behind a new ticket), and is refused when that ticket does not link the FR's page or is the Story of an amendment. A ticket closed as not planned is ignored.
 
 Every ticket read and write goes through `workflow-cli.sh` (`get-ticket <n> --json`, `edit-ticket <n> [--title <title>] [--body-file -]`, `comment <n> -` and `retag <n> <level>`), with the texts on
-stdin. GitHub Projects has them all. When the adapter does not declare a command the run needs, the run exits `2` before its first write and names it. On Jira, name the Story with `--ticket`: a Story
-past the first status gets its comment, and a rewrite is refused, since `edit-ticket` is missing. Jira does not say who maintains a project, so there any sync comment counts as the record. Exit `5`
-covers a board or an SRS that cannot be read; exit `6` is a write that stopped, with `applied` and `pending` in the output, and running the command again finishes it without posting the comment twice.
+stdin. GitHub Projects has them all. When the adapter does not declare a command the run needs, the run exits `2` before its first write and names it. On Jira, a Story past the first status gets its
+comment, and a rewrite is refused, since `edit-ticket` is missing; the run can also name a part of the text that only Jira writes otherwise (`- item` for `* item`). Jira does not say who maintains a
+project, so there any sync comment counts as the record. Exit `5` covers a board or an SRS that cannot be read; exit `6` is a write that stopped, with `applied` and `pending` in the output, and
+running the command again finishes it without posting the comment twice.
 
 ```json
 {
@@ -260,7 +261,8 @@ left without one, which the workflow refuses to move out of Backlog.
 `--version` accepts the version's title, its page id with or without dashes, or its URL from either `www.notion.so` or `app.notion.com`.
 
 Before creating anything, `spawn` searches the repository for tickets that already carry each FR, three FRs per GitHub search. GitHub allows 30 searches a minute; when a search hits that limit,
-`spawn` waits 60 seconds and retries, up to three times. Set `SF_SEARCH_RATE_LIMIT_WAIT` (seconds) to change the wait.
+`spawn` waits 60 seconds and retries, up to three times. Set `SF_SEARCH_RATE_LIMIT_WAIT` (seconds) to change the wait. On Jira, whose search is late for a new ticket, see
+[Stories from the SRS](/skills/tool-skills#stories-from-the-srs).
 
 `spawn` reuses the ticket that already carries an FR's canonical page, with or without `--reconciliation-plan`. A closed ticket is reused as it is and never reopened, a ticket closed as not planned
 (how a duplicate is closed) is ignored, and an FR with no ticket is created. Two candidates for one FR, a ticket whose title names the FR id but links another page, or a candidate that belongs to

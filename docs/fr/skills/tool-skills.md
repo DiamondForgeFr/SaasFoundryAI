@@ -244,7 +244,9 @@ Un ticket suit tout le workflow, de sa création à Done, avec les mêmes garde-
 | Ouvrir la pull request d'un ticket et la sortir du brouillon                     | Marche : `create-pr`, `ready-pr`                                                                                                         |
 | Voir qu'un ticket a été déplacé à la main dans Jira                              | Marche : `status` et `next` le disent                                                                                                    |
 | Créer un ticket, une sous-tâche ou un Epic                                       | Marche : `create-ticket`, `create-subtask`, `create-epic`. Voir [créer un ticket](#creer-un-ticket)                                      |
-| Modifier un ticket, et `sf srs spawn`                                            | Pas encore : faites-le dans Jira, puis utilisez la clé                                                                                   |
+| Créer l'Epic et les Stories d'une version du SRS (`sf srs spawn`)                | Marche, sans `--milestone`. Voir [les Stories du SRS](#les-stories-du-srs)                                                               |
+| Mettre un ticket sous un Epic, ou l'en retirer                                   | Marche : `link-subtask`, `unlink-subtask`. Voir [le parent d'un ticket](#le-parent-d-un-ticket)                                          |
+| Modifier un ticket                                                               | Pas encore : faites-le dans Jira                                                                                                         |
 | Les jalons, et les lignes de version qui en attendent un                         | Pas encore : utilisez à la main les versions de correction de Jira                                                                       |
 | Réécrire une Story après la modification de sa FR (`sf srs resync-story`)        | Pas encore : `edit-ticket` manque, donc la commande s'arrête avant d'écrire. Une Story sortie de Backlog reçoit toujours son commentaire |
 | Les spikes : `create-ticket spike`, `spike`, `decide`                            | Pas encore : `update-status` garde un spike hors de In progress. Explorez-le depuis Backlog et fermez-le dans Jira                       |
@@ -428,6 +430,41 @@ dans un autre clone, ou à la main dans Jira, n'est pas dans ce fichier : pendan
 pour un ticket de ce clone si l'horloge a été avancée de plus d'une heure après sa création : sa ligne paraît alors ancienne, et rien ne le signale.
 
 `add-to-project` ne change rien : un ticket Jira est toujours dans son projet. Elle affiche le statut du ticket.
+
+### Les Stories du SRS
+
+`sf srs spawn` fonctionne comme avec GitHub, sauf `--milestone` : la commande crée l'Epic d'une version et une Story par FR, et une seconde exécution ne crée que ce qui manque. Avant de créer quoi que
+ce soit, elle convertit chaque texte pour Jira. Un texte que Jira ne peut pas contenir arrête l'exécution avec le code `2`, et la FR est nommée.
+
+**Aucun ticket n'est créé deux fois**, même si la première exécution a été interrompue ou si une réponse s'est perdue. La recherche de Jira ne connaît un nouveau ticket qu'après un certain temps. Le
+clone garde donc deux notes dans `.git/saasfoundry` : les tickets qu'il a créés (`jira-created`), et ceux qu'il a envoyés sans recevoir de réponse (`jira-sent`, un fichier pour chacun, qui ne contient
+que l'heure).
+
+| Ce qui arrive                                                               | Ce que fait `spawn`                                                                                                                                      |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Une Story existe et la recherche ne la montre pas encore                    | Elle la trouve grâce à la note, et la réutilise                                                                                                          |
+| Jira n'a jamais dit s'il a créé un ticket, et la recherche ne le montre pas | Elle sort avec `10` et ne crée rien. Relancez-la quelques minutes plus tard. Si le ticket n'est pas dans Jira, supprimez le fichier que nomme le message |
+| La même chose, 14 minutes après l'envoi du ticket                           | Elle se fie à la recherche                                                                                                                               |
+| Une page de la recherche échoue, ou Jira donne un ticket incomplet          | Elle sort avec `10` et ne crée rien                                                                                                                      |
+| Une Story n'a pas de parent                                                 | Elle la rattache à l'Epic                                                                                                                                |
+| Une Story dépend d'un autre Epic                                            | Elle sort avec `10` et la nomme. La Story n'est jamais déplacée                                                                                          |
+
+Ces notes appartiennent à un seul clone. Si quelqu'un génère la même version depuis un autre clone, ou crée ses Stories à la main, attendez quelques minutes avant de la générer. Pour l'instant, un
+doublon fermé dans Jira compte encore comme un ticket de sa FR : supprimez-le, ou retirez de son texte la page de la FR.
+
+### Le parent d'un ticket
+
+`workflow-cli.sh link-subtask <epic> <ticket>` met un ticket existant sous un Epic, et `workflow-cli.sh unlink-subtask <epic> <ticket>` l'en retire. Chacune lit le ticket, envoie une seule
+modification et relit le ticket. Il faut la permission _Edit issues_.
+
+| Ce qui arrive                                                   | Ce que fait la commande                                                                                                      |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Le ticket est déjà là où vous le demandez                       | Elle le dit et n'envoie rien                                                                                                 |
+| Le ticket est sous un autre Epic                                | Elle sort avec `2` et nomme cet Epic, avec les deux commandes qui déplacent le ticket. Elle ne le déplace jamais d'elle-même |
+| Le parent n'est pas un Epic                                     | Elle sort avec `2` : Jira ne met un ticket existant que sous un Epic. `create-subtask` crée une sous-tâche                   |
+| Le ticket est une sous-tâche                                    | Elle sort avec `2` : Jira ne garde aucune sous-tâche sans parent. Déplacez-la dans Jira                                      |
+| Jira refuse la modification                                     | Elle sort avec `1`, nomme le ticket, dit pourquoi, et donne la commande qui termine                                          |
+| La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx) | Elle relit le ticket, ce qui dit si la modification est faite. La même commande peut être relancée sans risque               |
 
 ### Déplacer un ticket
 

@@ -237,7 +237,9 @@ A ticket goes through the whole workflow, from its creation to Done, with the sa
 | Open the pull request of a ticket and take it out of draft              | Works: `create-pr`, `ready-pr`                                                                                       |
 | See that a ticket was dragged in Jira                                   | Works: `status` and `next` say so                                                                                    |
 | Create a ticket, a sub-task or an Epic                                  | Works: `create-ticket`, `create-subtask`, `create-epic`. See [creating a ticket](#creating-a-ticket)                 |
-| Edit a ticket, and `sf srs spawn`                                       | Not yet: do it in Jira, then use the key                                                                             |
+| Create the Epic and the Stories of an SRS version (`sf srs spawn`)      | Works, without `--milestone`. See [Stories from the SRS](#stories-from-the-srs)                                      |
+| Put a ticket under an Epic, or take it out                              | Works: `link-subtask`, `unlink-subtask`. See [the parent of a ticket](#the-parent-of-a-ticket)                       |
+| Edit a ticket                                                           | Not yet: do it in Jira                                                                                               |
 | Milestones and release lines that wait for one                          | Not yet: use the Fix versions of Jira by hand                                                                        |
 | Rewrite a Story after its FR changed (`sf srs resync-story`)            | Not yet: `edit-ticket` is missing, so the run stops before it writes. A Story past Backlog still gets its comment    |
 | Spikes: `create-ticket spike`, `spike`, `decide`                        | Not yet: `update-status` keeps a spike out of In progress. Explore it from Backlog and close it in Jira              |
@@ -413,6 +415,40 @@ not in that file: for some minutes the search can miss it, so look in Jira befor
 after its creation: its line then reads as old, with no notice.
 
 `add-to-project` changes nothing: a Jira ticket is always in its project. It prints the status the ticket has.
+
+### Stories from the SRS
+
+`sf srs spawn` works as on GitHub, `--milestone` aside: it creates the Epic of a version and one Story for each FR, and a second run creates only what is missing. Before it creates anything, it
+converts every text for Jira. A text that Jira cannot hold stops the run with exit `2`, and the FR is named.
+
+**A run never creates a ticket twice**, even when the first run was cut or an answer was lost. The search of Jira knows a new ticket only after some time, so the clone keeps two notes in
+`.git/saasfoundry`: the tickets it created (`jira-created`), and the ones it sent and got no answer for (`jira-sent`, one file for each, which holds only the time).
+
+| What happens                                                              | What `spawn` does                                                                                                                |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| A Story exists and the search does not show it yet                        | Finds it from the note, and reuses it                                                                                            |
+| Jira never said whether it created a ticket, and the search has no answer | Exits `10` and creates nothing. Run it again some minutes later. If the ticket is not in Jira, remove the file the message names |
+| The same, 14 minutes after the ticket was sent                            | Believes the search                                                                                                              |
+| A page of the search fails, or Jira gives a ticket in part                | Exits `10` and creates nothing                                                                                                   |
+| A Story has no parent                                                     | Links it under the Epic                                                                                                          |
+| A Story is under another Epic                                             | Exits `10` and names it. It is never moved                                                                                       |
+
+These notes belong to one clone. If somebody spawns the same version from another clone, or creates its Stories by hand, wait some minutes before you spawn it. For now, a duplicate that is closed in
+Jira still counts as a ticket of its FR: delete it, or take the FR page out of its text.
+
+### The parent of a ticket
+
+`workflow-cli.sh link-subtask <epic> <ticket>` puts an existing ticket under an Epic, and `workflow-cli.sh unlink-subtask <epic> <ticket>` takes it out. Each reads the ticket, sends one change and
+reads the ticket again. They need the _Edit issues_ permission.
+
+| What happens                                       | What the command does                                                                                        |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| The ticket is already where you ask                | Says so and sends nothing                                                                                    |
+| The ticket is under another Epic                   | Exits `2` and names that Epic, with the two commands that move it. It is never moved without being taken out |
+| The parent is not an Epic                          | Exits `2`: Jira puts an existing ticket under an Epic only. `create-subtask` creates a sub-task              |
+| The ticket is a sub-task                           | Exits `2`: Jira keeps no sub-task without a parent. Move it in Jira                                          |
+| Jira refuses the change                            | Exits `1`, names the ticket, says why, and gives the command that finishes                                   |
+| Jira's answer is lost (network, timeout, 409, 5xx) | Reads the ticket, which says whether the change was made. The same command is safe to run again              |
 
 ### Moving a ticket
 

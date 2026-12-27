@@ -124,6 +124,9 @@ describe('sf srs spawn, creating through the workflow CLI', () => {
     mkdirSync(join(project, '.claude/skills/sf-workflow'), { recursive: true })
     put('.claude/skills/sf-workflow/workflow-cli.sh', WORKFLOW_DOUBLE)
     chmodSync(join(project, '.claude/skills/sf-workflow/workflow-cli.sh'), 0o755)
+    // A Jira adapter that says nothing of its texts (#1579). There is none for GitHub: spawn asks it for nothing
+    mkdirSync(join(project, '.claude/skills/sf-tool-jira'), { recursive: true })
+    put('.claude/skills/sf-tool-jira/jira-cli.sh', `echo '{"contract":1,"commands":["status"],"optional":{}}'\n`)
     process.chdir(project)
     out = []
     err = []

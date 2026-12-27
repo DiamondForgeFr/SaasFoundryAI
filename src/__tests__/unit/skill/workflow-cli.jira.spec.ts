@@ -83,9 +83,6 @@ describe('what Jira has no command for yet is refused by name, and nothing is se
     // A spike is created only where its whole life can be followed (SPIKE_LIFE_COMMANDS)
     ['close-ticket', ['create-ticket', 'spike', 'Sample']],
     ['edit-ticket', ['edit-ticket', '42', '--title', 'Sample']],
-    ['link-subtask', ['link-subtask', '42', '43']],
-    ['unlink-subtask', ['unlink-subtask', '42', '43']],
-    ['inspect-srs-tickets', ['inspect-srs-tickets', '42']],
     ['milestone', ['milestone', 'list']],
     ['milestone', ['milestone', 'create', 'v1.0.0']],
     ['milestone', ['milestone', 'assign', '42', 'v1.0.0']],
@@ -99,7 +96,7 @@ describe('what Jira has no command for yet is refused by name, and nothing is se
     ['close-ticket', ['spike', 'record', '42', '--empty']],
     ['find-tickets', ['spike', 'search', 'offline']],
     ['close-ticket', ['spike', 'revive', '42', '--from', '1']],
-    ['list-children', ['spike', 'convert', '42', '--reason', 'Sample']],
+    ['assign-type', ['spike', 'convert', '42', '--reason', 'Sample']],
     ['close-ticket', ['decide', '42', 'go', '--reason', 'Sample', '--revision', '1']],
     ['close-ticket', ['decide', '42', 'answered', '--reason', 'Sample', '--revision', '1']],
     ['close-ticket', ['decide', '42', 'park', '--reason', 'Sample', '--revision', '1', '--until', 'Sample']],

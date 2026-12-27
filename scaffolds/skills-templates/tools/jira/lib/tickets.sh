@@ -2,8 +2,11 @@
 #
 #   jira_create_command <argument...>   `create-ticket`, `create-subtask` and `create-epic`: every check, then one POST, then one read
 #   jira_add_to_project <key>           `add-to-project`: a Jira ticket is always on its board, so it is read and never written
+#   jira_link_command <parent> <child>  `link-subtask` and `unlink-subtask`: read, then one PUT, then read back
 #   jira_recent_ids                     sets _recent_ids to the ids of the issues this clone created in the last hour, 50 on a line, and _recent_keys to
 #                                       ` <id>:<key>` for each; returns 1, with the reason in _recent_why, when one could be missing
+#   jira_sent_settle                    looks for the tickets this clone sent and got no answer for; returns 1, with the reason in _sent_why, when one is not
+#                                       found
 #
 # What a creation promises:
 # - It is refused before anything is sent, exit 2, or Jira refuses it, exit 1: both say "Nothing was created".
@@ -23,6 +26,8 @@ JIRA_FIND_SECONDS=60
 # The issues this clone created: how long each one counts, and how much of the end of the file is read, about 8,000 of them
 JIRA_RECENT_SECONDS=3600
 JIRA_RECENT_BYTES=262144
+# How long a creation that got no answer is waited for. Less than the 15 minutes jira_search_creation asks for
+JIRA_SENT_SECONDS=840
 
 # jira_refuse_creation <why> [what to do]: before anything is sent
 jira_refuse_creation() {
@@ -295,6 +300,58 @@ jira_recent_ids() {
   _recent_ids="${_recent_ids#$'\n'}"
 }
 
+# A creation is noted before it is sent, and that note goes away once it is known what became of it. One that stays is a creation nobody got the answer of:
+# the command was killed, or the answer was lost and the search does not know the ticket yet. `inspect-srs-tickets` then does not say that there is no ticket
+# (lib/srs.sh), and a second `sf srs spawn` creates nothing twice. A file for each, named after its random number, that holds the time. Returns 1 when it
+# cannot be written: jira_recent_add, in the same folder, then says so.
+jira_sent_add() {
+  local now _recent
+  _sent=''
+  now="$(date +%s)" && [[ "$now" =~ ^[0-9]+$ ]] && jira_recent_file && mkdir -p "${_recent%/*}/jira-sent" 2>/dev/null || return 1
+  _sent="${_recent%/*}/jira-sent/$1"
+  (umask 077; printf '%s\n' "$now" >"$_sent") 2>/dev/null
+}
+
+# What became of the creation is known
+jira_sent_answered() {
+  [[ -z "${_sent:-}" ]] || rm -f "$_sent" 2>/dev/null
+}
+
+# Looks once for each creation that got no answer, and adds the id of each ticket it finds to _sent_ids, `,` before each. Returns 1, with the reason in
+# _sent_why, when one is not found: it may exist all the same. After JIRA_SENT_SECONDS the search is believed: Atlassian says "from a few seconds to minutes".
+jira_sent_settle() {
+  local file number at now _recent _id _key LC_ALL=C
+  _sent_ids='' _sent_why=''
+  jira_recent_file
+  case $? in
+    0) ;;
+    1) return 0 ;;
+    *) _sent_why="Git does not open this clone, so the creations that got no answer cannot be read. Run: git status"; return 1 ;;
+  esac
+  [[ -e "${_recent%/*}/jira-sent" ]] || return 0
+  _sent_why="the creations that got no answer cannot be read: ${_recent%/*}/jira-sent"
+  [[ -d "${_recent%/*}/jira-sent" && -r "${_recent%/*}/jira-sent" && -x "${_recent%/*}/jira-sent" ]] || return 1
+  now="$(date +%s)" && [[ "$now" =~ ^[0-9]+$ ]] || return 1
+  for file in "${_recent%/*}/jira-sent"/*; do
+    [[ -e "$file" || -L "$file" ]] || continue
+    number="${file##*/}" at=''
+    { IFS= read -r at <"$file"; } 2>/dev/null
+    if [[ "$number" =~ ^[0-9a-f]{32}$ && "$at" =~ ^[1-9][0-9]{9,17}$ ]]; then
+      if [[ $((now - at)) -gt "$JIRA_SENT_SECONDS" ]]; then
+        rm -f "$file" 2>/dev/null
+        continue
+      fi
+      if jira_search_creation "$number"; then
+        _sent_ids+=",$_id"
+        ! jira_recent_add "$_id" "$_key" || rm -f "$file" 2>/dev/null
+        continue
+      fi
+    fi
+    _sent_why="Jira did not say whether it created a ticket this clone just sent, and its search does not show it yet. Wait some minutes, then run the command again. If you looked in Jira and it is not there, remove $file"
+    return 1
+  done
+}
+
 # ── What is asked ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 # The rules of a creation are applied by workflow-cli.sh, which alone sets the marker (#1543)
@@ -435,27 +492,38 @@ JIRA_CREATION_JQ='
       properties: [{key: "sf", value: {type: $in.type, create: $in.create}}, {key: "sf.workflow", value: {status: $in.status, at: $in.at, by: "workflow-cli"}}]
     }'
 
-# jira_find_creation <number>: the issue that was sent with this number, after an answer that was lost. Sets _id and _key, or returns 1.
+# jira_search_creation <number>: the issue that was sent with this number, looked for once. Sets _id and _key, or returns 1.
 # It is the one place that relies on the search giving a property and taking `created >= "-15m"` (live check L4 of #1579). If Jira did not, ask for the ids
 # of the recent issues here, and read the property `sf` of each with jira_issue.
+jira_search_creation() {
+  local found
+  # A search that fails ends its subshell only
+  found="$(
+    exec 2>/dev/null
+    jira_end() { exit 1; }
+    JIRA_DIE_JSON=''
+    jira_search "project = \\\"$JIRA_KEY\\\" AND created >= \\\"-15m\\\"" '"project"' '' \
+      "select((.properties.sf | objects | .create) == \"$1\") | {id: (.id | id), key: (.key | ticket)}" '"sf"'
+    printf '%s' "$JIRA_FOUND" | jq -r '[.[][]] | unique | if length == 1 then "\(.[0].id) \(.[0].key)" else empty end'
+  )" || found=''
+  [[ "$found" == *" $JIRA_KEY-"* ]] || return 1
+  _id="${found%% *}" _key="${found#* }"
+}
+
+# The same after an answer that was lost, for as long as the index may need: a search that fails is followed by another one
 jira_find_creation() {
-  local try from=$SECONDS found
+  local try from=$SECONDS
   for ((try = 1; try <= JIRA_FIND_TRIES; try++)); do
     [[ "$try" -eq 1 ]] || sleep "$JIRA_FIND_WAIT"
     [[ -z "${JIRA_STOPPED:-}" && $((SECONDS - from)) -lt "$JIRA_FIND_SECONDS" ]] || return 1
-    # A search that fails ends its subshell only: the next one may answer
-    found="$(
-      exec 2>/dev/null
-      jira_end() { exit 1; }
-      jira_search "project = \\\"$JIRA_KEY\\\" AND created >= \\\"-15m\\\"" '"project"' '' \
-        "select((.properties.sf | objects | .create) == \"$1\") | {id: (.id | id), key: (.key | ticket)}" '"sf"'
-      printf '%s' "$JIRA_FOUND" | jq -r '[.[][]] | unique | if length == 1 then "\(.[0].id) \(.[0].key)" else empty end'
-    )" || found=''
-    [[ "$found" == *" $JIRA_KEY-"* ]] || continue
-    _id="${found%% *}" _key="${found#* }"
-    return 0
+    ! jira_search_creation "$1" || return 0
   done
   return 1
+}
+
+# jira_level <type id>: "epic", "ticket", "subtask", or "none" for a type nobody mapped. By the ids of the mapping, never by a name
+jira_level() {
+  printf '%s' "$JIRA_MAPPING" | jq -r --arg id "$1" 'if .subtaskType == $id then "subtask" else [.types[] | select(.id == $id) | .logical] | if index("sf-epic") then "epic" elif length > 0 then "ticket" else "none" end end'
 }
 
 # What differs between the ticket Jira holds and the one that was asked, a word on each line after the kind of project and the type it reads as.
@@ -489,7 +557,7 @@ jira_note_creation() {
 }
 
 jira_create_command() {
-  local _json _type _title _body _file _parent _drafting _reason _labels _title_json _way _at _id='' _key='' _recent
+  local _json _type _title _body _file _parent _drafting _reason _labels _title_json _way _at _id='' _key='' _recent _sent=''
   local logical type_id subtask first at number read_as facts request said labels='' word answer note='' cause kind wrong=() lost=() steps='' unheld=''
   jira_routed_creation
   jira_read_creation "$@"
@@ -529,8 +597,8 @@ jira_create_command() {
     JIRA_DIE_NOTE=''
     # From here on a ticket may exist, and exit 2 would say that nothing was sent
     JIRA_LEFT_CODE=1
-    # By the ids of the mapping, never by a name: a level-0 type under the Epic, the sub-task type under any other
-    case "$(printf '%s' "$JIRA_MAPPING" | jq -r --arg id "$JIRA_ANSWER" 'if .subtaskType == $id then "subtask" else [.types[] | select(.id == $id) | .logical] | if index("sf-epic") then "epic" elif length > 0 then "ticket" else "none" end end')" in
+    # A level-0 type under the Epic, the sub-task type under any other
+    case "$(jira_level "$JIRA_ANSWER")" in
       epic) ;;
       ticket) type_id="$subtask" ;;
       subtask) jira_refuse_creation "$_parent is a sub-task, and a sub-task has no children in Jira" "Create the ticket under the parent of $_parent." ;;
@@ -554,6 +622,7 @@ jira_create_command() {
   JIRA_DIE_OUTCOME="Nothing was created."
   JIRA_DIE_AGAIN="run the command again."
   JIRA_DIE_NEEDS="The account needs the Create issues permission, and a scoped token the scope write:jira-work. A field Jira names and the workflow does not send is required by the project: $JIRA_SELF verify says what to do."
+  jira_sent_add "$number"
   jira_try POST /rest/api/3/issue "$request"
   cause="${JIRA_CAUSE:-HTTP $JIRA_STATUS came back without the key of a ticket}"
   if [[ "$JIRA_STATUS" == 201 ]]; then
@@ -564,13 +633,14 @@ jira_create_command() {
     case "$JIRA_STATUS:$cause" in
       # Not known. They come before the refusals
       408:* | 409:*) ;;
-      429:*) jira_die "$cause" ;;
-      4??:*) jira_fail_status ;;
+      429:*) jira_sent_answered; jira_die "$cause" ;;
+      4??:*) jira_sent_answered; jira_fail_status ;;
       # No connection was made, so nothing was sent
-      :*"(curl exit "[567]")") jira_die "$cause" ;;
+      :*"(curl exit "[567]")") jira_sent_answered; jira_die "$cause" ;;
     esac
     JIRA_DIE_OUTCOME="A ticket may exist: Jira did not say whether it created one, and it is not sent again."
     JIRA_DIE_NOTE="Look for it before you run the command again, in Jira or with the command below. Jira can take some minutes to show a new ticket."
+    [[ -n "$_sent" && -s "$_sent" ]] || JIRA_DIE_NOTE+=" It could not be noted in the Git folder of this clone, so sf srs spawn would not know of it either."
     JIRA_DIE_AGAIN="run: $JIRA_WORKFLOW_CLI list"
     [[ -z "$JIRA_STOPPED" ]] || jira_die "interrupted"
     printf 'Notice: Jira did not confirm the creation (%s). The ticket is looked for, for up to 30 seconds.\n' "$cause" >&2
@@ -597,8 +667,12 @@ jira_create_command() {
   else
     printf '%b%s%b\n' "$GREEN" "$said" "$NC" 2>/dev/null
   fi || printf 'Notice: nobody reads stdout. %s\n' "$said" >&2
-  jira_recent_add "$_id" "$_key" \
-    || printf 'Notice: %s could not be noted in the Git folder of this clone (is the disk full, or the folder read-only?). For some minutes list-incomplete-children can miss it: look in Jira before you close its parent.\n' "$_key" >&2
+  # The note of what was sent stays when the ticket could not be noted: the next spawn then looks for it by its number
+  if jira_recent_add "$_id" "$_key"; then
+    jira_sent_answered
+  else
+    printf 'Notice: %s could not be noted in the Git folder of this clone (is the disk full, or the folder read-only?). For some minutes list-incomplete-children and sf srs spawn can miss it: look in Jira before you close its parent, or spawn again.\n' "$_key" >&2
+  fi
   if [[ -n "$_reason" ]]; then
     note="Created without an SRS source (\`--bypass-srs\`). Reason: $_reason"
   elif [[ -n "${SF_TICKET_SRS_EXEMPT:-}" ]]; then
@@ -640,6 +714,109 @@ jira_joined() {
   local all
   all="$(printf '%s, ' "$@")"
   printf '%s' "${all%, }"
+}
+
+# ── The parent of a ticket ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# jira_parent_body <parent, empty for none>: the body of the PUT. It is the one place that says how a parent is set and taken away (live check L5 of #1579):
+# if Jira answered otherwise, this function alone changes.
+jira_parent_body() {
+  if [[ -n "$1" ]]; then
+    printf '{"fields":{"parent":{"key":"%s"}}}' "$1"
+  else
+    printf '{"update":{"parent":[{"set":{"none":true}}]}}'
+  fi
+}
+
+# jira_read_link <ticket>: sets _type_id to its Jira type and _under to the key of its parent, empty for none
+jira_read_link() {
+  jira_issue "$1" issuetype,parent '' '.issuetype + " " + (.parent.key // "")'
+  _type_id="${JIRA_ANSWER%% *}" _under="${JIRA_ANSWER#* }"
+}
+
+# jira_refuse_link <why> [what to do]: before anything is sent
+jira_refuse_link() {
+  JIRA_DIE_NOTE="${2:-}"
+  jira_die "$1. Nothing was changed." 2
+}
+
+# jira_write_parent <ticket> <parent, empty for none> <what is asked>: one PUT, then the ticket is read back, which alone says what became of it
+jira_write_parent() {
+  local ticket="$1" wanted="$2" asked="$3" cause
+  jira_may_have_written "it is not known whether $ticket was $asked."
+  # Exit 2 would say that nothing was sent
+  JIRA_LEFT_CODE=1
+  JIRA_DIE_NOTE="The command below reads $ticket first, so running it again is safe."
+  JIRA_DIE_NEEDS="The account needs the Edit issues permission, and a scoped token the scope write:jira-work."
+  jira_try PUT "/rest/api/3/issue/$ticket" "$(jira_parent_body "$wanted")"
+  cause="${JIRA_CAUSE:-HTTP $JIRA_STATUS}"
+  case "$JIRA_STATUS" in
+    2??) ;;
+    # Neither says whether it was done
+    408 | 409 | 5?? | '') printf 'Notice: Jira did not confirm it (%s). %s is read again.\n' "$cause" "$ticket" >&2 ;;
+    *)
+      JIRA_DIE_OUTCOME="$ticket was not $asked."
+      [[ -z "$JIRA_CAUSE" ]] || jira_die "$JIRA_CAUSE"
+      jira_fail_status
+      ;;
+  esac
+  jira_read_link "$ticket"
+  if [[ "$_under" != "$wanted" ]]; then
+    JIRA_DIE_OUTCOME="$ticket was not $asked."
+    jira_die "Jira was sent the change (${cause}) and $ticket is ${_under:+under }${_under:-under no parent}"
+  fi
+  trap - HUP INT TERM
+}
+
+# `link-subtask` and `unlink-subtask` <parent> <child>. A ticket under another parent is refused: work never moves from one Epic to another in silence
+jira_link_command() {
+  local parent child level _type_id _under
+  [[ $# -eq 2 ]] || jira_die "usage: jira-cli.sh $COMMAND <parent> <child>"
+  parent="$1" child="$2"
+  JIRA_LEFT_CODE=2
+  jira_ticket_key "$parent"
+  jira_ticket_key "$child"
+  jira_need_mapping
+  JIRA_DIE_AGAIN="run: $JIRA_WORKFLOW_CLI $COMMAND $parent $child"
+  JIRA_DIE_NEEDS="The account needs the Browse projects permission, and a scoped token the scope read:jira-work."
+  jira_resolve_credentials
+  jira_read_link "$child"
+  level="$(jira_level "$_type_id")" || level=''
+  JIRA_DIE_AGAIN=''
+  if [[ "$COMMAND" == unlink-subtask ]]; then
+    if [[ -z "$_under" ]]; then
+      printf '%b✓ Subtask %s is not linked to parent %s%b\n' "$GREEN" "$child" "$parent" "$NC"
+      return 0
+    fi
+    [[ "$_under" == "$parent" ]] || jira_refuse_link "$child belongs to parent $_under, not $parent, so it is not unlinked"
+    [[ "$level" != subtask ]] || jira_refuse_link "$child is a sub-task, and Jira keeps none without a parent" "Delete it in Jira, or turn it there into a ticket of its own."
+    JIRA_DIE_AGAIN="run: $JIRA_WORKFLOW_CLI $COMMAND $parent $child"
+    jira_write_parent "$child" '' "unlinked from $parent"
+    printf '%b✓ Subtask %s unlinked from parent %s%b\n' "$GREEN" "$child" "$parent" "$NC"
+    return 0
+  fi
+
+  if [[ "$_under" == "$parent" ]]; then
+    printf '%b✓ Subtask %s is already linked to parent %s%b\n' "$GREEN" "$child" "$parent" "$NC"
+    return 0
+  fi
+  if [[ -n "$_under" ]]; then
+    [[ "$level" != subtask && "$_under" == "$JIRA_KEY"-* ]] || jira_refuse_link "$child already belongs to parent $_under, and it is not moved to another one" "If it must move, move it in Jira."
+    jira_refuse_link "$child already belongs to parent $_under, and it is not moved to another one" \
+      "If it must move, run: $JIRA_WORKFLOW_CLI unlink-subtask $_under $child"$'\n'"Then run: $JIRA_WORKFLOW_CLI link-subtask $parent $child"
+  fi
+  case "$level" in
+    ticket) ;;
+    epic) jira_refuse_link "$child is an Epic, and an Epic has no parent in Jira" ;;
+    subtask) jira_refuse_link "$child is a sub-task, and Jira gives it a parent only when it is created" "Set its parent in Jira." ;;
+    none) jira_refuse_link "$child has a Jira issue type that workflow.jira does not map ($_type_id)" "Map it with \`sf workflow use <template>\`." ;;
+    *) jira_refuse_link "the type of $child could not be told (jq failed)" ;;
+  esac
+  jira_read_link "$parent"
+  [[ "$(jira_level "$_type_id")" == epic ]] || jira_refuse_link "$parent is not an Epic, and Jira puts an existing ticket under an Epic only" "Name an Epic, or create a sub-task: $JIRA_WORKFLOW_CLI create-subtask $parent <title>"
+  JIRA_DIE_AGAIN="run: $JIRA_WORKFLOW_CLI $COMMAND $parent $child"
+  jira_write_parent "$child" "$parent" "linked to $parent"
+  printf '%b✓ Subtask %s linked to parent %s%b\n' "$GREEN" "$child" "$parent" "$NC"
 }
 
 # As github-projects-cli.sh answers for a ticket that is on its board: --status, the column to add it to, is then not used

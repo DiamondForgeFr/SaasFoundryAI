@@ -290,6 +290,15 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     ['list-incomplete-children PROJ-12', 'a child given up', { children: [{ status: null, column: 'Cancelled' }] }, ['1 in the list, 0 in Jira']],
     ['list-incomplete-children PROJ-12', 'no such ticket', 'absent', []],
     ['list-incomplete-children PROJ-12', 'a failed read', 'down', []],
+    ['list-children PROJ-12', 'a ticket with no child', {}, []],
+    ['list-children PROJ-12', 'open and finished children', { children: [{}, { status: 'Done' }] }, ['number: number is string']],
+    ['list-children PROJ-12', 'a failed read', 'down', []],
+    ['link-subtask PROJ-4 PROJ-12', 'a ticket that is there', {}, []],
+    // Exit 2 is "nothing was sent", as for a creation
+    ['link-subtask PROJ-7 PROJ-12', 'a ticket of another parent', {}, ['exit 1 is 2']],
+    ['link-subtask PROJ-4 PROJ-12', 'a failed read', 'down', []],
+    ['unlink-subtask PROJ-7 PROJ-12', 'a ticket of another parent', {}, ['exit 1 is 2']],
+    ['unlink-subtask PROJ-4 PROJ-12', 'a failed read', 'down', []],
     ['list', 'two tickets', LISTED, []],
     ['list', 'a ticket on no column', { ...LISTED, status: null, children: [] }, [`${row('#12', 'no status')} is ${row('PROJ-12', 'not mapped: 10042')}`]],
     ['list', 'no ticket', 'absent', []],
@@ -330,7 +339,7 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     const args = command.split(' ').map((arg) => arg.replace('_', ' '))
     const before = await onGithub(world, args)
     // A stub of GitHub that broke would agree with a Jira that fails
-    const refused = /(missing|blank|long)\.md$|^comment PROJ-12$|^update-status .*Parked$|high$/.test(command)
+    const refused = /(missing|blank|long)\.md$|^comment PROJ-12$|^update-status .*Parked$|high$|link-subtask PROJ-7/.test(command)
     if (typeof world !== 'string' && (args[0] !== 'get-parent' || world.parent !== null) && !refused) expect(before).toMatchObject({ code: 0 })
     expect(differences(before, await onJira(world, args)).sort()).toEqual([...expected].sort())
   })
