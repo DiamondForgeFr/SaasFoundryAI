@@ -424,7 +424,8 @@ clé dès que Jira la donne, puis relit le ticket.
 La clé et l'identifiant de chaque ticket sont notés dans `.git/saasfoundry/jira-created`, pour tous les worktrees du clone, et comptent pendant une heure, car la recherche de Jira ne connaît pas tout
 de suite un nouveau ticket. Le fichier ne contient ni site, ni compte, ni titre. S'il ne peut pas être écrit, la création le dit : regardez dans Jira avant de fermer le parent de ce ticket. S'il ne
 peut pas être lu, si Git n'ouvre pas le clone, ou si une ligne n'est pas `<id> <clé> <heure>`, `list-incomplete-children` sort avec `1` et dit quoi faire : le parent reste donc ouvert. Un ticket créé
-dans un autre clone, ou à la main dans Jira, n'est pas dans ce fichier : pendant quelques minutes, la recherche peut le manquer. Regardez donc dans Jira avant de fermer son parent.
+dans un autre clone, ou à la main dans Jira, n'est pas dans ce fichier : pendant quelques minutes, la recherche peut le manquer. Regardez donc dans Jira avant de fermer son parent. Il en va de même
+pour un ticket de ce clone si l'horloge a été avancée de plus d'une heure après sa création : sa ligne paraît alors ancienne, et rien ne le signale.
 
 `add-to-project` ne change rien : un ticket Jira est toujours dans son projet. Elle affiche le statut du ticket.
 

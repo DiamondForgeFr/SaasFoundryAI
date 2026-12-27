@@ -66,7 +66,8 @@ Jira), or the ticket exists and is not whole. Only in the last case is its key o
 
 `list-incomplete-children` on Jira exits `1`, with nothing on stdout, whenever a child could be missing: a page that was not read whole, a list of the tickets this clone just created
 (`saasfoundry/jira-created` in its Git folder) that is there and cannot be read, a line of that list that is not `<id> <key> <time>` (remove it once you looked in Jira), or a clone Git does not open.
-A time in the future is no fault. `workflow-cli.sh update-status <ticket> Done` then exits `2`: run `jira-cli.sh list-incomplete-children <ticket>` to see the reason.
+A time in the future is no fault. `workflow-cli.sh update-status <ticket> Done` then exits `2`: run `jira-cli.sh list-incomplete-children <ticket>` to see the reason. In two cases a child can be
+missed for some minutes with no notice: a ticket made in another clone or by hand is not in that list, and a clock set forward by more than an hour after a creation makes its line read as old.
 
 The pull request commands (`create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`) are not in that table: they are the code host's, not the board's (`github-pr-cli.sh`, #1513). Their refusal tests the
 host of `origin`, never `workflow.tool`: exit `2` with "needs the code on GitHub" when `origin` is not a repository of GitHub (nothing is sent to it). Whatever the board, they run when the code is on
