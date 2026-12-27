@@ -632,10 +632,11 @@ then run `github-projects-cli.sh ensure-issue-types`.
 - have `create-ticket spike` give the ticket that type, and create nothing when it cannot;
 - declare the whole life of a spike: `get-ticket`, `comment`, `get-issue-type`, `update-status`, `create-ticket`, `close-ticket`, `find-tickets` and `list-incomplete-children`. On a board that lacks
   one, a spike could enter In progress and never leave it. So every spike command is refused there before anything is sent, the message names what is missing, and `update-status` keeps a spike out of
-  In progress; one that is already there can go back to Backlog. On GitHub, it means that the adapter is older than the workflow script: run `sf update`;
+  In progress; one that is already there can go back to Backlog. A recorded decision still stands there: a dropped or answered spike is not reopened. On GitHub, it means that the adapter is older than
+  the workflow script: run `sf update` (it keeps a copy you edited, and writes the new one next to it as `<file>.saasfoundry.new`, to merge);
 - hold its brainstorm record: `comment` posts a comment, and `get-ticket --json` returns every comment of the ticket, oldest first, with its text as it was posted (the line breaks and the `##` and
   `###` headings included), and fails rather than leave some out. A board that gives some texts back written another way declares `normal-text <file>`, which prints a text as it would come back,
-  without a call: an interrupted command recognises its own text through it;
+  without a call: an interrupted command recognises its own text through it. That form is never posted, but the sections an update leaves out are carried over as the board gave them back;
 - say who wrote each comment, in the `authorAssociation` field of `get-ticket --json`: `OWNER`, `MEMBER` or `COLLABORATOR` for an author whose revisions count, `NONE` for any other. When everybody who
   can comment is trusted, the adapter says `MEMBER`. A revision whose author is missing is neither trusted nor left out: the command stops with exit 2 and names the adapter;
 - exit 2 from `comment` when it refuses a text before sending anything, for example one longer than the tool takes (65,536 characters on GitHub);

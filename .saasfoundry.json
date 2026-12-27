@@ -162,7 +162,7 @@
     ".agents/skills/sf-workflow/scripts/plan.sh": "cec9907f9800b41a22251352ef8cc2d589a6e55212f75ce743dcbc1f7a9cbac6",
     ".agents/skills/sf-workflow/SKILL.md": "e2afffdee4d39c8ad687cfb1159016eb6d23ab328c7e240b81e74d3af371fcf6",
     ".agents/skills/sf-workflow/statuses/1-backlog.md": "7930d56ae61e6a22a82d242bd26e2759e8afcbaa7645d450b3076969d2ac0d01",
-    ".agents/skills/sf-workflow/workflow-cli.sh": "0e102b1604d5f89c2986e32ebc6df8dada97a2a9b4b81a526e9b3b2cbaf05b34",
+    ".agents/skills/sf-workflow/workflow-cli.sh": "a741bdbfc53460ecc321987282ab24bf8d017abf47c310f58d4198d2e9879331",
     ".claude/rules/claude-code.md": "b9a7b837945734b7caae39675a88b03b3b301e0f7d212b4bb0bd85b7a82c0a62",
     ".claude/agents/sf-light.md": "4bcd954071f58a841ee1247b81334790865ba0c0eb5d1de51578e37c4157c944",
     ".claude/agents/sf-edit.md": "829382c428dd34d33aac97e72bf2c0b39d0f3b1c54b6689efbb42b311747366a",

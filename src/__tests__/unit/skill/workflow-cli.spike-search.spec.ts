@@ -601,12 +601,69 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
       expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
     })
 
-    // Until #1579 it went through with a warning, and the decision it took back could not be recorded again
-    it('does not reopen one when the adapter has no command to read the record, and names it', async () => {
+    // A board that lost a part of the life of a spike could not record again a decision that is taken back (#1579)
+    describe.each(['get-ticket', 'find-tickets', 'close-ticket', 'list-incomplete-children'])('on an adapter that lacks %s', (command) => {
+      const lack = (): void => wrapBoard(`if [ "$1" = capabilities ]; then "$real" capabilities | jq -c '(.commands, .optional[]) |= map(select(. != "${command}"))'; exit; fi`)
+      const BACK = `update-status ${id} "Backlog"`
+
+      it.each([
+        ['dropped', ['drop', '--reason', 'No']],
+        ['answered', ['answered', '--answer', 'Yes', '--evidence', 'Seen']]
+      ])('reopens no %s one, to In progress nor to Backlog, and names no way it refuses', async (_name, words) => {
+        await decide(words)
+        lack()
+        const start = await run(['update-status', id, 'In progress'])
+        expect([start.code, start.stderr]).toEqual([2, expect.stringContaining(`do not declare '${command}')`)])
+        expect(start.stderr).not.toContain(BACK)
+        const back = await run(['update-status', id, 'Backlog'])
+        expect([back.code, back.stderr]).toEqual([2, expect.stringContaining(command === 'get-ticket' ? 'sf update' : `(${words[0]}): update-status does not take that back`)])
+        expect(back.stderr).toContain(`'${command}'`)
+        expect(back.stderr).not.toContain('spike revive')
+        expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
+
+        // Dragged out of Done on the board: still closed, and still decided
+        move('In progress')
+        const dragged = await run(['update-status', id, 'Backlog'])
+        expect([dragged.code, status()]).toEqual([2, 'In progress'])
+        const next = await run(['next', id])
+        expect([next.code, next.stdout]).toEqual([0, expect.stringContaining(style === 'key' ? 'move it back in Jira itself' : '.saasfoundry.new')])
+        expect(next.stdout).not.toContain(BACK)
+      })
+
+      it('starts no parked one, which may stay in Backlog', async () => {
+        await decide(['park', '--reason', 'Later'])
+        lack()
+        const start = await run(['update-status', id, 'In progress'])
+        expect([start.code, status()]).toEqual([2, 'Backlog'])
+        if (command !== 'get-ticket') expect(start.stderr).not.toContain(BACK)
+        expect((await run(['update-status', id, 'Backlog'])).code).toBe(0)
+        expect([issue().state, status()]).toEqual(['OPEN', 'Backlog'])
+      })
+
+      it('lets a revived one go back, and not start again', async () => {
+        await drop()
+        expect((await revive()).code).toBe(0)
+        lack()
+        expect((await run(['update-status', id, 'Backlog'])).code).toBe(0)
+        expect(status()).toBe('Backlog')
+        expect((await run(['update-status', id, 'In progress'])).code).toBe(2)
+        expect(status()).toBe('Backlog')
+      })
+    })
+
+    it('leaves In progress where there is no decision to take, even when its record cannot be read, and a dropped one does not', async () => {
+      const unread = { FAKE_FAIL: 'issue view 12 *comments*' }
+      const lack = `if [ "$1" = capabilities ]; then "$real" capabilities | jq -c '.optional |= map_values(. - ["close-ticket"])'; exit; fi`
+      const board = path.join(dir, `.claude/skills/sf-tool-${tool}/${tool}-cli.sh`)
+      const whole = readFileSync(board, 'utf8')
+      wrapBoard(lack)
+      const back = await run(['update-status', id, 'Backlog'], unread)
+      expect([back.code, back.stderr, status()]).toEqual([0, expect.stringContaining('It has no other way out of In progress here'), 'Backlog'])
+
+      writeFileSync(board, whole)
       await drop()
-      wrapBoard('if [ "$1" = capabilities ]; then "$real" capabilities | jq -c \'.optional |= map_values(. - ["get-ticket"])\'; exit; fi')
-      const res = await run(['update-status', id, 'In progress'])
-      expect([res.code, res.stderr]).toEqual([2, expect.stringContaining("do not declare 'get-ticket')")])
+      wrapBoard(lack)
+      expect((await run(['update-status', id, 'Backlog'], unread)).code).toBe(2)
       expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
     })
 
@@ -635,11 +692,22 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
         expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
       })
 
-      it('lets it through, with a warning, on an adapter older than the contract that does not answer', async () => {
+      it.each(['In progress', 'Backlog'])('on an adapter older than the contract that does not answer, lets an open one through to %s with a warning, and no closed one', async (to) => {
+        const silent = `${OLD}\nif [ "$1" = get-ticket ]; then echo "Unknown command" >&2; exit 1; fi`
+        const board = path.join(dir, `.claude/skills/sf-tool-${tool}/${tool}-cli.sh`)
+        const whole = readFileSync(board, 'utf8')
+        wrapBoard(silent)
+        move('Backlog')
+        const open = await run(['update-status', id, to])
+        expect([open.code, open.stderr]).toEqual([0, expect.stringContaining('is older than this script and did not answer (sf update). The move is made.')])
+
+        writeFileSync(board, whole)
+        move('In progress')
         await drop()
-        wrapBoard(`${OLD}\nif [ "$1" = get-ticket ]; then echo "Unknown command" >&2; exit 1; fi`)
-        const res = await run(['update-status', id, 'In progress'])
-        expect([res.code, res.stderr]).toEqual([0, expect.stringContaining('is older than this script and did not answer (sf update). The move is made.')])
+        wrapBoard(silent)
+        const closed = await run(['update-status', id, to])
+        expect([closed.code, closed.stderr]).toEqual([2, expect.stringContaining('Refresh the adapter with `sf update`')])
+        expect([issue().state, status()]).toEqual(['CLOSED', 'Done'])
       })
     }
 

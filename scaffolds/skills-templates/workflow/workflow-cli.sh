@@ -464,6 +464,7 @@ adapter_permits() {
 # Run first, in this shell and never in $(...), by every command that reads or writes the board: exits 2 when the adapter
 # declares no usable contract, so that no guard runs against a tool it cannot trust, and 1 when no adapter is installed
 # (what the first command sent to it would have said). Says once, on stderr, that a legacy GitHub adapter is older than this script.
+ADAPTER_UPDATE_KEEPS="a copy you edited is kept as it is, and the new one is written next to it as <file>.saasfoundry.new: merge it."
 require_adapter_contract() {
   local tool=${WORKFLOW_TOOL:-}
   [[ -n "$tool" && "$tool" != none ]] || return 0
@@ -473,7 +474,7 @@ require_adapter_contract() {
     legacy)
       if [[ "$ADAPTER_LEGACY_NOTED" -eq 0 ]]; then
         ADAPTER_LEGACY_NOTED=1
-        echo -e "${ERR_YELLOW}⚠ The '${tool}' adapter predates the adapter contract (it has no \`capabilities\` command): it is taken to implement what this script asked of it before. Refresh it with \`sf update\`; a copy you edited is kept as it is, and the new one is written next to it as <file>.saasfoundry.new: merge it.${ERR_NC}" >&2
+        echo -e "${ERR_YELLOW}⚠ The '${tool}' adapter predates the adapter contract (it has no \`capabilities\` command): it is taken to implement what this script asked of it before. Refresh it with \`sf update\`; ${ADAPTER_UPDATE_KEEPS}${ERR_NC}" >&2
       fi
       return 0
       ;;
@@ -541,14 +542,15 @@ explain_unread() {
 #   TICKET_STATUS         the status, empty when there is none, or none the workflow maps
 #   TICKET_DRIFT          none | moved | unrecorded | unread, and empty for a readable answer without the key
 #   TICKET_FROM           the status a move is judged from: the record of a moved ticket that has one, else TICKET_STATUS
+#   TICKET_STATE          open | closed, empty when the adapter does not say
 #   TICKET_STATUS_CODE, TICKET_STATUS_WHY          the exit code of the adapter, and what it said on stderr
 #   TICKET_STATUS_ID, TICKET_RECORD_STATUS, TICKET_RECORD_AT      what a drift is told with
 # Returns 1 when the status is "unread", or the tool unknown. An answer that is no readable object is "unread" too, unless it has the
 # `Status:` line of an adapter without --json; for the GitHub adapter alone it stays an empty status, as ever.
-TICKET_STATUS="" TICKET_DRIFT="" TICKET_FROM="" TICKET_STATUS_CODE=0 TICKET_STATUS_WHY="" TICKET_STATUS_ID="" TICKET_RECORD_STATUS="" TICKET_RECORD_AT=""
+TICKET_STATUS="" TICKET_DRIFT="" TICKET_FROM="" TICKET_STATUS_CODE=0 TICKET_STATUS_WHY="" TICKET_STATUS_ID="" TICKET_RECORD_STATUS="" TICKET_RECORD_AT="" TICKET_STATE=""
 read_ticket_status() {
   local ticket=$1 answer payload facts readable="" mark=$'\036'
-  TICKET_STATUS="" TICKET_DRIFT="" TICKET_FROM="" TICKET_STATUS_CODE=0 TICKET_STATUS_WHY="" TICKET_STATUS_ID="" TICKET_RECORD_STATUS="" TICKET_RECORD_AT=""
+  TICKET_STATUS="" TICKET_DRIFT="" TICKET_FROM="" TICKET_STATUS_CODE=0 TICKET_STATUS_WHY="" TICKET_STATUS_ID="" TICKET_RECORD_STATUS="" TICKET_RECORD_AT="" TICKET_STATE=""
 
   load_config
 
@@ -593,9 +595,9 @@ read_ticket_status() {
           elif .drift == "unrecorded" then "unrecorded"
           else "unread" end),
         (if $readable then "yes" else "" end),
-        (.statusId | text), ($record.status | text), ($record.at | text) ]
+        (.statusId | text), ($record.status | text), ($record.at | text), (.state | text | ascii_downcase) ]
     | join("\u001f")' <<<"$payload" 2>/dev/null) || facts=""
-  IFS=$'\037' read -r TICKET_STATUS TICKET_DRIFT readable TICKET_STATUS_ID TICKET_RECORD_STATUS TICKET_RECORD_AT <<<"$facts"
+  IFS=$'\037' read -r TICKET_STATUS TICKET_DRIFT readable TICKET_STATUS_ID TICKET_RECORD_STATUS TICKET_RECORD_AT TICKET_STATE <<<"$facts"
   [[ -n "$readable" || "$WORKFLOW_TOOL" == github-projects ]] || TICKET_DRIFT=unread
   [[ "$TICKET_DRIFT" != unread ]] || return 1
   # Whoever edits the ticket can write its record, which ends up in a guard and in a command to paste: it is replaced by the workflow's
@@ -738,13 +740,13 @@ drafting_way() {
 drift_way_back() {
   local first
   # With no decision to leave it by, In progress takes no spike, and an earlier status is open to the command (check_spike_guard)
-  if ! spike_has_decision && ticket_is_spike "$1"; then
+  if ! spike_has_decision && ticket_is_spike "$1" && spike_owes_decision "$1"; then
     first=$(manifest_statuses | head -n 1)
-    echo "run ${TICKET_MOVE_COMMAND} $1 \"${first:-Backlog}\""
+    echo "run${TICKET_MOVE_COMMAND} $1 \"${first:-Backlog}\""
     return 0
   fi
   if [[ "$(status_slug "$TICKET_FROM")" != in-progress ]] && ticket_is_spike "$1"; then
-    if is_epic_barred_target "$TICKET_FROM"; then
+    if is_epic_barred_target "$TICKET_FROM" && spike_has_decision; then
       echo "run ${TICKET_MOVE_COMMAND} $1 \"In progress\", since a spike never goes to '${TICKET_FROM}'"
       return 0
     fi
@@ -1515,7 +1517,30 @@ spike_has_decision() {
 
 # The GitHub adapter of this release declares every command asked of it: one that lacks some was not refreshed with this script
 explain_old_adapter() {
-  [[ "$WORKFLOW_TOOL" != github-projects ]] || echo "  This copy of the adapter is older than this script: refresh it with \`sf update\`, then run this again."
+  [[ "$WORKFLOW_TOOL" != github-projects ]] || echo "  This copy of the adapter is older than this script: refresh it with \`sf update\`, then run this again; ${ADAPTER_UPDATE_KEEPS}"
+}
+
+# The names the refusals give: 'a', 'b'
+missing_spike_commands() {
+  local name missing=()
+  while IFS= read -r name; do missing+=("$name"); done < <(undeclared_commands "${SPIKE_LIFE_COMMANDS[@]}")
+  quoted_commands "${missing[@]}"
+}
+
+# The way back of a spike where a part of its life is missing: open to one that owes its decision (3 included), never to one whose decision
+# stands, which some earlier adapter recorded and this one could not record again
+check_spike_way_back() {
+  local code=0
+  read_ticket_status "$1" 2>/dev/null || true
+  check_spike_revival_guard "$1" "$2" || code=$?
+  [[ "$code" -ne 3 ]] || return 0
+  return "$code"
+}
+
+# Whether a spike still owes its decision there, for the texts that name that way: the guard itself answers, so none names a move it refuses.
+# No target, so that a parked spike counts as decided too. In a subshell, which leaves what read_ticket_status set to the caller
+spike_owes_decision() {
+  (check_spike_way_back "$1" "") >/dev/null 2>&1
 }
 
 check_spike_guard() {
@@ -1527,9 +1552,7 @@ check_spike_guard() {
 
   if ! spike_has_decision; then
     if [[ "$normalized" != "in progress" ]] && ! is_epic_barred_target "$target" && ! is_done_target "$target"; then
-      # An older copy of the GitHub adapter may hold a decision a whole one recorded, and that one still stands
-      [[ "$WORKFLOW_TOOL" == github-projects ]] || return 0
-      check_spike_revival_guard "$ticket" "$normalized"
+      check_spike_way_back "$ticket" "$normalized"
       return
     fi
     echo "Error: spike ${TICKET_REF}${ticket} cannot enter '${target}'." >&2
@@ -1561,14 +1584,18 @@ check_spike_guard() {
 
 # The decision of a spike: told by the refusal of a move and by `next`
 explain_spike_decision() {
-  local first name missing=()
+  local first
   if ! spike_has_decision; then
     first=$(manifest_statuses | head -n 1)
-    while IFS= read -r name; do missing+=("$name"); done < <(undeclared_commands "${SPIKE_LIFE_COMMANDS[@]}")
-    echo "  The '${WORKFLOW_TOOL}' adapter has no spike decision yet (its capabilities do not declare $(quoted_commands "${missing[@]}")), and without one a spike would stay"
+    echo "  The '${WORKFLOW_TOOL}' adapter has no spike decision yet (its capabilities do not declare $(missing_spike_commands)), and without one a spike would stay"
     if [[ "$WORKFLOW_TOOL" == github-projects ]]; then
       echo "  In progress: it is not taken there."
       explain_old_adapter
+      return 0
+    fi
+    if ! spike_owes_decision "$1"; then
+      echo "  In progress: it is not taken there. A decision stands on this one, or whether one does could not be read: it stays where that decision left it."
+      echo "  If somebody moved it from there, move it back in $(board_name) itself."
       return 0
     fi
     echo "  In progress: it is not taken there. Meanwhile, in $(board_name) itself:"
@@ -1738,8 +1765,9 @@ require_spike_commands() {
 }
 
 # as_held <file>: the text as a ticket gives it back (#1579). A tool that keeps texts in a format of its own, and gives some back written another
-# way, declares `normal-text`; any other keeps a text as it is, and so does one with no contract, taken elsewhere to have every command. What is
-# posted is always the text itself, never this form, which may have lost a link: this one only tells whether what was read back is that text.
+# way, declares `normal-text`; any other keeps a text as it is, and so does one with no contract, taken elsewhere to have every command. This form,
+# which may have lost a link, only tells whether what was read back is a given text, and is never posted: a text given to a command is posted as
+# it was given. What was read from the ticket is posted as it was read: the sections a new revision carries over, the title `go --finish` takes.
 # Returns the code of the tool, 2 for a text longer than a ticket takes.
 as_held() {
   if adapter_declares "$WORKFLOW_TOOL" normal-text && [[ "$ADAPTER_CONTRACT_STATE" == declared ]]; then
@@ -2727,14 +2755,15 @@ revive_usage_line() {
 }
 
 # A spike whose decision stands does not go back to work through update-status, which would leave the record saying drop. A record that
-# cannot be read stops the move: only an adapter that has no command to read it lets it through, with a warning (one older than the
-# contract cannot say which of the two it is). Only a spike pays for this read. Parking a parked spike is no change. Returns 3, without a message, for
-# a spike with no decision that somebody dragged to In progress, and that would leave it.
+# cannot be read stops the move, but for two spikes that are neither closed nor Done, with a warning: one whose adapter has no command to read
+# it (one older than the contract cannot say which of the two it is), and one In progress on a board that has no decision to leave it by. Only a
+# spike pays for this read. Parking a parked spike is no change. Returns 3, without a message, for a spike with no decision that somebody
+# dragged to In progress, and that would leave it.
 check_spike_revival_guard() {
-  local ticket=$1 target=$2 decided status=0 unread="Warning: whether a decision stands on spike ${TICKET_REF}$1 is not known: the '${WORKFLOW_TOOL}' adapter"
+  local ticket=$1 target=$2 decided status=0
   if ! adapter_declares "$WORKFLOW_TOOL" get-ticket; then
-    echo "${unread} does not declare 'get-ticket'. The move is made." >&2
-    return 0
+    let_unread_decision_through "$ticket" "does not declare 'get-ticket'"
+    return
   fi
   # 3: the adapter gave no record. One that was read and is damaged, or lost a section, stops the move whatever the adapter
   decided=$(
@@ -2748,7 +2777,11 @@ check_spike_revival_guard() {
   ) || status=$?
   if [[ "$status" -ne 0 ]]; then
     if [[ "$status" -eq 3 && "$ADAPTER_CONTRACT_STATE" == legacy ]]; then
-      echo "${unread} is older than this script and did not answer (sf update). The move is made." >&2
+      let_unread_decision_through "$ticket" "is older than this script and did not answer"
+      return
+    fi
+    if ! spike_has_decision && [[ "$(status_slug "$TICKET_STATUS")" == in-progress ]] && ! spike_may_be_closed; then
+      echo "Warning: the record of spike ${TICKET_REF}${ticket} could not be read, so whether a decision stands on it is not known. It has no other way out of In progress here: the move is made." >&2
       return 0
     fi
     echo "Error: the record of spike ${TICKET_REF}${ticket} could not be read, so whether a decision stands on it is not known. Nothing was moved." >&2
@@ -2762,8 +2795,31 @@ check_spike_revival_guard() {
   fi
   [[ "$decided" != park || "$target" != backlog ]] || return 0
   echo "Error: the developer decided on spike ${TICKET_REF}${ticket} (${decided}): update-status does not take that back." >&2
+  if ! spike_has_decision; then
+    echo "  Reviving it needs $(missing_spike_commands), which the '${WORKFLOW_TOOL}' adapter does not declare: until it does, the spike stays where that decision left it." >&2
+    explain_old_adapter >&2
+    return 1
+  fi
   echo "  On their word, revive it, which keeps the decision and says what changed: $(revive_usage_line "$ticket")" >&2
   return 1
+}
+
+# On what read_ticket_status set: a decision closed it, or that cannot be told. One dragged out of Done was closed too
+spike_may_be_closed() {
+  [[ -z "$TICKET_STATUS" || "$TICKET_STATE" == closed ]] || is_done_target "$TICKET_STATUS" || is_done_target "$TICKET_FROM"
+}
+
+# let_unread_decision_through <ticket> <why>: the adapter cannot give the record. A closed spike was most likely decided, and reopening it would
+# take that back; an open one goes on, or it could not leave In progress
+let_unread_decision_through() {
+  local unread="whether a decision stands on spike ${TICKET_REF}$1 is not known: the '${WORKFLOW_TOOL}' adapter $2"
+  read_ticket_status "$1" 2>/dev/null || true
+  if spike_may_be_closed; then
+    echo "Error: ${unread}, and the spike is closed or Done, or its status could not be read. Nothing was moved." >&2
+    echo "  Refresh the adapter with \`sf update\`, then run this again; ${ADAPTER_UPDATE_KEEPS}" >&2
+    return 1
+  fi
+  echo "Warning: ${unread} (sf update). The move is made." >&2
 }
 
 # spike revive <ticket> (--reason <text> | --reason-file <file|->) --from <token>
