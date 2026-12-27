@@ -56,12 +56,13 @@ lacks are a `warn`.
 
 The Jira adapter (#1578, #1579) declares the core, the creations, `add-to-project`, `get-ticket`, `comment`, `list`, `set-complexity`, `get-complexity` and `normal-text` (the capability `text`: a tool
 that declares none gives a text back as it is). So these exit `2` on a Jira project, with nothing sent to Jira: `create-ticket spike`, `edit-ticket`, `link-subtask`, `unlink-subtask`,
-`inspect-srs-tickets`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe`, `provision` and `capabilities`
-are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is refused whole until `sf update` refreshes it.
+`inspect-srs-tickets`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe`, `provision` and
+`capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is refused whole until `sf update`
+refreshes it.
 
 A creation on Jira exits `0` when the ticket was read back as it was asked, and `2` when it was refused before the ticket was sent. Exit `1` says one of three things on its `Error:` line: nothing was
-created (Jira refused), a ticket may exist (the answer was lost, and the ticket was not found by its random number), or the ticket exists and is not whole. In the last case its key is on stdout, and the
-last line is the command that finishes it. None of them is sent again by the adapter.
+created (Jira refused), a ticket may exist (the answer was lost, and the ticket was not found by its random number), or the ticket exists and is not whole. In the last case its key is on stdout, and
+the last line is the command that finishes it. None of them is sent again by the adapter.
 
 The pull request commands (`create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`) are not in that table: they are the code host's, not the board's (`github-pr-cli.sh`, #1513). Their refusal tests the
 host of `origin`, never `workflow.tool`: exit `2` with "needs the code on GitHub" when `origin` is not a repository of GitHub (nothing is sent to it). Whatever the board, they run when the code is on
