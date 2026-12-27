@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { stripVTControlCharacters } from 'node:util'
 
 /**
  * How the lines call the workflow CLI of the project (#1433, #1436): one script run in a process group of its own, bounded in
@@ -21,6 +22,34 @@ export const firstLine = (text: string): string =>
 export const seconds = (ms: number): string => `${Number((ms / 1000).toFixed(1))} s`
 
 export type Outcome = { kind: 'exit'; code: number | null; stdout: string; stderr: string } | { kind: 'timeout' } | { kind: 'error'; message: string }
+
+/**
+ * The whole line in which `workflow-cli.sh` says that the adapter of the project does not declare milestones. Every release since 1.0.0
+ * prints it with these words (1.0.0 to 1.4.0 in colour, even into a pipe), so the skills of a project that was not updated are read too.
+ */
+export const NO_MILESTONES_REFUSAL = /^The '.+' adapter does not implement milestones yet\.$/
+
+export type UnansweredRead = { ok: false; reason: 'unsupported' | 'failed'; detail: string; remediation?: string }
+
+/**
+ * What a call that did not exit 0 means (#1619). Exit 2 is "the CLI said no on purpose" (.claude/docs/exit-codes.md), and it has two causes:
+ * the ticket tool does not have what was asked, which `cannot` recognises (`unsupported`), or the tool cannot be read: a declaration that is no
+ * contract, an adapter that refuses, a script bash cannot parse. The exit code is the same, so the sentence decides, and only that way round:
+ * whatever is not recognised is `failed`, and a gate that reads it refuses.
+ */
+export function unansweredRead(outcome: { code: number | null; stderr: string }, cannot: RegExp): UnansweredRead {
+  const stderr = stripVTControlCharacters(outcome.stderr)
+  const detail = firstLine(stderr) || `the call exited with status ${outcome.code ?? 'unknown'}`
+  if (outcome.code !== 2) return { ok: false, reason: 'failed', detail }
+  const refusal = stderr.split('\n').find((line) => cannot.test(line.trim()))
+  if (refusal !== undefined) return { ok: false, reason: 'unsupported', detail: refusal.trim() }
+  return {
+    ok: false,
+    reason: 'failed',
+    detail,
+    remediation: 'Fix what the detail above names: `sf status` checks the ticket tool of the project, and `sf update` refreshes its skills. Then run the command again.'
+  }
+}
 
 export interface RunOptions {
   cwd: string

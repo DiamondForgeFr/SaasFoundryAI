@@ -3,7 +3,7 @@ import path from 'node:path'
 
 import { WORKFLOW_SKILL_DIR } from '../installers/workflow-skill.installer'
 import type { MilestoneUnavailable, WorkflowCliSourceOptions } from './milestones'
-import { DEFAULT_MILESTONE_TIMEOUT_MS, firstLine, runWorkflowCli, seconds } from './run-workflow-cli'
+import { DEFAULT_MILESTONE_TIMEOUT_MS, firstLine, NO_MILESTONES_REFUSAL, runWorkflowCli, seconds, unansweredRead } from './run-workflow-cli'
 
 /**
  * The open tickets of a milestone, the way the gate of a line reads them (#1436, FR-LINES-005).
@@ -75,9 +75,9 @@ const isUnknownSubcommand = (stderr: string): boolean => /unknown milestone subc
 
 /**
  * The source of a project: `workflow-cli.sh milestone open-tickets <title> --json`, run from the project root and bounded by
- * `timeoutMs`. A project with no workflow skill, a ticket tool whose CLI refuses with exit 2 (it has no milestones) and a skill
- * that does not know `open-tickets` (the skills of the project predate this command) are `unsupported`; any other failure, a
- * timeout and an answer that is not the contract are `failed`.
+ * `timeoutMs`. A project with no workflow skill, a ticket tool that has no milestones (`NO_MILESTONES_REFUSAL`, with exit 2) and a
+ * skill that does not know `open-tickets` (the skills of the project predate this command) are `unsupported`; any other failure,
+ * any other exit 2 (a ticket tool that cannot be read), a timeout and an answer that is not the contract are `failed`.
  */
 export function workflowCliOpenTicketSource(projectRoot: string, options: WorkflowCliSourceOptions = {}): OpenTicketSource {
   const script = path.join(projectRoot, WORKFLOW_SKILL_DIR, 'workflow-cli.sh')
@@ -106,17 +106,15 @@ export function workflowCliOpenTicketSource(projectRoot: string, options: Workfl
         const parsed = parseOpenTickets(outcome.stdout)
         return parsed.ok ? parsed : { ok: false, reason: 'failed', detail: parsed.detail }
       }
-      const detail = firstLine(outcome.stderr) || `the call exited with status ${outcome.code ?? 'unknown'}`
       if (isUnknownSubcommand(outcome.stderr)) {
         return {
           ok: false,
           reason: 'unsupported',
-          detail: `the ticket tool adapter of this project does not know "milestone open-tickets" (${detail})`,
+          detail: `the ticket tool adapter of this project does not know "milestone open-tickets" (${firstLine(outcome.stderr)})`,
           remediation: 'Run `sf update` to bring the skills of the project up to date, then run the command again.'
         }
       }
-      // exit 2 is "the CLI said no on purpose" (.claude/docs/exit-codes.md): the ticket tool has no milestones to read
-      return { ok: false, reason: outcome.code === 2 ? 'unsupported' : 'failed', detail }
+      return unansweredRead(outcome, NO_MILESTONES_REFUSAL)
     }
   }
 }

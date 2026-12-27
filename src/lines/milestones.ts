@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 
 import { WORKFLOW_SKILL_DIR } from '../installers/workflow-skill.installer'
-import { DEFAULT_MILESTONE_TIMEOUT_MS, firstLine, runWorkflowCli, seconds } from './run-workflow-cli'
+import { DEFAULT_MILESTONE_TIMEOUT_MS, firstLine, NO_MILESTONES_REFUSAL, runWorkflowCli, seconds, unansweredRead } from './run-workflow-cli'
 
 export { DEFAULT_MILESTONE_TIMEOUT_MS }
 
@@ -90,9 +90,9 @@ const isUnknownJsonFlag = (stderr: string): boolean => /unknown (?:flag|option)/
 
 /**
  * The source of a project: `workflow-cli.sh milestone list --state <state> --json`, run from the project root and bounded by
- * `timeoutMs`. A project with no workflow skill, a ticket tool whose CLI refuses with exit 2 (it has no milestones), and an
- * adapter that does not know `--json` (the skills of the project predate this command) are `unsupported`; any other failure,
- * a timeout and an answer that is not the contract are `failed`.
+ * `timeoutMs`. A project with no workflow skill, a ticket tool that has no milestones (`NO_MILESTONES_REFUSAL`, with exit 2), and
+ * an adapter that does not know `--json` (the skills of the project predate this command) are `unsupported`; any other failure,
+ * any other exit 2 (a ticket tool that cannot be read), a timeout and an answer that is not the contract are `failed`.
  */
 export function workflowCliMilestoneSource(projectRoot: string, options: WorkflowCliSourceOptions = {}): MilestoneSource {
   const script = path.join(projectRoot, WORKFLOW_SKILL_DIR, 'workflow-cli.sh')
@@ -121,17 +121,15 @@ export function workflowCliMilestoneSource(projectRoot: string, options: Workflo
         const parsed = parseMilestones(outcome.stdout)
         return parsed.ok ? parsed : { ok: false, reason: 'failed', detail: parsed.detail }
       }
-      const detail = firstLine(outcome.stderr) || `the call exited with status ${outcome.code ?? 'unknown'}`
       if (isUnknownJsonFlag(outcome.stderr)) {
         return {
           ok: false,
           reason: 'unsupported',
-          detail: `the ticket tool adapter of this project does not know "milestone list --json" (${detail})`,
+          detail: `the ticket tool adapter of this project does not know "milestone list --json" (${firstLine(outcome.stderr)})`,
           remediation: 'Run `sf update` to bring the skills of the project up to date, then run the command again.'
         }
       }
-      // exit 2 is "the CLI said no on purpose" (.claude/docs/exit-codes.md): the ticket tool has no milestones to list
-      return { ok: false, reason: outcome.code === 2 ? 'unsupported' : 'failed', detail }
+      return unansweredRead(outcome, NO_MILESTONES_REFUSAL)
     }
   }
 }

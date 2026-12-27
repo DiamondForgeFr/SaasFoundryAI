@@ -46,8 +46,8 @@ describe('sf workflow line move through the compiled CLI', () => {
       join(toolDir, 'workflow-cli.sh'),
       `#!/usr/bin/env bash
 here="$(cd "$(dirname "$0")" && pwd)"
-# the one call a spec wants to fail, by how it starts
-[ -f "$here/fail.txt" ] && case "$*" in "$(cat "$here/fail.txt")"*) echo "the tool refused" >&2; exit "$(cat "$here/fail-code.txt" 2>/dev/null || echo 1)" ;; esac
+# the one call a spec wants to fail, by how it starts, and what it says
+[ -f "$here/fail.txt" ] && case "$*" in "$(cat "$here/fail.txt")"*) { cat "$here/fail-words.txt" 2>/dev/null || echo "the tool refused"; } >&2; exit "$(cat "$here/fail-code.txt" 2>/dev/null || echo 1)" ;; esac
 case "$*" in
   "milestone list --state open --json") cat "$here/open.json"; exit 0 ;;
   "milestone list --state closed --json") cat "$here/closed.json"; exit 0 ;;
@@ -679,9 +679,23 @@ esac
       lines()
       writeFileSync(join(toolDir, 'fail.txt'), 'ticket-facts')
       writeFileSync(join(toolDir, 'fail-code.txt'), '2')
+      writeFileSync(join(toolDir, 'fail-words.txt'), "The 'jira' adapter does not read tickets and milestones for ticket-facts yet.\n")
       const run = sf('PROJ-42', '1.8.0')
       expect(run.status).toBe(2)
       expect(run.stderr).toContain('The ticket tool of this project cannot give the facts of PROJ-42 (')
+      expect(calls()).toEqual([])
+    })
+
+    it('cannot tell, exit 1, when the tool of the project cannot be read: the same exit 2, with other words (#1619)', async () => {
+      await writeProjectManifest(KEY)
+      lines()
+      writeFileSync(join(toolDir, 'fail.txt'), 'ticket-facts')
+      writeFileSync(join(toolDir, 'fail-code.txt'), '2')
+      writeFileSync(join(toolDir, 'fail-words.txt'), "✗ The 'jira' adapter declares contract 99.\n")
+      const run = sf('PROJ-42', '1.8.0')
+      expect(run.status).toBe(1)
+      expect(run.stderr).toContain("The facts of PROJ-42 could not be read: ✗ The 'jira' adapter declares contract 99.")
+      expect(run.stderr).toContain('sf status')
       expect(calls()).toEqual([])
     })
 

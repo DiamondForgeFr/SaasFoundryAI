@@ -289,6 +289,17 @@ esac
       expect(json(run.stdout).detail).toContain('HTTP 403: rate limit exceeded')
     })
 
+    it('when the ticket tool cannot be read: exit 2 of the workflow CLI, and not the refusal of a tool without milestones (#1619)', () => {
+      withForge(TRAIN, { 'v1.6.0': [ticket('1450')] }, `echo "✗ The 'github-projects' adapter declares a contract this workflow-cli.sh cannot read: it printed no JSON object." >&2\nexit 2`)
+
+      const run = gate('release', 'rc-1.6.0', '--json')
+
+      expect(run.status).toBe(1)
+      expect(checked(run.stdout)).toMatchObject({ verdict: 'unknown', reason: 'milestones-unreadable' })
+      expect(json(run.stdout).detail).toContain('cannot read: it printed no JSON object')
+      expect(json(run.stdout).remediation).toContain('sf status')
+    })
+
     it('when the open tickets cannot be read (a lagging index, a failed call)', () => {
       withForge(TRAIN, { 'v1.6.0': [] }, `[ "$1 $2" = "milestone open-tickets" ] && { echo "GitHub's issue index has not caught up with \\"v1.6.0\\"; run it again in a moment." >&2; exit 1; }`)
 

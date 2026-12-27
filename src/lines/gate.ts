@@ -196,9 +196,9 @@ function waysOut(next: string | null): WayOut[] {
 /**
  * The verdict of the gate from what was read, first match wins:
  *
- * 1. The milestones could not be read. The ticket tool has none (no workflow skill, a CLI that refuses with exit 2): `pass`,
- *    today's behaviour. Any other reason, and a skill older than this CLI (the tool has milestones, this project cannot read
- *    them): `unknown`.
+ * 1. The milestones could not be read. The ticket tool has none (no workflow skill, an adapter that does not declare them): `pass`,
+ *    today's behaviour. Any other reason, a ticket tool that cannot be read included (#1619), and a skill older than this CLI (the
+ *    tool has milestones, this project cannot read them): `unknown`.
  * 2. No version to look for (the working branch has no active milestone), or no open milestone of that version: `pass`, the line
  *    is tied to no milestone. Two open milestones: `refused`, it cannot be told which one ships.
  * 3. The open tickets of the milestone could not be read: `unknown`.
