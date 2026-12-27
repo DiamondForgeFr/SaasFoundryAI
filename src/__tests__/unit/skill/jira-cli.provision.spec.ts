@@ -160,15 +160,37 @@ describe('what is refused before Jira is called (exit 2)', () => {
     expect(run.stderr).toContain('Nothing was created.')
   })
 
-  it.each(['canary.example.com', 'canary@example.org', 'https://canary', 'ATATT3canary', 'canary-0123456789-0123456789-0123456789', 'canary\nproject', ' canary', 'canary ', 'c'.repeat(256)])(
-    'the name %j, which it does not repeat',
-    async (name) => {
-      const run = await provision(freshSite(), project(), ['--name', name, '--account', 'admin', '--dry-run'])
-      expect(run).toMatchObject({ code: 2, stdout: '', signed: [] })
-      expect(run.stderr).toContain('--name is not a name the project may have')
-      expect(run.stderr).not.toContain('canary')
-    }
-  )
+  it.each([
+    'canary.atlassian.net',
+    'Canary.Atlassian.NET',
+    'canary@example.org',
+    'https://canary',
+    'ATATT3canary',
+    'canary-0123456789-0123456789-0123456789',
+    'canary\nproject',
+    ' canary',
+    'canary ',
+    'canary xy '.repeat(8) + 'z'
+  ])('the name %j, which it does not repeat', async (name) => {
+    const run = await provision(freshSite(), project(), ['--name', name, '--account', 'admin', '--dry-run'])
+    expect(run).toMatchObject({ code: 2, stdout: '', signed: [] })
+    expect(run.stderr).toContain('--name is not a name the project may have')
+    expect(run.stderr).not.toContain('canary')
+  })
+
+  it.each(['Node.js app', 'example.com', 'v2.0', 'a longname'.repeat(8)])('but not the name %j', async (name) => {
+    const run = await provision(freshSite(), project(), ['--name', name, '--account', 'admin', '--dry-run'])
+    expect(run.code).toBe(0)
+    expect(run.stdout).toContain(`Key and name   PROJ, "${name}"\n`)
+  })
+
+  it.each(['canary@example.org', 'ATATT3canary', '../canary'])('skillsAccounts.jira set to %j, which it does not repeat, even with a token in the environment', async (jira) => {
+    const run = await provision(freshSite(), { ...project(), skillsAccounts: { jira } }, ARGS, CLASSIC)
+    expect(run).toMatchObject({ code: 2, stdout: '', signed: [] })
+    expect(run.stderr).toContain('skillsAccounts.jira is not the label of an account')
+    expect(run.stderr).toContain('Nothing was created.')
+    expect(run.stderr).not.toContain('canary')
+  })
 
   it.each(['canary@example.org', '../canary', 'ATATT3canary', '-canary', 'canary\nx'])('the account %j, which it does not repeat', async (account) => {
     const run = await provision(freshSite(), project(), ['--name', NAME, '--account', account, '--dry-run'])
@@ -266,7 +288,12 @@ describe('the setup account (AC-6)', () => {
 
 describe('what Jira refuses (exit 2)', () => {
   it.each([
-    ['two sites', { answers: { 'daily GET /rest/api/3/serverInfo': { body: { baseUrl: 'https://canary.atlassian.net' } } } }, 'the accounts "admin" and "acme" are not on the same Jira site', 4],
+    [
+      'two sites',
+      { answers: { 'daily GET /rest/api/3/serverInfo': { body: { baseUrl: 'https://canary.atlassian.net' } } } },
+      'the accounts "admin" (credentials entry) and "acme" (credentials entry) are not on the same Jira site',
+      4
+    ],
     [
       'a setup account that does not administer Jira',
       { answers: { 'setup GET /rest/api/3/mypermissions': { body: { permissions: { ADMINISTER: { havePermission: false } } } } } },
@@ -299,9 +326,9 @@ describe('what Jira refuses (exit 2)', () => {
 
 describe('what Jira does not answer (exit 1)', () => {
   it.each([
-    ['the setup account cannot sign in', { 'setup GET /rest/api/3/myself': 401 }, 'token expired or lacks a scope', 'The account was "admin", the setup one.', 1],
-    ['the daily account cannot sign in', { 'daily GET /rest/api/3/myself': 401 }, 'token expired or lacks a scope', 'The account was "acme", the daily one.', 2],
-    ['the permissions cannot be read', { 'setup GET /rest/api/3/mypermissions': 403 }, 'permission denied', 'The account was "admin", the setup one.', 5],
+    ['the setup account cannot sign in', { 'setup GET /rest/api/3/myself': 401 }, 'token expired or lacks a scope', 'The account was "admin" (credentials entry), the setup one.', 1],
+    ['the daily account cannot sign in', { 'daily GET /rest/api/3/myself': 401 }, 'token expired or lacks a scope', 'The account was "acme" (credentials entry), the daily one.', 2],
+    ['the permissions cannot be read', { 'setup GET /rest/api/3/mypermissions': 403 }, 'permission denied', 'The account was "admin" (credentials entry), the setup one.', 5],
     ['no account id', { 'setup GET /rest/api/3/myself': { body: { accountId: '' } } }, 'cannot be read', 'the setup one', 1],
     ['a page instead of the site', { 'setup GET /rest/api/3/serverInfo': { raw: '<html>canary</html>' } }, 'cannot be read', 'the setup one', 3],
     ['no address', { 'daily GET /rest/api/3/serverInfo': { body: { baseUrl: '' } } }, 'cannot be read', 'the daily one', 4],
@@ -316,6 +343,35 @@ describe('what Jira does not answer (exit 1)', () => {
     expect(run.stderr).toContain(whose)
     expect(run.stderr).toContain('Nothing was created.')
     expect(run.stderr).not.toContain('canary')
+  })
+
+  // The label alone would blame an entry nobody read
+  it.each([
+    ['a token Jira refuses', { 'daily GET /rest/api/3/myself': 401 }, CLASSIC, 'The account was "acme" (environment), the daily one.'],
+    ['a value that is missing', {}, { ATLASSIAN_API_TOKEN: 'canary' }, 'The account was "acme" (environment), the daily one.'],
+    [
+      'another site',
+      { 'daily GET /rest/api/3/serverInfo': { body: { baseUrl: 'https://canary.atlassian.net' } } },
+      CLASSIC,
+      'the accounts "admin" (credentials entry) and "acme" (environment) are not'
+    ]
+  ] as [string, Site['answers'], Record<string, string>, string][])('says that the daily account came from the environment: %s', async (_case, answers, env, says) => {
+    const run = await provision(freshSite({ answers }), project(), ARGS, env)
+    expect(run.code).not.toBe(0)
+    expect(run.stderr).toContain(says)
+    expect(run.stderr).not.toContain('canary')
+  })
+
+  // Whatever call of jq fails, with or without an exit code: the whole plan or none of it
+  it.each(['0', '5'])('never prints a plan in part when jq gives nothing (exit %s)', async (exit) => {
+    const whole = await provision()
+    expect(whole.jqCalls).toBeGreaterThan(20)
+    for (let call = 1; call <= whole.jqCalls; call++) {
+      const run = await provision(freshSite(), project(), ARGS, { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
+      expect([call, run.code === 0 ? run.stdout === whole.stdout : run.stdout === '']).toEqual([call, true])
+      // An address that could not be read is not another site
+      expect(run.stderr).not.toContain('not on the same Jira site')
+    }
   })
 
   it('names the scopes of the setup token, for a scoped one only', async () => {

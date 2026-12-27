@@ -322,6 +322,8 @@ La clé vient de `workflow.ticketKey.projectKey` et les statuts de `workflow.sta
 du modèle Solo ou du modèle d'équipe, dans leur ordre. Pour d'autres statuts, créez le projet vous-même dans Jira, puis associez-le avec
 [`sf workflow use`](/fr/cli/sf-workflow#configurer-un-projet-jira-use).
 
+Le nom prend 80 caractères au plus. Il peut contenir un point, comme `Node.js app`, mais ni URL, ni site Jira, ni e-mail, ni jeton.
+
 Deux comptes interviennent, sur le même site Jira :
 
 - **Le compte de mise en place**, nommé par `--account`, a besoin de la permission **Administer Jira**. Il est lu dans le trousseau du système ou dans son entrée, jamais dans l'environnement ni dans
