@@ -232,9 +232,9 @@ ticket fermé comme non planifié est ignoré.
 
 Toute lecture et toute écriture de ticket passent par `workflow-cli.sh` (`get-ticket <n> --json`, `edit-ticket <n> [--title <title>] [--body-file -]`, `comment <n> -` et `retag <n> <level>`), les
 textes arrivant sur l’entrée standard. GitHub Projects les a toutes. Quand l’adaptateur ne déclare pas une commande nécessaire, l’exécution sort avec le code `2` avant sa première écriture et la
-nomme. Avec Jira, désignez la Story par `--ticket` : une Story sortie du premier statut reçoit son commentaire, et une réécriture est refusée, car `edit-ticket` manque. Jira ne dit pas qui maintient
-un projet : tout commentaire de remise en phase y vaut donc trace. Le code `5` couvre un board ou un SRS illisible ; le code `6` est une écriture interrompue, avec `applied` et `pending` dans la
-sortie, et relancer la commande la termine sans reposter le commentaire.
+nomme. Avec Jira, une Story sortie du premier statut reçoit son commentaire, et une réécriture est refusée, car `edit-ticket` manque ; l’exécution peut aussi nommer une partie du texte que seul Jira
+écrit autrement (`- item` pour `* item`). Jira ne dit pas qui maintient un projet : tout commentaire de remise en phase y vaut donc trace. Le code `5` couvre un board ou un SRS illisible ; le code `6`
+est une écriture interrompue, avec `applied` et `pending` dans la sortie, et relancer la commande la termine sans reposter le commentaire.
 
 ```json
 {
@@ -275,7 +275,8 @@ résumé liste les Stories restées sans complexité, que le workflow refuse de 
 `--version` accepte le titre de la version, l’identifiant de sa page avec ou sans tirets, ou son URL, en `www.notion.so` comme en `app.notion.com`.
 
 Avant de créer quoi que ce soit, `spawn` cherche dans le dépôt les tickets qui portent déjà chaque FR, trois FR par recherche GitHub. GitHub autorise 30 recherches par minute ; quand une recherche
-atteint cette limite, `spawn` attend 60 secondes puis réessaie, jusqu’à trois fois. La variable `SF_SEARCH_RATE_LIMIT_WAIT` (en secondes) change cette attente.
+atteint cette limite, `spawn` attend 60 secondes puis réessaie, jusqu’à trois fois. La variable `SF_SEARCH_RATE_LIMIT_WAIT` (en secondes) change cette attente. Avec Jira, dont la recherche ne montre
+un nouveau ticket qu’après un certain temps, voyez [les Stories du SRS](/fr/skills/tool-skills#les-stories-du-srs).
 
 `spawn` réutilise le ticket qui porte déjà la page canonique d’une FR, avec ou sans `--reconciliation-plan`. Un ticket fermé est réutilisé tel quel et jamais rouvert, un ticket fermé comme « not
 planned » (la façon de fermer un doublon) est ignoré, et une FR sans ticket est créée. Deux candidats pour une même FR, un ticket dont le titre nomme l’identifiant de la FR mais qui pointe vers une

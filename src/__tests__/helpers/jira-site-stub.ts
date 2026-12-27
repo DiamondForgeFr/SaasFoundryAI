@@ -413,7 +413,13 @@ function fieldsOf(site: Site, key: string, issue: SiteIssue): Record<string, unk
 const only = (from: Record<string, unknown>, wanted: string[]): Record<string, unknown> => Object.fromEntries(Object.entries(from).filter(([name]) => wanted.includes(name)))
 
 /** What the adapter may send to the search, and nothing else: another JQL, or a list of ids Jira does not take, is refused. */
-const JQL = /^(?:parent = "([A-Z]+-\d+)"|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m")?)(?: ORDER BY key)?$/
+const JQL =
+  /^(?:parent = "([A-Z]+-\d+)"|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m"| AND \((text ~ "\\"FR-[A-Z0-9-]+\\""(?: OR text ~ "\\"FR-[A-Z0-9-]+\\"")*)\))?)(?: ORDER BY key)?$/
+/** The words of an ADF document, those of its links included. */
+export const wordsOf = (node: unknown): string => {
+  const { text = '', content = [], marks = [] } = (node ?? {}) as { text?: string; content?: unknown[]; marks?: { attrs?: { href?: string } }[] }
+  return [text, ...marks.map(({ attrs }) => attrs?.href ?? ''), ...content.map(wordsOf)].filter(Boolean).join(' ')
+}
 
 /**
  * One page of `POST /search/jql`. The index answers with what it holds (`indexed`), but for the issues named in `reconcileIssues`, which are read as they are.
@@ -423,7 +429,10 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
   const jql = JQL.exec(asked?.jql ?? '')
   const known = asked?.reconcileIssues ?? []
   if (!asked || !jql || known.length > 50 || known.some((id) => !Number.isInteger(id))) return 400
-  const [, parent, ids, project, status] = jql
+  const [, parent, ids, project, status, phrases] = jql
+  const wanted = [...(phrases ?? '').matchAll(/\\"(FR-[A-Z0-9-]+)\\"/g)].map(([, id]) => id.toLowerCase())
+  // As documented, `text` is the title, the description and the comments
+  const says = ({ summary, description, comments = [] }: SiteIssue): string => [summary, wordsOf(description), ...comments.map(({ body }) => wordsOf(body))].join(' ').toLowerCase()
   // A token goes on with the search that made it: the same JQL, and the same ids to reconcile on every page
   const search = createHash('sha256')
     .update(JSON.stringify([asked.jql, known]))
@@ -436,7 +445,11 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
     .filter(({ late }) => late !== null)
     .map(({ key, id, late }) => ({ key, id, issue: { ...site.issues[key], ...late } }))
     .filter(({ key, id, issue }) =>
-      parent !== undefined ? issue.parent === parent : ids !== undefined ? ids.split(',').includes(id) : key.startsWith(`${project}-`) && (status === undefined || issue.status === status)
+      parent !== undefined
+        ? issue.parent === parent
+        : ids !== undefined
+          ? ids.split(',').includes(id)
+          : key.startsWith(`${project}-`) && (status === undefined || issue.status === status) && (wanted.length === 0 || wanted.some((phrase) => says(issue).includes(phrase)))
     )
   const size = Math.min(asked.maxResults ?? 50, site.searchPageSize)
   const page = found.slice(from, from + size)
@@ -569,6 +582,25 @@ export function allowMoves(site: Site, key = 'PROJ-12'): Site {
       issue.labels = issue.labels.filter((stored) => stored !== label).concat(verb === 'add' ? [label] : [])
     }
     return issueAnswer(current, key, new URLSearchParams('fields=project,summary,status,labels,issuetype'))
+  }
+  return site
+}
+
+/**
+ * The change of a parent, on one ticket, and nothing else: a body that holds anything more throws, which fails the run. What Jira refuses gets its 400: a
+ * ticket of level 0 goes under an Epic only, and a sub-task keeps its parent. The two forms are the ones live check L5 of #1579 asks a real site for.
+ */
+export function allowLinks(site: Site, key: string): Site {
+  site.writes[`PUT /rest/api/3/issue/${key}`] = (body, current) => {
+    const { fields, update } = body as { fields?: { parent: { key: string } }; update?: unknown }
+    const parent = fields?.parent.key
+    if (JSON.stringify(body) !== JSON.stringify(parent === undefined ? { update: { parent: [{ set: { none: true } }] } } : { fields: { parent: { key: parent } } }))
+      throw new Error(`only the parent of a ticket is written: ${keysOf(update ?? fields)}`)
+    const level = (issue?: SiteIssue): number | undefined => current.types.find(({ id }) => id === issue?.type)?.level
+    if (level(current.issues[key]) !== 0 || (parent !== undefined && level(current.issues[parent]) !== 1)) return { status: 400, body: { ...PERSONAL, errors: { parent: 'Message localise' } } }
+    if (parent === undefined) delete current.issues[key].parent
+    else current.issues[key].parent = parent
+    return 204
   }
   return site
 }
@@ -851,11 +883,11 @@ export interface Run {
 }
 const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [])
 
-/** Every file the adapter could leave behind. The one it keeps on purpose, in the Git folder of a project that has one, is for the spec to read. */
+/** Every file the adapter could leave behind. The ones it keeps on purpose, in the Git folder of a project that has one, are for the spec to read. */
 const filesOf = (s: Sandbox): string[] =>
   ['project', 'home', 'tmp']
     .flatMap((folder) => (readdirSync(path.join(s.dir, folder), { recursive: true }) as string[]).map((file) => `${folder}/${file}`))
-    .filter((file) => file !== 'project/.git/saasfoundry' && file !== 'project/.git/saasfoundry/jira-created')
+    .filter((file) => !/^project\/\.git\/saasfoundry(?:\/jira-created|\/jira-sent(?:\/[0-9a-f]{32})?)?$/.test(file))
     .sort()
 
 /**

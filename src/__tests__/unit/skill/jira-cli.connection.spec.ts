@@ -877,7 +877,13 @@ describe('the config, read by the real curl', () => {
 const DECLARED = {
   contract: 1,
   commands: ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children'],
-  optional: { ticket: ['create-ticket', 'create-subtask', 'create-epic', 'add-to-project', 'get-ticket', 'comment', 'list'], text: ['normal-text'], complexity: ['set-complexity', 'get-complexity'] }
+  optional: {
+    ticket: ['create-ticket', 'create-subtask', 'create-epic', 'add-to-project', 'get-ticket', 'comment', 'list'],
+    text: ['normal-text'],
+    hierarchy: ['link-subtask', 'unlink-subtask', 'list-children'],
+    srs: ['inspect-srs-tickets'],
+    complexity: ['set-complexity', 'get-complexity']
+  }
 }
 /** Answered, and no command of a board: the connection, the check of the project, its creation, and the help. */
 const APART = ['capabilities', 'whoami', 'verify', 'describe', 'provision', 'help']

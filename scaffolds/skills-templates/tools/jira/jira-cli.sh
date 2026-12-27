@@ -72,6 +72,8 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/move.sh" || jira_die "lib/move.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/tickets.sh
 . "$JIRA_LIB_DIR/tickets.sh" || jira_die "lib/tickets.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/srs.sh
+. "$JIRA_LIB_DIR/srs.sh" || jira_die "lib/srs.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/provision.sh
 . "$JIRA_LIB_DIR/provision.sh" || jira_die "lib/provision.sh is missing next to jira-cli.sh: run sf update"
 
@@ -110,6 +112,9 @@ Its text. Markdown in, and a comment is never sent twice:
 
 Reads of several tickets. They write nothing, and exit 1 with nothing on stdout when one page was not read whole:
   list-incomplete-children <ticket>   [{"number","title","status"}]: the children outside the Done category; status is null when the workflow does not map it
+  list-children <ticket>              [{"number"}]: every child, finished or not
+  inspect-srs-tickets <parent|--no-parent> --fr <FR-ID>=<page-url> [--fr ...] [--with-parent]
+             the children of the parent and every ticket that names one of the FRs, as JSON, for sf srs spawn. Exits 1 when a ticket could be missing
   list [status]                       KEY [status] title, one line each. Jira's search can be late by seconds to minutes
 
 Creations. Run them through workflow-cli.sh, which has the rules: refused (exit 2) otherwise. A ticket is sent once, and its key is printed as soon as
@@ -124,6 +129,8 @@ Jira gives it. Exit 2: refused, and no ticket was sent. Exit 1, and the message 
 Writes on one ticket. They read it first, so running one again is safe. An error says what may have been written, and what to run next:
   update-status <ticket> <status>    move it and record the move. Run it through workflow-cli.sh, which has the guards: refused (exit 2) otherwise
   set-complexity <ticket> <level>    bug, low, medium or complex. The other labels are kept
+  link-subtask <epic> <ticket>       put a ticket that has no parent under an Epic. Exits 2 when it has another parent: it is never moved
+  unlink-subtask <epic> <ticket>     take it out of that Epic. Exits 2 when it is under another one, or is a sub-task, which Jira keeps under its parent
 
 Credentials, first source that holds a token (never a mix of two):
   1. environment: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN, ATLASSIAN_CLOUD_ID (scoped token)
@@ -154,6 +161,8 @@ cmd_capabilities() {
   "optional": {
     "ticket": ["create-ticket", "create-subtask", "create-epic", "add-to-project", "get-ticket", "comment", "list"],
     "text": ["normal-text"],
+    "hierarchy": ["link-subtask", "unlink-subtask", "list-children"],
+    "srs": ["inspect-srs-tickets"],
     "complexity": ["set-complexity", "get-complexity"]
   }
 }
@@ -240,7 +249,11 @@ case "$COMMAND" in
   get-ticket) jira_show_ticket "$@" ;;
   comment) jira_comment "$@" ;;
   normal-text) jira_normal_text "$@" ;;
-  list-incomplete-children) jira_show_open_children "$@" ;;
+  list-incomplete-children) jira_show_children "$@" ;;
+  list-children) jira_show_children "$@" ;;
+  inspect-srs-tickets) jira_inspect_srs "$@" ;;
+  link-subtask) jira_link_command "$@" ;;
+  unlink-subtask) jira_link_command "$@" ;;
   list) jira_list "$@" ;;
   create-ticket) jira_create_command "$@" ;;
   create-subtask) jira_create_command "$@" ;;
@@ -261,7 +274,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: capabilities, whoami, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, normal-text, list-incomplete-children, list, create-ticket, create-subtask, create-epic, add-to-project, update-status, set-complexity, help"
+    echo "Available commands: capabilities, whoami, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, set-complexity, help"
     exit 1
     ;;
 esac

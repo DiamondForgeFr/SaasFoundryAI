@@ -7,12 +7,16 @@ description: >-
 
 # Jira Tool
 
-The tickets of a Jira Cloud project, by their key (`PROJ-12`). **Go through `workflow-cli.sh`** (`create-ticket`, `create-subtask`, `create-epic`, `status`, `update-status`, `retag`, `comment`…): it holds
-the guards, and `jira-cli.sh` creates and moves nothing without them.
+The tickets of a Jira Cloud project, by their key (`PROJ-12`). **Go through `workflow-cli.sh`** (`create-ticket`, `create-subtask`, `create-epic`, `status`, `update-status`, `retag`, `comment`,
+`link-subtask`…): it holds the guards, and `jira-cli.sh` creates and moves nothing without them.
 
 **A creation is sent once.** Its error says whether a ticket exists. Never create it again while one may: do what the error says. A sub-task has no children in Jira.
 
-**Not there yet**: editing a ticket, `sf srs spawn`, milestones, spikes and `decide`, the validation of a mockup (a ticket labelled `ui` cannot go to review). `workflow-cli.sh` refuses each with exit `2`
+**Links.** `link-subtask <epic> <ticket>` never moves a ticket from one Epic to another: exit `2` names the two commands that do. Ask the developer before you run them.
+
+**`sf srs spawn`** stops with exit `10` when a ticket could be missing from what Jira gives. Do what the message says and run it again; never create its tickets by hand.
+
+**Not there yet**: editing a ticket, milestones, spikes and `decide`, the validation of a mockup (a ticket labelled `ui` cannot go to review). `workflow-cli.sh` refuses each with exit `2`
 and sends nothing to Jira. Never work around that with `curl` or another client: ask the developer to do it in Jira.
 
 A pull request event moves no Jira ticket by itself: run `update-status` yourself after the review starts and after the merge.
