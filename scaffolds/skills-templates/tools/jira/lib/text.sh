@@ -97,6 +97,8 @@ jira_show_ticket() {
 # shellcheck disable=SC2016
 JIRA_TEXT_JQ='
   def units: tojson | length + ([explode[] | select(. > 65535)] | length);
+  # What Jira counts for a description: its ADF, until a real site says that it is the text alone (live check L2 of #1579). A creation and `normal-text` ask here
+  def counted: units;
   def refused:
     if ($text | utf8bytelength) > $bytes then "huge"
     # jq reads what is not UTF-8 as this character: a text that holds it lost something, here or before
@@ -170,24 +172,25 @@ jira_comment_body() {
   esac
 }
 
-# "ok" and the text as it is read back, or the length that is too much. A description or a record is never sent as one block of code, as a comment is: the markers
-# in it would no longer be read.
+# described(f): "ok" and what f makes of the ADF of the text, or the length that is too much. A description or a record is never sent as one block of code, as
+# a comment is: the markers in it would no longer be read.
 # shellcheck disable=SC2016
-JIRA_NORMAL_JQ='
-  if refused != null then refused
-  # Not even converted, as for a comment: that could take a minute
-  elif ($text | length) > 4 * $limit then "raw \($text | length)"
-  else
-    ($text | to_adf) as $adf
-    | if ($adf | units) > $limit then $adf | units | tostring else "ok\n" + ($adf | to_markdown) end
-  end'
+JIRA_DESCRIPTION_JQ='
+  def described(f):
+    if refused != null then refused
+    # Not even converted, as for a comment: that could take a minute
+    elif ($text | length) > 4 * $limit then "raw \($text | length)"
+    else
+      ($text | to_adf) as $adf
+      | if ($adf | counted) > $limit then $adf | counted | tostring else "ok\n" + ($adf | f) end
+    end;'
 
 # `normal-text`: no credentials, no manifest and no call. A caller writes its own text, never this one, which has lost links: to know its text
 # again later, it compares the normal form of both.
 jira_normal_text() {
   local _way _body
   [[ $# -eq 1 ]] || jira_die "usage: jira-cli.sh normal-text <file|->"
-  jira_convert_text "$1" "$JIRA_NORMAL_JQ" "the text"
+  jira_convert_text "$1" "$JIRA_DESCRIPTION_JQ described(to_markdown)" "the text"
   [[ "$_way" == ok ]] || jira_die "the text could not be converted. Nothing was sent." 2
   printf '%s\n' "$_body"
 }

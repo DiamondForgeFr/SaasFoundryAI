@@ -108,6 +108,8 @@ export interface SearchBody {
   maxResults?: number
   nextPageToken?: string
   reconcileIssues?: number[]
+  /** The names of the properties each issue is given with. */
+  properties?: string[]
 }
 export interface Site {
   /** By key. */
@@ -411,7 +413,7 @@ function fieldsOf(site: Site, key: string, issue: SiteIssue): Record<string, unk
 const only = (from: Record<string, unknown>, wanted: string[]): Record<string, unknown> => Object.fromEntries(Object.entries(from).filter(([name]) => wanted.includes(name)))
 
 /** What the adapter may send to the search, and nothing else: another JQL, or a list of ids Jira does not take, is refused. */
-const JQL = /^(?:parent = "([A-Z]+-\d+)"|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+))?)(?: ORDER BY key)?$/
+const JQL = /^(?:parent = "([A-Z]+-\d+)"|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m")?)(?: ORDER BY key)?$/
 
 /**
  * One page of `POST /search/jql`. The index answers with what it holds (`indexed`), but for the issues named in `reconcileIssues`, which are read as they are.
@@ -440,7 +442,18 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
   const page = found.slice(from, from + size)
   return {
     body: {
-      issues: page.map(({ key, id, issue }) => (asked.fields.join() === 'id' ? { id } : { ...PERSONAL, expand: '', id, key, fields: only(fieldsOf(site, key, issue), asked.fields) })),
+      issues: page.map(({ key, id, issue }) =>
+        asked.fields.join() === 'id'
+          ? { id }
+          : {
+              ...PERSONAL,
+              expand: '',
+              id,
+              key,
+              fields: only(fieldsOf(site, key, issue), asked.fields),
+              ...(asked.properties ? { properties: only(issue.properties, asked.properties) } : {})
+            }
+      ),
       ...(page.length < size ? { isLast: true } : { isLast: false, nextPageToken: `"\\${TOKEN_START}${from + size}-${search}` })
     }
   }
@@ -555,6 +568,57 @@ export function allowMoves(site: Site, key = 'PROJ-12'): Site {
       issue.labels = issue.labels.filter((stored) => stored !== label).concat(verb === 'add' ? [label] : [])
     }
     return issueAnswer(current, key, new URLSearchParams('fields=project,summary,status,labels,issuetype'))
+  }
+  return site
+}
+
+/** The body of a creation, as the adapter sent it. */
+export interface CreationBody {
+  fields: { project: { key: string }; issuetype: { id: string }; summary: string; description: { version: number; type: string; content: unknown[] }; parent?: { key: string }; labels?: string[] }
+  properties: { key: string; value: unknown }[]
+}
+/** The key the next creation of a site takes. */
+export const nextKey = ({ issues }: Site): string => `PROJ-${Math.max(0, ...Object.keys(issues).map((key) => Number(key.split('-')[1]))) + 1}`
+
+/**
+ * The creation of an issue, and nothing else. A body with anything more than what a creation sends throws, which fails the run; what Jira itself refuses gets
+ * its 400, with the names of the fields. `late` is an index that does not know the new issue yet. `change` is what Jira makes of it otherwise than asked.
+ */
+export function allowCreations(site: Site, { late = true, change }: { late?: boolean; change?: (issue: SiteIssue) => void } = {}): Site {
+  site.writes['POST /rest/api/3/issue'] = (sent, current) => {
+    const { fields, properties } = sent as CreationBody
+    const known = ['project', 'issuetype', 'summary', 'description', 'parent', 'labels']
+    if (keysOf(sent) !== 'fields,properties' || !Object.keys(fields).every((name) => known.includes(name))) throw new Error('a creation holds its fields and its two properties, and nothing else')
+    if (fields.description?.version !== 1 || fields.description.type !== 'doc' || !Array.isArray(fields.description.content)) throw new Error('a description is an ADF document')
+    if (properties.map((property) => `${property.key}:${keysOf(property)}`).join() !== 'sf:key,value,sf.workflow:key,value') throw new Error('the properties are sf and sf.workflow')
+    const type = current.types.find(({ id }) => id === fields.issuetype.id)
+    const parent = fields.parent && current.issues[fields.parent.key]
+    const parentLevel = parent && current.types.find(({ id }) => id === parent.type)?.level
+    const wrong = [
+      ...(fields.project.key === 'PROJ' ? [] : ['project']),
+      ...(type ? [] : ['issuetype']),
+      ...(fields.summary.trim() === '' || fields.summary.length > 255 || /[\r\n]/.test(fields.summary) ? ['summary'] : []),
+      ...(JSON.stringify(fields.description).length > 32767 ? ['description'] : []),
+      ...((fields.labels ?? []).some((label) => label === '' || /\s/.test(label) || label.length > 255) ? ['labels'] : []),
+      // A sub-task has a parent of level 0, a ticket of level 0 an Epic or none, an Epic none
+      ...((type?.level === -1 ? parentLevel === 0 : fields.parent === undefined || (type?.level === 0 && parentLevel === 1)) ? [] : ['parent'])
+    ]
+    if (wrong.length > 0) return { status: 400, body: { ...PERSONAL, errors: Object.fromEntries(wrong.map((name) => [name, 'Message localise'])) } }
+    const key = nextKey(current)
+    const initial = current.workflows[type?.workflow ?? 'main'].transitions.find((transition) => transition.type === 'INITIAL') as SiteTransition
+    const issue: SiteIssue = {
+      summary: fields.summary,
+      description: fields.description,
+      status: initial.to,
+      type: fields.issuetype.id,
+      labels: fields.labels ?? [],
+      ...(fields.parent ? { parent: fields.parent.key } : {}),
+      properties: Object.fromEntries(properties.map((property) => [property.key, property.value]))
+    }
+    change?.(issue)
+    current.issues[key] = issue
+    if (late) current.indexed[key] = null
+    return { status: 201, body: { id: idOf(current, key), key, self: PERSONAL.self } }
   }
   return site
 }
@@ -786,9 +850,12 @@ export interface Run {
 }
 const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean) : [])
 
-/** Every file the adapter could leave behind. */
+/** Every file the adapter could leave behind. The one it keeps on purpose, in the Git folder of a project that has one, is for the spec to read. */
 const filesOf = (s: Sandbox): string[] =>
-  ['project', 'home', 'tmp'].flatMap((folder) => (readdirSync(path.join(s.dir, folder), { recursive: true }) as string[]).map((file) => `${folder}/${file}`)).sort()
+  ['project', 'home', 'tmp']
+    .flatMap((folder) => (readdirSync(path.join(s.dir, folder), { recursive: true }) as string[]).map((file) => `${folder}/${file}`))
+    .filter((file) => file !== 'project/.git/saasfoundry' && file !== 'project/.git/saasfoundry/jira-created')
+    .sort()
 
 /**
  * Runs one command of the adapter on the site, under `bash -x`, and checks what holds for every run: no write the site does not allow, no private value, no

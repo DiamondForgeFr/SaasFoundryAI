@@ -610,10 +610,7 @@ describe('what the adapter starts', () => {
     expect(result.stdout).toContain('Project access: yes (PROJ)')
   })
 
-  it.each([
-    ['create-subtask', 'Create the sub-task in Jira'],
-    ['transition', 'workflow-cli.sh update-status']
-  ])('says `%s` was removed and what replaces it, with no request', async (command, replacement) => {
+  it.each([['transition', 'workflow-cli.sh update-status']])('says `%s` was removed and what replaces it, with no request', async (command, replacement) => {
     const s = await build()
 
     const result = await run(s, [command, 'PROJ-1', 'x'], CLASSIC)
@@ -658,7 +655,7 @@ describe('what the adapter starts', () => {
     const s = await build()
     for (let n = 1; n <= 4; n++) answer(s, n, 503, headers as Record<string, string>)
 
-    const result = await run(probe(s, [`jira_call ${method} /rest/api/3/issue`]), [], CLASSIC)
+    const result = await run(probe(s, [`jira_call ${method} /rest/api/3/issueLink`]), [], CLASSIC)
 
     expect(result.code).toBe(1)
     expect(result.stderr).toContain('HTTP 503')
@@ -880,7 +877,7 @@ describe('the config, read by the real curl', () => {
 const DECLARED = {
   contract: 1,
   commands: ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children'],
-  optional: { ticket: ['get-ticket', 'comment', 'list'], text: ['normal-text'], complexity: ['set-complexity', 'get-complexity'] }
+  optional: { ticket: ['create-ticket', 'create-subtask', 'create-epic', 'add-to-project', 'get-ticket', 'comment', 'list'], text: ['normal-text'], complexity: ['set-complexity', 'get-complexity'] }
 }
 /** Answered, and no command of a board: the connection, the check of the project, its creation, and the help. */
 const APART = ['capabilities', 'whoami', 'verify', 'describe', 'provision', 'help']
@@ -920,8 +917,7 @@ describe('the contract of the adapter (#1503, #1578)', () => {
     const declared = [...DECLARED.commands, ...Object.values(DECLARED.optional).flat()]
     const router = readFileSync(s.cli, 'utf8').split('case "$COMMAND" in\n')[1].split('\n  *)')[0]
     const routed = [...router.matchAll(/^ {2}([a-z][a-z-]*)(?: \| [a-z-]+)*\)/gm)].map((match) => match[1])
-    // The first sketch had two more commands, which now say what to do instead
-    expect(routed.filter((command) => !APART.includes(command) && command !== 'create-subtask').sort()).toEqual([...declared].sort())
+    expect(routed.filter((command) => !APART.includes(command) && command !== 'transition').sort()).toEqual([...declared].sort())
 
     const { stdout } = await run(s, ['no-such-command'])
     expect(/Available commands: (.*)/.exec(stdout)?.[1].split(', ').sort()).toEqual([...declared, ...APART].sort())

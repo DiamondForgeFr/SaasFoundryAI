@@ -213,7 +213,7 @@ Une skill de workflow est installée par projet, selon la configuration choisie 
 ::: info Ce qui est livré aujourd'hui
 
 `sf-tool-github-projects` est la référence complète du workflow V1. Les intégrations de contenu comme `sf-tool-atlassian` ou `sf-tool-notion` peuvent lire et écrire dans leurs services sans constituer
-pour autant un adaptateur complet du workflow. Jira y fait avancer les tickets existants, et n'en crée pas encore. Linear reste expérimental : son adaptateur ne déclare pas encore son
+pour autant un adaptateur complet du workflow. Jira y crée des tickets et les fait avancer, sans jalons ni spikes pour l'instant. Linear reste expérimental : son adaptateur ne déclare pas encore son
 [contrat](/fr/workflow/github-integration#le-contrat-d-adaptateur), donc `sf workflow use` et `sf new --tracker` le refusent. Notion porte intégralement le SRS V1, pas le tableau de statuts.
 
 :::
@@ -235,7 +235,7 @@ L'adaptateur Jira se connecte à un projet Jira Cloud. Jira peut être l'outil d
 
 ### Ce qui marche avec Jira aujourd'hui
 
-Un ticket qui existe dans Jira suit tout le workflow, de Backlog à Done, avec les mêmes garde-fous que sur GitHub Projects. Le code reste sur GitHub.
+Un ticket suit tout le workflow, de sa création à Done, avec les mêmes garde-fous que sur GitHub Projects. Le code reste sur GitHub.
 
 | Ce que vous faites                                                               | Avec Jira                                                                                                                                |
 | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -243,7 +243,8 @@ Un ticket qui existe dans Jira suit tout le workflow, de Backlog à Done, avec l
 | Déplacer un ticket, avec ses garde-fous, et faire suivre son parent              | Marche : `update-status`                                                                                                                 |
 | Ouvrir la pull request d'un ticket et la sortir du brouillon                     | Marche : `create-pr`, `ready-pr`                                                                                                         |
 | Voir qu'un ticket a été déplacé à la main dans Jira                              | Marche : `status` et `next` le disent                                                                                                    |
-| Créer ou modifier un ticket, une sous-tâche ou un Epic, et `sf srs spawn`        | Pas encore : faites-le dans Jira, puis utilisez la clé                                                                                   |
+| Créer un ticket, une sous-tâche ou un Epic                                       | Marche : `create-ticket`, `create-subtask`, `create-epic`. Voir [créer un ticket](#creer-un-ticket)                                      |
+| Modifier un ticket, et `sf srs spawn`                                            | Pas encore : faites-le dans Jira, puis utilisez la clé                                                                                   |
 | Les jalons, et les lignes de version qui en attendent un                         | Pas encore : utilisez à la main les versions de correction de Jira                                                                       |
 | Réécrire une Story après la modification de sa FR (`sf srs resync-story`)        | Pas encore : `edit-ticket` manque, donc la commande s'arrête avant d'écrire. Une Story sortie de Backlog reçoit toujours son commentaire |
 | Les spikes : `create-ticket spike`, `spike`, `decide`                            | Pas encore : `update-status` garde un spike hors de In progress. Explorez-le depuis Backlog et fermez-le dans Jira                       |
@@ -270,12 +271,11 @@ Le site, l'e-mail et le jeton restent hors du dépôt. La première de ces sourc
 3. L'entrée de `sf tools add atlassian`, refusée si son mode n'est pas 0600.
 4. Un `.env` à la racine du projet, seulement si Git l'ignore.
 
-Un jeton avec portées passe par la passerelle Atlassian (`api.atlassian.com`) avec le cloud id, et demande les portées `read:jira-user` et `read:jira-work`, et `write:jira-work` pour déplacer,
-étiqueter ou commenter. Un jeton classique va sur `<name>.atlassian.net`. Le jeton n'est envoyé à aucun autre hôte, aucune redirection n'est suivie, et il n'apparaît jamais dans une ligne de commande
-ni dans la sortie.
+Un jeton avec portées passe par la passerelle Atlassian (`api.atlassian.com`) avec le cloud id, et demande les portées `read:jira-user` et `read:jira-work`, et `write:jira-work` pour écrire. Un jeton
+classique va sur `<name>.atlassian.net`. Le jeton n'est envoyé à aucun autre hôte, aucune redirection n'est suivie, et il n'apparaît jamais dans une ligne de commande ni dans la sortie.
 
 Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s au total. Un 503 est réessayé de la même façon pour une lecture ; une écriture n'est renvoyée que si Jira le demande avec
-`Retry-After`, car elle a pu être appliquée. Un déplacement et un commentaire ne sont jamais renvoyés.
+`Retry-After`, car elle a pu être appliquée. Une création, un déplacement et un commentaire ne sont jamais renvoyés après un 503.
 
 ### Vérifier le projet
 
@@ -379,8 +379,8 @@ Un enfant est terminé quand son statut est dans la catégorie Terminé de Jira,
 enfant d'un autre projet compte aussi, sous sa propre clé.
 
 La recherche de Jira peut avoir du retard, de quelques secondes à quelques minutes. `list` montre ce qu'elle contient. `list-incomplete-children` demande à Jira de relire chaque enfant : un ticket qui
-vient d'être terminé ou rouvert est donc juste. Un cas demeure : un ticket qui vient d'être créé ou déplacé sous un Epic peut manquer à la liste. Attendez donc quelques minutes avant de fermer cet
-Epic ou son dernier ticket ouvert.
+vient d'être terminé ou rouvert est donc juste. Elle compte aussi les tickets que ce clone a créés dans la dernière heure. Un cas demeure : un ticket qui vient d'être déplacé sous un Epic, ou d'y être
+créé par quelqu'un d'autre, peut manquer à la liste. Attendez donc quelques minutes avant de fermer cet Epic ou son dernier ticket ouvert.
 
 Jira cache aussi les tickets que le compte ne peut pas voir : donnez au compte du jeton le droit de parcourir tout le projet. Une sous-tâche qu'il ne peut pas lire peut encore être nommée par son
 parent. Elle reste alors dans la liste, avec le statut que donne le parent, jusqu'à ce qu'elle soit terminée. Un enfant ouvert dans un projet archivé n'est pas listé et ne retient pas son parent, car
@@ -388,6 +388,41 @@ la recherche de Jira laisse de côté les projets archivés.
 
 Quand une page de la recherche ne peut pas être lue en entier, les deux commandes sortent avec `1` et n'affichent aucune liste, pas même la partie déjà lue. Elles s'arrêtent après 50 pages, soit
 environ 5 000 tickets : donnez un statut à `list` dans un projet plus grand.
+
+### Créer un ticket
+
+```bash
+.claude/skills/sf-workflow/workflow-cli.sh create-epic "Billing - v1.0.0"
+.claude/skills/sf-workflow/workflow-cli.sh create-ticket story "Export an invoice" --body-file story.md --complexity low
+.claude/skills/sf-workflow/workflow-cli.sh create-subtask PROJ-4 "Add the export button" --type task
+```
+
+Les règles de `workflow-cli.sh` passent d'abord, comme sur GitHub : `jira-cli.sh` appelée seule refuse donc, avec le code `2`. Le compte a besoin de la permission _Create issues_, et de la portée
+`write:jira-work` pour un jeton avec portées. Le type Jira d'un enfant dépend de son parent, lu par les identifiants de `workflow.jira` :
+
+| Le parent est                        | Le nouveau ticket est                                                |
+| ------------------------------------ | -------------------------------------------------------------------- |
+| Un Epic                              | Un ticket du type demandé                                            |
+| Une story, une tâche ou une anomalie | Une sous-tâche Jira, qui garde le type demandé dans une propriété    |
+| Une sous-tâche                       | Refusé avec le code `2` : une sous-tâche n'a pas d'enfants dans Jira |
+| D'un type absent de `workflow.jira`  | Refusé avec le code `2`, avec l'identifiant de ce type               |
+
+L'adaptateur envoie le ticket une seule fois, avec deux propriétés : `sf` (son type, et un nombre aléatoire) et `sf.workflow` (son premier statut, enregistré comme pour un déplacement). Il affiche la
+clé dès que Jira la donne, puis relit le ticket.
+
+| Ce qui arrive                                                                                                       | Ce que fait la commande                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Le titre est vide ou dépasse 255 caractères, le texte converti dépasse 32 767 caractères, un type n'est pas associé | Elle sort avec `2`. Rien n'a été envoyé                                                                                                  |
+| `--milestone` ou `--ui`                                                                                             | Elle sort avec `2` : ni l'un ni l'autre n'existe encore avec Jira. Créez le ticket sans cette option                                     |
+| Jira le refuse, pour un champ que le projet exige par exemple                                                       | Elle sort avec `1`, nomme les champs, et dit que rien n'a été créé                                                                       |
+| La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx)                                                     | Elle ne renvoie jamais le ticket. Elle le cherche par son nombre aléatoire pendant environ 30 secondes, et continue quand elle le trouve |
+| Le ticket n'est pas trouvé non plus                                                                                 | Elle sort avec `1` : un ticket existe peut-être. Cherchez-le dans Jira avant de relancer la commande                                     |
+| Le ticket existe mais n'est pas complet, ou la commande est interrompue                                             | Elle sort avec `1`, avec la clé du ticket, ce qui ne va pas, et la commande qui le termine. Ne le créez pas une seconde fois             |
+
+La clé et l'identifiant de chaque ticket sont gardés une heure dans `.git/saasfoundry/jira-created`, pour tous les worktrees du clone, car la recherche de Jira ne connaît pas tout de suite un nouveau
+ticket. Le fichier ne contient ni site, ni compte, ni titre.
+
+`add-to-project` ne change rien : un ticket Jira est toujours dans son projet. Elle affiche le statut du ticket.
 
 ### Déplacer un ticket
 

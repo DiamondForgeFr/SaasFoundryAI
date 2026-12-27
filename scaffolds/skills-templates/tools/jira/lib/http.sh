@@ -128,13 +128,14 @@ jira_creates_project() {
   return 1
 }
 
-# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Three never are, since the first one may have been
-# applied: a comment would be there twice, and Jira refuses the second move, which would read as "not made" (lib/move.sh reads the ticket instead).
+# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Four never are, since the first one may have been
+# applied: a ticket or a comment would be there twice (lib/tickets.sh looks for the ticket instead), and Jira refuses the second move, which would read as
+# "not made" (lib/move.sh reads the ticket instead).
 jira_may_resend() {
   jira_only_reads "$1" "$2" && return 0
   jira_creates_project "$1" "$2" && return 1
   case "$2" in
-    */comment | */transitions) return 1 ;;
+    /rest/api/3/issue | /rest/api/3/issue\?* | */comment | */transitions) return 1 ;;
   esac
   jira_header Retry-After >/dev/null
 }
@@ -173,7 +174,9 @@ jira_request() {
     [[ "$retries" -lt "$JIRA_MAX_RETRIES" ]] || break
     delay="$(jira_retry_delay "$((retries + 1))")"
     [[ $((waited + delay)) -le "$JIRA_MAX_WAIT" ]] || break
-    sleep "$delay"
+    # Set by a trap that lets a write end (lib/tickets.sh): nothing is sent for somebody who stopped the command, before the wait or during it
+    [[ -n "${JIRA_STOPPED:-}" ]] || sleep "$delay"
+    [[ -z "${JIRA_STOPPED:-}" ]] || break
     waited=$((waited + delay))
     retries=$((retries + 1))
   done

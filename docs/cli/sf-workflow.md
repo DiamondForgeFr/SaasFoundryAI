@@ -179,9 +179,9 @@ On a workflow whose tool is Jira, `sf workflow use <template>` also maps the wor
 In a monorepo, the copy of the skill and of the adapter that each app holds follows too. Leaving Jira for GitHub Projects updates the same files, and a run that could not finish is finished by the
 next one. The Jira adapter stays in `.claude/skills/sf-tool-jira`, and you can delete it.
 
-On a project whose harness SaaSFoundryAI manages, the commands of the Jira adapter that only read are added to the permissions of `.claude/settings.json`; the ones that move, label or comment a ticket
-still ask. Leaving GitHub Projects, the command names `.github/workflows/pr-review-sync.yml` when it is there: that job only moves tickets on GitHub Projects, so it would fail on each pull request.
-Delete the file yourself; the command never does.
+On a project whose harness SaaSFoundryAI manages, the commands of the Jira adapter that only read are added to the permissions of `.claude/settings.json`; the ones that write still ask. Leaving GitHub
+Projects, the command names `.github/workflows/pr-review-sync.yml` when it is there: that job only moves tickets on GitHub Projects, so it would fail on each pull request. Delete the file yourself;
+the command never does.
 
 | Option                | Effect                                                                                                                       |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |

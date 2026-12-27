@@ -3,6 +3,7 @@ import path from 'path'
 import { hermeticPath } from '../../helpers/hermetic-path'
 import {
   allowComments,
+  allowCreations,
   allowMoves,
   buildSandbox,
   CLASSIC,
@@ -79,12 +80,9 @@ const cli = (site: Site, ...argv: string[]): Promise<Run> => run(site, { argv })
 
 describe('what Jira has no command for yet is refused by name, and nothing is sent', () => {
   it.each<[string, string[]]>([
-    ['create-ticket', ['create-ticket', 'task', 'Sample']],
-    ['create-ticket', ['create-ticket', 'spike', 'Sample']],
-    ['create-subtask', ['create-subtask', '42', 'Sample']],
-    ['create-epic', ['create-epic', 'Sample']],
+    // A spike is created only where its whole life can be followed (SPIKE_LIFE_COMMANDS)
+    ['close-ticket', ['create-ticket', 'spike', 'Sample']],
     ['edit-ticket', ['edit-ticket', '42', '--title', 'Sample']],
-    ['add-to-project', ['add-to-project', '42', '--status', 'Backlog']],
     ['link-subtask', ['link-subtask', '42', '43']],
     ['unlink-subtask', ['unlink-subtask', '42', '43']],
     ['inspect-srs-tickets', ['inspect-srs-tickets', '42']],
@@ -97,15 +95,15 @@ describe('what Jira has no command for yet is refused by name, and nothing is se
     ['clear-ui', ['clear-ui', '42']],
     ['record-ui-validation', ['record-ui-validation', '42', 'record.md']],
     ['get-ui-validation', ['get-ui-validation', '42']],
-    ['create-ticket', ['spike', 'show', '42']],
-    ['create-ticket', ['spike', 'record', '42', '--empty']],
+    ['close-ticket', ['spike', 'show', '42']],
+    ['close-ticket', ['spike', 'record', '42', '--empty']],
     ['find-tickets', ['spike', 'search', 'offline']],
-    ['create-ticket', ['spike', 'revive', '42', '--from', '1']],
+    ['close-ticket', ['spike', 'revive', '42', '--from', '1']],
     ['list-children', ['spike', 'convert', '42', '--reason', 'Sample']],
-    ['create-ticket', ['decide', '42', 'go', '--reason', 'Sample', '--revision', '1']],
-    ['create-ticket', ['decide', '42', 'answered', '--reason', 'Sample', '--revision', '1']],
-    ['create-ticket', ['decide', '42', 'park', '--reason', 'Sample', '--revision', '1', '--until', 'Sample']],
-    ['create-ticket', ['decide', '42', 'drop', '--reason', 'Sample', '--revision', '1']],
+    ['close-ticket', ['decide', '42', 'go', '--reason', 'Sample', '--revision', '1']],
+    ['close-ticket', ['decide', '42', 'answered', '--reason', 'Sample', '--revision', '1']],
+    ['close-ticket', ['decide', '42', 'park', '--reason', 'Sample', '--revision', '1', '--until', 'Sample']],
+    ['close-ticket', ['decide', '42', 'drop', '--reason', 'Sample', '--revision', '1']],
     ['milestone', ['ticket-facts', '42']]
   ])('%s: %j', async (missing, argv) => {
     const spikes = { issueTypes: [...WORKFLOW.issueTypes, { name: 'sf-spike' }] }
@@ -224,6 +222,61 @@ describe('what Jira has a command for', () => {
   })
 })
 
+// TC-BRD-020 and TC-BRD-022 (#1579): the rules of workflow-cli.sh first, then the ticket, then its first move
+describe('a ticket created through workflow-cli.sh', () => {
+  const siteFor = (type = '10011'): Site => allowCreations(siteAt('In Progress', 'In Progress', { type }))
+  const cli = (site: Site, ...argv: string[]): Promise<Run> => run(site, { argv, manifest: { tools: { srs: { backend: 'notion' } } } })
+
+  it.each<[string, string[], string, Partial<SiteIssue>]>([
+    ['a ticket', ['create-ticket', 'task', 'Sample', '--complexity', 'low'], '✓ Ticket PROJ-43 created', { type: '10012', labels: ['complexity:low'] }],
+    ['a child', ['create-subtask', '42', 'Sample', 'Its body', '--type', 'task'], `✓ Subtask PROJ-43 linked to parent ${TICKET}`, { type: '10014', parent: TICKET }],
+    ['an Epic', ['create-epic', 'Sample'], '✓ Epic PROJ-43 created', { type: '10010' }]
+  ])('%s: refused by rule 8 with nothing sent, then created with the reason on it', async (_name, argv, said, expected) => {
+    const site = allowComments(siteFor(), 'PROJ-43')
+
+    const refused = await cli(site, ...argv)
+    expect([refused.code === 0, refused.writes, Object.keys(site.issues)]).toEqual([false, [], [TICKET]])
+
+    const created = await cli(site, ...argv, '--bypass-srs', 'Sample reason')
+    expect(created.text).toContain(said)
+    expect([created.code, created.writes]).toEqual([0, ['POST /rest/api/3/issue', 'POST /rest/api/3/issue/PROJ-43/comment']])
+    expect(site.issues['PROJ-43']).toMatchObject({ summary: 'Sample', ...expected })
+    expect(JSON.stringify(site.issues['PROJ-43'].comments)).toContain('Sample reason')
+  })
+
+  it('a drafting ticket passes rule 8, and its first move is that of a ticket the workflow made', async () => {
+    const site = siteFor()
+
+    const created = await cli(site, 'create-ticket', 'task', 'Sample', '--drafting', 'new')
+    expect([created.code, site.issues['PROJ-43'].labels]).toEqual([0, ['srs:new']])
+
+    site.issues['PROJ-43'].labels = ['complexity:low']
+    allowMoves(site, 'PROJ-43')
+    const moved = await cli(site, 'update-status', 'PROJ-43', 'In progress')
+    expect(moved.code).toBe(0)
+    expect(moved.text).not.toMatch(/outside the workflow|no guarded move/)
+    expect(site.issues['PROJ-43'].status).toBe(STATUS_IDS['In Progress'])
+  })
+
+  it('nothing is created under a sub-task, and the exit code says so', async () => {
+    const site = siteFor('10014')
+    site.issues['PROJ-7'] = { summary: 'Sample parent', status: STATUS_IDS.Backlog, type: '10011', labels: [], properties: {} }
+    site.issues[TICKET].parent = 'PROJ-7'
+
+    const refused = await cli(site, 'create-subtask', '42', 'Other', '--bypass-srs', 'Sample reason')
+
+    expect([refused.code, refused.writes]).toEqual([2, []])
+    expect(refused.text).toContain('a sub-task has no children in Jira. Nothing was created.')
+  })
+
+  it('puts a ticket on the board it is on already', async () => {
+    const added = await cli(siteFor(), 'add-to-project', '42', '--status', 'Backlog')
+
+    expect([added.code, added.writes]).toEqual([0, []])
+    expect(added.text).toContain(`✓ Ticket ${TICKET} is already in project PROJ (status kept: In Progress)`)
+  })
+})
+
 // The decision of a spike needs a command Jira has not: one made by hand there entered In progress and could never leave it
 describe('a spike made by hand in Jira, which has no spike decision yet', () => {
   const SPIKE = { type: '10015', labels: [] }
@@ -234,7 +287,7 @@ describe('a spike made by hand in Jira, which has no spike decision yet', () => 
     const refused = await spike(siteAt('Backlog', 'Backlog', SPIKE), 'update-status', '42', 'In progress')
 
     expect([refused.code, refused.writes]).toEqual([2, []])
-    expect(refused.text).toContain("The 'jira' adapter has no spike decision yet (its capabilities do not declare 'create-ticket', 'close-ticket', 'find-tickets')")
+    expect(refused.text).toContain("The 'jira' adapter has no spike decision yet (its capabilities do not declare 'close-ticket', 'find-tickets')")
     expect(refused.text).toContain('write the decision in a comment and close the ticket there')
     expect(refused.text).not.toContain('workflow-cli.sh decide')
   })

@@ -666,7 +666,7 @@ describe('claudeSettingsRoots (#935)', () => {
     const added = (await allowed()).slice(HARNESS_ALLOWED_COMMANDS.length)
     expect(added).toContain('Bash(.claude/skills/sf-tool-jira/jira-cli.sh get-ticket *)')
     expect(added.every((entry) => entry.includes('/jira-cli.sh '))).toBe(true)
-    expect(added.filter((entry) => /update-status|set-complexity|comment|jira-cli\.sh \*/.test(entry))).toEqual([])
+    expect(added.filter((entry) => /update-status|set-complexity|comment|create-|jira-cli\.sh \*/.test(entry))).toEqual([])
   })
 
   it('syncs every one of its roots', async () => {

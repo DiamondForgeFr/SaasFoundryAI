@@ -990,12 +990,12 @@ travail.
 
 ## Prise en charge des outils
 
-| Adaptateur      | Contrat v1                                                                                                                                                                                                                                      |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Projects | Complet : issues, enfants natifs, champs de statut, milestones, garde-fous de PR et preuves de fusion                                                                                                                                           |
-| Jira            | En partie : les tickets existants suivent les statuts avec leurs garde-fous ; [la création de tickets, les jalons, les spikes et la validation des maquettes n'existent pas encore](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
-| Linear          | Expérimental : des opérations sur les issues existent, sans garantie de parité complète                                                                                                                                                         |
-| Notion          | Backend SRS et documentaire, pas un tracker de workflow v1 complet                                                                                                                                                                              |
+| Adaptateur      | Contrat v1                                                                                                                                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Projects | Complet : issues, enfants natifs, champs de statut, milestones, garde-fous de PR et preuves de fusion                                                                                                                       |
+| Jira            | En partie : les tickets sont créés et suivent les statuts avec leurs garde-fous ; [les jalons, les spikes et la validation des maquettes n'existent pas encore](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
+| Linear          | Expérimental : des opérations sur les issues existent, sans garantie de parité complète                                                                                                                                     |
+| Notion          | Backend SRS et documentaire, pas un tracker de workflow v1 complet                                                                                                                                                          |
 
 Exécutez `sf status --agent-friendly --no-network` pour inspecter la configuration déclarée sans prétendre que les identifiants ou l’accès réseau fonctionnent. Ne vérifiez la connexion que lorsque la
 tâche a réellement besoin du service externe.

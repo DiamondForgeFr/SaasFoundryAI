@@ -12,6 +12,8 @@
 { set +x +v; } 2>/dev/null
 
 JIRA_KEY='' JIRA_ANSWER=''
+# The exit code for a ticket of another project. The commands of lib/tickets.sh set it to 2: they refuse what they are asked
+JIRA_LEFT_CODE=1
 
 jira_project_needed() {
   [[ -z "$JIRA_KEY" ]] || return 0
@@ -25,7 +27,7 @@ jira_ticket_key() {
   jira_project_needed
   # A range such as [0-9] follows the locale in some C libraries. What was given is not repeated: it may be the address of a ticket.
   local LC_ALL=C
-  [[ "$1" =~ ^$JIRA_KEY-[1-9][0-9]*$ ]] || jira_die "that is not a ticket of project $JIRA_KEY: write $JIRA_KEY-<number>"
+  [[ "$1" =~ ^$JIRA_KEY-[1-9][0-9]*$ ]] || jira_die "that is not a ticket of project $JIRA_KEY: write $JIRA_KEY-<number>" "$JIRA_LEFT_CODE"
 }
 
 # What is kept of each field, and the shape it must have. A field with no line here cannot be asked for.
@@ -101,7 +103,7 @@ jira_issue() {
   JIRA_ANSWER="$(printf '%s' "$JIRA_FACT" | jq -r '.data // empty')" || JIRA_ANSWER=''
   case "$JIRA_ANSWER" in
     =*) JIRA_ANSWER="${JIRA_ANSWER#=}" ;;
-    "other project") jira_die "$1 is not in project $JIRA_KEY any more: Jira answered with the ticket it became" ;;
+    "other project") jira_die "$1 is not in project $JIRA_KEY any more: Jira answered with the ticket it became" "$JIRA_LEFT_CODE" ;;
     "other ticket") jira_die "Jira answered with another ticket than $1" ;;
     *) jira_die "Jira did not give $1 whole: a field is missing, or has another shape" ;;
   esac
@@ -211,14 +213,18 @@ JIRA_TYPE_JQ='
      end)
   | if . == null then "" else {name: ., id: $id} | tojson end'
 
+# Sets JIRA_DECLARED to the types of the workflow, as JSON, in their order: what JIRA_TYPE_JQ reads as $declared
+jira_declared_types() {
+  JIRA_DECLARED="$(jq -c '[.workflow.issueTypes | arrays | .[] | if type == "object" then .name else . end | strings]' "$JIRA_MANIFEST" 2>/dev/null)"
+  [[ "$JIRA_DECLARED" == "["*"]" ]] || jira_die "workflow.issueTypes of .saasfoundry.json cannot be read"
+}
+
 jira_show_issue_type() {
-  local declared
   jira_one_ticket "$@"
   jira_need_mapping
-  declared="$(jq -c '[.workflow.issueTypes | arrays | .[] | if type == "object" then .name else . end | strings]' "$JIRA_MANIFEST" 2>/dev/null)"
-  [[ "$declared" == "["*"]" ]] || jira_die "workflow.issueTypes of .saasfoundry.json cannot be read"
+  jira_declared_types
   jira_resolve_credentials
-  jira_issue "$_ticket" issuetype sf "$JIRA_MAPPING as \$mapping | $declared as \$declared | $JIRA_TYPE_JQ"
+  jira_issue "$_ticket" issuetype sf "$JIRA_MAPPING as \$mapping | $JIRA_DECLARED as \$declared | $JIRA_TYPE_JQ"
   [[ -n "$JIRA_ANSWER" ]] || jira_die "$_ticket has a Jira issue type that workflow.jira does not map. Run \`jira-cli.sh describe\` to see the types, then map it" 2
   printf '%s\n' "$JIRA_ANSWER"
 }

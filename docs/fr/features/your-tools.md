@@ -30,12 +30,12 @@ Ces choix sont volontairement indépendants. Vous pouvez exécuter le workflow d
 
 ### Workflow de livraison
 
-| Tracker             | État dans la v1          | Ce que cela signifie                                                                                                                                                                                      |
-| ------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **GitHub Projects** | **Entièrement supporté** | Sous-tickets natifs, statuts, labels, types, état des PR, synchronisation de revue, milestones et rollups                                                                                                 |
-| Jira                | En partie                | Les tickets existants suivent tout le workflow avec ses garde-fous ; [les tickets, les jalons et les spikes ne peuvent pas encore être créés](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
-| Linear              | Adaptateur expérimental  | Les opérations issues/sous-issues existent ; tous les guards du contrat v1 ne sont pas encore implémentés                                                                                                 |
-| Notion              | Pas un tracker v1        | Le CLI Notion livré gère pages et bases pour le SRS ; il n'équivaut pas à l'adaptateur GitHub Projects                                                                                                    |
+| Tracker             | État dans la v1          | Ce que cela signifie                                                                                                                                                                             |
+| ------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **GitHub Projects** | **Entièrement supporté** | Sous-tickets natifs, statuts, labels, types, état des PR, synchronisation de revue, milestones et rollups                                                                                        |
+| Jira                | En partie                | Les tickets sont créés et suivent tout le workflow avec ses garde-fous ; [les jalons et les spikes ne peuvent pas encore être créés](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
+| Linear              | Adaptateur expérimental  | Les opérations issues/sous-issues existent ; tous les guards du contrat v1 ne sont pas encore implémentés                                                                                        |
+| Notion              | Pas un tracker v1        | Le CLI Notion livré gère pages et bases pour le SRS ; il n'équivaut pas à l'adaptateur GitHub Projects                                                                                           |
 
 ::: warning Choisissez GitHub Projects pour le workflow v1 complet
 

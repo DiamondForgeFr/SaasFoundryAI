@@ -4,9 +4,9 @@ La compétence `sf-tool-github-projects` est l'adaptateur de référence du work
 Issues.
 
 GitHub Projects est le seul adaptateur qui couvre aujourd'hui tout le workflow v1. Le [contrat d'adaptateur](#le-contrat-d-adaptateur) dit quelles commandes un adaptateur possède, et les scripts du
-workflow l'exigent. Jira déclare le sien et peut être choisi : les tickets existants suivent le workflow, et
-[leur création viendra plus tard](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui). L'adaptateur Linear reste expérimental et ne peut pas encore être sélectionné. Notion fournit un backend
-SRS complet, mais pas encore un adaptateur complet de suivi des tickets.
+workflow l'exigent. Jira déclare le sien et peut être choisi : les tickets suivent le workflow, et
+[les jalons et les spikes viendront plus tard](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui). L'adaptateur Linear reste expérimental et ne peut pas encore être sélectionné. Notion
+fournit un backend SRS complet, mais pas encore un adaptateur complet de suivi des tickets.
 
 ## Modèle de données
 
