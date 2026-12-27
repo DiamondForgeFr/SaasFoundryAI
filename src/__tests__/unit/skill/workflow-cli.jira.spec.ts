@@ -193,6 +193,37 @@ describe('what Jira has a command for', () => {
     expect(site.issues['PROJ-7'].status).toBe(STATUS_IDS.Done)
   })
 
+  // The guard reads the list with its stderr closed: a notice there would be seen by nobody (#1579)
+  describe('an Epic whose open child only this clone knows of', () => {
+    const LIST = '.git/saasfoundry/jira-created'
+    const seconds = Math.floor(Date.now() / 1000)
+    /** PROJ-42 is the Epic, and the index does not know PROJ-43, its child in Backlog. */
+    const close = async (list?: string): Promise<[Run, Site]> => {
+      const site = siteAt('In Review', 'In Review', { type: '10010' })
+      site.issues['PROJ-43'] = { summary: 'Sample child', status: STATUS_IDS.Backlog, type: '10011', labels: [], properties: {}, parent: TICKET }
+      site.indexed['PROJ-43'] = null
+      return [await run(site, { argv: ['update-status', '42', 'Done'], files: list === undefined ? {} : { [LIST]: list } }), site]
+    }
+
+    it.each<[string, string, string]>([
+      ['its line is right', `20043 PROJ-43 ${seconds}\n`, 'PROJ-43'],
+      ['its line is of tomorrow', `20043 PROJ-43 ${seconds + 86_400}\n`, 'PROJ-43'],
+      ['its line is damaged', `20043 PROJ-43 17000\n`, 'unable to verify child issue statuses'],
+      ['a right line comes with a damaged one', `20099 PROJ-99 ${seconds}\n20043 PROJ-\n`, 'unable to verify child issue statuses']
+    ])('does not go to Done: %s', async (_name, list, said) => {
+      const [held, site] = await close(list)
+
+      expect([held.code, held.writes, site.issues[TICKET].status]).toEqual([2, [], STATUS_IDS['In Review']])
+      expect(held.text).toContain(said)
+    })
+
+    it('goes to Done with no list: the tests above hold by the list alone', async () => {
+      const [done, site] = await close()
+
+      expect([done.code, site.issues[TICKET].status]).toEqual([0, STATUS_IDS.Done])
+    })
+  })
+
   it('takes the pull request of a ticket out of draft once the local CI of its head is green, and sends Jira no write', async () => {
     for (const [state, code] of [
       ['pending', 1],
@@ -270,16 +301,17 @@ describe('a ticket created through workflow-cli.sh', () => {
       ['--body-file', 'README.md'],
       ['--complexity', 'low'],
       ['--nature', 'internal'],
-      ['--type', 'task']
+      // Not the type every command below is given first
+      ['--type', 'issue']
     ]
     const words = (node: { text?: string; content?: never[] }): string => (node.text ?? '') + (node.content ?? []).map(words).join(' ')
-    /** What became of the option: read, or a text of the ticket, or a refusal that created nothing. With the labels the creation was sent with. */
-    const outcome = (created: boolean, body: string, option: string, labels: string[]): string => {
+    /** What became of the option: read, or a text of the ticket, or a refusal that created nothing. With the type and the labels of the ticket. */
+    const outcome = (created: boolean, body: string, option: string, type: string | undefined, labels: string[]): string => {
       if (!created) return 'refused'
-      return [body.includes(option) ? 'a text' : 'an option', ...labels.filter((label) => /^(srs:.*|internal)$/.test(label))].join(', ')
+      return [body.includes(option) ? 'a text' : 'an option', type, ...labels.filter((label) => /^((srs|complexity|nature):.*|internal)$/.test(label)).sort()].join(', ')
     }
     const onGithub = async (argv: string[], option: string): Promise<string> => {
-      const text = await world.run({ name: 'github', argv, board: 'real', rules: BOARD_RULES })
+      const text = await world.run({ name: 'github', argv, board: 'real', rules: BOARD_RULES, workflow: { issueTypes: WORKFLOW.issueTypes } })
       const sent = /^gh issue create (.*)$/m.exec(text)?.[1]
       const file = /^gh issue create .*\n((?: {2}\| .*\n)*)/m.exec(text)?.[1] ?? ''
       const body = `${/--body (.*?)(?: --label |$)/.exec(sent ?? '')?.[1] ?? ''}${file}`
@@ -287,7 +319,9 @@ describe('a ticket created through workflow-cli.sh', () => {
         sent !== undefined,
         body,
         option,
-        [...(sent ?? '').matchAll(/--label (\S+)/g)].map(([, label]) => label)
+        /issue type '(sf-\w+)' not assigned/.exec(text)?.[1],
+        // A level and a nature are put on it after its creation, and GitHub writes `complexity: low` where Jira takes no space
+        [...(sent ?? '').matchAll(/--label (\S+)/g), ...text.matchAll(/^gh issue edit .*--add-label (.+)$/gm)].map(([, label]) => label.replace(': ', ':'))
       )
     }
     const onJira = async (argv: string[], option: string): Promise<string> => {
@@ -295,29 +329,36 @@ describe('a ticket created through workflow-cli.sh', () => {
       const { writes } = await run(site, { argv })
       const made = site.issues['PROJ-43']
       expect(writes.length > 0).toBe(made !== undefined)
-      return outcome(made !== undefined, made ? words(made.description as never) : '', option, made?.labels ?? [])
+      const type = Object.entries(WORKFLOW.jira?.types ?? {}).find(([, { id }]) => id === made?.type)?.[0]
+      return outcome(made !== undefined, made ? words(made.description as never) : '', option, type, made?.labels ?? [])
     }
 
     it.each<[string, string[], Record<string, string>]>([
       // Not there yet on Jira, so refused, never left out in silence
-      ['create-ticket', ['create-ticket', 'task', 'Sample'], { '--ui': 'an option is refused', '--milestone v1.0.0': 'an option is refused' }],
+      ['create-ticket', ['create-ticket', 'task', 'Sample'], { '--ui': 'an option, sf-task is refused', '--milestone v1.0.0': 'an option, sf-task is refused' }],
       [
         'create-subtask',
         ['create-subtask', '42', 'Sample', '--type', 'task'],
         {
-          '--ui': 'an option is refused',
-          '--milestone v1.0.0': 'an option is refused',
-          '--milestone=v1.0.0': 'an option is refused',
+          '--ui': 'an option, sf-task is refused',
+          '--milestone v1.0.0': 'an option, sf-task is refused',
+          '--milestone=v1.0.0': 'an option, sf-task is refused',
           // One text too many: GitHub leaves it out, Jira refuses
-          '--body-file README.md': 'a text is refused',
-          '--complexity low': 'a text is refused',
-          '--nature internal': 'a text is refused'
+          '--body-file README.md': 'a text, sf-task is refused',
+          '--complexity low': 'a text, sf-task is refused',
+          '--nature internal': 'a text, sf-task is refused'
         }
       ],
       [
         'create-epic',
         ['create-epic', 'Sample'],
-        Object.fromEntries(['--milestone v1.0.0', '--drafting new', '--body-file README.md', '--complexity low', '--nature internal', '--type task'].map((option) => [option, 'a text is refused']))
+        Object.fromEntries(
+          // GitHub takes the first three for the text of the Epic. Jira names what it lacks (AC-6), and the others are one text too many
+          ['--ui', '--milestone=v1.0.0', '--milestone v1.0.0', '--drafting new', '--body-file README.md', '--complexity low', '--nature internal', '--type issue'].map((option) => [
+            option,
+            'a text, sf-epic is refused'
+          ])
+        )
       ]
     ])('%s', async (_command, argv, expected) => {
       const differences: Record<string, string> = {}
@@ -343,7 +384,7 @@ describe('a ticket created through workflow-cli.sh', () => {
 
       expect([created.code, site.issues['PROJ-43'].labels]).toEqual([0, []])
       expect(JSON.stringify(site.issues['PROJ-43'].comments)).toContain('srs-exempt: bug')
-      expect(await onGithub(argv, '--drafting')).toBe('a text')
+      expect(await onGithub(argv, '--drafting')).toBe('a text, sf-issue')
     })
   })
 

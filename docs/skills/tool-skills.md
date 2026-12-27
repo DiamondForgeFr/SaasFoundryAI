@@ -403,11 +403,13 @@ then reads the ticket back.
 | Jira refuses it, for a field the project requires for example                                            | Exits `1`, names the fields, and says that nothing was created                                                        |
 | Jira's answer is lost (network, timeout, 409, 5xx)                                                       | Never sends the ticket again. It looks for it by its random number for about 30 seconds, and goes on when it finds it |
 | The ticket is not found either                                                                           | Exits `1` with no key: a ticket may exist. Look in Jira before you run it again                                       |
-| The ticket exists and is not whole, or the command is stopped                                            | Exits `1` with the key of the ticket, what is wrong, and the command that finishes it. Do not create it again         |
+| The ticket exists and is not whole                                                                       | Exits `1` with the key of the ticket, what is wrong, and the command that finishes it. Do not create it again         |
+| The command is stopped                                                                                   | Exits `1`: with the key when Jira's answer came, and with no key when it was lost, since a ticket may then exist      |
 
 The key and the id of each ticket are noted in `.git/saasfoundry/jira-created`, for all the worktrees of the clone, and count for an hour, since the search of Jira does not know a new ticket at once.
-The file holds no site, account or title. When it cannot be written, the creation says so: look in Jira before you close the parent of that ticket. When it cannot be read, `list-incomplete-children`
-exits `1`, so the parent stays open.
+The file holds no site, account or title. When it cannot be written, the creation says so: look in Jira before you close the parent of that ticket. When it cannot be read, when Git does not open the
+clone, or when one of its lines is not `<id> <key> <time>`, `list-incomplete-children` exits `1` and says what to do, so the parent stays open. A ticket made in another clone, or by hand in Jira, is
+not in that file: for some minutes the search can miss it, so look in Jira before you close its parent.
 
 `add-to-project` changes nothing: a Jira ticket is always in its project. It prints the status the ticket has.
 
