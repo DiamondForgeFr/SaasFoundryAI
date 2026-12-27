@@ -67,6 +67,12 @@ command or cannot be read: a contract that cannot be read exits `2` and an adapt
 always read. Only where there is nothing to ask are those steps left out, and the command names each one on stderr: `workflow.tool: none` (it says nothing, there is no board) and an adapter of another
 tool that declares no contract at all, since the pull request itself never needs the board.
 
+Exit `2` alone does not say that a tool has no milestones (#1619). `sf workflow line …`, `sf status` and `sf security ticket` read the milestones through `workflow-cli.sh milestone list` and
+`milestone open-tickets`, and tell its two causes apart by the line on stderr: `The '<tool>' adapter does not implement milestones yet.`, whole, means that the adapter does not declare them, so no
+line waits for one and the gate passes. Every release since 1.0.0 prints these words, so older skills keep their answer: do not reword the line on one side alone. Any other exit `2` (a contract that
+cannot be read, an adapter that refuses, a script bash cannot parse) is a failed read, like exit `1`: the gate answers `unknown` and exits `1`, and nothing is released or cut. `ticket-facts` is read
+the same way, by its own refusals.
+
 The creation commands (`create-ticket`, `create-subtask`, `create-epic`) are the workflow's too (#1543): `workflow-cli.sh` applies their rules (`ticket-rules.sh`: Rule 8 and its exempt kinds, what a
 ticket cannot be, the milestone a child inherits) whatever the adapter, then calls the adapter, which writes the board. The adapter declares the three as a capability and receives them with the
 environment `SF_WORKFLOW_ROUTED` (the command that went through the rules), `SF_TICKET_SRS_EXEMPT` (the exempt kind the ticket passes as) and `SF_TICKET_MILESTONE` (the milestone of the parent), set

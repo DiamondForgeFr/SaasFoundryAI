@@ -159,9 +159,23 @@ describe('the facts and the presence of the work, through the workflow CLI of th
       expect(!read.ok && read.detail).toContain('does not know ticket-facts')
     })
 
-    it('reads exit 2 as the CLI saying no on purpose, and any other failure as a failure, with the first line of what it said', async () => {
-      cli('echo "the adapter has no ticket reads" >&2\necho "second line" >&2\nexit 2')
-      expect(await readTicketFacts(root, '42', { timeoutMs: 5000 })).toEqual({ ok: false, reason: 'unsupported', detail: 'the adapter has no ticket reads' })
+    it.each([
+      "The 'jira' adapter does not read tickets and milestones for ticket-facts yet.",
+      "The 'jira' adapter does not implement reading a ticket back (ticket-facts) yet.",
+      "✗ The 'jira' adapter does not declare 'get-labels', which ticket-facts reads through."
+    ])('reads exit 2 as a tool that cannot when the CLI says "%s"', async (refusal) => {
+      cli(`echo "${refusal}" >&2\necho "second line" >&2\nexit 2`)
+      expect(await readTicketFacts(root, '42', { timeoutMs: 5000 })).toEqual({ ok: false, reason: 'unsupported', detail: refusal })
+    })
+
+    it('reads any other exit 2 as a tool that cannot be read (#1619), and any other failure as a failure, with the first line of what it said', async () => {
+      cli('echo "✗ The \'jira\' adapter declares contract 99." >&2\necho "second line" >&2\nexit 2')
+      expect(await readTicketFacts(root, '42', { timeoutMs: 5000 })).toEqual({
+        ok: false,
+        reason: 'failed',
+        detail: "✗ The 'jira' adapter declares contract 99.",
+        remediation: expect.stringContaining('sf status')
+      })
       cli('echo "HTTP 502" >&2\nexit 1')
       expect(await readTicketFacts(root, '42', { timeoutMs: 5000 })).toEqual({ ok: false, reason: 'failed', detail: 'HTTP 502' })
       cli('exit 1')

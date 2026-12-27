@@ -3,7 +3,7 @@ import path from 'node:path'
 
 import { WORKFLOW_SKILL_DIR } from '../installers/workflow-skill.installer'
 import { lineTicketPattern, type LinePresence, type MoveChild, type MoveMergedPullRequest, type MoveOpenPullRequest, type MoveTicketFacts, type PresenceVerdict } from './move'
-import { firstLine, runWorkflowCli, seconds } from './run-workflow-cli'
+import { firstLine, runWorkflowCli, seconds, unansweredRead } from './run-workflow-cli'
 import { showTicket, type TicketKeyStyle } from '../workflow/ticket-key'
 
 /**
@@ -120,7 +120,14 @@ const scriptOf = (projectRoot: string): string => path.join(projectRoot, WORKFLO
 /** `work-present` fetches and reads the history of a line: it is given at least this long, whatever `--timeout` asks for the ticket tool. */
 export const PRESENCE_TIMEOUT_MS = 120_000
 
-/** The facts of a ticket, from `workflow-cli.sh ticket-facts <ticket>` run in the project root. */
+/** The three lines in which `ticket-facts` says that the adapter does not declare a command it needs: the milestones, the ticket, or a core command. */
+const NO_FACTS_REFUSAL =
+  /^(?:✗ )?The '.+' adapter does not (?:read tickets and milestones for ticket-facts yet\.|implement reading a ticket back \(ticket-facts\) yet\.|declare '.+', which ticket-facts reads through\.)$/
+
+/**
+ * The facts of a ticket, from `workflow-cli.sh ticket-facts <ticket>` run in the project root. A ticket tool that does not declare what the verb needs is
+ * `unsupported`, as is a skill that predates the verb; any other exit 2 is a tool that cannot be read, so a failure (#1619).
+ */
 export async function readTicketFacts(projectRoot: string, ticket: string, options: WorkflowCliCallOptions): Promise<FactsRead> {
   const script = scriptOf(projectRoot)
   if (!existsSync(script)) return { ok: false, reason: 'unsupported', detail: `no workflow skill in this project (${WORKFLOW_SKILL_DIR}/workflow-cli.sh is missing)` }
@@ -140,17 +147,15 @@ export async function readTicketFacts(projectRoot: string, ticket: string, optio
     const parsed = parseTicketFacts(outcome.stdout, ticket, options.ticketKey)
     return parsed.ok ? parsed : { ok: false, reason: 'failed', detail: parsed.detail }
   }
-  const detail = firstLine(outcome.stderr) || `the call exited with status ${outcome.code ?? 'unknown'}`
   if (/unknown command/i.test(outcome.stderr)) {
     return {
       ok: false,
       reason: 'unsupported',
-      detail: `the workflow skill of this project does not know ticket-facts (${detail})`,
+      detail: `the workflow skill of this project does not know ticket-facts (${firstLine(outcome.stderr)})`,
       remediation: 'Run `sf update` to bring the skills of the project up to date, then run the command again.'
     }
   }
-  // exit 2 is "the CLI said no on purpose" (.claude/docs/exit-codes.md): the ticket tool has no milestones or no ticket reads
-  return { ok: false, reason: outcome.code === 2 ? 'unsupported' : 'failed', detail }
+  return unansweredRead(outcome, NO_FACTS_REFUSAL)
 }
 
 /** What `work-present <ticket> <branch>` answers: 0 present, 1 absent, anything else (2, a timeout, a crash) cannot be told. */

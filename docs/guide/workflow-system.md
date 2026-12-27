@@ -447,16 +447,16 @@ sf workflow line gate release --json                  # the release line; the ve
 
 **How it decides.** It asks the ticket tool for the open milestones once, takes the one that is titled for the version, and asks for the open tickets of that milestone only. It changes nothing.
 
-| Reason                    | Verdict   | When                                                                                                                                                                      |
-| ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no-milestones`           | `pass`    | the ticket tool has no milestones, or the project has no workflow skill: nothing to wait for                                                                              |
-| `no-milestone`            | `pass`    | no open milestone is titled for the version (a release that shipped has a closed one), or the working branch has no active milestone: the line is tied to no milestone    |
-| `milestone-clear`         | `pass`    | the milestone holds no open ticket, the release ticket and what holds it left out (`excluded` names them)                                                                 |
-| `open-tickets`            | `refused` | the milestone still holds open tickets: they are listed, with what to do                                                                                                  |
-| `milestone-duplicate`     | `refused` | two open milestones are titled for the version, so it cannot be told which one ships                                                                                      |
-| `milestones-unreadable`   | `unknown` | the milestones could not be read: a failed call, a call that did not answer within `--timeout`, an answer that is not what the adapter promises                           |
-| `open-tickets-unreadable` | `unknown` | the open tickets could not be read, or the list is incomplete: GitHub's issue index lags behind a milestone, and a list shorter than the milestone's own count is refused |
-| `lines-unreadable`        | `unknown` | no version or branch was named and git cannot be read to find the line                                                                                                    |
+| Reason                    | Verdict   | When                                                                                                                                                                                           |
+| ------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-milestones`           | `pass`    | the ticket tool has no milestones, or the project has no workflow skill: nothing to wait for                                                                                                   |
+| `no-milestone`            | `pass`    | no open milestone is titled for the version (a release that shipped has a closed one), or the working branch has no active milestone: the line is tied to no milestone                         |
+| `milestone-clear`         | `pass`    | the milestone holds no open ticket, the release ticket and what holds it left out (`excluded` names them)                                                                                      |
+| `open-tickets`            | `refused` | the milestone still holds open tickets: they are listed, with what to do                                                                                                                       |
+| `milestone-duplicate`     | `refused` | two open milestones are titled for the version, so it cannot be told which one ships                                                                                                           |
+| `milestones-unreadable`   | `unknown` | the milestones could not be read: a failed call, a call that did not answer within `--timeout`, an answer that is not what the adapter promises, an adapter that cannot say what it implements |
+| `open-tickets-unreadable` | `unknown` | the open tickets could not be read, or the list is incomplete: GitHub's issue index lags behind a milestone, and a list shorter than the milestone's own count is refused                      |
+| `lines-unreadable`        | `unknown` | no version or branch was named and git cannot be read to find the line                                                                                                                         |
 
 A project that has milestones and a gate that cannot tell is refused, never passed: not knowing refuses. A project with no milestone to wait for passes.
 
