@@ -440,7 +440,7 @@ const GRAPHQL: GhRule = {
   }
 }
 
-const BOARD_RULES: GhRule[] = [
+export const BOARD_RULES: GhRule[] = [
   GRAPHQL,
   { on: '^repo view', out: { nameWithOwner: REPO } },
   { on: '^project view', out: { id: 'PVT_1' } },

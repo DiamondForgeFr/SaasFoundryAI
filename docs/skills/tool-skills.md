@@ -399,13 +399,15 @@ then reads the ticket back.
 | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | The title is empty or passes 255 characters, the text passes 32,767 once converted, a type is not mapped | Exits `2`. Nothing was sent                                                                                           |
 | `--milestone` or `--ui`                                                                                  | Exits `2`: neither is there yet on Jira. Create the ticket without it                                                 |
+| The parent is not found, or the command is not well written                                              | Exits `1`. Nothing was created                                                                                        |
 | Jira refuses it, for a field the project requires for example                                            | Exits `1`, names the fields, and says that nothing was created                                                        |
 | Jira's answer is lost (network, timeout, 409, 5xx)                                                       | Never sends the ticket again. It looks for it by its random number for about 30 seconds, and goes on when it finds it |
-| The ticket is not found either                                                                           | Exits `1`: a ticket may exist. Look in Jira before you run the command again                                          |
+| The ticket is not found either                                                                           | Exits `1` with no key: a ticket may exist. Look in Jira before you run it again                                       |
 | The ticket exists and is not whole, or the command is stopped                                            | Exits `1` with the key of the ticket, what is wrong, and the command that finishes it. Do not create it again         |
 
-The key and the id of each ticket are kept for an hour in `.git/saasfoundry/jira-created`, for all the worktrees of the clone, since the search of Jira does not know a new ticket at once. The file
-holds no site, account or title.
+The key and the id of each ticket are noted in `.git/saasfoundry/jira-created`, for all the worktrees of the clone, and count for an hour, since the search of Jira does not know a new ticket at once.
+The file holds no site, account or title. When it cannot be written, the creation says so: look in Jira before you close the parent of that ticket. When it cannot be read, `list-incomplete-children`
+exits `1`, so the parent stays open.
 
 `add-to-project` changes nothing: a Jira ticket is always in its project. It prints the status the ticket has.
 
@@ -446,7 +448,7 @@ first. Other labels, `complexity:high` included, are never changed.
 
 The earlier `jira-cli.sh` read its secrets from `~/.claude/credentials/jira/` and from `.claude/skills/sf-tool-jira/.env`. Neither is read any more: once `whoami` answers with the new source, delete
 both. `sf tools add` could not set up its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`). An adapter of that time is refused by `workflow-cli.sh` until `sf update`
-refreshes it. `status`, `list` and `update-status` were rewritten; the others are removed, and each one now says what replaces it.
+refreshes it. All were rewritten but `transition`, which is removed and says what replaces it.
 
 ## Upgrading tool skills
 

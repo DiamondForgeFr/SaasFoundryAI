@@ -469,9 +469,10 @@ function transitionsOf(site: Site, issue: SiteIssue): (SiteTransition & { id: st
 }
 const NO_SCREEN = { hasScreen: false, isGlobal: true, isInitial: false, isAvailable: true, isConditional: false, isLooped: false, fields: {} }
 
-/** One issue as `GET /issue/{key}` gives it: the fields asked for, one that fails left out, and no `parent` when there is none. */
+/** One issue as `GET /issue/{key or id}` gives it: the fields asked for, one that fails left out, and no `parent` when there is none. */
 function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAnswer {
-  const key = site.moved[asked.toUpperCase()] ?? asked.toUpperCase()
+  const named = /^\d+$/.test(asked) ? Object.keys(site.issues).find((held) => idOf(site, held) === asked) : undefined
+  const key = named ?? site.moved[asked.toUpperCase()] ?? asked.toUpperCase()
   const issue = site.issues[key]
   if (!issue) return 404
   const failing = issue.failing ?? []

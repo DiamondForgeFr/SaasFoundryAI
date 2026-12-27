@@ -414,13 +414,15 @@ clé dès que Jira la donne, puis relit le ticket.
 | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Le titre est vide ou dépasse 255 caractères, le texte converti dépasse 32 767 caractères, un type n'est pas associé | Elle sort avec `2`. Rien n'a été envoyé                                                                                                  |
 | `--milestone` ou `--ui`                                                                                             | Elle sort avec `2` : ni l'un ni l'autre n'existe encore avec Jira. Créez le ticket sans cette option                                     |
+| Le parent est introuvable, ou la commande est mal écrite                                                            | Elle sort avec `1`. Rien n'a été créé                                                                                                    |
 | Jira le refuse, pour un champ que le projet exige par exemple                                                       | Elle sort avec `1`, nomme les champs, et dit que rien n'a été créé                                                                       |
 | La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx)                                                     | Elle ne renvoie jamais le ticket. Elle le cherche par son nombre aléatoire pendant environ 30 secondes, et continue quand elle le trouve |
-| Le ticket n'est pas trouvé non plus                                                                                 | Elle sort avec `1` : un ticket existe peut-être. Cherchez-le dans Jira avant de relancer la commande                                     |
+| Le ticket n'est pas trouvé non plus                                                                                 | Elle sort avec `1`, sans clé : un ticket existe peut-être. Cherchez-le dans Jira avant de relancer la commande                           |
 | Le ticket existe mais n'est pas complet, ou la commande est interrompue                                             | Elle sort avec `1`, avec la clé du ticket, ce qui ne va pas, et la commande qui le termine. Ne le créez pas une seconde fois             |
 
-La clé et l'identifiant de chaque ticket sont gardés une heure dans `.git/saasfoundry/jira-created`, pour tous les worktrees du clone, car la recherche de Jira ne connaît pas tout de suite un nouveau
-ticket. Le fichier ne contient ni site, ni compte, ni titre.
+La clé et l'identifiant de chaque ticket sont notés dans `.git/saasfoundry/jira-created`, pour tous les worktrees du clone, et comptent pendant une heure, car la recherche de Jira ne connaît pas tout
+de suite un nouveau ticket. Le fichier ne contient ni site, ni compte, ni titre. S'il ne peut pas être écrit, la création le dit : regardez dans Jira avant de fermer le parent de ce ticket. S'il ne
+peut pas être lu, `list-incomplete-children` sort avec `1`, et le parent reste donc ouvert.
 
 `add-to-project` ne change rien : un ticket Jira est toujours dans son projet. Elle affiche le statut du ticket.
 
@@ -462,7 +464,7 @@ renommez-le d'abord. Les autres labels, `complexity:high` compris, ne sont jamai
 
 L'ancien `jira-cli.sh` lisait ses secrets dans `~/.claude/credentials/jira/` et dans `.claude/skills/sf-tool-jira/.env`. Ni l'un ni l'autre n'est plus lu : une fois que `whoami` répond depuis la
 nouvelle source, supprimez les deux. `sf tools add` ne pouvait pas configurer ses commandes (`create-subtask`, `update-status`, `transition`, `status`, `list`). `workflow-cli.sh` refuse un adaptateur
-de cette époque tant que `sf update` ne l'a pas mis à jour. `status`, `list` et `update-status` ont été réécrites ; les autres sont retirées, et chacune indique maintenant ce qui la remplace.
+de cette époque tant que `sf update` ne l'a pas mis à jour. Toutes ont été réécrites, sauf `transition`, qui est retirée et indique ce qui la remplace.
 
 ## Mettre à niveau les skills d'outils
 
