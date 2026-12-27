@@ -17,7 +17,7 @@ import {
   type SiteIssue,
   siteOf
 } from '../../helpers/jira-site-stub'
-import { syncBuilders } from '../../helpers/number-style-scenarios'
+import { BOARD_RULES, syncBuilders } from '../../helpers/number-style-scenarios'
 import { NumberStyleWorld, type Scenario, SCENARIO_LIMIT_MS } from '../../helpers/number-style-world'
 import { KEY_ADAPTER, keyed } from '../../helpers/ticket-styles'
 
@@ -256,6 +256,95 @@ describe('a ticket created through workflow-cli.sh', () => {
     expect(moved.code).toBe(0)
     expect(moved.text).not.toMatch(/outside the workflow|no guarded move/)
     expect(site.issues['PROJ-43'].status).toBe(STATUS_IDS['In Progress'])
+  })
+
+  // ticket-rules.sh judges what it reads as an option. One only the adapter took for an option would be on the ticket without having been judged
+  describe('every option is read by both adapters as the rules read it, alone, with a value and after a =', () => {
+    const OPTIONS: [string, string?][] = [
+      ['--json'],
+      ['--ui'],
+      ['--internal'],
+      ['--milestone', 'v1.0.0'],
+      ['--bypass-srs', 'why'],
+      ['--drafting', 'new'],
+      ['--body-file', 'README.md'],
+      ['--complexity', 'low'],
+      ['--nature', 'internal'],
+      ['--type', 'task']
+    ]
+    const words = (node: { text?: string; content?: never[] }): string => (node.text ?? '') + (node.content ?? []).map(words).join(' ')
+    /** What became of the option: read, or a text of the ticket, or a refusal that created nothing. With the labels the creation was sent with. */
+    const outcome = (created: boolean, body: string, option: string, labels: string[]): string => {
+      if (!created) return 'refused'
+      return [body.includes(option) ? 'a text' : 'an option', ...labels.filter((label) => /^(srs:.*|internal)$/.test(label))].join(', ')
+    }
+    const onGithub = async (argv: string[], option: string): Promise<string> => {
+      const text = await world.run({ name: 'github', argv, board: 'real', rules: BOARD_RULES })
+      const sent = /^gh issue create (.*)$/m.exec(text)?.[1]
+      const file = /^gh issue create .*\n((?: {2}\| .*\n)*)/m.exec(text)?.[1] ?? ''
+      const body = `${/--body (.*?)(?: --label |$)/.exec(sent ?? '')?.[1] ?? ''}${file}`
+      return outcome(
+        sent !== undefined,
+        body,
+        option,
+        [...(sent ?? '').matchAll(/--label (\S+)/g)].map(([, label]) => label)
+      )
+    }
+    const onJira = async (argv: string[], option: string): Promise<string> => {
+      const site = allowComments(siteFor('10010'), 'PROJ-43')
+      const { writes } = await run(site, { argv })
+      const made = site.issues['PROJ-43']
+      expect(writes.length > 0).toBe(made !== undefined)
+      return outcome(made !== undefined, made ? words(made.description as never) : '', option, made?.labels ?? [])
+    }
+
+    it.each<[string, string[], Record<string, string>]>([
+      // Not there yet on Jira, so refused, never left out in silence
+      ['create-ticket', ['create-ticket', 'task', 'Sample'], { '--ui': 'an option is refused', '--milestone v1.0.0': 'an option is refused' }],
+      [
+        'create-subtask',
+        ['create-subtask', '42', 'Sample', '--type', 'task'],
+        {
+          '--ui': 'an option is refused',
+          '--milestone v1.0.0': 'an option is refused',
+          '--milestone=v1.0.0': 'an option is refused',
+          // One text too many: GitHub leaves it out, Jira refuses
+          '--body-file README.md': 'a text is refused',
+          '--complexity low': 'a text is refused',
+          '--nature internal': 'a text is refused'
+        }
+      ],
+      [
+        'create-epic',
+        ['create-epic', 'Sample'],
+        Object.fromEntries(['--milestone v1.0.0', '--drafting new', '--body-file README.md', '--complexity low', '--nature internal', '--type task'].map((option) => [option, 'a text is refused']))
+      ]
+    ])('%s', async (_command, argv, expected) => {
+      const differences: Record<string, string> = {}
+      const read: string[] = []
+      for (const [name, value] of OPTIONS) {
+        for (const given of [value === undefined ? [name] : [name, value], [`${name}=${value ?? '1'}`]]) {
+          const [github, jira] = [await onGithub([...argv, ...given], name), await onJira([...argv, ...given], name)]
+          if (github !== jira) differences[given.join(' ')] = `${github} is ${jira}`
+          if (jira.startsWith('an option')) read.push(given.join(' '))
+        }
+      }
+
+      expect(differences).toEqual(expected)
+      // The comparison saw options that were read: two adapters that refuse everything would agree too
+      expect(read).toContain('--bypass-srs=why')
+    })
+
+    it('--drafting=new on a bug is no way around rule 8: it is a text on both, and the ticket has no label of a draft', async () => {
+      const argv = ['create-subtask', '42', 'Sample', '--type', 'issue', '--drafting=new']
+      const site = allowComments(siteFor(), 'PROJ-43')
+
+      const created = await cli(site, ...argv)
+
+      expect([created.code, site.issues['PROJ-43'].labels]).toEqual([0, []])
+      expect(JSON.stringify(site.issues['PROJ-43'].comments)).toContain('srs-exempt: bug')
+      expect(await onGithub(argv, '--drafting')).toBe('a text')
+    })
   })
 
   it('nothing is created under a sub-task, and the exit code says so', async () => {

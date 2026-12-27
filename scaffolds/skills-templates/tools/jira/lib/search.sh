@@ -23,6 +23,7 @@ JIRA_PAGE_JQ="$JIRA_ISSUE_JQ"'
     | {next: $next, issues: [.issues | shape("array")[] | cut]};'
 
 # The JQL is given as it stands inside a JSON string. The ids, 50 at most, are the issues whose current state Jira must read: its index alone is late.
+# A caller that can do without the ids sets _refusable: a 400 then returns 1 instead of ending the script.
 jira_search() {
   local lines next=null seen=$'\n' pages=0
   JIRA_FOUND=''
@@ -31,6 +32,7 @@ jira_search() {
     pages=$((pages + 1))
     jira_fact "$JIRA_PAGE_JQ page($4)" POST /rest/api/3/search/jql \
       "{\"jql\":\"$1\",\"fields\":[$2],\"maxResults\":100${3:+,\"reconcileIssues\":[$3]}${5:+,\"properties\":[$5]}$([[ "$next" == null ]] || printf ',"nextPageToken":%s' "$next")}"
+    [[ "$JIRA_STATUS" != 400 || -z "${_refusable:-}" ]] || return 1
     [[ "$JIRA_STATUS" == 2?? ]] || jira_fail_status
     lines="$(printf '%s' "$JIRA_FACT" | jq -r '.data | objects | (.next | tojson), (.issues | tojson)')" || lines=''
     [[ "$lines" == *$'\n['*']' ]] || jira_die "Jira did not give page $pages of the search whole: it warns that the result is cut, or the page has another shape"
@@ -48,8 +50,8 @@ JIRA_ROWS_JQ='
   def logical($mapping): .status as $id | first($mapping.statuses[] | select(.id == $id) | .logical) // null;
   def by_number: sort_by(.key | split("-") | [.[0], (.[1] | tonumber)]);'
 
-# The ids to read again, 50 on a line. The last line tells no id from a jq that gave nothing.
-JIRA_BATCHES_JQ='[.issue.subtasks[].id, .found[][]] | unique | (range(0; length; 50) as $from | .[$from:$from + 50] | join(",")), "end"'
+# The ids to read again, 50 on a line, without the ones read alone. The last line tells no id from a jq that gave nothing.
+JIRA_BATCHES_JQ='([.issue.subtasks[].id, .found[][]] | unique) - [.alone[].id] | (range(0; length; 50) as $from | .[$from:$from + 50] | join(",")), "end"'
 
 # Every child listed must have been read again. A sub-task the second read does not give back, not in the index yet or hidden from the account, keeps what its
 # parent says of it, which is read without the index.
@@ -58,8 +60,9 @@ JIRA_BATCHES_JQ='[.issue.subtasks[].id, .found[][]] | unique | (range(0; length;
 JIRA_CHILDREN_JQ="$JIRA_ROWS_JQ"'
   . as $all
   | [.issue.subtasks[].id] as $own
-  | ($own + [.found[][]] | unique) as $ids
-  | [.read[][]] as $read
+  # One read alone is a child when it says so itself: the search may not know it
+  | ($own + [.found[][]] + [.alone[] | select(.parent == $all.issue.id) | .id] | unique) as $ids
+  | ([.read[][]] + [.alone[] | select(.id as $id | $ids | index($id))]) as $read
   | if any($read[]; .id as $id | $ids | index($id) | not) then error("not asked for") else . end
   | [$ids[] as $id
       | [$read[] | select(.id == $id)]
@@ -68,8 +71,27 @@ JIRA_CHILDREN_JQ="$JIRA_ROWS_JQ"'
   | by_number
   | map({number: .key, title, status: logical($all.mapping)})'
 
+# A child read again, with the id of its parent
+JIRA_CHILD_JQ='child + {parent: (.fields.parent | if . == null then null else .id | id end)}'
+
+# jira_read_alone <ids>: adds each of these issues to `alone`, read by itself. One that is not there any more has nothing to hold.
+jira_read_alone() {
+  local id
+  while IFS= read -r id; do
+    jira_fact "$JIRA_ISSUE_JQ $JIRA_CHILD_JQ" GET "/rest/api/3/issue/$id?fields=summary,status,parent&failFast=true"
+    if [[ "$JIRA_STATUS" == 404 ]]; then
+      # Jira can answer a bad token with 404
+      jira_call GET /rest/api/3/myself
+      continue
+    fi
+    [[ "$JIRA_STATUS" == 2?? ]] || jira_fail_status
+    [[ "$JIRA_FACT" == *'"data":'* ]] || jira_die "Jira did not give the ticket $id whole, which this clone just created"
+    alone+=",$(printf '%s' "$JIRA_FACT" | jq -c .data)"
+  done < <(printf '%s\n' "$1" | tr , '\n')
+}
+
 jira_show_open_children() {
-  local parent issue found batches ids read='' facts _recent _recent_ids
+  local parent issue found='' alone='' batches ids read='' facts _recent _recent_ids _refusable
   jira_one_ticket "$@"
   jira_need_mapping
   jira_resolve_credentials
@@ -79,21 +101,39 @@ jira_show_open_children() {
   issue="$JIRA_ANSWER"
   # No filter on the status here: the index is late both ways, so a child reopened a moment ago would be missing and its parent closed. The issues this clone
   # just created are read as they are, and the search keeps the children among them: the index may not know them yet (lib/tickets.sh)
-  jira_recent_ids
-  jira_search "parent = $parent ORDER BY key" '"id"' "$_recent_ids" '.id | id'
-  found="$JIRA_FOUND"
+  jira_recent_ids || jira_die "the list of the tickets this clone just created cannot be read (saasfoundry/jira-created in its Git folder)"
+  # The whole search for each 50 of them: a clone that creates more in an hour is rare, and none may be left out
+  while IFS= read -r ids; do
+    [[ -n "$ids" ]] || continue
+    _refusable=yes
+    if jira_search "parent = $parent ORDER BY key" '"id"' "$ids" '.id | id'; then
+      found+=",$JIRA_FOUND"
+    else
+      # One of them, deleted for example, would otherwise keep every parent of the project open for an hour (live check of #1579)
+      _refusable=''
+      printf 'Notice: Jira refused a search that names the tickets this clone just created. Each one is read by itself.\n' >&2
+      jira_read_alone "$ids"
+    fi
+    _refusable=''
+  done < <(printf '%s\n' "$_recent_ids")
+  if [[ -z "$found" ]]; then
+    jira_search "parent = $parent ORDER BY key" '"id"' '' '.id | id'
+    found=",$JIRA_FOUND"
+  fi
+  found="$(printf '%s' "[${found#,}]" | jq -c add 2>/dev/null)" && [[ "$found" == "["*"]" ]] || jira_die "the children could not be put together (jq failed)"
+  alone="[${alone#,}]"
 
-  batches="$(printf '%s' "{\"issue\":$issue,\"found\":$found}" | jq -r "$JIRA_BATCHES_JQ")" || batches=''
+  batches="$(printf '%s' "{\"issue\":$issue,\"found\":$found,\"alone\":$alone}" | jq -r "$JIRA_BATCHES_JQ")" || batches=''
   [[ "$batches" == end || "$batches" == *$'\n'end ]] || jira_die "the children could not be put in order (jq failed)"
   while IFS= read -r ids; do
     [[ "$ids" != end ]] || break
     # By id alone, with the parent among the fields: a child that is not given back is then a failure, and never one that left
-    jira_search "id in ($ids)" '"summary","status","parent"' "$ids" 'child + {parent: (.fields.parent | if . == null then null else .id | id end)}'
+    jira_search "id in ($ids)" '"summary","status","parent"' "$ids" "$JIRA_CHILD_JQ"
     JIRA_FOUND="${JIRA_FOUND#[}"
     read+=",${JIRA_FOUND%]}"
   done < <(printf '%s\n' "$batches")
 
-  facts="{\"mapping\":$JIRA_MAPPING,\"issue\":$issue,\"found\":$found,\"read\":[${read#,}]}"
+  facts="{\"mapping\":$JIRA_MAPPING,\"issue\":$issue,\"found\":$found,\"alone\":$alone,\"read\":[${read#,}]}"
   JIRA_ANSWER="$(printf '%s' "$facts" | jq -c "$JIRA_CHILDREN_JQ" 2>/dev/null)" || JIRA_ANSWER=''
   [[ "$JIRA_ANSWER" == "["*"]" ]] || jira_die "Jira listed a child and did not give its status: it was just deleted, or the search is late. Run the command again in a minute"
   printf '%s\n' "$JIRA_ANSWER"

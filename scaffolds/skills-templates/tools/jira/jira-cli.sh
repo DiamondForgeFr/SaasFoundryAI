@@ -113,7 +113,8 @@ Reads of several tickets. They write nothing, and exit 1 with nothing on stdout 
   list [status]                       KEY [status] title, one line each. Jira's search can be late by seconds to minutes
 
 Creations. Run them through workflow-cli.sh, which has the rules: refused (exit 2) otherwise. A ticket is sent once, and its key is printed as soon as
-Jira gives it. They exit 2 when nothing was sent, and 1 when Jira refused, or when the ticket exists and is not whole: the message says which, and what to do:
+Jira gives it. Exit 2: refused, and no ticket was sent. Exit 1, and the message says which: a wrong usage, a parent that is not found or a refusal of Jira
+(nothing was created); a lost answer (a ticket may exist, and no key is printed); a ticket that exists and is not whole (its key is printed):
   create-ticket <story|task|issue> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--internal] [--drafting <new|update>] [--json]
   create-subtask <parent> <title> [body] [--type <story|task|issue>] [--internal] [--drafting <new|update>] [--json]
              under an Epic, a ticket of that type; under any other ticket, a Jira sub-task; under a sub-task, refused

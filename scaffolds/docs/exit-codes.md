@@ -60,9 +60,12 @@ that declares none gives a text back as it is). So these exit `2` on a Jira proj
 `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is refused whole until `sf update`
 refreshes it.
 
-A creation on Jira exits `0` when the ticket was read back as it was asked, and `2` when it was refused before the ticket was sent. Exit `1` says one of three things on its `Error:` line: nothing was
-created (Jira refused), a ticket may exist (the answer was lost, and the ticket was not found by its random number), or the ticket exists and is not whole. In the last case its key is on stdout, and
-the last line is the command that finishes it. None of them is sent again by the adapter.
+A creation on Jira exits `0` when the ticket was read back as it was asked, and `2` when it was refused before the ticket was sent. Exit `1` is one of three things, which its message names: nothing
+was created (a wrong usage, a parent that is not found, a refusal of Jira), a ticket may exist (the answer was lost and the ticket was not found by its random number: no key is printed, so look in
+Jira), or the ticket exists and is not whole. Only in the last case is its key on stdout, and the message says what finishes it. The adapter sends none of them again.
+
+`list-incomplete-children` on Jira exits `1`, with nothing on stdout, whenever a child could be missing: a page that was not read whole, or a list of the tickets this clone just created
+(`saasfoundry/jira-created` in its Git folder) that is there and cannot be read.
 
 The pull request commands (`create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`) are not in that table: they are the code host's, not the board's (`github-pr-cli.sh`, #1513). Their refusal tests the
 host of `origin`, never `workflow.tool`: exit `2` with "needs the code on GitHub" when `origin` is not a repository of GitHub (nothing is sent to it). Whatever the board, they run when the code is on

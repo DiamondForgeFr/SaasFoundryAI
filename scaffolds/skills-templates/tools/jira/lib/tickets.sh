@@ -2,7 +2,8 @@
 #
 #   jira_create_command <argument...>   `create-ticket`, `create-subtask` and `create-epic`: every check, then one POST, then one read
 #   jira_add_to_project <key>           `add-to-project`: a Jira ticket is always on its board, so it is read and never written
-#   jira_recent_ids                     sets _recent_ids to the ids of the issues this clone created in the last hour, for the reads of several issues
+#   jira_recent_ids                     sets _recent_ids to the ids of the issues this clone created in the last hour, 50 on a line; returns 1 when the list
+#                                       is there and cannot be read
 #
 # What a creation promises:
 # - It is refused before anything is sent, exit 2, or Jira refuses it, exit 1: both say "Nothing was created".
@@ -19,10 +20,9 @@ JIRA_TITLE_LIMIT=255
 JIRA_FIND_TRIES=10
 JIRA_FIND_WAIT=3
 JIRA_FIND_SECONDS=60
-# The issues this clone created: how long they are kept for, how many are read, and the length at which the file is cut
+# The issues this clone created: how long each one counts, and how much of the end of the file is read, about 8,000 of them
 JIRA_RECENT_SECONDS=3600
-JIRA_RECENT_MAX=50
-JIRA_RECENT_LINES=500
+JIRA_RECENT_BYTES=262144
 
 # jira_refuse_creation <why> [what to do]: before anything is sent
 jira_refuse_creation() {
@@ -237,31 +237,45 @@ jira_recent_file() {
   _recent="$dir/saasfoundry/jira-created"
 }
 
-# A line is added in one write, so two creations at once both stay. The file is cut only when it is long, long after the lines it loses stopped counting.
+# A line is added in one write, so two creations at once both stay. The file is never cut: any cut could lose the line another creation adds meanwhile, and
+# a ticket takes 30 bytes. A last line that a full disk or an editor left without its end is ended first. What was written is read back.
 jira_recent_add() {
-  local now
-  now="$(date +%s)" && [[ "$now" =~ ^[0-9]+$ ]] \
-    && jira_recent_file \
-    && mkdir -p "${_recent%/*}" 2>/dev/null \
-    && (umask 077; printf '%s %s %s\n' "$1" "$2" "$now" >>"$_recent") 2>/dev/null \
-    || return 1
-  if [[ "$(grep -c '' "$_recent" 2>/dev/null)" -gt "$JIRA_RECENT_LINES" ]]; then
-    (umask 077; tail -n "$JIRA_RECENT_MAX" "$_recent" >"$_recent.$$" && mv -f "$_recent.$$" "$_recent") 2>/dev/null || rm -f "$_recent.$$"
-  fi
-  return 0
+  local now line start=''
+  now="$(date +%s)" && [[ "$now" =~ ^[0-9]+$ ]] && jira_recent_file && mkdir -p "${_recent%/*}" 2>/dev/null || return 1
+  line="$1 $2 $now"
+  [[ -z "$(tail -c 1 "$_recent" 2>/dev/null)" ]] || start=$'\n'
+  (umask 077; printf '%s%s\n' "$start" "$line" >>"$_recent") 2>/dev/null
+  grep -qxF -- "$line" "$_recent" 2>/dev/null
 }
 
-# A file nobody can read is an empty list. A line is data somebody may have changed: one that is not an id, a key of the project and a time is left out.
+# Returns 1 when the list is there and cannot be read: a caller must not take that for an empty one. The clock may have been set since, so an hour counts on
+# both sides. A line is data somebody may have changed: one that cannot be used is said, since it may name an open child.
 jira_recent_ids() {
-  local id key at rest now LC_ALL=C
+  local id key at rest now size text seen=',' count=0 unusable=0 LC_ALL=C
   _recent_ids=''
-  jira_recent_file && [[ -f "$_recent" && -r "$_recent" ]] || return 0
-  now="$(date +%s)" && [[ "$now" =~ ^[0-9]+$ ]] || return 0
+  jira_recent_file || return 0
+  [[ ! -e "${_recent%/*}" || -x "${_recent%/*}" ]] || return 1
+  [[ -e "$_recent" ]] || return 0
+  now="$(date +%s)" && [[ "$now" =~ ^[0-9]+$ && -f "$_recent" && -r "$_recent" ]] || return 1
+  size="$(wc -c <"$_recent" 2>/dev/null)" && { text="$(tail -c "$JIRA_RECENT_BYTES" "$_recent")"; } 2>/dev/null || return 1
+  # The first line may then be the end of one
+  [[ "$size" -le "$JIRA_RECENT_BYTES" ]] || text="${text#*$'\n'}"
   while read -r id key at rest; do
-    [[ "$id" =~ ^[1-9][0-9]{0,17}$ && "$key" =~ ^$JIRA_KEY-[1-9][0-9]*$ && "$at" =~ ^[1-9][0-9]{0,11}$ && -z "$rest" ]] || continue
-    [[ "$at" -le "$now" && $((now - at)) -le "$JIRA_RECENT_SECONDS" && ",$_recent_ids," != *",$id,"* ]] || continue
-    _recent_ids+="${_recent_ids:+,}$id"
-  done < <(tail -n "$JIRA_RECENT_MAX" "$_recent" 2>/dev/null)
+    [[ -n "$id" ]] || continue
+    if [[ ! "$id" =~ ^[1-9][0-9]{0,17}$ || ! "$key" =~ ^[A-Z][A-Z0-9_]+-[1-9][0-9]*$ || ! "$at" =~ ^[1-9][0-9]{9}$ || -n "$rest" ]] \
+      || [[ $((at - now)) -gt "$JIRA_RECENT_SECONDS" ]]; then
+      unusable=$((unusable + 1))
+      continue
+    fi
+    [[ "$key" == "$JIRA_KEY"-* && $((now - at)) -le "$JIRA_RECENT_SECONDS" && "$seen" != *",$id,"* ]] || continue
+    seen+="$id,"
+    [[ $((count % 50)) -eq 0 ]] && _recent_ids+=$'\n' || _recent_ids+=,
+    _recent_ids+="$id"
+    count=$((count + 1))
+  done < <(printf '%s\n' "$text")
+  _recent_ids="${_recent_ids#$'\n'}"
+  [[ "$unusable" -eq 0 ]] \
+    || printf 'Notice: %s lines of saasfoundry/jira-created, in the Git folder of this clone, cannot be used: a ticket created in the last hour may be missing. Look in Jira, then remove them.\n' "$unusable" >&2
 }
 
 # ── What is asked ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -272,59 +286,55 @@ jira_routed_creation() {
   jira_refuse_creation "\`$COMMAND\` goes through workflow-cli.sh, which applies the rules of ticket creation" "Run: $JIRA_WORKFLOW_CLI $COMMAND, with the same arguments"
 }
 
-# Reads the arguments ticket-rules.sh judged: they are the ones of github-projects-cli.sh
+# Reads the arguments ticket-rules.sh judged, exactly as it reads them: `alone` takes no value, `next` takes the next argument, `equal` also takes it after a
+# `=`. Anything else is a title or a body there, `--drafting=new` for example, so it must be one here too: an option only this side saw would escape rule 8.
 jira_read_creation() {
-  local takes name value usage words=()
+  local alone next equal name value usage words=()
   _json='' _type='' _title='' _body='' _file='' _parent='' _drafting='' _reason='' _labels=()
   case "$COMMAND" in
     create-ticket)
-      takes='--json --ui --milestone --bypass-srs --internal --drafting --body-file --complexity --nature'
+      alone='--json --ui --internal' next='--milestone --bypass-srs --drafting --body-file --complexity --nature' equal='--bypass-srs'
       usage='create-ticket <story|task|issue|spike> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--internal] [--drafting <new|update>] [--json]'
       ;;
     create-subtask)
-      takes='--json --ui --milestone --bypass-srs --internal --drafting --type'
+      alone='--json --ui --internal' next='--milestone --bypass-srs --drafting --type' equal='--milestone --bypass-srs --type'
       usage='create-subtask <parent> <title> [body] [--type <story|task|issue>] [--internal] [--drafting <new|update>] [--json]'
       _type=story
       ;;
     *)
-      takes='--json --ui --milestone --bypass-srs'
+      alone='--json' next='--bypass-srs' equal='--bypass-srs'
       usage='create-epic <title> [body] [--json]'
       ;;
   esac
   while [[ $# -gt 0 ]]; do
-    name=''
-    [[ "$1" != --* ]] || name="${1%%=*}"
-    # Anything else is a title or a body, whatever it starts with
-    if [[ -z "$name" || "$name" == *[[:space:]]* || " $takes " != *" $name "* ]]; then
+    name="$1" value=''
+    # No option holds a space, and a title may: it must not match two names of a list
+    if [[ "$name" == --*=* && "${name%%=*}" != *[[:space:]]* && " $equal " == *" ${name%%=*} "* ]]; then
+      value="${name#*=}" name="${name%%=*}"
+      [[ -n "$value" ]] || jira_refuse_creation "$name takes a value"
+    elif [[ "$name" == --* && "$name" != *[[:space:]]* && " $next " == *" $name "* ]]; then
+      value="${2:-}"
+      [[ -n "$value" ]] || jira_refuse_creation "$name takes a value"
+      shift
+    elif [[ "$name" != --* || "$name" == *[[:space:]]* || " $alone " != *" $name "* ]]; then
       words+=("$1")
       shift
       continue
     fi
+    shift
     case "$name" in
       --json) _json=yes ;;
       --internal) _labels+=(internal) ;;
       --ui) jira_refuse_ui ;;
       --milestone) jira_refuse_milestone ;;
-      *)
-        if [[ "$1" == *=* ]]; then
-          value="${1#*=}"
-        else
-          value="${2:-}"
-          shift
-        fi
-        [[ -n "$value" ]] || jira_refuse_creation "$name takes a value"
-        case "$name" in
-          --bypass-srs) _reason="$value" ;;
-          --drafting) _drafting="srs:$value" _labels+=("srs:$value") ;;
-          --body-file) _file="$value" ;;
-          # Jira refuses a label with a space: a level is stored as set-complexity stores it
-          --complexity) _labels+=("complexity:$value") ;;
-          --nature) _labels+=("nature:$value") ;;
-          --type) _type="$value" ;;
-        esac
-        ;;
+      --bypass-srs) _reason="$value" ;;
+      --drafting) _drafting="srs:$value" _labels+=("srs:$value") ;;
+      --body-file) _file="$value" ;;
+      # Jira refuses a label with a space: a level is stored as set-complexity stores it
+      --complexity) _labels+=("complexity:$value") ;;
+      --nature) _labels+=("nature:$value") ;;
+      --type) _type="$value" ;;
     esac
-    [[ $# -eq 0 ]] || shift
   done
 
   case "$COMMAND:${#words[@]}" in
@@ -371,11 +381,12 @@ jira_read_title() {
   esac
 }
 
-# The text of the ticket on stdout: the one given, else the default one, after the note of a drafting ticket
+# The text of the ticket on stdout: the one given, else the default one, after the note of a drafting ticket. A file whose read fails here, after the check of
+# jira_create_command, ends with a byte that is no UTF-8, so that a part of it is refused and never sent.
 jira_creation_text() {
   [[ -z "$_drafting" ]] || jira_drafting_note "$_drafting"
   if [[ -n "$_file" ]]; then
-    cat "$_file"
+    cat <"$_file" 2>/dev/null || printf '\377'
   elif [[ -n "$_body" ]]; then
     printf '%s\n' "$_body"
   elif [[ -n "$_drafting" ]]; then
@@ -389,7 +400,8 @@ jira_creation_text() {
 
 # The body of the POST, from the facts on stdin. Its fields are the ones JIRA_ALWAYS_SENT names, so that `verify` and a creation cannot disagree.
 # The two properties go with the issue, which is born with its type and its guarded status (live check L1 of #1579). If Jira did not keep them, take
-# `properties` out of here and send each one with a PUT in jira_create_command, before the read back.
+# `properties` out of here and send each one with a PUT in jira_create_command, before the read back. A creation whose answer is lost could then no longer be
+# found by its number, since the ticket would not hold it: jira_find_creation would find nothing, and the command would always say that a ticket may exist.
 # shellcheck disable=SC2016
 JIRA_CREATION_JQ='
   . as $in
@@ -471,7 +483,7 @@ jira_create_command() {
   jira_declared_types
   jira_read_title
   if [[ -n "$_file" ]]; then
-    [[ -f "$_file" && -r "$_file" ]] || jira_refuse_creation "the file of the body cannot be read"
+    [[ -f "$_file" && -r "$_file" ]] && cat <"$_file" >/dev/null 2>&1 || jira_refuse_creation "the file of the body cannot be read"
   fi
   # Every refusal of the text says "Nothing was sent", and it is right: no call was made
   jira_convert_text - "$JIRA_DESCRIPTION_JQ described(tojson)" "the body of the ticket" < <(jira_creation_text)
@@ -493,6 +505,8 @@ jira_create_command() {
     JIRA_LEFT_CODE=2
     jira_issue "$_parent" issuetype '' .issuetype
     JIRA_DIE_NOTE=''
+    # From here on a ticket may exist, and exit 2 would say that nothing was sent
+    JIRA_LEFT_CODE=1
     # By the ids of the mapping, never by a name: a level-0 type under the Epic, the sub-task type under any other
     case "$(printf '%s' "$JIRA_MAPPING" | jq -r --arg id "$JIRA_ANSWER" 'if .subtaskType == $id then "subtask" else [.types[] | select(.id == $id) | .logical] | if index("sf-epic") then "epic" elif length > 0 then "ticket" else "none" end end')" in
       epic) ;;
@@ -558,7 +572,8 @@ jira_create_command() {
   else
     printf '%b%s%b\n' "$GREEN" "$said" "$NC" 2>/dev/null
   fi || printf 'Notice: stdout is closed. %s\n' "$said" >&2
-  jira_recent_add "$_id" "$_key" || printf 'Notice: %s could not be noted in the Git folder of this clone: a list of tickets can miss it for some minutes.\n' "$_key" >&2
+  jira_recent_add "$_id" "$_key" \
+    || printf 'Notice: %s could not be noted in the Git folder of this clone (is the disk full, or the folder read-only?). For some minutes list-incomplete-children can miss it: look in Jira before you close its parent.\n' "$_key" >&2
   if [[ -n "$_reason" ]]; then
     note="Created without an SRS source (\`--bypass-srs\`). Reason: $_reason"
   elif [[ -n "${SF_TICKET_SRS_EXEMPT:-}" ]]; then

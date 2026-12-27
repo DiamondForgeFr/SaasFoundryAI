@@ -1,5 +1,5 @@
 import { execFile } from 'child_process'
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs'
 import path from 'path'
 import { promisify } from 'util'
 
@@ -259,6 +259,32 @@ describe('the title and the text', () => {
     expect(site.issues['PROJ-14'].description).toMatchObject({ content: [{ type: 'blockquote' }, { type: 'heading' }, { type: 'bulletList' }] })
   })
 
+  it('takes a file whose name starts with a dash for a file', async () => {
+    const site = siteWith()
+    writeFileSync(path.join(sandbox.project, '-'), 'Of the file.\n')
+
+    const run = await create(site, [...TASK, '--body-file', '-'])
+    rmSync(path.join(sandbox.project, '-'))
+
+    expect([run.code, words(site.issues['PROJ-13'].description)]).toEqual([0, 'Of the file.'])
+  })
+
+  // The first read is the check, the second one the text: a part of the file must not become the ticket
+  it.each([1, 2])('a file whose read number %i fails midway is refused, and nothing is sent', async (failing) => {
+    const [cat, count] = [path.join(sandbox.bin, 'cat'), path.join(sandbox.dir, 'cats')]
+    writeFileSync(path.join(sandbox.project, 'body.md'), 'Whole text.\n')
+    writeFileSync(cat, `#!/bin/bash\n[ "$1" = -- ] || [ $# -gt 0 ] || { echo x >> "${count}"; [ "$(grep -c x "${count}")" != ${failing} ] || { printf 'Whole'; exit 1; }; }\nexec /bin/cat "$@"\n`)
+    chmodSync(cat, 0o755)
+    try {
+      const run = await create(siteWith(), [...TASK, '--body-file', 'body.md'])
+
+      expect([run.code, run.stdout, run.requests]).toEqual([2, '', []])
+      expect(run.stderr).toMatch(/Nothing was (created|sent)\./)
+    } finally {
+      for (const file of [cat, count, path.join(sandbox.project, 'body.md')]) rmSync(file, { force: true })
+    }
+  })
+
   // Both adapters hold these texts, and a ticket must open with the same sections on both
   it.each<[string, string[]]>([
     ...['epic', 'story', 'task', 'issue', 'spike'].map((type): [string, string[]] => ['body', [type]]),
@@ -380,7 +406,49 @@ describe('every way a creation can end (AC-2, section 3.4)', () => {
     }
   })
 
-  it('two tickets with the number, or one of another project, are not taken for it', async () => {
+  it('a 201 with the key of another project is not taken for the ticket', async () => {
+    const site = siteWith()
+    site.before = (call) => (call === 1 ? { gives: { status: 201, body: { id: '70003', key: 'OTHER-3' } } } : undefined)
+
+    const run = await create(site, TASK)
+
+    expect([run.code, run.stdout, posts(run), existsSync(NOTED())]).toEqual([1, '', 1, false])
+    expect(run.stderr).toContain('A ticket may exist')
+    expect(run.stderr).toContain('HTTP 201 came back without the key of a ticket')
+  })
+
+  it('nor is one the search gives under the key of another project', async () => {
+    const site = siteWith('team-managed', { late: false })
+    site.before = (call) => (call === 1 ? { applied: true, gives: 'lost' } : undefined)
+    site.onSearch = ({ answer }) => {
+      const found = answer() as { body: { issues: { key: string }[] } }
+      for (const each of found.body.issues) each.key = each.key.replace('PROJ-', 'OTHER-')
+      return found
+    }
+
+    const run = await create(site, TASK)
+
+    expect([run.code, run.stdout, existsSync(NOTED())]).toEqual([1, '', false])
+    expect(run.stderr).toContain('A ticket may exist')
+  })
+
+  // Exit 2 would say that nothing was sent
+  it('a new ticket that left the project at once exits 1, for a child too', async () => {
+    const site = siteWith()
+    site.issues['OTHER-3'] = issue(TYPE['sf-story'])
+    site.before = (call) => {
+      if (call === 3) site.moved = { 'PROJ-13': 'OTHER-3' }
+      return undefined
+    }
+
+    const run = await create(site, ['create-subtask', 'PROJ-4', 'Sample'])
+
+    expect([run.code, posts(run)]).toEqual([1, 1])
+    expect(run.stdout).toContain('PROJ-13')
+    expect(run.stderr).toContain('is not in project PROJ any more')
+  })
+
+  it('two tickets with the number are not taken for it', async () => {
     const site = siteWith('team-managed', { late: false })
     site.before = (call) => (call === 1 ? { applied: true, gives: 'lost' } : undefined)
     site.onSearch = ({ answer }) => {
@@ -457,11 +525,12 @@ describe('every way a creation can end (AC-2, section 3.4)', () => {
     }
   })
 
-  it('a closed stdout does not hide the ticket', async () => {
+  // The second one is a reader that is gone: the signal it sends would end the script before the ticket is noted
+  it.each(['"$0" create-ticket task Sample >&-', '"$0" create-ticket task Sample | :'])('a closed stdout does not hide the ticket: %s', async (command) => {
     const env = await serveSite(sandbox, siteWith())
     writeFileSync(path.join(sandbox.project, '.saasfoundry.json'), JSON.stringify(manifestOf('solo')))
 
-    const { stderr } = await promisify(execFile)('/bin/bash', ['-c', '"$0" create-ticket task Sample >&-', sandbox.cli], { cwd: sandbox.project, env: { ...env, SF_WORKFLOW_ROUTED: 'create-ticket' } })
+    const { stderr } = await promisify(execFile)('/bin/bash', ['-c', command, sandbox.cli], { cwd: sandbox.project, env: { ...env, SF_WORKFLOW_ROUTED: 'create-ticket' } })
 
     expect(stderr).toContain('Notice: stdout is closed. ✓ Ticket PROJ-13 created')
     expect(seen(sandbox).requests).toEqual([CREATE, BACK('PROJ-13')])
@@ -503,6 +572,21 @@ describe('a creation that is stopped', () => {
 
     expect([run.code, run.stdout, run.requests]).toEqual([1, '', [CREATE]])
     expect(run.stderr).toContain('Error: A ticket may exist')
+    expect(run.stderr).toContain('Cause: interrupted')
+  })
+
+  it('while the ticket is looked for: the search does not go on', async () => {
+    const site = siteWith()
+    site.before = (call) => (call === 1 ? { applied: true, gives: 'lost' } : undefined)
+    site.onSearch = ({ answer }) => {
+      sandbox.running.end?.('SIGTERM')
+      return answer()
+    }
+
+    const run = await create(site, TASK)
+
+    expect([run.code, run.stdout, run.requests]).toEqual([1, '', [CREATE, SEARCH]])
+    expect(run.stderr).toContain('A ticket may exist')
     expect(run.stderr).toContain('Cause: interrupted')
   })
 
@@ -583,31 +667,144 @@ describe('the tickets this clone created are read as they are', () => {
     expect(statSync(NOTED()).mode & 0o777).toBe(0o600)
   })
 
-  it.each<[string, string[], number[] | undefined]>([
-    ['an old line, and one of tomorrow', [`20005 PROJ-5 ${now - 3700}`, `20006 PROJ-6 ${now + 5000}`], undefined],
-    ['another project', [`20005 OTHER-5 ${now}`], undefined],
-    ['lines somebody wrote', [`1] PROJ-5 ${now}`, `20005" PROJ-5 ${now}`, `$(touch hacked) PROJ-5 ${now}`, `20005 PROJ-5 ${now} more`, '', 'x'], undefined],
-    ['the same id twice', [`20005 PROJ-5 ${now}`, `20005 PROJ-5 ${now}`], [20005]],
-    ['sixty lines: the 50 latest', Array.from({ length: 60 }, (_, index) => `${30001 + index} PROJ-${100 + index} ${now}`), Array.from({ length: 50 }, (_, index) => 30011 + index)]
-  ])('%s', async (_name, noted, expected) => {
+  const noted = async (text: string): Promise<void> => {
     await create(siteWith(), TASK)
-    writeFileSync(NOTED(), `${noted.join('\n')}\n`)
+    writeFileSync(NOTED(), text)
+  }
+  /** A site with an open child of PROJ-4 its index does not know, PROJ-13, whose id is 20013. */
+  const withNewChild = (): Site => {
+    const site = siteWith()
+    site.issues['PROJ-13'] = issue(TYPE['sf-story'], { parent: 'PROJ-4' })
+    site.indexed['PROJ-13'] = null
+    return site
+  }
+  const others = (count: number): string => Array.from({ length: count }, (_, index) => `${30001 + index} PROJ-${100 + index} ${now}\n`).join('')
+
+  it.each<[string, string[], number[] | undefined, number]>([
+    ['an old line', [`20005 PROJ-5 ${now - 3700}`], undefined, 0],
+    ['a line of half an hour ago, and one of a clock set back since', [`20005 PROJ-5 ${now - 1800}`, `20006 PROJ-6 ${now + 1800}`], [20005, 20006], 0],
+    ['a line of tomorrow', [`20006 PROJ-6 ${now + 86_400}`], undefined, 1],
+    ['another project', [`20005 OTHER-5 ${now}`], undefined, 0],
+    ['lines somebody wrote', [`1] PROJ-5 ${now}`, `20005" PROJ-5 ${now}`, `$(touch hacked) PROJ-5 ${now}`, `20005 PROJ-5 ${now} more`, '', 'x', `20005 PROJ-5 ${now}`], [20005], 5],
+    ['a line cut in its time', ['20005 PROJ-5 17000'], undefined, 1],
+    ['the same id twice', [`20005 PROJ-5 ${now}`, `20005 PROJ-5 ${now}`], [20005], 0]
+  ])('%s', async (_name, held, expected, unusable) => {
+    await noted(`${held.join('\n')}\n`)
 
     const run = await children(siteWith())
 
     expect(open(run)).toEqual(['PROJ-5'])
     expect(bodyOf<SearchBody>(run, 0).reconcileIssues).toEqual(expected)
+    expect(run.stderr).toBe(
+      unusable === 0
+        ? ''
+        : `Notice: ${unusable} lines of saasfoundry/jira-created, in the Git folder of this clone, cannot be used: a ticket created in the last hour may be missing. Look in Jira, then remove them.\n`
+    )
   })
 
-  it('is cut when it is long, and keeps the new line', async () => {
-    await create(siteWith(), TASK)
-    writeFileSync(NOTED(), `30001 PROJ-100 ${now}\n`.repeat(501))
+  it('more than 50 in the hour: every one of them is given to Jira, 50 at a time', async () => {
+    await noted(`20013 PROJ-13 ${now}\n${others(119)}`)
+
+    const run = await children(withNewChild())
+
+    expect(open(run)).toEqual(['PROJ-5', 'PROJ-13'])
+    expect([0, 1, 2].map((index) => bodyOf<SearchBody>(run, index).reconcileIssues?.length)).toEqual([50, 50, 20])
+    expect(run.requests.filter((request) => request === SEARCH)).toHaveLength(4)
+  })
+
+  it('a last line with no end is ended before the next one', async () => {
+    await noted(`20012 PROJ-12 ${now}`)
 
     await create(siteWith(), TASK)
 
-    const kept = readFileSync(NOTED(), 'utf8').trimEnd().split('\n')
-    expect(kept).toHaveLength(50)
-    expect(kept[49]).toMatch(/^20013 PROJ-13 /)
+    expect(readFileSync(NOTED(), 'utf8')).toMatch(new RegExp(`^20012 PROJ-12 ${now}\\n20013 PROJ-13 \\d{10}\\n$`))
+  })
+
+  it('is never cut, and only its end is read', async () => {
+    const old = `20005 PROJ-5 ${now}\n20006 PROJ-6 ${now}\n${`30001 PROJ-100 ${now - 9000}\n`.repeat(12_000)}`
+    await noted(old)
+
+    const site = siteWith()
+    await create(site, ['create-subtask', 'PROJ-4', 'Sample'])
+    expect(readFileSync(NOTED(), 'utf8').startsWith(old)).toBe(true)
+
+    const run = await children(site)
+    expect(open(run)).toEqual(['PROJ-5', 'PROJ-13'])
+    expect([bodyOf<SearchBody>(run, 0).reconcileIssues, run.stderr]).toEqual([[20013], ''])
+  })
+
+  it('is there and cannot be read: a failure, never an empty list', async () => {
+    await create(siteWith(), TASK)
+    rmSync(NOTED())
+    mkdirSync(NOTED())
+
+    const run = await children(siteWith())
+
+    expect([run.code, run.stdout]).toEqual([1, ''])
+    expect(run.stderr).toContain('the list of the tickets this clone just created cannot be read')
+    expect(run.stderr).toContain('This is a failure, not an empty list.')
+  })
+
+  // A folder stands for a file nobody may write, for root too, and /dev/null for a disk that takes the line and does not keep it
+  it.each<[string, () => void]>([
+    ['cannot be written', () => mkdirSync(NOTED())],
+    ['does not keep what is written', () => symlinkSync('/dev/null', NOTED())]
+  ])('%s: the creation says so, and what to do', async (_name, broken) => {
+    mkdirSync(path.dirname(NOTED()), { recursive: true })
+    broken()
+
+    const run = await create(siteWith(), TASK)
+
+    expect([run.code, run.stdout]).toEqual([0, '✓ Ticket PROJ-13 created\n'])
+    expect(run.stderr).toContain('Notice: PROJ-13 could not be noted in the Git folder of this clone')
+    expect(run.stderr).toContain('look in Jira before you close its parent')
+  })
+
+  describe('Jira refuses a search that names one of them', () => {
+    const refusing = (site: Site, always = false): Site => {
+      site.onSearch = ({ asked, answer }) => (always || asked?.reconcileIssues?.includes(30001) ? 400 : answer())
+      return site
+    }
+    const ALONE = (id: number): string => `GET /rest/api/3/issue/${id}?fields=summary,status,parent&failFast=true`
+
+    it('each one is read by itself: an open child holds its parent, a deleted one does not', async () => {
+      const site = refusing(withNewChild())
+      // Two that hold nothing: a finished child, and a ticket of another parent
+      site.issues['PROJ-14'] = issue(TYPE['sf-story'], { parent: 'PROJ-4', status: manifestOf('solo').workflow.jira?.statuses.Done.id })
+      site.indexed['PROJ-14'] = null
+      await noted([20013, 20014, 20006].map((id) => `${id} PROJ-${id - 20000} ${now}\n`).join('') + others(1))
+
+      const run = await children(site)
+
+      expect(open(run)).toEqual(['PROJ-5', 'PROJ-13'])
+      expect(run.stderr).toBe('Notice: Jira refused a search that names the tickets this clone just created. Each one is read by itself.\n')
+      expect(run.requests.slice(1)).toEqual([SEARCH, ALONE(20013), ALONE(20014), ALONE(20006), ALONE(30001), 'GET /rest/api/3/myself', SEARCH, SEARCH])
+      expect(bodyOf<SearchBody>(run, 1)).not.toHaveProperty('reconcileIssues')
+    })
+
+    it('only the 50 it refused are read alone', async () => {
+      await noted(`${others(50)}20013 PROJ-13 ${now}\n`)
+
+      const run = await children(refusing(withNewChild()))
+
+      expect(open(run)).toEqual(['PROJ-5', 'PROJ-13'])
+      expect(run.requests.filter((request) => request.includes('fields=summary,status,parent'))).toHaveLength(50)
+    })
+
+    it.each<[string, (site: Site) => void]>([
+      ['the search without them fails too', (site) => refusing(site, true)],
+      ['one of them cannot be read', (site) => (site.answers = { [ALONE(20013)]: 500 })],
+      ['one of them has no status', (site) => (site.answers = { [ALONE(20013)]: { body: { id: '20013', key: 'PROJ-13', fields: {} } } })]
+    ])('%s: a failure, never an empty list', async (_name, broken) => {
+      const site = refusing(withNewChild())
+      broken(site)
+      await noted(`20013 PROJ-13 ${now}\n${others(1)}`)
+
+      const run = await children(site)
+
+      expect([run.code, run.stdout]).toEqual([1, ''])
+      expect(run.stderr).toContain('This is a failure, not an empty list.')
+    })
   })
 
   it('no Git folder is a notice, never a failure', async () => {
