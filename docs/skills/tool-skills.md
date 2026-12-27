@@ -310,6 +310,8 @@ sf tools add atlassian my-admin     # an account with administration rights, for
 The key comes from `workflow.ticketKey.projectKey` and the statuses from `workflow.statuses` of `.saasfoundry.json`. A new project takes a key of 2 to 10 capital letters and digits, and the statuses
 of the Solo or the team preset, in their order. For other statuses, create the project in Jira yourself, then map it with [`sf workflow use`](/cli/sf-workflow#setting-up-a-jira-project-use).
 
+The name takes 80 characters at most. It may hold a dot, as in `Node.js app`, but no URL, Jira site, email or token.
+
 Two accounts take part, on the same Jira site:
 
 - **The setup account**, named by `--account`, needs the **Administer Jira** permission. It is read from the OS keychain or from its entry, never from the environment or a `.env`, so a daily token
