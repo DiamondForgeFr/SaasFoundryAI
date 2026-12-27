@@ -1,3 +1,6 @@
+import { readFileSync } from 'fs'
+import path from 'path'
+
 import { type BoardContract, declaredContract, githubContract, stubDeclares } from '../../helpers/board-contract'
 import { syncBuilders } from '../../helpers/number-style-scenarios'
 import { NumberStyleWorld, type Scenario, SCENARIO_LIMIT_MS } from '../../helpers/number-style-world'
@@ -367,6 +370,17 @@ describe.each([
       expect([kept.code, moves(kept).length]).toEqual(['0', 1])
     })
 
+    // #1579: a command stuck to the word before it does not exist
+    it.each([['status'], ['next']])('%s prints a command that runs for a spike dragged on a board that has no decision for it', async (command) => {
+      const scenario = { statuses: 'team' as const, ...SPIKES }
+      const warned = await run({ ...scenario, argv: [command, '42'] }, dragged('In progress', 'Ready'), spike, PLAIN)
+      expect(warned.text).toContain(`To go back: run .claude/skills/sf-workflow/workflow-cli.sh update-status ${id} "Backlog"\n`)
+      expect(warned.text).not.toContain('To keep it')
+
+      const back = await run({ ...scenario, argv: ['update-status', '42', 'Backlog'] }, dragged('In progress', 'Ready'), spike, PLAIN)
+      expect([back.code, moves(back).length]).toEqual(['0', 1])
+    })
+
     it.each([['Done'], ['In review']])('sends a spike dragged to %s, where the board has no transition, to the board and to no status its guard refuses', async (held) => {
       const warned = await run({ argv: ['status', '42'], ...SPIKES }, dragged(held), spike)
 
@@ -718,6 +732,13 @@ describe.each([
       expect(result.tool).toEqual([])
     })
   })
+})
+
+it('prints no command stuck to the word before it', () => {
+  const script = readFileSync(path.join(__dirname, '../../../../.claude/skills/sf-workflow/workflow-cli.sh'), 'utf8')
+  const stuck = /[\w:.,)}]\$(?:\{(?:TICKET_MOVE_COMMAND|SPIKE_DECISION_COMMAND)\}|\((?:revive_usage_line|drift_way_back|adoption_command)\b)|[\w:,](?:\.claude\/skills\/|workflow-cli\.sh [a-z])/
+  expect(script).toContain('${TICKET_MOVE_COMMAND}')
+  expect(script.split('\n').filter((line) => stuck.test(line))).toEqual([])
 })
 
 describe('the GitHub adapter, which gives no drift', () => {
