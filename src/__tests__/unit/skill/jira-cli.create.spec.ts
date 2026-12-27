@@ -182,6 +182,11 @@ describe('what is refused before any call (AC-4)', () => {
     ['--milestone', [...TASK, '--milestone', 'v1.0.0'], 'no milestones yet'],
     ['--milestone=', ['create-subtask', 'PROJ-4', 'Sample', '--milestone=v1.0.0'], 'no milestones yet'],
     ['--ui', [...TASK, '--ui'], 'no mockup validation yet'],
+    // The rules read these as the text of an Epic
+    ['--ui on an Epic', ['create-epic', 'Sample', '--ui'], 'no mockup validation yet'],
+    ['--milestone on an Epic', ['create-epic', 'Sample', '--milestone', 'v1.0.0'], 'no milestones yet'],
+    ['--milestone alone on an Epic', ['create-epic', 'Sample', '--milestone'], 'no milestones yet'],
+    ['--milestone= on an Epic', ['create-epic', 'Sample', '--milestone=v1 beta'], 'no milestones yet'],
     ['an Epic under a ticket', ['create-subtask', 'PROJ-4', 'Sample', '--type', 'epic'], 'an Epic has no parent in Jira'],
     ['a type that is none', ['create-ticket', 'bug', 'Sample'], 'not a type of ticket'],
     ['a type with no Jira type', ['create-ticket', 'spike', 'Sample'], 'maps no Jira type for this ticket. Nothing was created.\nsf-spike is not mapped.'],
@@ -680,26 +685,45 @@ describe('the tickets this clone created are read as they are', () => {
   }
   const others = (count: number): string => Array.from({ length: count }, (_, index) => `${30001 + index} PROJ-${100 + index} ${now}\n`).join('')
 
-  it.each<[string, string[], number[] | undefined, number]>([
-    ['an old line', [`20005 PROJ-5 ${now - 3700}`], undefined, 0],
-    ['a line of half an hour ago, and one of a clock set back since', [`20005 PROJ-5 ${now - 1800}`, `20006 PROJ-6 ${now + 1800}`], [20005, 20006], 0],
-    ['a line of tomorrow', [`20006 PROJ-6 ${now + 86_400}`], undefined, 1],
-    ['another project', [`20005 OTHER-5 ${now}`], undefined, 0],
-    ['lines somebody wrote', [`1] PROJ-5 ${now}`, `20005" PROJ-5 ${now}`, `$(touch hacked) PROJ-5 ${now}`, `20005 PROJ-5 ${now} more`, '', 'x', `20005 PROJ-5 ${now}`], [20005], 5],
-    ['a line cut in its time', ['20005 PROJ-5 17000'], undefined, 1],
-    ['the same id twice', [`20005 PROJ-5 ${now}`, `20005 PROJ-5 ${now}`], [20005], 0]
-  ])('%s', async (_name, held, expected, unusable) => {
+  it.each<[string, string[], number[] | undefined]>([
+    ['an old line', [`20005 PROJ-5 ${now - 3700}`], undefined],
+    ['a line of half an hour ago, and one of a clock set back since', [`20005 PROJ-5 ${now - 1800}`, `20006 PROJ-6 ${now + 1800}`], [20005, 20006]],
+    ['a line of tomorrow, and one in milliseconds', [`20006 PROJ-6 ${now + 86_400}`, `20005 PROJ-5 ${now}000`], [20006, 20005]],
+    ['another project', [`20005 OTHER-5 ${now}`], undefined],
+    ['an empty line', ['', `20005 PROJ-5 ${now}`, ''], [20005]],
+    ['the same id twice', [`20005 PROJ-5 ${now}`, `20005 PROJ-5 ${now}`], [20005]]
+  ])('%s', async (_name, held, expected) => {
     await noted(`${held.join('\n')}\n`)
 
     const run = await children(siteWith())
 
     expect(open(run)).toEqual(['PROJ-5'])
     expect(bodyOf<SearchBody>(run, 0).reconcileIssues).toEqual(expected)
-    expect(run.stderr).toBe(
-      unusable === 0
-        ? ''
-        : `Notice: ${unusable} lines of saasfoundry/jira-created, in the Git folder of this clone, cannot be used: a ticket created in the last hour may be missing. Look in Jira, then remove them.\n`
-    )
+    expect(run.stderr).toBe('')
+  })
+
+  it.each<[string, string]>([
+    ['an id with a bracket', `1] PROJ-5 ${now}`],
+    ['an id with a quote', `20005" PROJ-5 ${now}`],
+    ['a command', `$(touch hacked) PROJ-5 ${now}`],
+    ['a word after the time', `20005 PROJ-5 ${now} more`],
+    ['a word', 'x'],
+    ['a time that is cut', '20005 PROJ-5 17000'],
+    ['two lines in one', `20005 PROJ-5 ${now}20006 PROJ-6 ${now}`],
+    // Larger than the part that is read: no line of it is whole, or the first one is no end of a line
+    ['one line over the limit', 'x'.repeat(300_000)],
+    ['a long line before a good one, over the limit', `${'x'.repeat(300_000)}\n20005 PROJ-5 ${now}`]
+  ])('a line that cannot be used is a failure that names the file: %s', async (_name, line) => {
+    await noted(`20006 PROJ-6 ${now}\n${line}\n`)
+    const started = Date.now()
+
+    const run = await children(siteWith())
+
+    expect([run.code, run.stdout, run.requests.includes(SEARCH)]).toEqual([1, '', false])
+    expect(run.stderr).toMatch(/a line of \S*\.git\/saasfoundry\/jira-created is not "<id> <key> <time>"/)
+    expect(run.stderr).toContain('Look in Jira for it, then remove that line')
+    expect(run.stderr).toContain('This is a failure, not an empty list.')
+    expect(Date.now() - started).toBeLessThan(15_000)
   })
 
   it('more than 50 in the hour: every one of them is given to Jira, 50 at a time', async () => {
@@ -741,7 +765,7 @@ describe('the tickets this clone created are read as they are', () => {
     const run = await children(siteWith())
 
     expect([run.code, run.stdout]).toEqual([1, ''])
-    expect(run.stderr).toContain('the list of the tickets this clone just created cannot be read')
+    expect(run.stderr).toMatch(/the list of the tickets this clone just created cannot be read: \S*jira-created/)
     expect(run.stderr).toContain('This is a failure, not an empty list.')
   })
 
@@ -772,14 +796,44 @@ describe('the tickets this clone created are read as they are', () => {
       // Two that hold nothing: a finished child, and a ticket of another parent
       site.issues['PROJ-14'] = issue(TYPE['sf-story'], { parent: 'PROJ-4', status: manifestOf('solo').workflow.jira?.statuses.Done.id })
       site.indexed['PROJ-14'] = null
-      await noted([20013, 20014, 20006].map((id) => `${id} PROJ-${id - 20000} ${now}\n`).join('') + others(1))
+      await noted([20013, 20014, 20006].map((id) => `${id} PROJ-${id - 20000} ${now}\n`).join('') + others(2))
 
       const run = await children(site)
 
       expect(open(run)).toEqual(['PROJ-5', 'PROJ-13'])
-      expect(run.stderr).toBe('Notice: Jira refused a search that names the tickets this clone just created. Each one is read by itself.\n')
-      expect(run.requests.slice(1)).toEqual([SEARCH, ALONE(20013), ALONE(20014), ALONE(20006), ALONE(30001), 'GET /rest/api/3/myself', SEARCH, SEARCH])
+      const gone = (key: string): string => `Notice: ${key}, which this clone just created, is not found: it was deleted, or your account cannot see it. It is not counted.\n`
+      expect(run.stderr).toBe(`Notice: Jira refused a search that names the tickets this clone just created. Each one is read by itself.\n${gone('PROJ-100')}${gone('PROJ-101')}`)
+      // The token is checked once, not once for each ticket that is gone
+      expect(run.requests.slice(1)).toEqual([SEARCH, ALONE(20013), ALONE(20014), ALONE(20006), ALONE(30001), 'GET /rest/api/3/myself', ALONE(30002), SEARCH, SEARCH])
       expect(bodyOf<SearchBody>(run, 1)).not.toHaveProperty('reconcileIssues')
+    })
+
+    it('a 404 of a token Jira does not take any more is a failure', async () => {
+      const site = refusing(withNewChild())
+      site.answers = { 'GET /rest/api/3/myself': 401 }
+      await noted(others(1))
+
+      const run = await children(site)
+
+      expect([run.code, run.stdout]).toEqual([1, ''])
+    })
+
+    it.each([
+      ['nothing', '0'],
+      ['a failure', '5']
+    ])('jq gives %s at any of its calls: the open child is listed, or the command fails', async (_name, code) => {
+      await noted(`20013 PROJ-13 ${now}\n${others(1)}`)
+      const { jqCalls } = await children(refusing(withNewChild()))
+      expect(jqCalls).toBeGreaterThan(8)
+      for (let call = 1; call <= jqCalls; call++) {
+        const run = await runOnSite(sandbox, refusing(withNewChild()), manifestOf('solo'), ['list-incomplete-children', 'PROJ-4'], {
+          ...CLASSIC,
+          BROKEN_JQ_CALL: String(call),
+          BROKEN_JQ_EXIT: code
+        })
+
+        expect([call, run.code === 0 ? open(run) : run.stdout]).toEqual([call, run.code === 0 ? ['PROJ-5', 'PROJ-13'] : ''])
+      }
     })
 
     it('only the 50 it refused are read alone', async () => {
@@ -817,6 +871,23 @@ describe('the tickets this clone created are read as they are', () => {
       expect((await children(siteWith())).code).toBe(0)
     } finally {
       renameSync(away, git)
+    }
+  })
+
+  // A clone of another owner, or whose files are broken: .git is there, and Git does not open it
+  it('a clone Git does not open is a failure of the list, and a notice of a creation', async () => {
+    const [head, away] = [path.join(sandbox.project, '.git/HEAD'), path.join(sandbox.dir, 'head-away')]
+    renameSync(head, away)
+    try {
+      const run = await create(siteWith(), TASK)
+      expect([run.code, run.stdout]).toEqual([0, '✓ Ticket PROJ-13 created\n'])
+      expect(run.stderr).toContain('Notice: PROJ-13 could not be noted in the Git folder of this clone')
+
+      const list = await children(siteWith())
+      expect([list.code, list.stdout]).toEqual([1, ''])
+      expect(list.stderr).toContain('Git does not open this clone')
+    } finally {
+      renameSync(away, head)
     }
   })
 })

@@ -64,8 +64,9 @@ A creation on Jira exits `0` when the ticket was read back as it was asked, and 
 was created (a wrong usage, a parent that is not found, a refusal of Jira), a ticket may exist (the answer was lost and the ticket was not found by its random number: no key is printed, so look in
 Jira), or the ticket exists and is not whole. Only in the last case is its key on stdout, and the message says what finishes it. The adapter sends none of them again.
 
-`list-incomplete-children` on Jira exits `1`, with nothing on stdout, whenever a child could be missing: a page that was not read whole, or a list of the tickets this clone just created
-(`saasfoundry/jira-created` in its Git folder) that is there and cannot be read.
+`list-incomplete-children` on Jira exits `1`, with nothing on stdout, whenever a child could be missing: a page that was not read whole, a list of the tickets this clone just created
+(`saasfoundry/jira-created` in its Git folder) that is there and cannot be read, a line of that list that is not `<id> <key> <time>` (remove it once you looked in Jira), or a clone Git does not open.
+A time in the future is no fault. `workflow-cli.sh update-status <ticket> Done` then exits `2`: run `jira-cli.sh list-incomplete-children <ticket>` to see the reason.
 
 The pull request commands (`create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`) are not in that table: they are the code host's, not the board's (`github-pr-cli.sh`, #1513). Their refusal tests the
 host of `origin`, never `workflow.tool`: exit `2` with "needs the code on GitHub" when `origin` is not a repository of GitHub (nothing is sent to it). Whatever the board, they run when the code is on

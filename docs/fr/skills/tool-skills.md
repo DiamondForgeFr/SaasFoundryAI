@@ -418,11 +418,13 @@ clé dès que Jira la donne, puis relit le ticket.
 | Jira le refuse, pour un champ que le projet exige par exemple                                                       | Elle sort avec `1`, nomme les champs, et dit que rien n'a été créé                                                                       |
 | La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx)                                                     | Elle ne renvoie jamais le ticket. Elle le cherche par son nombre aléatoire pendant environ 30 secondes, et continue quand elle le trouve |
 | Le ticket n'est pas trouvé non plus                                                                                 | Elle sort avec `1`, sans clé : un ticket existe peut-être. Cherchez-le dans Jira avant de relancer la commande                           |
-| Le ticket existe mais n'est pas complet, ou la commande est interrompue                                             | Elle sort avec `1`, avec la clé du ticket, ce qui ne va pas, et la commande qui le termine. Ne le créez pas une seconde fois             |
+| La commande est interrompue                                                                                         | Elle sort avec `1` : avec la clé si la réponse de Jira est arrivée, et sans clé si elle est perdue, car un ticket existe alors peut-être |
+| Le ticket existe mais n'est pas complet                                                                             | Elle sort avec `1`, avec la clé du ticket, ce qui ne va pas, et la commande qui le termine. Ne le créez pas une seconde fois             |
 
 La clé et l'identifiant de chaque ticket sont notés dans `.git/saasfoundry/jira-created`, pour tous les worktrees du clone, et comptent pendant une heure, car la recherche de Jira ne connaît pas tout
 de suite un nouveau ticket. Le fichier ne contient ni site, ni compte, ni titre. S'il ne peut pas être écrit, la création le dit : regardez dans Jira avant de fermer le parent de ce ticket. S'il ne
-peut pas être lu, `list-incomplete-children` sort avec `1`, et le parent reste donc ouvert.
+peut pas être lu, si Git n'ouvre pas le clone, ou si une ligne n'est pas `<id> <clé> <heure>`, `list-incomplete-children` sort avec `1` et dit quoi faire : le parent reste donc ouvert. Un ticket créé
+dans un autre clone, ou à la main dans Jira, n'est pas dans ce fichier : pendant quelques minutes, la recherche peut le manquer. Regardez donc dans Jira avant de fermer son parent.
 
 `add-to-project` ne change rien : un ticket Jira est toujours dans son projet. Elle affiche le statut du ticket.
 

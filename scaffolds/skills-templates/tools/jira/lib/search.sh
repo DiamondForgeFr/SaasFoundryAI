@@ -74,24 +74,29 @@ JIRA_CHILDREN_JQ="$JIRA_ROWS_JQ"'
 # A child read again, with the id of its parent
 JIRA_CHILD_JQ='child + {parent: (.fields.parent | if . == null then null else .id | id end)}'
 
-# jira_read_alone <ids>: adds each of these issues to `alone`, read by itself. One that is not there any more has nothing to hold.
+# jira_read_alone <ids>: adds each of these issues to `alone`, read by itself. One that is not there any more has nothing to hold: a notice names it, since
+# Jira answers the same for a ticket the account may not see.
 jira_read_alone() {
-  local id
+  local id key child newline=$'\n'
   while IFS= read -r id; do
     jira_fact "$JIRA_ISSUE_JQ $JIRA_CHILD_JQ" GET "/rest/api/3/issue/$id?fields=summary,status,parent&failFast=true"
     if [[ "$JIRA_STATUS" == 404 ]]; then
-      # Jira can answer a bad token with 404
-      jira_call GET /rest/api/3/myself
+      # Jira can answer a bad token with 404. One answer is enough for them all.
+      [[ -n "$_token_checked" ]] || jira_call GET /rest/api/3/myself
+      _token_checked=yes
+      key="${_recent_keys#* "$id":}"
+      printf 'Notice: %s, which this clone just created, is not found: it was deleted, or your account cannot see it. It is not counted.\n' "${key%% *}" >&2
       continue
     fi
     [[ "$JIRA_STATUS" == 2?? ]] || jira_fail_status
     [[ "$JIRA_FACT" == *'"data":'* ]] || jira_die "Jira did not give the ticket $id whole, which this clone just created"
-    alone+=",$(printf '%s' "$JIRA_FACT" | jq -c .data)"
-  done < <(printf '%s\n' "$1" | tr , '\n')
+    child="$(printf '%s' "$JIRA_FACT" | jq -c .data 2>/dev/null)" && [[ "$child" == "{"*"}" ]] || jira_die "the ticket $id could not be read (jq failed)"
+    alone+=",$child"
+  done < <(printf '%s\n' "${1//,/$newline}")
 }
 
 jira_show_open_children() {
-  local parent issue found='' alone='' batches ids read='' facts _recent _recent_ids _refusable
+  local parent issue found='' alone='' batches ids read='' facts _recent _recent_ids _recent_keys _recent_why _refusable _token_checked=''
   jira_one_ticket "$@"
   jira_need_mapping
   jira_resolve_credentials
@@ -101,7 +106,7 @@ jira_show_open_children() {
   issue="$JIRA_ANSWER"
   # No filter on the status here: the index is late both ways, so a child reopened a moment ago would be missing and its parent closed. The issues this clone
   # just created are read as they are, and the search keeps the children among them: the index may not know them yet (lib/tickets.sh)
-  jira_recent_ids || jira_die "the list of the tickets this clone just created cannot be read (saasfoundry/jira-created in its Git folder)"
+  jira_recent_ids || jira_die "$_recent_why"
   # The whole search for each 50 of them: a clone that creates more in an hour is rare, and none may be left out
   while IFS= read -r ids; do
     [[ -n "$ids" ]] || continue
