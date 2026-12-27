@@ -409,7 +409,8 @@ then reads the ticket back.
 The key and the id of each ticket are noted in `.git/saasfoundry/jira-created`, for all the worktrees of the clone, and count for an hour, since the search of Jira does not know a new ticket at once.
 The file holds no site, account or title. When it cannot be written, the creation says so: look in Jira before you close the parent of that ticket. When it cannot be read, when Git does not open the
 clone, or when one of its lines is not `<id> <key> <time>`, `list-incomplete-children` exits `1` and says what to do, so the parent stays open. A ticket made in another clone, or by hand in Jira, is
-not in that file: for some minutes the search can miss it, so look in Jira before you close its parent.
+not in that file: for some minutes the search can miss it, so look in Jira before you close its parent. The same goes for a ticket of this clone when the clock was set forward by more than an hour
+after its creation: its line then reads as old, with no notice.
 
 `add-to-project` changes nothing: a Jira ticket is always in its project. It prints the status the ticket has.
 
