@@ -1,17 +1,19 @@
 ---
 name: sf-tool-jira
 description: >-
-  Jira adapter of the workflow: reads, comments on and moves the tickets of a Jira Cloud project, and checks that the project can carry the workflow. It creates no ticket yet. Triggers on "jira ticket",
+  Jira adapter of the workflow: creates, reads, comments on and moves the tickets of a Jira Cloud project, and checks that the project can carry the workflow. Triggers on "jira ticket",
   "update jira status", "jira issue", "jira board", "jira credentials", "jira token".
 ---
 
 # Jira Tool
 
-The tickets of a Jira Cloud project, by their key (`PROJ-12`). **Go through `workflow-cli.sh`** (`status`, `next`, `update-status`, `retag`, `get-ticket`, `comment`, `list`, `create-pr`): it holds the
-guards, and `jira-cli.sh update-status` refuses without them.
+The tickets of a Jira Cloud project, by their key (`PROJ-12`). **Go through `workflow-cli.sh`** (`create-ticket`, `create-subtask`, `create-epic`, `status`, `update-status`, `retag`, `comment`…): it holds
+the guards, and `jira-cli.sh` creates and moves nothing without them.
 
-**Not there yet**: creating or editing a ticket, sub-tasks, `sf srs spawn`, milestones, spikes and `decide`, the validation of a mockup (a ticket labelled `ui` cannot go to review). `workflow-cli.sh`
-refuses each with exit `2` and sends nothing to Jira. Never work around that with `curl` or another client: ask the developer to create or edit the ticket in Jira, and go on with its key.
+**A creation is sent once.** Its error says whether a ticket exists. Never create it again while one may: do what the error says. A sub-task has no children in Jira.
+
+**Not there yet**: editing a ticket, `sf srs spawn`, milestones, spikes and `decide`, the validation of a mockup (a ticket labelled `ui` cannot go to review). `workflow-cli.sh` refuses each with exit `2`
+and sends nothing to Jira. Never work around that with `curl` or another client: ask the developer to do it in Jira.
 
 A pull request event moves no Jira ticket by itself: run `update-status` yourself after the review starts and after the merge.
 
@@ -49,7 +51,7 @@ sf tools use jira <account>        # records skillsAccounts.jira
 
 `ATLASSIAN_TOKEN_KIND` is `scoped` or `classic`; without it, a cloud id means scoped. A scoped token goes to `api.atlassian.com`, a classic one to `<name>.atlassian.net`, and nowhere else.
 
-A scoped token needs the scopes `read:jira-user` and `read:jira-work`, plus `write:jira-work` to move, label or comment. `verify` also needs `read:workflow:jira`, and for the board columns
+A scoped token needs the scopes `read:jira-user` and `read:jira-work`, plus `write:jira-work` to write. `verify` also needs `read:workflow:jira`, and for the board columns
 `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` and `read:project:jira`. An account that does not administer the project needs the _View (read-only) workflow_ permission.
 
 ## When a command fails
@@ -60,7 +62,7 @@ A scoped token needs the scopes `read:jira-user` and `read:jira-work`, plus `wri
 - **a check is `not checked`** (`blocked` with `--json`): fix the check it names first, then run `verify` again.
 - **not mode 0600**: ask the developer to run the `chmod 600` the message names.
 - **rate limiting** (429, 503): the command already waited, up to 3 retries and 60 s. Try again later.
-- **a write whose answer was lost** (network, 409, 5xx): it is not sent again. Do what the error says: a move is safe to run again, a comment is not before you read the ticket.
+- **a write whose answer was lost** (network, 409, 5xx): it is not sent again. Do what the error says: a move is safe to run again; a creation or a comment is not before you look in Jira.
 - **moved outside the workflow**: somebody dragged the ticket in Jira. Tell the developer the two statuses the message gives, and let them choose.
 
 Requirements: bash, curl and jq.

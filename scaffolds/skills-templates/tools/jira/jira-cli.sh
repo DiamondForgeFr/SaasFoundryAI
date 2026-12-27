@@ -70,6 +70,8 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/search.sh" || jira_die "lib/search.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/move.sh
 . "$JIRA_LIB_DIR/move.sh" || jira_die "lib/move.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/tickets.sh
+. "$JIRA_LIB_DIR/tickets.sh" || jira_die "lib/tickets.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/provision.sh
 . "$JIRA_LIB_DIR/provision.sh" || jira_die "lib/provision.sh is missing next to jira-cli.sh: run sf update"
 
@@ -110,6 +112,14 @@ Reads of several tickets. They write nothing, and exit 1 with nothing on stdout 
   list-incomplete-children <ticket>   [{"number","title","status"}]: the children outside the Done category; status is null when the workflow does not map it
   list [status]                       KEY [status] title, one line each. Jira's search can be late by seconds to minutes
 
+Creations. Run them through workflow-cli.sh, which has the rules: refused (exit 2) otherwise. A ticket is sent once, and its key is printed as soon as
+Jira gives it. They exit 2 when nothing was sent, and 1 when Jira refused, or when the ticket exists and is not whole: the message says which, and what to do:
+  create-ticket <story|task|issue> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--internal] [--drafting <new|update>] [--json]
+  create-subtask <parent> <title> [body] [--type <story|task|issue>] [--internal] [--drafting <new|update>] [--json]
+             under an Epic, a ticket of that type; under any other ticket, a Jira sub-task; under a sub-task, refused
+  create-epic <title> [body] [--json]
+  add-to-project <ticket> [--json]   the status the ticket has: a Jira ticket is always in its project. Writes nothing
+
 Writes on one ticket. They read it first, so running one again is safe. An error says what may have been written, and what to run next:
   update-status <ticket> <status>    move it and record the move. Run it through workflow-cli.sh, which has the guards: refused (exit 2) otherwise
   set-complexity <ticket> <level>    bug, low, medium or complex. The other labels are kept
@@ -120,8 +130,8 @@ Credentials, first source that holds a token (never a mix of two):
   3. the entry `sf tools add atlassian <account>` writes, mode 0600
   4. a .env at the project root, only when Git ignores it
 
-Not there yet: creating or editing a ticket, milestones, spikes, the validation of a mockup. workflow-cli.sh refuses them, and sends nothing to Jira:
-  create or edit the ticket in Jira. `capabilities` prints what is there, as JSON: it reads no credentials and calls nothing.
+Not there yet: editing a ticket, milestones, spikes, the validation of a mockup. workflow-cli.sh refuses them, and sends nothing to Jira: edit the ticket
+  in Jira. `capabilities` prints what is there, as JSON: it reads no credentials and calls nothing.
 HELP
 }
 
@@ -141,7 +151,7 @@ cmd_capabilities() {
     "list-incomplete-children"
   ],
   "optional": {
-    "ticket": ["get-ticket", "comment", "list"],
+    "ticket": ["create-ticket", "create-subtask", "create-epic", "add-to-project", "get-ticket", "comment", "list"],
     "text": ["normal-text"],
     "complexity": ["set-complexity", "get-complexity"]
   }
@@ -231,6 +241,10 @@ case "$COMMAND" in
   normal-text) jira_normal_text "$@" ;;
   list-incomplete-children) jira_show_open_children "$@" ;;
   list) jira_list "$@" ;;
+  create-ticket) jira_create_command "$@" ;;
+  create-subtask) jira_create_command "$@" ;;
+  create-epic) jira_create_command "$@" ;;
+  add-to-project) jira_add_to_project "$@" ;;
   update-status) jira_move "$@" ;;
   set-complexity) jira_set_complexity "$@" ;;
   help | --help | -h)
@@ -240,17 +254,13 @@ case "$COMMAND" in
     show_help
     exit 1
     ;;
-  create-subtask | transition)
-    # The commands of the first sketch: a removed command says so instead of "unknown"
-    case "$COMMAND" in
-      create-subtask) replacement='Create the sub-task in Jira: this adapter creates no ticket yet' ;;
-      transition) replacement='Use `workflow-cli.sh update-status`' ;;
-    esac
-    jira_die "\`$COMMAND\` was removed from jira-cli.sh. $replacement."
+  transition)
+    # A command of the first sketch: a removed command says so instead of "unknown"
+    jira_die '`transition` was removed from jira-cli.sh. Use `workflow-cli.sh update-status`.'
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: capabilities, whoami, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, normal-text, list-incomplete-children, list, update-status, set-complexity, help"
+    echo "Available commands: capabilities, whoami, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, normal-text, list-incomplete-children, list, create-ticket, create-subtask, create-epic, add-to-project, update-status, set-complexity, help"
     exit 1
     ;;
 esac

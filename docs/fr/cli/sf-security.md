@@ -504,11 +504,11 @@ de son corps que la forge garde (l'heure et le corps entier de chacun, et aucun 
 refuse un ticket comme son propre doublon ; un `gh` plus ancien que `--duplicate-of` reçoit une seule fermeture comme non planifié, avec le commentaire dans le même appel, et dit de quelle façon il a
 fermé.
 
-| Outil de tickets  | Ce qu'il fait                                                                                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `github-projects` | Déclare `find-or-create` : la commande dépose le blocage                                                                                          |
-| Jira              | Son adaptateur ne crée pas encore de ticket : la réponse est `unsupported` (`missing-capability`), rien n'est créé, et les avis sont listés       |
-| Linear, Notion    | Leurs adaptateurs ne déclarent aucun contrat aujourd'hui : la réponse est `unsupported` (`no-contract`), rien n'est créé, et les avis sont listés |
+| Outil de tickets  | Ce qu'il fait                                                                                                                                        |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `github-projects` | Déclare `find-or-create` : la commande dépose le blocage                                                                                             |
+| Jira              | Son adaptateur ne sait pas encore chercher un ticket : la réponse est `unsupported` (`missing-capability`), rien n'est créé, et les avis sont listés |
+| Linear, Notion    | Leurs adaptateurs ne déclarent aucun contrat aujourd'hui : la réponse est `unsupported` (`no-contract`), rien n'est créé, et les avis sont listés    |
 
 ### La réponse
 

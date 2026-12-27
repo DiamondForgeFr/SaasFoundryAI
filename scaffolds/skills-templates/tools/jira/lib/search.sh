@@ -1,6 +1,7 @@
 # The reads of several Jira issues (FR-BRD-004, #1578). Sourced by jira-cli.sh after lib/board.sh.
 #
-#   jira_search <jql> <fields> <ids> <filter>   every page of one search; sets JIRA_FOUND to an array with one array per page, each issue cut by the filter
+#   jira_search <jql> <fields> <ids> <filter> [properties]
+#                                               every page of one search; sets JIRA_FOUND to an array with one array per page, each issue cut by the filter
 #   jira_show_open_children                     `list-incomplete-children`
 #   jira_list                                   `list`
 #
@@ -29,7 +30,7 @@ jira_search() {
     [[ "$pages" -lt "$JIRA_MAX_PAGES" ]] || jira_die "the search has more than $JIRA_MAX_PAGES pages"
     pages=$((pages + 1))
     jira_fact "$JIRA_PAGE_JQ page($4)" POST /rest/api/3/search/jql \
-      "{\"jql\":\"$1\",\"fields\":[$2],\"maxResults\":100${3:+,\"reconcileIssues\":[$3]}$([[ "$next" == null ]] || printf ',"nextPageToken":%s' "$next")}"
+      "{\"jql\":\"$1\",\"fields\":[$2],\"maxResults\":100${3:+,\"reconcileIssues\":[$3]}${5:+,\"properties\":[$5]}$([[ "$next" == null ]] || printf ',"nextPageToken":%s' "$next")}"
     [[ "$JIRA_STATUS" == 2?? ]] || jira_fail_status
     lines="$(printf '%s' "$JIRA_FACT" | jq -r '.data | objects | (.next | tojson), (.issues | tojson)')" || lines=''
     [[ "$lines" == *$'\n['*']' ]] || jira_die "Jira did not give page $pages of the search whole: it warns that the result is cut, or the page has another shape"
@@ -68,7 +69,7 @@ JIRA_CHILDREN_JQ="$JIRA_ROWS_JQ"'
   | map({number: .key, title, status: logical($all.mapping)})'
 
 jira_show_open_children() {
-  local parent issue found batches ids read='' facts
+  local parent issue found batches ids read='' facts _recent _recent_ids
   jira_one_ticket "$@"
   jira_need_mapping
   jira_resolve_credentials
@@ -76,8 +77,10 @@ jira_show_open_children() {
   JIRA_DIE_NOTE="The children of $_ticket were not all read. This is a failure, not an empty list."
   jira_issue "$_ticket" subtasks '' '{id: (.id | id), subtasks} | tojson'
   issue="$JIRA_ANSWER"
-  # No filter on the status here: the index is late both ways, so a child reopened a moment ago would be missing and its parent closed
-  jira_search "parent = $parent ORDER BY key" '"id"' '' '.id | id'
+  # No filter on the status here: the index is late both ways, so a child reopened a moment ago would be missing and its parent closed. The issues this clone
+  # just created are read as they are, and the search keeps the children among them: the index may not know them yet (lib/tickets.sh)
+  jira_recent_ids
+  jira_search "parent = $parent ORDER BY key" '"id"' "$_recent_ids" '.id | id'
   found="$JIRA_FOUND"
 
   batches="$(printf '%s' "{\"issue\":$issue,\"found\":$found}" | jq -r "$JIRA_BATCHES_JQ")" || batches=''

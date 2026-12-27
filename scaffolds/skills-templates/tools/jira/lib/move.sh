@@ -36,6 +36,12 @@ jira_move_again() {
   esac
 }
 
+# Sets _at to the date a record holds, or returns 1
+jira_now() {
+  _at="$(LC_ALL=C date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [[ "$_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
+}
+
 # Seven lines: the status Jira holds ("" when the workflow does not map it), its id, the drift, what the drift is told with, what to do ("held", the id of the
 # transition to send, "asks" or "none"), what each transition asks for, and the name of the target as JSON.
 # A transition is chosen by the id of the status it leads to: names are translated, and none is printed. The lowest id, so that two runs do the same.
@@ -75,7 +81,7 @@ jira_send_move() {
 }
 
 jira_move() {
-  local target name='' held held_id drift was way asks json at why code
+  local target name='' held held_id drift was way asks json at why code _at
   [[ $# -eq 2 ]] || jira_die "usage: jira-cli.sh update-status <ticket> <status>"
   jira_ticket_key "$1"
   # The record says that the guards ran. Only workflow-cli.sh runs them, and it alone sets this (#1543).
@@ -91,8 +97,8 @@ jira_move() {
   fi
   jira_move_again "$1" "$name"
   JIRA_DIE_NEEDS="The account needs the Browse projects permission, and a scoped token the scope read:jira-work."
-  at="$(LC_ALL=C date -u +%Y-%m-%dT%H:%M:%SZ)"
-  [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || jira_die "the date cannot be read, so the move could not be recorded. Nothing was sent."
+  jira_now || jira_die "the date cannot be read, so the move could not be recorded. Nothing was sent."
+  at="$_at"
   jira_resolve_credentials
 
   jira_issue "$1" status sf.workflow "$JIRA_MAPPING as \$mapping | \"$target\" as \$target | $JIRA_MOVE_JQ" transitions

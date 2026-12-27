@@ -4,7 +4,7 @@ The `sf-tool-github-projects` skill is the reference adapter for the SaaSFoundry
 Issues.
 
 GitHub Projects is currently the only adapter that covers the complete v1 delivery workflow. The [adapter contract](#the-adapter-contract) says which commands an adapter has, and the workflow scripts
-require it. Jira declares its own and can be selected: existing tickets go through the workflow, and [creating them is not there yet](/skills/tool-skills#what-works-on-jira-today). The Linear adapter
+require it. Jira declares its own and can be selected: tickets go through the workflow, and [milestones and spikes are not there yet](/skills/tool-skills#what-works-on-jira-today). The Linear adapter
 is experimental and cannot be selected yet. Notion provides the complete v1 SRS backend, not a complete ticket-workflow adapter.
 
 ## Data model

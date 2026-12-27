@@ -104,7 +104,7 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
 const JIRA_CLI = '.claude/skills/sf-tool-jira/jira-cli.sh'
 /**
  * The same for the board of a Jira project (#1578), which alone gets them: what reads a ticket, and what reads the Jira project and writes nothing. `update-status`,
- * `set-complexity` and `comment` write, so they ask.
+ * `set-complexity`, `comment` and the creations write, so they ask.
  */
 export const JIRA_ALLOWED_COMMANDS: readonly string[] = [
   ...['help', 'capabilities', 'whoami', 'verify', 'describe', 'list'].map((command) => `Bash(${JIRA_CLI} ${command})`),

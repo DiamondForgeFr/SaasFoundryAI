@@ -182,9 +182,9 @@ dans [Ce qui marche avec Jira aujourd'hui](/fr/skills/tool-skills#ce-qui-marche-
 Dans un monorepo, la copie du skill et de l'adaptateur que contient chaque application suit aussi. Quitter Jira pour GitHub Projects met à jour les mêmes fichiers, et une exécution qui n'a pas pu
 finir est terminée par la suivante. L'adaptateur Jira reste dans `.claude/skills/sf-tool-jira`, et vous pouvez le supprimer.
 
-Dans un projet dont SaaSFoundryAI gère le harness, les commandes de l'adaptateur Jira qui ne font que lire sont ajoutées aux permissions de `.claude/settings.json` ; celles qui déplacent, étiquettent
-ou commentent un ticket demandent toujours. En quittant GitHub Projects, la commande nomme `.github/workflows/pr-review-sync.yml` s'il est là : ce job ne déplace les tickets que sur GitHub Projects,
-il échouerait donc à chaque pull request. Supprimez le fichier vous-même ; la commande ne le fait jamais.
+Dans un projet dont SaaSFoundryAI gère le harness, les commandes de l'adaptateur Jira qui ne font que lire sont ajoutées aux permissions de `.claude/settings.json` ; celles qui écrivent demandent
+toujours. En quittant GitHub Projects, la commande nomme `.github/workflows/pr-review-sync.yml` s'il est là : ce job ne déplace les tickets que sur GitHub Projects, il échouerait donc à chaque pull
+request. Supprimez le fichier vous-même ; la commande ne le fait jamais.
 
 | Option                | Effet                                                                                                                                  |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |

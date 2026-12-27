@@ -4,7 +4,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
-import { allowComments, allowMoves, buildSandbox, CLASSIC, manifestOf, removeSandbox, runOnSite, type Sandbox, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
+import { allowComments, allowCreations, allowMoves, buildSandbox, CLASSIC, manifestOf, removeSandbox, runOnSite, type Sandbox, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
 
 jest.setTimeout(120_000)
 
@@ -47,6 +47,10 @@ beforeAll(async () => {
 for arg in "$@"; do [ "$previous" = --jq ] && filter="$arg"; previous="$arg"; done
 case "$*" in
   "repo view"*) echo '{"nameWithOwner":"FakeOrg/FakeRepo"}' | jq -r "\${filter:-.}"; exit 0 ;;
+  "issue create --title "*) [ -f "${github}/labels" ] && echo https://github.com/FakeOrg/FakeRepo/issues/13; exit ;;
+  "issue view 12 --json id --jq"* | "issue view 13 --json id --jq"*) [ -f "${github}/labels" ] && echo node; exit ;;
+  "issue view 13 --json url --jq"*) echo https://github.com/FakeOrg/FakeRepo/issues/13; exit ;;
+  *addSubIssue*) echo '{"data":{"addSubIssue":{}}}'; exit ;;
   *issueType*) file=type ;;
   *projectItems*) [[ "$*" =~ \\ n=([0-9]+) ]]; file="board-\${BASH_REMATCH[1]}" ;;
   *"/issues/12/parent"*) file=parent ;;
@@ -95,6 +99,8 @@ async function onGithub(world: World, args: string[]): Promise<Output> {
   }
   put('type', ticket ? { data: { repository: { issue: { issueType: { name: ticket.type } } } } } : world === 'absent' ? absent : null)
   put('board-12', ticket ? boardOf(ticket) : world === 'absent' ? absent : null)
+  // The next ticket, once it is created
+  put('board-13', ticket ? boardOf({ ...TICKET, status: 'Backlog' }) : null)
   const children = (ticket?.children ?? []).map((child, index) => ({ number: 21 + index, ticket: { ...TICKET, ...child } }))
   for (const child of children) put(`board-${child.number}`, boardOf(child.ticket))
   put('children', ticket ? [children.map(({ number }) => ({ number }))] : null)
@@ -122,7 +128,7 @@ async function onGithub(world: World, args: string[]): Promise<Output> {
   // The automation of the board closed the ticket it moved to Done
   put('state', ticket ? { state: args[2]?.toLowerCase() === 'done' ? 'CLOSED' : 'OPEN' } : null)
   try {
-    const env = { ...process.env, PATH: `${github}/bin:${process.env.PATH}`, NO_COLOR: '1', SF_CACHE_BUST: '1', SF_CACHE_DIR: path.join(github, 'cache') }
+    const env = { ...process.env, PATH: `${github}/bin:${process.env.PATH}`, NO_COLOR: '1', SF_CACHE_BUST: '1', SF_CACHE_DIR: path.join(github, 'cache'), SF_WORKFLOW_ROUTED: args[0] }
     return { code: 0, stdout: (await execFileP('/bin/bash', [GITHUB, ...args.map((arg) => arg.replace('PROJ-', ''))], { cwd: github, env })).stdout }
   } catch (error) {
     const failed = error as { code: number; stdout: string }
@@ -135,7 +141,7 @@ const adf = (text: string): unknown => ({ version: 1, type: 'doc', content: [{ t
 async function onJira(world: World, args: string[]): Promise<Output> {
   const manifest = manifestOf('solo')
   const site: Site = siteOf('team-managed', 'solo')
-  if (world === 'down') site.answers = { 'GET /rest/api/3/issue/': 500, 'POST /rest/api/3/search/jql': 500 }
+  if (world === 'down') site.answers = { 'GET /rest/api/3/issue/': 500, 'POST /rest/api/3/issue': 500, 'POST /rest/api/3/search/jql': 500 }
   if (typeof world !== 'string') {
     const jira = manifest.workflow.jira as NonNullable<typeof manifest.workflow.jira>
     // Two statuses the workflow does not map, the second one in the Done category
@@ -158,8 +164,8 @@ async function onJira(world: World, args: string[]): Promise<Output> {
       site.issues['PROJ-4'] = { ...issue, summary: ticket.parent, parent: undefined }
     }
   }
-  // The marker workflow-cli.sh sets for a move, which the GitHub adapter ignores
-  return runOnSite(sandbox, allowMoves(allowComments(site)), manifest, args, { ...CLASSIC, SF_WORKFLOW_ROUTED: 'update-status' })
+  // The marker workflow-cli.sh sets for a move, which the GitHub adapter ignores, and for a creation, which both ask for
+  return runOnSite(sandbox, allowCreations(allowMoves(allowComments(site))), manifest, args, { ...CLASSIC, SF_WORKFLOW_ROUTED: args[0] })
 }
 
 const typeOf = (value: unknown): string => (value === null ? 'null' : Array.isArray(value) ? 'list' : typeof value)
@@ -203,6 +209,7 @@ const STATUS = ['ticket: number is string', 'record: only in Jira', 'drift: only
 const text = (ticket: string, status: string): string => JSON.stringify(`Issue ${ticket}: Sample ticket\nState: OPEN\nStatus: ${status}\n`)
 /** The address of a Jira ticket would name the site. */
 const TICKET_JSON = ['number: number is string', 'url: string is null']
+const CREATED = ['ticket: "13" is "PROJ-13"', 'url: string is null']
 const AUTHORS = `comments: ${JSON.stringify(['one', 'two'].map((body) => ({ body, authorAssociation: 'MEMBER' })))} is ${JSON.stringify(['one', 'two'].map((body) => ({ body, authorAssociation: null })))}`
 const row = (ticket: string, status: string): string => JSON.stringify(`${ticket} [${status}] Sample ticket\n`)
 const LISTED: World = { parent: null, children: [{ status: 'Done' }] }
@@ -303,7 +310,22 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     ['set-complexity PROJ-12 low', 'a ticket with two levels', TWO_LEVELS, []],
     ['set-complexity PROJ-12 high', 'a level that does not exist', {}, []],
     ['set-complexity PROJ-12 low', 'no such ticket', 'absent', []],
-    ['set-complexity PROJ-12 low', 'a failed read', 'down', []]
+    ['set-complexity PROJ-12 low', 'a failed read', 'down', []],
+    // Without --json GitHub prints its progress and an address beside the line `✓ Ticket … created`, which workflow-cli.sh reads on both
+    ['create-ticket task Other --json', 'a new ticket', {}, CREATED],
+    ['create-ticket task Other --json', 'a tool that answers nothing', 'down', []],
+    ['create-subtask PROJ-12 Other --json', 'a ticket', { type: 'sf-epic', parent: null }, CREATED],
+    ['create-subtask PROJ-12 Other --json', 'no such ticket', 'absent', []],
+    ['create-epic Other --json', 'a new Epic', {}, CREATED],
+    [
+      'add-to-project PROJ-12',
+      'a ticket that is there',
+      {},
+      ['"✓ Ticket #12 is already on project board 42 (status kept: In Progress)\\n" is "✓ Ticket PROJ-12 is already in project PROJ (status kept: In Progress)\\n"']
+    ],
+    ['add-to-project PROJ-12 --json', 'a ticket that is there', {}, ['ticket: number is string']],
+    ['add-to-project PROJ-12 --json --status Done', 'a ticket that is there, for another column', {}, ['ticket: number is string']],
+    ['add-to-project PROJ-12 --json', 'a failed read', 'down', []]
   ])('%s, for %s', async (command, _name, world, expected) => {
     const args = command.split(' ').map((arg) => arg.replace('_', ' '))
     const before = await onGithub(world, args)

@@ -1,0 +1,634 @@
+# The creation of Jira issues (FR-BRD-005, #1579). Sourced by jira-cli.sh after lib/text.sh, lib/search.sh and lib/move.sh.
+#
+#   jira_create_command <argument...>   `create-ticket`, `create-subtask` and `create-epic`: every check, then one POST, then one read
+#   jira_add_to_project <key>           `add-to-project`: a Jira ticket is always on its board, so it is read and never written
+#   jira_recent_ids                     sets _recent_ids to the ids of the issues this clone created in the last hour, for the reads of several issues
+#
+# What a creation promises:
+# - It is refused before anything is sent, exit 2, or Jira refuses it, exit 1: both say "Nothing was created".
+# - It is sent once. When the answer is lost, the issue is looked for by the random number it was sent with, `create` in its property `sf`: a title or a date
+#   could be the one of another run. Not found, the command says that a ticket may exist, and does not send it again.
+# - The key is on stdout as soon as Jira gives it. Whatever goes wrong afterwards, a signal included, is exit 1 with that key and what finishes the ticket.
+# The index of Jira learns of an issue seconds to minutes later, so the ids are also kept in this clone, for all its worktrees: no site, account or title.
+# Texts stay on stdin, as in lib/text.sh. Works with bash 3.2 and jq 1.7.
+{ set +x +v; } 2>/dev/null
+
+# Reported by people, not documented by Atlassian: 255 is what a summary may hold (live check L2 of #1579). In the units of Java, as for a text
+JIRA_TITLE_LIMIT=255
+# How often and how long a creation whose answer was lost is looked for
+JIRA_FIND_TRIES=10
+JIRA_FIND_WAIT=3
+JIRA_FIND_SECONDS=60
+# The issues this clone created: how long they are kept for, how many are read, and the length at which the file is cut
+JIRA_RECENT_SECONDS=3600
+JIRA_RECENT_MAX=50
+JIRA_RECENT_LINES=500
+
+# jira_refuse_creation <why> [what to do]: before anything is sent
+jira_refuse_creation() {
+  JIRA_DIE_NOTE="${2:-}"
+  jira_die "$1. Nothing was created." 2
+}
+
+# One function for each thing the adapter cannot put on a ticket yet, for #1580 to replace
+jira_refuse_milestone() {
+  jira_refuse_creation "the Jira adapter has no milestones yet, so it takes no --milestone" "Create the ticket without it, then set its Fix version in Jira."
+}
+jira_refuse_ui() {
+  jira_refuse_creation "the Jira adapter keeps no mockup validation yet, so it takes no --ui" "A ticket marked ui could not go to review. Create it without --ui."
+}
+
+# ── The default texts ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+# The ones of github-projects-cli.sh, word for word: jira-cli.create.spec.ts compares them.
+
+# jira_with_title <text> <title>: the text with the title in place of {title}
+jira_with_title() {
+  case "$1" in
+    *'{title}'*) printf '%s%s%s\n' "${1%%'{title}'*}" "$2" "${1#*'{title}'}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+jira_default_body() {
+  local text=''
+  case "$1" in
+    epic)
+      text='## Goal
+
+{title}
+
+## Business Value
+
+_Describe the business impact of this Epic._
+
+## Dates
+
+- **Start:** _Set on the board (custom field: Start date)._
+- **End:** _Set on the board (custom field: End date)._
+
+## Scope
+
+### Included
+
+_List what is in scope._
+
+### Excluded
+
+_List what is out of scope._
+
+## Specifications
+
+_Link the Epic SRS page here once the spec is published._
+
+_No FR pages linked yet._
+
+## Dependencies
+
+_List upstream tickets or services this Epic depends on._
+
+## Constraints
+
+_List technical or business constraints._
+
+## Assumptions
+
+_List assumptions made while drafting this Epic._
+
+## Definition of Done
+
+_List the exit criteria for this Epic._'
+      ;;
+    story)
+      text='## Objective
+
+Implement {title}.
+
+## Context (User Requirements)
+
+_No UR references yet._
+
+## Scope (Functional Requirements)
+
+_List the FRs this Story covers._
+
+## Acceptance Criteria
+
+_No acceptance criteria yet._
+
+## Specifications
+
+- FR page: _Link the FR SRS page here once the spec is published._
+
+## Dependencies
+
+_List upstream tickets or services this Story depends on._
+
+## Constraints
+
+_List technical or business constraints._
+
+## Design References
+
+_No design references yet._'
+      ;;
+    task)
+      text='## Objective
+
+Deliver {title}.
+
+## Context
+
+_Describe the technical motivation or pre-existing state this Task changes._
+
+## Scope
+
+### Included
+
+_List what is in scope._
+
+### Excluded
+
+_List what is out of scope._
+
+## Completion Criteria
+
+_No completion criteria yet._
+
+## Specifications
+
+_Link the SRS pages or external specs this Task implements._
+
+## Dependencies
+
+_List upstream tickets or services this Task depends on._
+
+## Constraints
+
+_List technical or business constraints._'
+      ;;
+    issue)
+      text='## Behavior observed
+
+_Describe the actual buggy behavior._
+
+## Expected Behavior
+
+_Describe what should happen instead._
+
+## Steps to Reproduce / Trigger Conditions
+
+_List the steps or conditions that trigger the bug._
+
+## Environment / Configuration
+
+_List relevant environment details (OS, browser, version, flags…)._
+
+## Impact / Severity
+
+_Describe who/what is affected and how severely._
+
+## Evidence / Data
+
+_Attach logs, screenshots, or stack traces here._'
+      ;;
+    spike)
+      text='## Idea
+
+{title}
+
+## Brainstorm
+
+The last comment headed "Brainstorm" holds the options, what was ruled out, the open questions and the decision this spike ends on. `workflow-cli.sh spike show <ticket>` prints it.'
+      ;;
+  esac
+  jira_with_title "$text" "$2"
+}
+
+# jira_drafting_note <srs:new | srs:update>: what the body of every drafting ticket opens with
+jira_drafting_note() {
+  local what='drafts a new SRS page'
+  [[ "$1" != srs:update ]] || what='amends existing SRS pages'
+  printf '> SRS drafting ticket (`%s`): it %s and delivers no code. It moves with `workflow-cli.sh transition-drafting <ticket> <ai-draft|human-review|spawning|done>`, never through the testing statuses, and its spawning phase files the delivery tickets.\n\n' "$1" "$what"
+}
+
+jira_drafting_body() {
+  local verb=Draft
+  [[ "$1" != srs:update ]] || verb=Amend
+  jira_with_title "## Objective
+
+$verb the SRS for {title}.
+
+## SRS pages
+
+_List the feature, version and FR pages this ticket writes or amends._
+
+## Completion Criteria
+
+- The pages are written through \`srs-cli.sh\` and approved by the developer (human-review).
+- The delivery tickets are spawned from them (spawning)." "$2"
+}
+
+# ── The issues this clone created ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# Sets _recent to the file, one line for each issue: its id, its key, and when, in seconds. The common directory of Git is the same for every worktree.
+jira_recent_file() {
+  local dir
+  dir="$(git rev-parse --git-common-dir 2>/dev/null)" && [[ -n "$dir" && -d "$dir" ]] || return 1
+  _recent="$dir/saasfoundry/jira-created"
+}
+
+# A line is added in one write, so two creations at once both stay. The file is cut only when it is long, long after the lines it loses stopped counting.
+jira_recent_add() {
+  local now
+  now="$(date +%s)" && [[ "$now" =~ ^[0-9]+$ ]] \
+    && jira_recent_file \
+    && mkdir -p "${_recent%/*}" 2>/dev/null \
+    && (umask 077; printf '%s %s %s\n' "$1" "$2" "$now" >>"$_recent") 2>/dev/null \
+    || return 1
+  if [[ "$(grep -c '' "$_recent" 2>/dev/null)" -gt "$JIRA_RECENT_LINES" ]]; then
+    (umask 077; tail -n "$JIRA_RECENT_MAX" "$_recent" >"$_recent.$$" && mv -f "$_recent.$$" "$_recent") 2>/dev/null || rm -f "$_recent.$$"
+  fi
+  return 0
+}
+
+# A file nobody can read is an empty list. A line is data somebody may have changed: one that is not an id, a key of the project and a time is left out.
+jira_recent_ids() {
+  local id key at rest now LC_ALL=C
+  _recent_ids=''
+  jira_recent_file && [[ -f "$_recent" && -r "$_recent" ]] || return 0
+  now="$(date +%s)" && [[ "$now" =~ ^[0-9]+$ ]] || return 0
+  while read -r id key at rest; do
+    [[ "$id" =~ ^[1-9][0-9]{0,17}$ && "$key" =~ ^$JIRA_KEY-[1-9][0-9]*$ && "$at" =~ ^[1-9][0-9]{0,11}$ && -z "$rest" ]] || continue
+    [[ "$at" -le "$now" && $((now - at)) -le "$JIRA_RECENT_SECONDS" && ",$_recent_ids," != *",$id,"* ]] || continue
+    _recent_ids+="${_recent_ids:+,}$id"
+  done < <(tail -n "$JIRA_RECENT_MAX" "$_recent" 2>/dev/null)
+}
+
+# ── What is asked ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# The rules of a creation are applied by workflow-cli.sh, which alone sets the marker (#1543)
+jira_routed_creation() {
+  [[ "${SF_WORKFLOW_ROUTED:-}" != "$COMMAND" ]] || return 0
+  jira_refuse_creation "\`$COMMAND\` goes through workflow-cli.sh, which applies the rules of ticket creation" "Run: $JIRA_WORKFLOW_CLI $COMMAND, with the same arguments"
+}
+
+# Reads the arguments ticket-rules.sh judged: they are the ones of github-projects-cli.sh
+jira_read_creation() {
+  local takes name value usage words=()
+  _json='' _type='' _title='' _body='' _file='' _parent='' _drafting='' _reason='' _labels=()
+  case "$COMMAND" in
+    create-ticket)
+      takes='--json --ui --milestone --bypass-srs --internal --drafting --body-file --complexity --nature'
+      usage='create-ticket <story|task|issue|spike> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--internal] [--drafting <new|update>] [--json]'
+      ;;
+    create-subtask)
+      takes='--json --ui --milestone --bypass-srs --internal --drafting --type'
+      usage='create-subtask <parent> <title> [body] [--type <story|task|issue>] [--internal] [--drafting <new|update>] [--json]'
+      _type=story
+      ;;
+    *)
+      takes='--json --ui --milestone --bypass-srs'
+      usage='create-epic <title> [body] [--json]'
+      ;;
+  esac
+  while [[ $# -gt 0 ]]; do
+    name=''
+    [[ "$1" != --* ]] || name="${1%%=*}"
+    # Anything else is a title or a body, whatever it starts with
+    if [[ -z "$name" || "$name" == *[[:space:]]* || " $takes " != *" $name "* ]]; then
+      words+=("$1")
+      shift
+      continue
+    fi
+    case "$name" in
+      --json) _json=yes ;;
+      --internal) _labels+=(internal) ;;
+      --ui) jira_refuse_ui ;;
+      --milestone) jira_refuse_milestone ;;
+      *)
+        if [[ "$1" == *=* ]]; then
+          value="${1#*=}"
+        else
+          value="${2:-}"
+          shift
+        fi
+        [[ -n "$value" ]] || jira_refuse_creation "$name takes a value"
+        case "$name" in
+          --bypass-srs) _reason="$value" ;;
+          --drafting) _drafting="srs:$value" _labels+=("srs:$value") ;;
+          --body-file) _file="$value" ;;
+          # Jira refuses a label with a space: a level is stored as set-complexity stores it
+          --complexity) _labels+=("complexity:$value") ;;
+          --nature) _labels+=("nature:$value") ;;
+          --type) _type="$value" ;;
+        esac
+        ;;
+    esac
+    [[ $# -eq 0 ]] || shift
+  done
+
+  case "$COMMAND:${#words[@]}" in
+    create-ticket:2) _type="${words[0]}" _title="${words[1]}" ;;
+    create-subtask:[23]) _parent="${words[0]}" _title="${words[1]}" _body="${words[2]:-}" ;;
+    create-epic:[12]) _type=epic _title="${words[0]}" _body="${words[1]:-}" ;;
+    *) jira_die "usage: $JIRA_WORKFLOW_CLI $usage. Nothing was created." ;;
+  esac
+  case "$COMMAND:$_type" in
+    create-ticket:story | create-ticket:task | create-ticket:issue | create-ticket:spike | create-subtask:story | create-subtask:task | create-subtask:issue | create-epic:epic) ;;
+    create-*:epic) jira_refuse_creation "an Epic has no parent in Jira, and it is no ticket to deliver" "Run: $JIRA_WORKFLOW_CLI create-epic <title>" ;;
+    *) jira_refuse_creation "that is not a type of ticket: write story, task, issue or, with create-ticket, spike" ;;
+  esac
+  for value in ${_labels[@]+"${_labels[@]}"}; do
+    [[ "$value" != *[[:space:][:cntrl:]\"\\]* && ${#value} -le 255 ]] \
+      || jira_refuse_creation "Jira takes no label with a space, and this adapter none with a quote, a backslash or more than 255 characters"
+  done
+}
+
+# Two lines: "ok" and the title as JSON, or what is wrong with it. It is one line in Jira: what ends one becomes a space.
+# shellcheck disable=SC2016
+JIRA_TITLE_JQ='
+  (gsub("[\\t\\n\\r\\x0b\\x0c\\x{2028}\\x{2029}]+"; " ") | text | sub("\\A +"; "") | sub(" +\\z"; "")) as $title
+  | ($title | length + ([explode[] | select(. > 65535)] | length)) as $units
+  | if any(explode[]; . == 65533) then "binary"
+    elif $title | test("\\A[\\s\\x{ad}\\x{200c}\\x{200d}\\x{2060}]*\\z") then "blank"
+    elif $units > $limit then "\($units)"
+    else "ok\n" + ($title | tojson) end'
+
+# Sets _title_json. A title of any length would be read slowly, so one that is far too long is not read.
+jira_read_title() {
+  local answer=''
+  if [[ ${#_title} -le $((JIRA_TITLE_LIMIT * 8)) ]]; then
+    answer="$(printf '%s' "$_title" | jq -Rrs --argjson limit "$JIRA_TITLE_LIMIT" "$JIRA_FACT_JQ $JIRA_ISSUE_JQ $JIRA_TITLE_JQ" 2>/dev/null)" || answer=''
+  else
+    answer="${#_title}"
+  fi
+  case "$answer" in
+    $'ok\n"'*) _title_json="${answer#*$'\n'}" ;;
+    blank) jira_refuse_creation "the title is empty" ;;
+    binary) jira_refuse_creation "the title is not a text in UTF-8" ;;
+    [1-9]*) jira_refuse_creation "the title is $answer characters long, and Jira takes $JIRA_TITLE_LIMIT at most" "Shorten it, and put the detail in the body." ;;
+    *) jira_refuse_creation "the title could not be read (jq failed)" ;;
+  esac
+}
+
+# The text of the ticket on stdout: the one given, else the default one, after the note of a drafting ticket
+jira_creation_text() {
+  [[ -z "$_drafting" ]] || jira_drafting_note "$_drafting"
+  if [[ -n "$_file" ]]; then
+    cat "$_file"
+  elif [[ -n "$_body" ]]; then
+    printf '%s\n' "$_body"
+  elif [[ -n "$_drafting" ]]; then
+    jira_drafting_body "$_drafting" "$_title"
+  else
+    jira_default_body "$_type" "$_title"
+  fi
+}
+
+# ── The creation ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+# The body of the POST, from the facts on stdin. Its fields are the ones JIRA_ALWAYS_SENT names, so that `verify` and a creation cannot disagree.
+# The two properties go with the issue, which is born with its type and its guarded status (live check L1 of #1579). If Jira did not keep them, take
+# `properties` out of here and send each one with a PUT in jira_create_command, before the read back.
+# shellcheck disable=SC2016
+JIRA_CREATION_JQ='
+  . as $in
+  | {project: {key: $in.project}, issuetype: {id: $in.typeId}, summary: $in.title, description: $in.description,
+      parent: (if $in.parent == null then null else {key: $in.parent} end)} as $values
+  | ($in.sent.all + (if $in.typeId == $in.subtaskType then $in.sent.subtask elif $in.parent != null then ["parent"] else [] end)) as $names
+  | {
+      fields: (([$names[] | {key: ., value: ($values[.] // error("no value"))}] | from_entries) + (if $in.labels == [] then {} else {labels: $in.labels} end)),
+      properties: [{key: "sf", value: {type: $in.type, create: $in.create}}, {key: "sf.workflow", value: {status: $in.status, at: $in.at, by: "workflow-cli"}}]
+    }'
+
+# jira_find_creation <number>: the issue that was sent with this number, after an answer that was lost. Sets _id and _key, or returns 1.
+# It is the one place that relies on the search giving a property and taking `created >= "-15m"` (live check L4 of #1579). If Jira did not, ask for the ids
+# of the recent issues here, and read the property `sf` of each with jira_issue.
+jira_find_creation() {
+  local try from=$SECONDS found
+  for ((try = 1; try <= JIRA_FIND_TRIES; try++)); do
+    [[ "$try" -eq 1 ]] || sleep "$JIRA_FIND_WAIT"
+    [[ -z "${JIRA_STOPPED:-}" && $((SECONDS - from)) -lt "$JIRA_FIND_SECONDS" ]] || return 1
+    # A search that fails ends its subshell only: the next one may answer
+    found="$(
+      exec 2>/dev/null
+      jira_end() { exit 1; }
+      jira_search "project = \\\"$JIRA_KEY\\\" AND created >= \\\"-15m\\\"" '"project"' '' \
+        "select((.properties.sf | objects | .create) == \"$1\") | {id: (.id | id), key: (.key | ticket)}" '"sf"'
+      printf '%s' "$JIRA_FOUND" | jq -r '[.[][]] | unique | if length == 1 then "\(.[0].id) \(.[0].key)" else empty end'
+    )" || found=''
+    [[ "$found" == *" $JIRA_KEY-"* ]] || continue
+    _id="${found%% *}" _key="${found#* }"
+    return 0
+  done
+  return 1
+}
+
+# What differs between the ticket Jira holds and the one that was asked, a word on each line after the kind of project and the type it reads as.
+# shellcheck disable=SC2016
+JIRA_CREATED_JQ="$JIRA_DRIFT_JQ"'
+  . as $issue
+  | ('"$JIRA_TYPE_JQ"') as $read
+  | (if $read == "" then "" else $read | fromjson | .name end) as $name
+  | (.properties["sf.workflow"] | record) as $record
+  | [ (.projectType | if IN("software", "business", "product_discovery") then . else "other" end), $name,
+      (if .issuetype != $want.typeId or $name != $want.type then "type" else empty end),
+      (if .parent.key != $want.parent then "parent" else empty end),
+      (if logical_status(.status.id) != $want.status then "status" else empty end),
+      (if $record == null or $record.status != $want.status then "record" else empty end),
+      ($want.labels - [$issue.storedLabels[].stored] | .[] | "label " + .) ]
+  | join("\n")'
+
+# Why the ticket has no SRS page, as a comment on it, as on GitHub. The ticket is there whatever becomes of it, so a failure is a notice.
+jira_note_creation() {
+  local text="$1" kind="$2"
+  [[ -n "$text" ]] || return 0
+  if [[ "$kind" != other ]] && (
+    exec >/dev/null 2>&1
+    JIRA_DIE_AGAIN='' JIRA_DIE_NEEDS=''
+    jira_comment_body - < <(printf '%s\n' "$text")
+    jira_send_comment "$_key"
+  ); then
+    return 0
+  fi
+  printf 'Notice: Jira did not confirm the comment that says why %s has no SRS page. If it is not on the ticket, add it by hand.\n' "$_key" >&2
+}
+
+jira_create_command() {
+  local _json _type _title _body _file _parent _drafting _reason _labels _title_json _way _at _id='' _key='' _recent
+  local logical type_id subtask first at number read_as facts request said labels='' word answer note='' cause kind wrong=() lost=() steps='' unheld=''
+  jira_routed_creation
+  jira_read_creation "$@"
+  if [[ -n "$_parent" ]]; then
+    JIRA_DIE_NOTE="Nothing was created."
+    JIRA_LEFT_CODE=2 jira_ticket_key "$_parent"
+    JIRA_DIE_NOTE=''
+  fi
+  jira_need_mapping
+  jira_project_needed
+  logical="sf-$_type"
+  type_id="$(jira_type_id "$logical" 2>&1)" || jira_refuse_creation "the project maps no Jira type for this ticket" "$type_id"
+  jira_declared_types
+  jira_read_title
+  if [[ -n "$_file" ]]; then
+    [[ -f "$_file" && -r "$_file" ]] || jira_refuse_creation "the file of the body cannot be read"
+  fi
+  # Every refusal of the text says "Nothing was sent", and it is right: no call was made
+  jira_convert_text - "$JIRA_DESCRIPTION_JQ described(tojson)" "the body of the ticket" < <(jira_creation_text)
+  [[ "$_way" == ok && "$_body" == '{'* ]] || jira_refuse_creation "the body of the ticket could not be converted"
+
+  subtask="$(printf '%s' "$JIRA_MAPPING" | jq -r .subtaskType)"
+  # The first status of the workflow is the one a Jira workflow starts at: `verify` checks it
+  first="$(printf '%s' "$JIRA_MAPPING" | jq -c '.statuses[0].logical')"
+  jira_now || jira_refuse_creation "the date cannot be read, so the status could not be recorded"
+  at="$_at"
+  number="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+  [[ "$number" =~ ^[0-9a-f]{32}$ && "$subtask" =~ ^[1-9][0-9]*$ && "$first" == '"'*'"' ]] || jira_refuse_creation "the creation could not be prepared"
+  # jira_read_creation refused the labels JSON would need to escape
+  for word in ${_labels[@]+"${_labels[@]}"}; do labels+=",\"$word\""; done
+
+  jira_resolve_credentials
+  if [[ -n "$_parent" ]]; then
+    JIRA_DIE_NOTE="The parent $_parent was not read. Nothing was created."
+    JIRA_LEFT_CODE=2
+    jira_issue "$_parent" issuetype '' .issuetype
+    JIRA_DIE_NOTE=''
+    # By the ids of the mapping, never by a name: a level-0 type under the Epic, the sub-task type under any other
+    case "$(printf '%s' "$JIRA_MAPPING" | jq -r --arg id "$JIRA_ANSWER" 'if .subtaskType == $id then "subtask" else [.types[] | select(.id == $id) | .logical] | if index("sf-epic") then "epic" elif length > 0 then "ticket" else "none" end end')" in
+      epic) ;;
+      ticket) type_id="$subtask" ;;
+      subtask) jira_refuse_creation "$_parent is a sub-task, and a sub-task has no children in Jira" "Create the ticket under the parent of $_parent." ;;
+      none) jira_refuse_creation "$_parent has a Jira issue type that workflow.jira does not map ($JIRA_ANSWER)" "Map it with \`sf workflow use <template>\`." ;;
+      *) jira_refuse_creation "the type of $_parent could not be told (jq failed)" ;;
+    esac
+  fi
+
+  # A type the project does not declare would be read back as another one, with the guards of that other one
+  read_as="$(printf '%s' "{\"issuetype\":\"$type_id\",\"properties\":{\"sf\":{\"type\":\"$logical\"}}}" \
+    | jq -r "$JIRA_MAPPING as \$mapping | $JIRA_DECLARED as \$declared | $JIRA_TYPE_JQ" | jq -r .name)" || read_as=''
+  [[ "$read_as" == "$logical" ]] || jira_refuse_creation "the ticket would be read as ${read_as:-another type}, not as $logical" "Add $logical to workflow.issueTypes of .saasfoundry.json."
+
+  facts="\"type\":\"$logical\",\"typeId\":\"$type_id\",\"parent\":$([[ -n "$_parent" ]] && printf '"%s"' "$_parent" || printf null),\"status\":$first,\"labels\":[${labels#,}]"
+  request="$(printf '%s' "{$facts,\"project\":\"$JIRA_KEY\",\"subtaskType\":\"$subtask\",\"sent\":$JIRA_ALWAYS_SENT,\"title\":$_title_json,\"description\":$_body,\"create\":\"$number\",\"at\":\"$at\"}" \
+    | jq -c "$JIRA_CREATION_JQ" 2>/dev/null)" && [[ "$request" == '{"fields":'* ]] || jira_refuse_creation "the creation could not be prepared (jq failed)"
+
+  # A signal waits for the answer that is on its way: it may hold a key
+  JIRA_STOPPED=''
+  trap 'JIRA_STOPPED=yes' HUP INT TERM
+  JIRA_DIE_OUTCOME="Nothing was created."
+  JIRA_DIE_AGAIN="run the command again."
+  JIRA_DIE_NEEDS="The account needs the Create issues permission, and a scoped token the scope write:jira-work. A field Jira names and the workflow does not send is required by the project: $JIRA_SELF verify says what to do."
+  jira_try POST /rest/api/3/issue "$request"
+  cause="${JIRA_CAUSE:-HTTP $JIRA_STATUS came back without the key of a ticket}"
+  if [[ "$JIRA_STATUS" == 201 ]]; then
+    answer="$(printf '%s' "$JIRA_BODY" | jq -rs "$JIRA_FACT_JQ $JIRA_ISSUE_JQ"'if length == 1 then .[0] | "\(.id | id) \(.key | ticket)" else error("shape") end' 2>/dev/null)" || answer=''
+    [[ "$answer" != *" $JIRA_KEY-"* ]] || _id="${answer%% *}" _key="${answer#* }"
+  fi
+  if [[ -z "$_key" ]]; then
+    case "$JIRA_STATUS:$cause" in
+      # Not known. They come before the refusals
+      408:* | 409:*) ;;
+      429:*) jira_die "$cause" ;;
+      4??:*) jira_fail_status ;;
+      # No connection was made, so nothing was sent
+      :*"(curl exit "[567]")") jira_die "$cause" ;;
+    esac
+    JIRA_DIE_OUTCOME="A ticket may exist: Jira did not say whether it created one, and it is not sent again."
+    JIRA_DIE_NOTE="Look for it before you run the command again, in Jira or with the command below. Jira can take some minutes to show a new ticket."
+    JIRA_DIE_AGAIN="run: $JIRA_WORKFLOW_CLI list"
+    [[ -z "$JIRA_STOPPED" ]] || jira_die "interrupted"
+    printf 'Notice: Jira did not confirm the creation (%s). The ticket is looked for, for up to 30 seconds.\n' "$cause" >&2
+    jira_find_creation "$number" || jira_die "$([[ -z "$JIRA_STOPPED" ]] && printf '%s' "$cause" || printf interrupted)"
+    JIRA_STATUS=201
+  fi
+
+  # The ticket exists. Its key first, whatever comes next
+  case "$COMMAND" in
+    create-ticket) said="✓ Ticket $_key created" ;;
+    create-subtask) said="✓ Subtask $_key linked to parent $_parent" ;;
+    *) said="✓ Epic $_key created" ;;
+  esac
+  JIRA_DIE_OUTCOME="$_key exists, and it was not checked. Do not create it again."
+  JIRA_DIE_NOTE="The command below checks its status, and writes what is missing of its record."
+  first="${first#\"}" first="${first%\"}"
+  jira_move_again "$_key" "$first"
+  trap '' PIPE
+  if [[ -n "$_json" ]]; then
+    printf '{"ticket":"%s","url":null}\n' "$_key" 2>/dev/null
+  else
+    printf '%b%s%b\n' "$GREEN" "$said" "$NC" 2>/dev/null
+  fi || printf 'Notice: stdout is closed. %s\n' "$said" >&2
+  jira_recent_add "$_id" "$_key" || printf 'Notice: %s could not be noted in the Git folder of this clone: a list of tickets can miss it for some minutes.\n' "$_key" >&2
+  if [[ -n "$_reason" ]]; then
+    note="Created without an SRS source (\`--bypass-srs\`). Reason: $_reason"
+  elif [[ -n "${SF_TICKET_SRS_EXEMPT:-}" ]]; then
+    note="a kind the SRS ticket gate of this project exempts (\`sf srs ticket-gate status\`)"
+    [[ "$SF_TICKET_SRS_EXEMPT" != spike ]] || note="an idea to explore needs no SRS page"
+    note="Created without an SRS source: \`srs-exempt: $SF_TICKET_SRS_EXEMPT\`, $note."
+  fi
+  [[ -z "$note" ]] || JIRA_DIE_NOTE="The comment that says why it has no SRS page is not on it: add it by hand. $JIRA_DIE_NOTE"
+  JIRA_DIE_NEEDS="The account needs the Browse projects permission, and a scoped token the scope read:jira-work."
+  [[ -z "$JIRA_STOPPED" ]] || jira_die "interrupted"
+  trap 'jira_die "interrupted"' HUP INT TERM
+
+  jira_issue "$_key" issuetype,parent,status,labels sf,sf.workflow "$JIRA_MAPPING as \$mapping | $JIRA_DECLARED as \$declared | {$facts} as \$want | $JIRA_CREATED_JQ"
+  { IFS= read -r kind; IFS= read -r read_as; } < <(printf '%s\n' "$JIRA_ANSWER")
+  while IFS= read -r word; do
+    case "$word" in
+      type) wrong+=("its type reads as '${read_as:-none of the workflow}', not as '$logical'") lost+=(type) ;;
+      parent) wrong+=("its parent is not the one that was asked") lost+=(parent) ;;
+      status) wrong+=("its status is not '$first', the first one of the workflow") unheld=yes ;;
+      record) wrong+=("it has no record of its status, so it reads as moved outside the workflow") unheld=yes ;;
+      'label complexity:'*) wrong+=("it lacks the label ${word#label }") steps+="Run: $JIRA_WORKFLOW_CLI retag $_key ${word#label complexity:}"$'\n' ;;
+      # A nature decides which guards a ticket goes through
+      'label nature:'*) wrong+=("it lacks the label ${word#label }") steps+="Ask the developer to add the label ${word#label } in Jira."$'\n' ;;
+      'label '*) wrong+=("it lacks the label ${word#label }") steps+="Add the label ${word#label } in Jira."$'\n' ;;
+    esac
+  done < <(printf '%s\n' "$JIRA_ANSWER" | tail -n +3)
+  jira_note_creation "$note" "$kind"
+  trap - HUP INT TERM PIPE
+  [[ ${#wrong[@]} -gt 0 ]] || return 0
+
+  JIRA_DIE_OUTCOME="$_key exists, and it is not as it was asked. Do not create it again."
+  [[ ${#lost[@]} -eq 0 ]] || steps="Set its $(jira_joined "${lost[@]}") right in Jira, or delete $_key there: no command of the workflow does it."$'\n'"$steps"
+  JIRA_DIE_NOTE="${steps%$'\n'}"
+  [[ -n "$unheld" ]] || JIRA_DIE_AGAIN=''
+  jira_die "$(jira_joined "${wrong[@]}")"
+}
+
+jira_joined() {
+  local all
+  all="$(printf '%s, ' "$@")"
+  printf '%s' "${all%, }"
+}
+
+# As github-projects-cli.sh answers for a ticket that is on its board: --status, the column to add it to, is then not used
+jira_add_to_project() {
+  local json='' ticket='' status
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) json=yes ;;
+      --status)
+        [[ -n "${2:-}" ]] || jira_die "--status takes a status"
+        shift
+        ;;
+      *)
+        [[ -z "$ticket" && "$1" != --* ]] || jira_die "usage: jira-cli.sh add-to-project <ticket> [--status <status>] [--json]"
+        ticket="$1"
+        ;;
+    esac
+    shift
+  done
+  [[ -n "$ticket" ]] || jira_die "usage: jira-cli.sh add-to-project <ticket> [--status <status>] [--json]"
+  JIRA_LEFT_CODE=2
+  jira_ticket_key "$ticket"
+  jira_need_mapping
+  jira_resolve_credentials
+  jira_issue "$ticket" status '' "$JIRA_MAPPING as \$mapping | $JIRA_DRIFT_JQ (logical_status(.status.id) | if . == \"\" then null else . end) // \"not mapped: \(.status.id)\" | tojson"
+  if [[ -n "$json" ]]; then
+    printf '{"ticket":"%s","action":"kept","status":%s}\n' "$ticket" "$JIRA_ANSWER"
+    return 0
+  fi
+  status="$(printf '%s' "$JIRA_ANSWER" | jq -r .)"
+  printf '%b✓ Ticket %s is already in project %s (status kept: %s)%b\n' "$GREEN" "$ticket" "$JIRA_KEY" "$status" "$NC"
+}

@@ -533,7 +533,8 @@ describe('a generated multirepo project', () => {
   const SCRIPT = '.claude/skills/sf-workflow/workflow-cli.sh'
   const app = (name: string, file = ''): string => `apps/acme-${name}/${file}`
   const appWorkflow = (name: string) => JSON.parse(read(app(name, '.saasfoundry.json'))).workflow
-  const script = (name: string) => spawnSync('/bin/bash', [SCRIPT, 'create-ticket', 'task', 'Sample'], { cwd: at(app(name)), encoding: 'utf8', env: process.env })
+  // A command the adapter does not declare: one it has would look for credentials on this machine
+  const script = (name: string) => spawnSync('/bin/bash', [SCRIPT, 'milestone', 'list'], { cwd: at(app(name)), encoding: 'utf8', env: process.env })
   const toJira = (): string[] => ['with-jira', '--project-key', 'PROJ', '--mapping', mappingFile(mapping('solo'))]
 
   beforeEach(() => generated('multirepo'))
@@ -704,10 +705,10 @@ describe('a generated multirepo project', () => {
       expect(read(app(name, 'AGENTS.md'))).not.toContain('- **Tool**: GitHub Projects')
       expect(read(app(name, '.claude/skills/sf-workflow/SKILL.md'))).toContain('Jira')
       expect(existsSync(at(app(name, '.claude/skills/sf-workflow/statuses/2-ready.md')))).toBe(false)
-      // The script of the app finds its adapter and reads its contract, which has no creation yet (#1579)
+      // The script of the app finds its adapter and reads its contract, which has no milestone yet (#1580)
       const { status, stdout, stderr } = script(name)
       expect(stdout + stderr).not.toContain('not found')
-      expect(stdout + stderr).toContain("The 'jira' adapter does not implement create-ticket yet")
+      expect(stdout + stderr).toContain("The 'jira' adapter does not implement milestones yet")
       expect(status).toBe(2)
     }
     // `sf update` must not take what the command wrote for an edit
