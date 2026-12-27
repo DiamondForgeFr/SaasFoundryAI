@@ -259,12 +259,18 @@ say no on purpose (`refused`: a ticket or a fix pull request that is not the one
 The life of a spike asks one list of commands of an adapter (`SPIKE_LIFE_COMMANDS` in `workflow-cli.sh`, #1579): `get-ticket`, `comment`, `get-issue-type`, `update-status`, `create-ticket`,
 `close-ticket`, `find-tickets` and `list-incomplete-children`. On one that lacks any of them a spike could enter In progress and never leave it, so `create-ticket spike`, `spike show`, `spike record`,
 `spike revive`, `spike convert` and `decide` exit `2`, name every command that is missing and send nothing; `update-status` exits `2` for a spike on its way to In progress or further, and lets one
-that is there go back. A `github-projects` adapter that lacks one is a copy older than the script: the message names `sf update`, `spike show` still answers, and a recorded decision still stands.
-`spike search` asks for `find-tickets` and `get-ticket` alone.
+that is there go back. A `github-projects` adapter that lacks one is a copy older than the script: the message names `sf update`, and `spike show` still answers. `spike search` asks for `find-tickets`
+and `get-ticket` alone.
 
-An adapter may declare `normal-text <file>` (capability `text`): it prints the text as a ticket of its board gives it back, with no call. The spike commands then compare what they read with that form
-and still post the text itself. Its exit `2` means a text longer than a ticket takes, and nothing was sent; any other failure stops the command, since a text that cannot be compared would be posted
-twice.
+A recorded decision still stands on such an adapter, whatever the tool: `update-status` exits `2` for a dropped or answered spike, to In progress as to Backlog, and a parked one may only stay in
+Backlog. When the decision cannot be read, because the adapter does not declare `get-ticket`, or is a GitHub one older than the contract that does not answer, `update-status` exits `2` for a spike
+that is closed or Done, or whose status cannot be read, and names `sf update`; any other one moves, with a warning. A read that fails on an adapter that does declare `get-ticket` exits `2`, but for an
+open spike In progress on an adapter that lacks a command of the list, which has no other way out: it goes back, with a warning.
+
+An adapter may declare `normal-text <file>` (capability `text`): it prints the text as a ticket of its board gives it back, with no call. The spike commands then compare what they read with that form,
+which they never post. A text given to a command is posted as it was given; what was read from the ticket is posted as the board gave it back: the sections a new revision carries over, and the title
+that `decide go --finish` takes from the record. An exit `2` of `normal-text` means a text longer than a ticket takes, and nothing was sent; any other failure stops the command, since a text that
+cannot be compared would be posted twice.
 
 `workflow-cli.sh spike show` and `spike record` (#1529) exit `2` when they say no on purpose, and nothing was posted: the adapter lacks a command (above), the ticket is not a spike, the update was
 written from another revision than the current one, it changes the Decision section, a revision was damaged by hand (the message names the comment and its repair), the adapter does not say who wrote a

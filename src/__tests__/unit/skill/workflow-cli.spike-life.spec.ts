@@ -102,6 +102,7 @@ ${stubDeclares(contract)}printf '%s\\n' "$*" >> '${path.join(dir, 'calls.log')}'
 case "$1" in
   status) printf '{"status":"%s"}\\n' "$STATUS" ;;
   get-issue-type) echo '{"name":"sf-spike"}' ;;
+  get-ticket) echo '{"title":"Idea","state":"OPEN","comments":[]}' ;;
   get-parent) exit 1 ;;
   list-incomplete-children) echo '[]' ;;
 esac
@@ -184,9 +185,8 @@ esac
 
   it('takes a spike in once it declares all of it', async () => {
     useBoard(everything)
-    expect((await run(['update-status', '12', 'In progress'], { STATUS: 'Backlog' })).code).toBe(2)
-    // The record is read, and this stub has none to give: the refusal is no longer one of the contract
-    expect(saved('calls.log')).toContain('get-ticket 12 --json')
+    expect((await run(['update-status', '12', 'In progress'], { STATUS: 'Backlog' })).code).toBe(0)
+    expect(moves()).toEqual(['update-status 12 In progress'])
   })
 })
 

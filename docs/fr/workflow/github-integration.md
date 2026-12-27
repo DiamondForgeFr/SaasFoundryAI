@@ -648,10 +648,13 @@ les cinq types dans `.saasfoundry.json`, puis lancez `github-projects-cli.sh ens
 - faire en sorte que `create-ticket spike` donne ce type au ticket, et ne créer rien quand il ne le peut pas ;
 - déclarer toute la vie d'un spike : `get-ticket`, `comment`, `get-issue-type`, `update-status`, `create-ticket`, `close-ticket`, `find-tickets` et `list-incomplete-children`. Sur un board à qui il en
   manque une, un spike pourrait entrer dans In progress et n'en jamais sortir. Toute commande de spike y est donc refusée avant tout envoi, le message nomme ce qui manque, et `update-status` garde un
-  spike hors de In progress ; celui qui s'y trouve déjà peut revenir dans Backlog. Sur GitHub, cela signifie que l'adaptateur est plus ancien que le script du workflow : lancez `sf update` ;
+  spike hors de In progress ; celui qui s'y trouve déjà peut revenir dans Backlog. Une décision enregistrée y tient toujours : un spike abandonné ou répondu n'est pas rouvert. Sur GitHub, cela
+  signifie que l'adaptateur est plus ancien que le script du workflow : lancez `sf update` (il garde une copie que vous avez modifiée, et écrit la nouvelle à côté sous le nom
+  `<fichier>.saasfoundry.new`, à fusionner) ;
 - porter sa fiche de brainstorm : `comment` poste un commentaire, et `get-ticket --json` renvoie tous les commentaires du ticket, du plus ancien au plus récent, avec leur texte tel qu'il a été posté
   (retours à la ligne et titres `##` et `###` compris), et échoue plutôt que d'en omettre. Un board qui rend certains textes écrits autrement déclare `normal-text <fichier>`, qui affiche un texte tel
-  qu'il reviendrait, sans aucun appel : une commande interrompue reconnaît ainsi son propre texte ;
+  qu'il reviendrait, sans aucun appel : une commande interrompue reconnaît ainsi son propre texte. Cette forme n'est jamais postée, mais les sections qu'une mise à jour laisse de côté sont reprises
+  telles que le board les a rendues ;
 - dire qui a écrit chaque commentaire, dans le champ `authorAssociation` de `get-ticket --json` : `OWNER`, `MEMBER` ou `COLLABORATOR` pour un auteur dont les révisions comptent, `NONE` pour tout
   autre. Quand tous ceux qui peuvent commenter sont de confiance, l'adaptateur répond `MEMBER`. Une révision dont l'auteur manque n'est ni acceptée ni écartée : la commande s'arrête avec le code 2 et
   nomme l'adaptateur ;
