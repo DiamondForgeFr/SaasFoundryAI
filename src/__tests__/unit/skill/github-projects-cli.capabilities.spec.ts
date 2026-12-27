@@ -10,6 +10,9 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const WORKFLOW_CLI = path.join(REPO_ROOT, 'scaffolds/skills-templates/workflow/workflow-cli.sh')
 const BASE_ENV = { PATH: hermeticPath('/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin'), HOME: os.tmpdir() }
 
+/** Sent only to an adapter that declares it, for what GitHub does not do: it gives every text back as it was written, so it has no `normal-text` (#1579). */
+const NOT_FOR_GITHUB = ['normal-text']
+
 /** The words of `WF_CORE_COMMANDS=(...)` in workflow-cli.sh. */
 function coreOfWorkflowCli(): string[] {
   const match = /^WF_CORE_COMMANDS=\(([^)]*)\)/m.exec(fs.readFileSync(WORKFLOW_CLI, 'utf8'))
@@ -104,7 +107,15 @@ describe('github-projects-cli.sh capabilities (#1503)', () => {
 
     it('declares every command workflow-cli.sh sends under a literal name, as core or as an optional capability', () => {
       const declared = new Set(declaredByAdapter(contract))
-      expect(literalRoutedCommands().filter((command) => !declared.has(command))).toEqual([])
+      expect(literalRoutedCommands().filter((command) => !declared.has(command) && !NOT_FOR_GITHUB.includes(command))).toEqual([])
+    })
+
+    it.each(NOT_FOR_GITHUB)('leaves %s undeclared, and workflow-cli.sh sends it only right after asking whether the adapter declares it', (command) => {
+      expect(declaredByAdapter(contract)).not.toContain(command)
+      const lines = fs.readFileSync(WORKFLOW_CLI, 'utf8').split('\n')
+      const sent = lines.flatMap((line, index) => (new RegExp(`route_to_tool "\\$WORKFLOW_TOOL" "?${command}\\b`).test(line) ? [index] : []))
+      expect(sent.length).toBeGreaterThan(0)
+      expect(sent.filter((index) => !lines[index - 1].trim().startsWith(`if adapter_declares "$WORKFLOW_TOOL" ${command} `))).toEqual([])
     })
 
     // The board CLI's own commands that the skills and the harness call directly are declared too, so that an adapter that lacks one says so
