@@ -589,11 +589,14 @@ jira_create_command() {
   first="${first#\"}" first="${first%\"}"
   jira_move_again "$_key" "$first"
   trap '' PIPE
-  if [[ -n "$_json" ]]; then
+  # /dev/null counts as closed: `env` of Ubuntu 26.04, which starts this script, opens it in place of a closed stdout, and the write then succeeds
+  if [[ /dev/fd/1 -ef /dev/null ]]; then
+    false
+  elif [[ -n "$_json" ]]; then
     printf '{"ticket":"%s","url":null}\n' "$_key" 2>/dev/null
   else
     printf '%b%s%b\n' "$GREEN" "$said" "$NC" 2>/dev/null
-  fi || printf 'Notice: stdout is closed. %s\n' "$said" >&2
+  fi || printf 'Notice: nobody reads stdout. %s\n' "$said" >&2
   jira_recent_add "$_id" "$_key" \
     || printf 'Notice: %s could not be noted in the Git folder of this clone (is the disk full, or the folder read-only?). For some minutes list-incomplete-children can miss it: look in Jira before you close its parent.\n' "$_key" >&2
   if [[ -n "$_reason" ]]; then

@@ -530,16 +530,19 @@ describe('every way a creation can end (AC-2, section 3.4)', () => {
     }
   })
 
-  // The second one is a reader that is gone: the signal it sends would end the script before the ticket is noted
-  it.each(['"$0" create-ticket task Sample >&-', '"$0" create-ticket task Sample | :'])('a closed stdout does not hide the ticket: %s', async (command) => {
-    const env = await serveSite(sandbox, siteWith())
-    writeFileSync(path.join(sandbox.project, '.saasfoundry.json'), JSON.stringify(manifestOf('solo')))
+  // The last one is a reader that is gone: the signal it sends would end the script before the ticket is noted
+  it.each(['"$0" create-ticket task Sample >&-', '"$0" create-ticket task Sample >/dev/null', '"$0" create-ticket task Sample | :'])(
+    'a closed stdout does not hide the ticket: %s',
+    async (command) => {
+      const env = await serveSite(sandbox, siteWith())
+      writeFileSync(path.join(sandbox.project, '.saasfoundry.json'), JSON.stringify(manifestOf('solo')))
 
-    const { stderr } = await promisify(execFile)('/bin/bash', ['-c', command, sandbox.cli], { cwd: sandbox.project, env: { ...env, SF_WORKFLOW_ROUTED: 'create-ticket' } })
+      const { stderr } = await promisify(execFile)('/bin/bash', ['-c', command, sandbox.cli], { cwd: sandbox.project, env: { ...env, SF_WORKFLOW_ROUTED: 'create-ticket' } })
 
-    expect(stderr).toContain('Notice: stdout is closed. ✓ Ticket PROJ-13 created')
-    expect(seen(sandbox).requests).toEqual([CREATE, BACK('PROJ-13')])
-  })
+      expect(stderr).toContain('Notice: nobody reads stdout. ✓ Ticket PROJ-13 created')
+      expect(seen(sandbox).requests).toEqual([CREATE, BACK('PROJ-13')])
+    }
+  )
 
   it('the command that finishes a ticket finishes it', async () => {
     const site = siteWith('team-managed', { change: (made) => delete made.properties['sf.workflow'] })
