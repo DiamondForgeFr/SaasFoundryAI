@@ -728,6 +728,7 @@ describe.each(STYLES)('workflow-cli.sh spike search and revive, a ticket written
       beforeEach(() => {
         writeFileSync(path.join(dir, 'guarded-12'), 'In progress')
         wrapBoard(`if [ "$1" = status ] && [ -f "$here/unread" ]; then exit 1; fi
+if [ "$1" = capabilities ] && [ -f "$here/lacks" ]; then "$real" "$@" | jq -c --arg c "$(cat "$here/lacks")" '(.commands, .optional[]) |= map(select(. != $c))'; exit; fi
 if [ "$1 $3" = "status --json" ]; then
   jq -nc --arg s "$(cat "$here/status-12")" --arg r "$(cat "$here/guarded-12")" '{status: $s, record: {status: $r, at: "2026-12-26T10:00:00Z"}, drift: (if $s == $r then null else "moved" end)}'
   exit
@@ -765,6 +766,44 @@ fi`)
         // The workflow had carried the decision out: finishing it again could have no transition to go there
         expect((await revive()).code).toBe(0)
         expect([issue().state, status(), guarded(), await moved()]).toEqual(['OPEN', 'In progress', 'In progress', false])
+      })
+
+      // #1579: what the warning names has to work on the ticket as it is
+      it.each([
+        ['park', 'Backlog'],
+        ['drop', 'Done']
+      ])('after a %s, to In progress, is told of the revival, or of the board alone where there is none', async (word, left) => {
+        await decide([word, '--reason', 'Not now'])
+        move('In progress')
+        const told = (await run(['status', id])).stderr
+        expect(told).toContain(`(${word}) stands: workflow-cli.sh spike revive ${id} --reason`)
+        expect(told).toContain(`To go back: move it back to '${left}' in Jira itself\n`)
+        expect(told).not.toMatch(/To keep it|update-status/)
+
+        writeFileSync(path.join(dir, 'lacks'), 'close-ticket')
+        const alone = (await run(['status', id])).stderr
+        expect(alone).toContain(`To go back: move it back to '${left}' in Jira itself\n`)
+        expect(alone).not.toMatch(/To keep it|update-status|spike revive/)
+      })
+
+      it('after a go, to In progress, is sent back to where it was: its ticket carries on', async () => {
+        await decide(['go', '--drafting', 'new', '--reason', 'Yes'])
+        move('In progress')
+        const told = (await run(['status', id])).stderr
+        expect(told).toContain("To go back: move it back to 'Done' in Jira itself\n")
+        expect(told).not.toMatch(/To keep it|update-status|spike revive/)
+      })
+
+      it('with a decision the workflow never carried out, on a board that has none, names no move it refuses', async () => {
+        writeFileSync(path.join(dir, 'refuses'), '')
+        expect((await run(['decide', id, 'park', '--reason', 'No', '--from', await token()])).code).toBe(1)
+        rmSync(path.join(dir, 'refuses'))
+        move('Backlog')
+        writeFileSync(path.join(dir, 'lacks'), 'close-ticket')
+        const told = (await run(['status', id])).stderr
+        expect(told).toContain("To go back: move it back to 'In progress' in Jira itself\n")
+        expect(told).not.toContain('"In progress"')
+        expect((await run(['update-status', id, 'In progress'])).code).toBe(2)
       })
 
       it('is not taken for carried out when the workflow never took it where the decision ends', async () => {

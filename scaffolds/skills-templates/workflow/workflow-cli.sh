@@ -705,12 +705,28 @@ warn_drift() {
   else
     if [[ -z "$TICKET_STATUS" ]]; then
       echo "  To keep it: map that status in .saasfoundry.json first." >&2
-    else
+    elif ! explain_kept_spike "$ticket" >&2; then
       echo "  To keep it: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\", whose guards then run from '${TICKET_FROM}'." >&2
     fi
     echo "  To go back: $(drift_way_back "$ticket")" >&2
   fi
   explain_no_transition "$ticket"
+}
+
+# A spike somebody dragged where no update-status may keep it: says what does, if anything, and returns 0. Returns 1 for any other ticket, and for
+# a spike that owes its decision on a board that takes one, whose refusal names that decision.
+explain_kept_spike() {
+  local ticket=$1 decided
+  ticket_is_spike "$ticket" || return 1
+  ! (check_spike_guard "$ticket" "$TICKET_STATUS") >/dev/null 2>&1 || return 1
+  # Going back is then the only way there is
+  spike_has_decision || return 0
+  decided=$(read_standing_decision "$ticket" 2>/dev/null) || return 1
+  case "$decided" in
+    "") return 1 ;;
+    go) ;; # its ticket carries on: no command takes it up again
+    *) echo "  To take it up again, on the developer's word, since their decision (${decided}) stands: $(revive_usage_line "$ticket")" ;;
+  esac
 }
 
 # The type is read for the advice alone, where a drift is told and only in a project that has spikes
@@ -739,14 +755,19 @@ drafting_way() {
 # testing or its review goes back to neither
 drift_way_back() {
   local first
-  # With no decision to leave it by, In progress takes no spike, and an earlier status is open to the command (check_spike_guard)
-  if ! spike_has_decision && ticket_is_spike "$1" && spike_owes_decision "$1"; then
+  # With no decision to leave it by, In progress takes no spike, and an earlier status is open to the command (check_spike_guard), but for a
+  # spike whose decision stands: no command moves that one
+  if ! spike_has_decision && ticket_is_spike "$1"; then
     first=$(manifest_statuses | head -n 1)
-    echo "run${TICKET_MOVE_COMMAND} $1 \"${first:-Backlog}\""
+    if spike_owes_decision "$1"; then
+      printf 'run %s %s "%s"\n' "$TICKET_MOVE_COMMAND" "$1" "${first:-Backlog}"
+    else
+      echo "move it back to '${TICKET_FROM}' in $(board_name) itself"
+    fi
     return 0
   fi
   if [[ "$(status_slug "$TICKET_FROM")" != in-progress ]] && ticket_is_spike "$1"; then
-    if is_epic_barred_target "$TICKET_FROM" && spike_has_decision; then
+    if is_epic_barred_target "$TICKET_FROM"; then
       echo "run ${TICKET_MOVE_COMMAND} $1 \"In progress\", since a spike never goes to '${TICKET_FROM}'"
       return 0
     fi
@@ -2754,6 +2775,18 @@ revive_usage_line() {
   echo "workflow-cli.sh spike revive $1 --reason <what changed since> --from <token>"
 }
 
+# The word of the decision that stands on a spike, nothing when none does. Run it in $(...): it exits, 3 when the record could not be read, 1 when
+# it was and is damaged.
+read_standing_decision() {
+  make_spike_tmp
+  read_spike_records "$1" || exit 3
+  check_spike_damage "$1" || exit 1
+  [[ -n "$SPIKE_TOKEN" ]] || exit 0
+  require_spike_sections "$1" || exit 1
+  spike_section "$SPIKE_TMP/current.md" Decision >"$SPIKE_TMP/decided.md"
+  decide_field Decision
+}
+
 # A spike whose decision stands does not go back to work through update-status, which would leave the record saying drop. A record that
 # cannot be read stops the move, but for two spikes that are neither closed nor Done, with a warning: one whose adapter has no command to read
 # it (one older than the contract cannot say which of the two it is), and one In progress on a board that has no decision to leave it by. Only a
@@ -2766,15 +2799,7 @@ check_spike_revival_guard() {
     return
   fi
   # 3: the adapter gave no record. One that was read and is damaged, or lost a section, stops the move whatever the adapter
-  decided=$(
-    make_spike_tmp
-    read_spike_records "$ticket" || exit 3
-    check_spike_damage "$ticket" || exit 1
-    [[ -n "$SPIKE_TOKEN" ]] || exit 0
-    require_spike_sections "$ticket" || exit 1
-    spike_section "$SPIKE_TMP/current.md" Decision >"$SPIKE_TMP/decided.md"
-    decide_field Decision
-  ) || status=$?
+  decided=$(read_standing_decision "$ticket") || status=$?
   if [[ "$status" -ne 0 ]]; then
     if [[ "$status" -eq 3 && "$ADAPTER_CONTRACT_STATE" == legacy ]]; then
       let_unread_decision_through "$ticket" "is older than this script and did not answer"
