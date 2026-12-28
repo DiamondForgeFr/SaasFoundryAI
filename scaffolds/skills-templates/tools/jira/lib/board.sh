@@ -137,7 +137,13 @@ JIRA_DRIFT_JQ='
     if type == "object" and (.status | type == "string" and (ascii_downcase | IN($mapping.statuses[].logical | ascii_downcase)))
       and (.at | type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z"))
       and (.by | type == "string" and test("\\A[a-z][a-z0-9-]{0,31}\\z"))
-    then {status, at, by} else null end;
+    # Why it was closed, for a move to Done made by a closing (jira_close of lib/move.sh). Any other move writes a whole new record, without it
+    then {status, at, by} + (if .reason | IN("completed", "not_planned", "duplicate") then {reason} else {} end) else null end;
+  # The reason of a closed ticket, null for an open one. The record speaks for the status Jira holds only while both name the same one
+  def closed_as($state; $status; $record):
+    if $state != "CLOSED" then null
+    elif $record.reason != null and ($record.status | ascii_downcase) == ($status | ascii_downcase) then $record.reason
+    else "completed" end;
   # The status of the workflow an id stands for, "" for none
   def logical_status($id): first($mapping.statuses[] | select(.id == $id) | .logical) // "";
   def drift($status; $record):
@@ -200,14 +206,14 @@ jira_show_complexity() {
 }
 
 # The type decides which guards run, so the property `sf` is never believed alone: it only chooses between the logical types of the Jira type the ticket has.
-# A sub-task has one Jira type for every logical one, and is never an Epic. The mapping holds one spelling of each name, and gives sf-epic and sf-spike an id
+# A sub-task has one Jira type for every logical one, and is never an Epic, nor a spike, which `decide` closes with no review. The mapping holds one spelling of each name, and gives sf-epic and sf-spike an id
 # of their own, so no property and no order of the workflow can hide them.
 # shellcheck disable=SC2016
 JIRA_TYPE_JQ='
   .issuetype as $id
   | (.properties.sf | if type == "object" and (.type | type) == "string" then .type | ascii_downcase else null end) as $wanted
   | ([$declared[] | select(ascii_downcase == $wanted)][0]) as $own
-  | (if $id == $mapping.subtaskType then (if $own != null and $wanted != "sf-epic" then $own else "sf-task" end)
+  | (if $id == $mapping.subtaskType then (if $own != null and ($wanted | IN("sf-epic", "sf-spike") | not) then $own else "sf-task" end)
      else [$mapping.types[] | select(.id == $id) | .logical] as $same
        # The order of the workflow, then a type that is mapped and not declared: sf-epic is still an Epic there
        | first(($own | select(. != null)), $declared[], $same[] | select(. as $name | $same | index($name))) // null

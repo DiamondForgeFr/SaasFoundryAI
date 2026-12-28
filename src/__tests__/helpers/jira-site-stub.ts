@@ -47,6 +47,11 @@ const PERSONAL = {
 }
 const PRIVATE = [TOKEN, EMAIL, SETUP_TOKEN, SETUP_EMAIL, 'dummy-setup-id', 'placeholder-site', CLOUD, 'Dummy Person', 'dummy-account-id', 'Message localise']
 
+/** Somebody as Jira gives them. No spec may read their account in what a command prints. */
+const personOf = (who: SitePerson | null | undefined): unknown =>
+  who === null ? null : who === undefined ? { ...PERSONAL, accountType: 'atlassian' } : { ...PERSONAL, accountId: `dummy-account-id-${who}`, accountType: who }
+const NOW = '2026-12-26T10:00:00.000+0100'
+
 export type Kind = 'team-managed' | 'company-managed'
 export type Preset = 'solo' | 'team'
 
@@ -83,13 +88,23 @@ export interface SiteIssue {
   failing?: string[]
   /** An ADF document, null for none. */
   description?: unknown
+  /** Who created it: the account of the token without one, null for nobody. */
+  creator?: SitePerson | null
+  /** As Jira writes a date, with the offset of the account. */
+  created?: string
+  updated?: string
   /** The oldest first. */
   comments?: SiteComment[]
 }
+/** Somebody else than the account of the token, by the kind of its account: a person of the site, an app, or a customer of a service desk. */
+export type SitePerson = 'atlassian' | 'app' | 'customer'
 export interface SiteComment {
   id: string
   /** An ADF document. */
   body: unknown
+  /** Who wrote it, and who edited it last: the account of the token without one, null for nobody. */
+  author?: SitePerson | null
+  updateAuthor?: SitePerson | null
 }
 /** A status (with a header or a body), a 200 with this body, or a 200 with this text as it is: an empty, cut or doubled body, or a page. */
 export type SiteAnswer = number | { body: unknown; status?: number; headers?: Record<string, string> } | { raw: string }
@@ -417,6 +432,9 @@ function fieldsOf(site: Site, key: string, issue: SiteIssue): Record<string, unk
     subtasks: Object.keys(site.issues)
       .filter((child) => site.issues[child].parent === key && isSubtask(site, site.issues[child]))
       .map((child) => linked(site, child)),
+    creator: personOf(issue.creator),
+    created: issue.created ?? NOW,
+    updated: issue.updated ?? issue.created ?? NOW,
     assignee: PERSONAL
   }
 }
@@ -424,7 +442,7 @@ const only = (from: Record<string, unknown>, wanted: string[]): Record<string, u
 
 /** What the adapter may send to the search, and nothing else: another JQL, or a list of ids Jira does not take, is refused. */
 const JQL =
-  /^(?:parent = "([A-Z]+-\d+)"|parent in \(("[A-Z]+-\d+"(?:,"[A-Z]+-\d+"){0,49})\)|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m"| AND issuetype in \((\d+(?:,\d+)*)\)| AND \((text ~ "\\"FR-[A-Z0-9-]+\\""(?: OR text ~ "\\"FR-[A-Z0-9-]+\\"")*)\))?)(?: ORDER BY key)?$/
+  /^(?:parent = "([A-Z]+-\d+)"|parent in \(("[A-Z]+-\d+"(?:,"[A-Z]+-\d+"){0,49})\)|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m"| AND \((text ~ "\\"FR-[A-Z0-9-]+\\""(?: OR text ~ "\\"FR-[A-Z0-9-]+\\"")*)\))?(?: AND issuetype in \((\d+(?:,\d+)*)\))?(?: AND updated >= "-(\d+)m")?)(?: ORDER BY key| ORDER BY created DESC)?$/
 /** The words of an ADF document a reader sees. The address a link leads to is not one: Atlassian does not say that its search knows it. */
 export const wordsOf = (node: unknown): string => {
   const { text = '', content = [] } = (node ?? {}) as { text?: string; content?: unknown[] }
@@ -439,7 +457,7 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
   const jql = JQL.exec(asked?.jql ?? '')
   const known = asked?.reconcileIssues ?? []
   if (!asked || !jql || known.length > 50 || known.some((id) => !Number.isInteger(id))) return 400
-  const [, parent, parents, ids, project, status, types, phrases] = jql
+  const [, parent, parents, ids, project, status, phrases, types, minutes] = jql
   const wanted = [...(phrases ?? '').matchAll(/\\"(FR-[A-Z0-9-]+)\\"/g)].map(([, id]) => id.toLowerCase())
   // As documented, `text` is the title, the description and the comments
   const says = ({ summary, description, comments = [] }: SiteIssue): string => [summary, wordsOf(description), ...comments.map(({ body }) => wordsOf(body))].join(' ').toLowerCase()
@@ -464,9 +482,11 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
             : key.startsWith(`${project}-`) &&
               (status === undefined || issue.status === status) &&
               (types === undefined || types.split(',').includes(issue.type)) &&
+              (minutes === undefined || Date.now() - Date.parse((issue.updated ?? issue.created ?? NOW).replace(/(\d\d)$/, ':$1')) <= Number(minutes) * 60_000) &&
               // A phrase is made of whole words: FR-A-1 is not in FR-A-12
               (wanted.length === 0 || wanted.some((phrase) => new RegExp(`(?<![a-z0-9])${phrase}(?![a-z0-9])`).test(says(issue))))
     )
+  if (asked.jql.endsWith('created DESC')) found.sort((a, b) => (b.issue.created ?? NOW).localeCompare(a.issue.created ?? NOW))
   const size = Math.min(asked.maxResults ?? 50, site.searchPageSize)
   const page = found.slice(from, from + size)
   return {
@@ -537,7 +557,15 @@ function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAns
 }
 
 /** One comment as Jira gives it, with the person who wrote it. */
-const commentAnswer = ({ id, body }: SiteComment): unknown => ({ self: PERSONAL.self, id, author: PERSONAL, updateAuthor: PERSONAL, body, created: '2026-12-26T10:00:00.000+0100', jsdPublic: true })
+const commentAnswer = ({ id, body, author, updateAuthor }: SiteComment): unknown => ({
+  self: PERSONAL.self,
+  id,
+  author: personOf(author),
+  updateAuthor: personOf(updateAuthor === undefined ? author : updateAuthor),
+  body,
+  created: NOW,
+  jsdPublic: true
+})
 
 /** One page of the comments of an issue, the oldest first. */
 function commentPage(site: Site, asked: string, query: URLSearchParams): SiteAnswer {
@@ -585,11 +613,13 @@ export function allowMoves(site: Site, key = 'PROJ-12'): Site {
     return 204
   }
   site.writes[`PUT ${at}/properties/sf.workflow`] = (body, current) => {
-    const { status, at: date, by } = body as Record<string, string>
-    if (keysOf(body) !== 'status,at,by' || by !== 'workflow-cli' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(date)) throw new Error('the record is {status, at, by}')
+    const { status, at: date, by, reason } = body as Record<string, string>
+    const closing = keysOf(body) === 'status,at,by,reason' && status === 'Done' && ['completed', 'not_planned'].includes(reason)
+    if ((keysOf(body) !== 'status,at,by' && !closing) || by !== 'workflow-cli' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(date))
+      throw new Error('the record is {status, at, by}, with the reason of a closing')
     if (Math.abs(Date.now() - Date.parse(date)) > 120_000) throw new Error(`the record is dated ${date}`)
     const known = 'sf.workflow' in issueOf(current).properties
-    issueOf(current).properties['sf.workflow'] = { status, at: date, by }
+    issueOf(current).properties['sf.workflow'] = { status, at: date, by, ...(closing ? { reason } : {}) }
     return known ? 200 : 201
   }
   site.writes[`PUT ${at}?returnIssue=true`] = (body, current) => {
@@ -702,6 +732,7 @@ export function allowCreations(site: Site, { late = true, change }: { late?: boo
       status: initial.to,
       type: fields.issuetype.id,
       labels: fields.labels ?? [],
+      created: new Date().toISOString().replace('Z', '+0000'),
       ...(fields.parent ? { parent: fields.parent.key } : {}),
       properties: Object.fromEntries(properties.map((property) => [property.key, property.value]))
     }

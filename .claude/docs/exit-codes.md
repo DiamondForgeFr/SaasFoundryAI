@@ -55,10 +55,11 @@ an adapter that lacks a core command every move of a ticket reads (`update-statu
 lacks are a `warn`.
 
 The Jira adapter (#1578, #1579) declares the core, the creations, `add-to-project`, `get-ticket`, `edit-ticket`, `comment`, `list`, `set-complexity`, `get-complexity`, `link-subtask`,
-`unlink-subtask`, `list-children`, `inspect-srs-tickets` and `normal-text` (the capability `text`: a tool that declares none gives a text back as it is). So these exit `2` on a Jira project, with
-nothing sent to Jira: `create-ticket spike`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike` and `decide`. `jira-cli.sh whoami`, `credentials`, `verify`,
-`describe`, `provision` and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is
-refused whole until `sf update` refreshes it.
+`unlink-subtask`, `list-children`, `inspect-srs-tickets`, `find-tickets`, `close-ticket` and `normal-text` (the capability `text`: a tool that declares none gives a text back as it is). So these exit
+`2` on a Jira project, with nothing sent to Jira: `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike convert` and `decide park --until-milestone`. `close-ticket`
+exits `2` without the marker `workflow-cli.sh` sets, and `1` when the ticket is not read back as closed for that reason. `find-tickets` exits `0` with `complete: false` when a ticket could be missing.
+`jira-cli.sh whoami`, `credentials`, `verify`, `describe`, `provision` and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than
+that has one with no `capabilities`: it is refused whole until `sf update` refreshes it.
 
 A creation on Jira exits `0` when the ticket was read back as it was asked, and `2` when it was refused before the ticket was sent. Exit `1` is one of three things, which its message names: nothing
 was created (a wrong usage, a parent that is not found, a refusal of Jira), a ticket may exist (the answer was lost and the ticket was not found by its random number: no key is printed, so look in
@@ -330,7 +331,8 @@ another revision than the current one, a `go` asks for a delivery ticket the SRS
 to a ticket or a ticket says it comes from this very decision, `--finish` names another decision than the recorded one or the brainstorm changed after it, the decision is longer than a comment may be,
 or it runs in a delegated worktree. It exits `1` for a call that cannot be used (its options, an empty text, a condition that cannot wake the spike up), for a read that failed, and for a decision that
 is recorded and not carried out to its end (a created ticket that still lacks its board place, type or complexity, or two runs that each created one, included): the message then says what was done and
-names the `--finish` command. A decision that was already carried out exits `0`.
+names the `--finish` command. A decision that was already carried out exits `0`. A Decision section edited by hand, and a ticket where words were typed on the line that names its decision, exit `1`
+with the lines to put back, before anything is written; `update-status` exits `2` for the first.
 
 `workflow-cli.sh spike search` (#1531) exits `0` once every spike was read, whether one matches or none does. It exits `1` for a call with no word, and whenever something was not read: the list failed
 or was cut short, a spike could not be read, a record is damaged. What it found is still printed, and stderr says what is missing. It exits `2` when the adapter lacks a command it needs.

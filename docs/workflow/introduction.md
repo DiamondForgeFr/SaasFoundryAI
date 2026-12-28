@@ -95,12 +95,12 @@ after changing statuses.
 
 ## Tool support in v1
 
-| Surface         | v1 status                                                                                                                  |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Projects | Complete delivery contract, including native sub-issues, statuses, milestones and pull-request guards                      |
-| Jira            | In part: [tickets go through the workflow, without milestones or spikes yet](/skills/tool-skills#what-works-on-jira-today) |
-| Linear          | Experimental adapter; not full parity with the GitHub contract                                                             |
-| Notion          | Complete SRS backend, not a complete v1 workflow tracker                                                                   |
+| Surface         | v1 status                                                                                                        |
+| --------------- | ---------------------------------------------------------------------------------------------------------------- |
+| GitHub Projects | Complete delivery contract, including native sub-issues, statuses, milestones and pull-request guards            |
+| Jira            | In part: [tickets go through the workflow, without milestones yet](/skills/tool-skills#what-works-on-jira-today) |
+| Linear          | Experimental adapter; not full parity with the GitHub contract                                                   |
+| Notion          | Complete SRS backend, not a complete v1 workflow tracker                                                         |
 
 The workflow core remains tool-neutral, but neutral interfaces do not imply equal adapter maturity. See [Connect your tools](/features/your-tools) for the detailed matrix.
 

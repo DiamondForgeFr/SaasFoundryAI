@@ -18,7 +18,7 @@ JIRA_SRS_BATCH=25
 JIRA_SRS_FRS=20
 # How many Epics one search asks the children of
 JIRA_SRS_PARENTS=50
-JIRA_SRS_FIELDS='"summary","description","status","labels","parent","issuetype","project"'
+JIRA_SRS_FIELDS='"summary","description","status","labels","parent","issuetype","project","creator"'
 
 # On stdin, an FR id then the address of its page, a line each. The identity of a page is the one of github-projects-cli.sh: the id Notion gives it, which
 # stays when it is renamed, or its address.
@@ -40,7 +40,7 @@ JIRA_SRS_SEARCHES_JQ='
 
 # What one ticket says of the FRs, with whether it names one of them. The body goes no further.
 # shellcheck disable=SC2016
-JIRA_SRS_TICKET_JQ="$JIRA_DRIFT_JQ"'
+JIRA_SRS_TICKET_JQ="$JIRA_DRIFT_JQ $JIRA_AUTHOR_JQ"'
   def own($name): .fields | if has($name) then .[$name] else error("missing") end;
   def srs_ticket($requests; $home):
     . as $issue
@@ -49,6 +49,7 @@ JIRA_SRS_TICKET_JQ="$JIRA_DRIFT_JQ"'
     | ($title + "\n" + $body) as $whole
     | ($whole | ascii_downcase) as $low
     | (own("status") | .id | id) as $status
+    | (if (own("status") | .statusCategory.key | shape("string")) == "done" then "CLOSED" else "OPEN" end) as $state
     | {issuetype: (own("issuetype") | .id | id), properties: (.properties // {} | shape("object"))} as $typed
     | {
         id: (.id | id),
@@ -58,14 +59,14 @@ JIRA_SRS_TICKET_JQ="$JIRA_DRIFT_JQ"'
         ticket: {
           number: (.key | ticket),
           title: $title,
-          state: (if (own("status") | .statusCategory.key | shape("string")) == "done" then "CLOSED" else "OPEN" end),
-          stateReason: null,
+          state: $state,
+          stateReason: closed_as($state; logical_status($status); $typed.properties["sf.workflow"] | record),
           # Never null, as in lib/text.sh: a reader takes null for a ticket that is not on the board
           boardStatus: (logical_status($status) | if . == "" then "not mapped: \($status)" else . end),
           parentNumber: (.fields.parent | if . == null then null else .key | ticket end),
           issueType: ($typed | ('"$JIRA_TYPE_JQ"') | if . == "" then null else fromjson | .name end),
-          # Jira has no word for a member of the project, and an address would name the site
-          authorAssociation: null,
+          # The one who created it: the reporter can be changed. An address would name the site
+          authorAssociation: association([.fields.creator]),
           url: null,
           # The GitHub adapter does not say it: spawn reads a field that is absent as not known
           complexity: ([own("labels")[] | ascii_downcase | select(IN("complexity:bug", "complexity:low", "complexity:medium", "complexity:complex")) | ltrimstr("complexity:")] | .[0]),
@@ -73,8 +74,7 @@ JIRA_SRS_TICKET_JQ="$JIRA_DRIFT_JQ"'
           frIds: ([$whole | [splits("https?://[^\\]\\[()<>[:space:]]+")] | join(" ") | scan("FR-(?:[A-Za-z0-9]+-)+[0-9]+"; "i") | ascii_upcase] | unique),
           amends: ([$body | scan("\\A<!--[[:space:]]*sf-srs-amendment:[[:space:]]*#?([A-Z][A-Z0-9_]+-[1-9][0-9]*|[0-9]+)[[:space:]]*-->")] | .[0][0]?)
         }
-      }
-    | if .ticket.state == "CLOSED" then .ticket.stateReason = "completed" else . end;'
+      };'
 
 # The Epics whose children are read, some on each line as they stand inside a JSON string, then "end". The children of the parent are searched already
 JIRA_SRS_EPICS_JQ='.parent as $parent | .size as $size | ([.read[][] | select(.named and .ticket.issueType == "sf-epic" and (.away | not)) | .ticket.number | select(. != $parent)] | unique)
@@ -100,11 +100,11 @@ jira_srs_usage() {
   jira_die "usage: jira-cli.sh inspect-srs-tickets <parent|--no-parent> --fr <FR-ID>=<page-url> [--fr ...] [--with-parent]"
 }
 
-# jira_srs_read <ids>: adds the tickets with these ids to `read`, as Jira holds them now
-jira_srs_read() {
-  local alone='' missing filter="$JIRA_MAPPING as \$mapping | $JIRA_DECLARED as \$declared | $JIRA_SRS_TICKET_JQ srs_ticket($requests; \"$JIRA_KEY\")"
+# jira_read_now <ids>: adds the tickets with these ids to `read`, as Jira holds them now: _read_fields and _read_properties of each, cut by _read_filter
+jira_read_now() {
+  local alone='' missing
   _refusable=yes
-  if jira_search "id in ($1)" "$JIRA_SRS_FIELDS" "$1" "$filter" '"sf"'; then
+  if jira_search "id in ($1)" "$_read_fields" "$1" "$_read_filter" "$_read_properties"; then
     read+=",${JIRA_FOUND:1:$((${#JIRA_FOUND} - 2))}"
     # A search that does not give one back, whatever the reason, does not say that it is gone
     missing="$(printf '%s' "$JIRA_FOUND" | jq -r --arg ids "$1" '($ids | split(",")) - [.[][].id] | "=" + join(",")' 2>/dev/null)" && [[ "$missing" == =* ]] || jira_die "the tickets could not be put together (jq failed)"
@@ -115,24 +115,25 @@ jira_srs_read() {
   fi
   _refusable=''
   [[ -n "$missing" ]] || return 0
-  jira_read_alone "$missing" "${JIRA_SRS_FIELDS//\"/}" "$filter" sf
+  jira_read_alone "$missing" "${_read_fields//\"/}" "$_read_filter" "${_read_properties//\"/}"
   [[ -z "$alone" ]] || read+=",[${alone#,}]"
 }
 
-# jira_srs_read_all <ids>: the same for ids in lists of JSON, but for the tickets `read` already holds
-jira_srs_read_all() {
+# jira_read_all_now <ids>: the same for ids in lists of JSON, but for the tickets `read` already holds
+jira_read_all_now() {
   local batches ids
   batches="$(printf '%s' "{\"size\":$JIRA_SRS_BATCH,\"ids\":[$1],\"read\":[${read#,}]}" | jq -r "$JIRA_SRS_IDS_JQ" 2>/dev/null)" || batches=''
   [[ "$batches" == end || "$batches" == *$'\n'end ]] || jira_die "the tickets could not be put in order (jq failed)"
   while IFS= read -r ids; do
     [[ "$ids" != end ]] || break
-    jira_srs_read "$ids"
+    jira_read_now "$ids"
   done < <(printf '%s\n' "$batches")
 }
 
 jira_inspect_srs() {
   local parent='' with=false lines='' id page requests searches jql epics epic own='null' found='' read='' away
   local _recent _recent_ids _recent_keys _recent_why _sent_ids _sent_why _refusable='' _token_checked=''
+  local _read_fields="$JIRA_SRS_FIELDS" _read_properties='"sf","sf.workflow"' _read_filter
   [[ $# -ge 3 ]] || jira_srs_usage
   # What is asked can be wrong only before the first call
   JIRA_LEFT_CODE=2
@@ -164,6 +165,7 @@ jira_inspect_srs() {
   epics="$(printf '%s' "$JIRA_MAPPING" | jq -r '[.types[] | select(.logical == "sf-epic") | .id] | unique | join(",")' 2>/dev/null)" && [[ "$epics" =~ ^[0-9]+(,[0-9]+)*$ ]] || jira_die "the type of an Epic could not be read from workflow.jira. Nothing was sent."
   jira_resolve_credentials
 
+  _read_filter="$JIRA_MAPPING as \$mapping | $JIRA_DECLARED as \$declared | $JIRA_SRS_TICKET_JQ srs_ticket($requests; \"$JIRA_KEY\")"
   JIRA_DIE_NOTE="The tickets that may hold these FRs were not all read. This is a failure, not an empty list: create no ticket for them."
   # First, so that a ticket created meanwhile by this clone is either in one of the lists or found by the search that follows
   jira_sent_settle || jira_die "$_sent_why"
@@ -184,7 +186,7 @@ jira_inspect_srs() {
   found+=",$JIRA_FOUND"
 
   JIRA_FACT_INCLUDE="$JIRA_ADF"
-  jira_srs_read_all "$own$found"
+  jira_read_all_now "$own$found"
 
   # The Stories of the Epics that link one of the pages, whatever id their FR had when they were created
   epics="$(printf '%s' "{\"size\":$JIRA_SRS_PARENTS,\"parent\":$([[ -n "$parent" ]] && printf '"%s"' "$parent" || printf null),\"read\":[${read#,}]}" | jq -r "$JIRA_SRS_EPICS_JQ" 2>/dev/null)" || epics=''
@@ -195,7 +197,7 @@ jira_inspect_srs() {
     jira_search "parent in ($epic) ORDER BY key" '"id"' '' '.id | id'
     found+=",$JIRA_FOUND"
   done < <(printf '%s\n' "$epics")
-  jira_srs_read_all "$found"
+  jira_read_all_now "$found"
 
   JIRA_ANSWER="$(printf '%s' "{\"parent\":$([[ -n "$parent" ]] && printf '"%s"' "$parent" || printf null),\"withParent\":$with,\"read\":[${read#,}]}" | jq -r "$JIRA_SRS_ANSWER_JQ" 2>/dev/null)" || JIRA_ANSWER=''
   [[ "$JIRA_ANSWER" == *$'\n['*']' ]] || jira_die "the tickets could not be put together: the parent was not given, or jq failed"

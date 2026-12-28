@@ -19,13 +19,20 @@ JIRA_COMMENT_LIMIT=32767
 # A longer text is not even converted
 JIRA_COMMENT_MAX_BYTES=1048576
 
+# The one place that says whose text is believed: a revision of a spike, a sync comment, a ticket that says which decision created it. In the words of the
+# contract, MEMBER is believed and NONE is not. Every person of the site with an Atlassian account is: commenting takes a permission of the project. An app, a
+# customer of a service desk and nobody (Jira can let people comment without an account) are not, neither as the author nor as the last one who edited.
+# shellcheck disable=SC2016
+JIRA_AUTHOR_JQ='
+  def association($people): if ($people | length > 0 and all(.[]; type == "object" and .accountType == "atlassian")) then "MEMBER" else "NONE" end;'
+
 # One page. Each one after the first starts on the last comment already read: when another one is there, a comment was deleted meanwhile, and one that nobody
 # read has taken its place. A comment added meanwhile comes at the end, and `total` counts it.
 # shellcheck disable=SC2016
-JIRA_COMMENTS_JQ='
+JIRA_COMMENTS_JQ="$JIRA_AUTHOR_JQ"'
   def comments($start; $last; $before):
     (.startAt | shape("number")) as $at | (.total | shape("number")) as $total
-    | [.comments | shape("array")[] | {id: (.id | id), body: (.body | shape("object") | to_markdown)}]
+    | [.comments | shape("array")[] | {id: (.id | id), body: (.body | shape("object") | to_markdown), authorAssociation: association([.author, .updateAuthor])}]
     | (if $last == "" then . else .[1:] end) as $new
     | ($before + ($new | length)) as $read
     | if $at != $start or ($last != "" and .[0].id != $last) then error("another page")
@@ -50,24 +57,24 @@ jira_read_comments() {
   JIRA_COMMENTS="[${JIRA_COMMENTS#,}]"
 }
 
-# Who wrote a comment is not told: Jira has no word for a member of the project, and an account is not printed. The address would name the site.
+# Who wrote a comment is told by its association alone: an account is not printed. The address would name the site.
 # `revision` stands for the title and the description that were read: `edit-ticket --if-revision` writes only while the ticket still has them. `bodyLocked`
 # names what edit-ticket would destroy in the description, and is left out when there is nothing.
 # shellcheck disable=SC2016
-JIRA_TICKET_JQ='
-  .mapping as $mapping | [.pages[].data.comments[]] as $comments
+JIRA_TICKET_JQ=".mapping as \$mapping | $JIRA_DRIFT_JQ"'
+  [.pages[].data.comments[]] as $comments
   | if ($comments | map(.id) | length != (unique | length)) then error("a comment twice") else .issue end
   | {
       number: .key,
       title: .summary,
       body,
       state: .status.state,
-      stateReason: (if .status.state == "CLOSED" then "completed" else null end),
+      stateReason: closed_as(.status.state; logical_status(.status.id); .properties["sf.workflow"] | record),
       url: null,
       labels,
       # Never null: a reader takes null for a ticket nobody started, and a Story in progress would have its body rewritten
       boardStatus: (.status.id as $id | first($mapping.statuses[] | select(.id == $id) | .logical) // "not mapped: \($id)"),
-      comments: [$comments[] | {body, authorAssociation: null}],
+      comments: [$comments[] | {body, authorAssociation}],
       revision: $revision
     } + (if .locked == [] then {} else {bodyLocked: .locked} end)'
 
@@ -102,7 +109,7 @@ jira_show_ticket() {
     return 0
   fi
 
-  jira_issue "$_ticket" summary,description,status,labels '' "{key, status, labels, $JIRA_CONTENT_JQ} | tojson"
+  jira_issue "$_ticket" summary,description,status,labels sf.workflow "{key, status, labels, properties, $JIRA_CONTENT_JQ} | tojson"
   jira_revision "$JIRA_ANSWER"
   JIRA_DIE_NOTE="The comments of $_ticket were not all read. This is a failure, not a ticket with none."
   jira_read_comments "$_ticket"

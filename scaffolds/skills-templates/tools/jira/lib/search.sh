@@ -24,12 +24,17 @@ JIRA_PAGE_JQ="$JIRA_ISSUE_JQ"'
     | {next: $next, issues: [.issues | shape("array")[] | cut]};'
 
 # The JQL is given as it stands inside a JSON string. The ids, 50 at most, are the issues whose current state Jira must read: its index alone is late.
-# A caller that can do without the ids sets _refusable: a 400 then returns 1 instead of ending the script.
+# A caller that can do without the ids sets _refusable: a 400 then returns 1 instead of ending the script. One that says when its answer is not whole sets
+# _partial: a search with too many pages then stops there, with _cut set.
 jira_search() {
   local lines next=null seen=$'\n' pages=0
   JIRA_FOUND=''
   while :; do
-    [[ "$pages" -lt "$JIRA_MAX_PAGES" ]] || jira_die "the search has more than $JIRA_MAX_PAGES pages"
+    if [[ "$pages" -ge "$JIRA_MAX_PAGES" ]]; then
+      [[ -n "${_partial:-}" ]] || jira_die "the search has more than $JIRA_MAX_PAGES pages"
+      _cut=yes
+      break
+    fi
     pages=$((pages + 1))
     jira_fact "$JIRA_PAGE_JQ page($4)" POST /rest/api/3/search/jql \
       "{\"jql\":\"$1\",\"fields\":[$2],\"maxResults\":100${3:+,\"reconcileIssues\":[$3]}${5:+,\"properties\":[$5]}$([[ "$next" == null ]] || printf ',"nextPageToken":%s' "$next")}"

@@ -130,9 +130,7 @@ function logBoardLeftAlone(report: SpikeTypeReport): void {
   if (board === 'unsupported-host') warn('The board of workflow.projectUrl is not on github.com, the only host the board scripts read: create-ticket spike refuses on this board.')
   if (board === 'no-organisation') warn('The board belongs to a personal account, and GitHub has issue types in organisations only: create-ticket spike refuses on this board.')
   if (board === 'other-tool' && report.tool === 'jira')
-    warn(
-      `sf update creates no issue type in Jira. Run \`sf workflow use <template>\` to choose the Jira type of ${report.type}. The Jira adapter has no spike decision yet, so create-ticket spike refuses there.`
-    )
+    warn(`sf update creates no issue type in Jira. Run \`sf workflow use <template>\` to choose the Jira type of ${report.type}: create-ticket spike refuses until one is chosen.`)
   else if (board === 'other-tool') warn(`sf update creates no ticket type in ${report.tool}: give ${report.type} a type there before you open a spike.`)
 }
 

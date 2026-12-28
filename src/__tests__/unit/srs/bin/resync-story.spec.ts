@@ -1154,8 +1154,7 @@ describe('sf srs resync-story', () => {
       const story = await spawnInto({ boardStatus: 'In progress' })
       await amendRouting()
       expect((await resync()).code).toBe(0)
-      // Jira says of no author what they are to the project
-      story.comments[0].authorAssociation = null
+      story.comments[0].authorAssociation = 'MEMBER'
 
       const { code, json } = await resync()
 
@@ -1164,8 +1163,8 @@ describe('sf srs resync-story', () => {
       expect(board.writes.map((write) => write.kind)).toEqual(['comment'])
     })
 
-    it('does not take an author GitHub says nothing of for a maintainer', async () => {
-      writeManifest({ workflow: { tool: 'github-projects', statuses: STATUSES } })
+    it.each(['github-projects', 'jira'])('does not take an author %s says nothing of for one who counts', async (tool) => {
+      writeManifest({ workflow: { tool, statuses: STATUSES } })
       const story = await spawnInto({ boardStatus: 'In progress' })
       await amendRouting()
       await resync()

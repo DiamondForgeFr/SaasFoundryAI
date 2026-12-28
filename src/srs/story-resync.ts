@@ -149,30 +149,19 @@ function tokensOf(fields: FieldResult[], complexity: ComplexityPlan): string[] {
 
 /**
  * The tokens the latest sync comment of a maintainer records for this FR. The repository may be public and the marker is plain
- * text: a comment of anyone else never counts, or a stranger could keep a change from being recorded.
- * `authorsUntold`: the ticket tool never says what its authors are to the project (Jira, where the people of the site write). A comment
- * with no word on its author then counts, or every run would post the same comment again.
+ * text: a comment of anyone else never counts, or a stranger could keep a change from being recorded. On Jira it is anyone with an account of the site.
  */
-function recordedTokens(ticket: TicketRecord, frId: string, authorsUntold: boolean): Set<string> | undefined {
+function recordedTokens(ticket: TicketRecord, frId: string): Set<string> | undefined {
   for (let index = ticket.comments.length - 1; index >= 0; index--) {
     const comment = ticket.comments[index]
-    const untold = authorsUntold && comment.authorAssociation === null
-    if (!untold && !MAINTAINER_ASSOCIATIONS.has((comment.authorAssociation ?? '').toUpperCase())) continue
+    if (!MAINTAINER_ASSOCIATIONS.has((comment.authorAssociation ?? '').toUpperCase())) continue
     const match = SYNC_COMMENT.exec(comment.body.trimStart())
     if (match && sameText(match[1], frId)) return new Set(match[2].trim().split(/\s+/).filter(Boolean))
   }
   return undefined
 }
 
-export function planStory(
-  ticket: TicketRecord,
-  fresh: FreshStory,
-  frPageUrl: string,
-  statuses: string[],
-  authorsUntold = false,
-  takesComment?: (text: string) => boolean,
-  lost: string[] = []
-): StoryPlan {
+export function planStory(ticket: TicketRecord, fresh: FreshStory, frPageUrl: string, statuses: string[], takesComment?: (text: string) => boolean, lost: string[] = []): StoryPlan {
   const { mode, reason } = lockedModeOf(ticket, modeOf(ticket.boardStatus, statuses), lost)
   const marker = parseStoryBody(ticket.body, ticket.revision !== undefined).marker
   const complexity = planComplexity(complexityOf(ticket.labels), fresh, mode, marker)
@@ -197,7 +186,7 @@ export function planStory(
     }
   }
   if (tokens.length > 0) {
-    const recorded = recordedTokens(ticket, fresh.frId, authorsUntold)
+    const recorded = recordedTokens(ticket, fresh.frId)
     plan.comment = recorded && tokens.every((token) => recorded.has(token)) ? 'present' : 'would-post'
     plan.commentBody = renderSyncComment(plan, fresh, frPageUrl, takesComment)
   }
@@ -400,8 +389,6 @@ export interface ResyncRun {
   dryRun: boolean
   /** The ticket tool, as the manifest names it, for what a refusal says. */
   tool?: string
-  /** The ticket tool never says what the author of a comment is to the project. */
-  authorsUntold?: boolean
   /** Whether the ticket tool takes a comment as it is, for one that takes less than GitHub. */
   takesComment?: (text: string) => boolean
   /** Why the ticket tool cannot hold the body of the Story: it is then never rewritten, and only told by a comment. */
@@ -470,7 +457,7 @@ function stepsOf(plan: StoryPlan): string[] {
  */
 export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
   const plans = new Map<string, StoryPlan>()
-  const planOf = (ticket: TicketRecord, lost: string[] = []): StoryPlan => planStory(ticket, run.fresh, run.frPageUrl, run.statuses, run.authorsUntold, run.takesComment, lost)
+  const planOf = (ticket: TicketRecord, lost: string[] = []): StoryPlan => planStory(ticket, run.fresh, run.frPageUrl, run.statuses, run.takesComment, lost)
   try {
     for (const ref of run.refs) {
       if (ref.state === 'CLOSED') continue

@@ -205,9 +205,9 @@ One workflow tool skill is installed per project, chosen at `sf new` time:
 
 ::: info What ships today
 
-`sf-tool-github-projects` is the reference implementation of the complete delivery workflow. Jira creates tickets and moves them through it, without milestones or spikes yet. Linear remains
-experimental: its adapter does not declare its [contract](/workflow/github-integration#the-adapter-contract) yet, so `sf workflow use` and `sf new --tracker` refuse it. Notion is production-ready for
-the SRS lifecycle, but that does not make it a complete status-board adapter.
+`sf-tool-github-projects` is the reference implementation of the complete delivery workflow. Jira creates tickets and moves them through it, without milestones yet. Linear remains experimental: its
+adapter does not declare its [contract](/workflow/github-integration#the-adapter-contract) yet, so `sf workflow use` and `sf new --tracker` refuse it. Notion is production-ready for the SRS lifecycle,
+but that does not make it a complete status-board adapter.
 
 :::
 
@@ -242,7 +242,8 @@ A ticket goes through the whole workflow, from its creation to Done, with the sa
 | Edit the title or the description of a ticket                           | Works: `edit-ticket`. See [editing a ticket](#editing-a-ticket)                                                      |
 | Milestones and release lines that wait for one                          | Not yet: use the Fix versions of Jira by hand                                                                        |
 | Rewrite a Story after its FR changed (`sf srs resync-story`)            | Works. A Story whose description holds an image, a mention or a panel gets a comment instead                         |
-| Spikes: `create-ticket spike`, `spike`, `decide`                        | Not yet: `update-status` keeps a spike out of In progress. Explore it from Backlog and close it in Jira              |
+| Spikes: `create-ticket spike`, `spike`, `decide`                        | Works, once the project has a type for them. See [spikes on Jira](#spikes-on-jira)                                   |
+| Turn a ticket into a spike (`spike convert`)                            | Not yet: open a spike that links to it                                                                               |
 | Validation of a mockup                                                  | Not yet: a ticket labelled `ui` is refused on its way to the review                                                  |
 | Move a ticket by itself when its pull request leaves draft or is merged | Not yet: the job on GitHub does not sign in to Jira. Run `update-status` once the review starts, and after the merge |
 
@@ -345,8 +346,9 @@ Some texts come back written another way: `* one` as `- one`, a tab as four spac
 table alone, an indented table inside a fence. `normal-text` prints that form. A program that has to recognise its own text later writes the text as it is, and compares the normal form of both: the
 normal form itself has lost links. The command needs no credentials and calls nothing. It exits `2` when the text is not UTF-8, or passes 32,767 characters once converted.
 
-`get-ticket --json` gives every comment, or exits `1` and prints nothing. That is the case when a page cannot be read, or when a comment is deleted while it reads: run it again. It never tells who
-wrote a comment (`authorAssociation` is `null`), nor the address of the ticket. A status the workflow does not map gives `not mapped: <id>`, with the id of the Jira one.
+`get-ticket --json` gives every comment, or exits `1` and prints nothing. That is the case when a page cannot be read, or when a comment is deleted while it reads: run it again. It never names who
+wrote a comment, only whether it counts: `authorAssociation` is `MEMBER` for a person with an Atlassian account, `NONE` for an app, a customer or nobody. Nor does it give the address of the ticket. A
+status the workflow does not map gives `not mapped: <id>`, with the id of the Jira one.
 
 `comment` needs the _Add comments_ permission, and the scope `write:jira-work` for a scoped token. It sends one comment, never a mention, and these cases differ from GitHub:
 
@@ -388,6 +390,20 @@ A link to an issue is given back as `[its text](PROJ-7)`: the site is not printe
 `PROJ-7`, stays plain text.
 
 `get-ticket --json` lists what blocks an edit in `bodyLocked`, and has no such field when nothing does.
+
+### Spikes on Jira
+
+A [spike](/workflow/github-integration#spikes-the-sf-spike-type) works as on GitHub, from its creation to its decision and its revival. Three things are particular to Jira:
+
+- **Closing is a move to Done.** The reason (completed, or not planned) is kept with the last guarded move, in a property of the ticket that Jira does not show. The resolution of Jira is not written.
+- **A closing may go through other statuses.** When the Jira workflow has no transition from where the spike is to Done, the command goes through In progress and says so. A revival does the same.
+- **A revision counts when its author has an Atlassian account**, and so does the last person who edited it. One written or edited by an app, a customer of a service desk or an anonymous visitor is
+  left out.
+
+Anyone may type words in a comment or a description, in the editor of Jira. If that touches the line that opens a revision, the first lines of its decision, or the line that ties a ticket to its
+spike, the commands stop and say which line to put back. They never take it for another decision, nor create a second ticket.
+
+`decide park --until-milestone` is refused, since milestones are not there yet: use `--until` or `--until-ticket`. The title of a ticket holds 255 characters, one less than on GitHub.
 
 ### Listing tickets
 

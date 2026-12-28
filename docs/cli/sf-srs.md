@@ -231,7 +231,7 @@ stopped, with `applied` and `pending` in the output, and running the command aga
 - Words typed below the last line of a Story, the sync marker, or on that line, are kept. A rewrite puts them at the end of the section above, and every later re-sync then leaves that section as it
   is.
 - The text is written only while the ticket is as the run read it. Jira has no lock, so one case stays: see [editing a ticket](/skills/tool-skills#editing-a-ticket).
-- Jira does not say who maintains a project, so any sync comment counts as the record.
+- Jira does not say who maintains a project, so a sync comment counts as the record when a person with an Atlassian account wrote it. The comments of an app account do not count: do not use its token.
 
 ```json
 {

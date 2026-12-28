@@ -226,7 +226,6 @@ const text = (ticket: string, status: string): string => JSON.stringify(`Issue $
 /** The address of a Jira ticket would name the site. An edit in Jira is made on a revision, which GitHub does not have. */
 const TICKET_JSON = ['number: number is string', 'url: string is null', 'revision: only in Jira']
 const CREATED = ['ticket: "13" is "PROJ-13"', 'url: string is null']
-const AUTHORS = `comments: ${JSON.stringify(['one', 'two'].map((body) => ({ body, authorAssociation: 'MEMBER' })))} is ${JSON.stringify(['one', 'two'].map((body) => ({ body, authorAssociation: null })))}`
 const row = (ticket: string, status: string): string => JSON.stringify(`${ticket} [${status}] Sample ticket\n`)
 const LISTED: World = { parent: null, children: [{ status: 'Done' }] }
 const NO_LABELS: World = { labels: [] }
@@ -282,8 +281,8 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     ['get-ticket PROJ-12', 'no such ticket', 'absent', []],
     ['get-ticket PROJ-12', 'a failed read', 'down', []],
     ['get-ticket PROJ-12 --json', 'a ticket with no comment', { body: 'What it is about.' }, TICKET_JSON],
-    // Jira does not say whether an author is a member, and an account is not printed: every reader then takes the comment for one of nobody
-    ['get-ticket PROJ-12 --json', 'a ticket with comments', { comments: ['one', 'two'] }, [...TICKET_JSON, AUTHORS]],
+    // The author is a person with an Atlassian account: the word for one that counts is the same
+    ['get-ticket PROJ-12 --json', 'a ticket with comments', { comments: ['one', 'two'] }, TICKET_JSON],
     ['get-ticket PROJ-12 --json', 'a closed ticket', { status: 'Done' }, TICKET_JSON],
     ['get-ticket PROJ-12 --json', 'a ticket on no column', { status: null }, [...TICKET_JSON, 'boardStatus: null is string']],
     ['get-ticket PROJ-12 --json', 'a ticket on a column the workflow does not declare', PARKED, [...TICKET_JSON, 'boardStatus: "Parked" is "not mapped: 10042"']],
