@@ -16,7 +16,9 @@ The tickets of a Jira Cloud project, by their key (`PROJ-12`). **Go through `wor
 
 **`sf srs spawn`** stops with exit `10` when a ticket could be missing from what Jira gives. Do what the message says and run it again; never create its tickets by hand.
 
-**Not there yet**: editing a ticket, milestones, spikes and `decide`, the validation of a mockup (a ticket labelled `ui` cannot go to review). `workflow-cli.sh` refuses each with exit `2`
+**`edit-ticket`** exits `2` on a description with an image, a mention or a panel: comment instead.
+
+**Not there yet**: milestones, spikes and `decide`, the validation of a mockup (a ticket labelled `ui` cannot go to review). `workflow-cli.sh` refuses each with exit `2`
 and sends nothing to Jira. Never work around that with `curl` or another client: ask the developer to do it in Jira.
 
 A pull request event moves no Jira ticket by itself: run `update-status` yourself after the review starts and after the merge.
@@ -33,7 +35,7 @@ A pull request event moves no Jira ticket by itself: run `update-status` yoursel
 `verify` and `describe` write nothing in Jira. `verify` reads the mapping `workflow.jira` of `.saasfoundry.json` (which Jira status and issue type, by id, stand for each logical one) and checks the
 project against it: permissions, issue types, statuses, transitions, start status, Done category, required fields, Fix versions, board. Each check is `pass`, `warn` or `fail` with what to do. It exits
 `0` when none fails, `2` when one does, `1` when it could not run. Show the developer the failed checks and their remediation. A mapping is their choice: propose ids from `describe`, never fill it in
-alone, and never change the Jira project yourself. The `translatedName` of an issue type is in the language of the project: show it to the developer, never compare it, and never write it in the manifest.
+alone, and never change the Jira project yourself. The `translatedName` of an issue type is translated: show it, never compare it, never write it in the manifest.
 
 `whoami` reads the project key from `workflow.ticketKey.projectKey` of `.saasfoundry.json`; without it, it only checks that the credentials sign in. Run it from the project root.
 
@@ -49,7 +51,7 @@ sf tools use jira <account>        # records skillsAccounts.jira
 `<account>` is a label of letters, digits, `-` and `_`, never an email. The first source that holds a token gives the whole set:
 
 1. Environment (CI): `ATLASSIAN_SITE`, `ATLASSIAN_EMAIL`, `ATLASSIAN_API_TOKEN`, and `ATLASSIAN_CLOUD_ID` for a scoped token.
-2. OS keychain: service `saasfoundry-jira`, account `<account>`. The secret is the same `KEY=VALUE` lines as an entry, or those names as one line of JSON.
+2. OS keychain: service `saasfoundry-jira`, account `<account>`. The secret is the same `KEY=VALUE` lines as an entry, or one line of JSON.
 3. The entry of `sf tools add atlassian`, refused unless its mode is 0600.
 4. A `.env` at the project root, only when Git ignores it.
 
@@ -61,9 +63,9 @@ A scoped token needs the scopes `read:jira-user` and `read:jira-work`, plus `wri
 ## When a command fails
 
 - **no Jira credentials found**: ask the developer to run the two commands above.
-- **token expired or lacks a scope** (401): stop and ask the developer for a new token. Do not retry.
-- **a check of `verify` is `unreadable`**: Jira did not give the fact, which is a failure and not a pass. Give the developer the permission or the scope the remediation names.
-- **a check is `not checked`** (`blocked` with `--json`): fix the check it names first, then run `verify` again.
+- **token expired or lacks a scope** (401): ask the developer for a new token. Do not retry.
+- **a check of `verify` is `unreadable`**: Jira did not give the fact: a failure, not a pass. Give the developer the permission or the scope the remediation names.
+- **a check is `not checked`** (`blocked` with `--json`): fix the check it names first.
 - **not mode 0600**: ask the developer to run the `chmod 600` the message names.
 - **rate limiting** (429, 503): the command already waited, up to 3 retries and 60 s. Try again later.
 - **a write whose answer was lost** (network, 409, 5xx): it is not sent again. Do what the error says: a move is safe to run again; a creation or a comment is not before you look in Jira.

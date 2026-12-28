@@ -878,7 +878,7 @@ const DECLARED = {
   contract: 1,
   commands: ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children'],
   optional: {
-    ticket: ['create-ticket', 'create-subtask', 'create-epic', 'add-to-project', 'get-ticket', 'comment', 'list'],
+    ticket: ['create-ticket', 'create-subtask', 'create-epic', 'add-to-project', 'get-ticket', 'edit-ticket', 'comment', 'list'],
     text: ['normal-text'],
     hierarchy: ['link-subtask', 'unlink-subtask', 'list-children'],
     srs: ['inspect-srs-tickets'],

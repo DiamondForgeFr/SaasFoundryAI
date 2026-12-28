@@ -237,21 +237,21 @@ L'adaptateur Jira se connecte à un projet Jira Cloud. Jira peut être l'outil d
 
 Un ticket suit tout le workflow, de sa création à Done, avec les mêmes garde-fous que sur GitHub Projects. Le code reste sur GitHub.
 
-| Ce que vous faites                                                               | Avec Jira                                                                                                                                |
-| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Lire et lister les tickets, commenter, fixer la complexité                       | Marche : `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                                      |
-| Déplacer un ticket, avec ses garde-fous, et faire suivre son parent              | Marche : `update-status`                                                                                                                 |
-| Ouvrir la pull request d'un ticket et la sortir du brouillon                     | Marche : `create-pr`, `ready-pr`                                                                                                         |
-| Voir qu'un ticket a été déplacé à la main dans Jira                              | Marche : `status` et `next` le disent                                                                                                    |
-| Créer un ticket, une sous-tâche ou un Epic                                       | Marche : `create-ticket`, `create-subtask`, `create-epic`. Voir [créer un ticket](#creer-un-ticket)                                      |
-| Créer l'Epic et les Stories d'une version du SRS (`sf srs spawn`)                | Marche, sans `--milestone`. Voir [les Stories du SRS](#les-stories-du-srs)                                                               |
-| Mettre un ticket sous un Epic, ou l'en retirer                                   | Marche : `link-subtask`, `unlink-subtask`. Voir [le parent d'un ticket](#le-parent-d-un-ticket)                                          |
-| Modifier un ticket                                                               | Pas encore : faites-le dans Jira                                                                                                         |
-| Les jalons, et les lignes de version qui en attendent un                         | Pas encore : utilisez à la main les versions de correction de Jira                                                                       |
-| Réécrire une Story après la modification de sa FR (`sf srs resync-story`)        | Pas encore : `edit-ticket` manque, donc la commande s'arrête avant d'écrire. Une Story sortie de Backlog reçoit toujours son commentaire |
-| Les spikes : `create-ticket spike`, `spike`, `decide`                            | Pas encore : `update-status` garde un spike hors de In progress. Explorez-le depuis Backlog et fermez-le dans Jira                       |
-| La validation d'une maquette                                                     | Pas encore : un ticket qui porte le label `ui` est refusé à l'entrée en revue                                                            |
-| Déplacer seul un ticket quand sa pull request sort du brouillon ou est fusionnée | Pas encore : le job sur GitHub ne se connecte pas à Jira. Lancez `update-status` au début de la revue, puis après la fusion              |
+| Ce que vous faites                                                               | Avec Jira                                                                                                                   |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Lire et lister les tickets, commenter, fixer la complexité                       | Marche : `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                         |
+| Déplacer un ticket, avec ses garde-fous, et faire suivre son parent              | Marche : `update-status`                                                                                                    |
+| Ouvrir la pull request d'un ticket et la sortir du brouillon                     | Marche : `create-pr`, `ready-pr`                                                                                            |
+| Voir qu'un ticket a été déplacé à la main dans Jira                              | Marche : `status` et `next` le disent                                                                                       |
+| Créer un ticket, une sous-tâche ou un Epic                                       | Marche : `create-ticket`, `create-subtask`, `create-epic`. Voir [créer un ticket](#creer-un-ticket)                         |
+| Créer l'Epic et les Stories d'une version du SRS (`sf srs spawn`)                | Marche, sans `--milestone`. Voir [les Stories du SRS](#les-stories-du-srs)                                                  |
+| Mettre un ticket sous un Epic, ou l'en retirer                                   | Marche : `link-subtask`, `unlink-subtask`. Voir [le parent d'un ticket](#le-parent-d-un-ticket)                             |
+| Modifier le titre ou la description d'un ticket                                  | Marche : `edit-ticket`. Voir [modifier un ticket](#modifier-un-ticket)                                                      |
+| Les jalons, et les lignes de version qui en attendent un                         | Pas encore : utilisez à la main les versions de correction de Jira                                                          |
+| Réécrire une Story après la modification de sa FR (`sf srs resync-story`)        | Marche. Une Story dont la description contient une image, une mention ou un panneau reçoit un commentaire à la place        |
+| Les spikes : `create-ticket spike`, `spike`, `decide`                            | Pas encore : `update-status` garde un spike hors de In progress. Explorez-le depuis Backlog et fermez-le dans Jira          |
+| La validation d'une maquette                                                     | Pas encore : un ticket qui porte le label `ui` est refusé à l'entrée en revue                                               |
+| Déplacer seul un ticket quand sa pull request sort du brouillon ou est fusionnée | Pas encore : le job sur GitHub ne se connecte pas à Jira. Lancez `update-status` au début de la revue, puis après la fusion |
 
 `workflow-cli.sh` refuse avec le code `2` une commande qui n'existe pas encore, nomme ce qui manque et n'envoie rien à Jira.
 
@@ -277,7 +277,8 @@ Un jeton avec portées passe par la passerelle Atlassian (`api.atlassian.com`) a
 classique va sur `<name>.atlassian.net`. Le jeton n'est envoyé à aucun autre hôte, aucune redirection n'est suivie, et il n'apparaît jamais dans une ligne de commande ni dans la sortie.
 
 Une requête à laquelle Jira répond 429 est renvoyée, jusqu'à 3 fois et 60 s au total. Un 503 est réessayé de la même façon pour une lecture ; une écriture n'est renvoyée que si Jira le demande avec
-`Retry-After`, car elle a pu être appliquée. Une création, un déplacement et un commentaire ne sont jamais renvoyés après un 503.
+`Retry-After`, car elle a pu être appliquée. Une création, un déplacement et un commentaire ne sont jamais renvoyés après un 503. Une modification n'est envoyée qu'une fois, même après un 429 :
+envoyée plus tard, elle pourrait remplacer ce qu'une personne a enregistré entre-temps.
 
 ### Vérifier le projet
 
@@ -369,6 +370,32 @@ du statut Jira.
 | Le projet est un centre de services, ou d'un genre qu'elle ne connaît pas  | Elle sort avec `2` et n'envoie rien, car des clients pourraient lire le commentaire : écrivez-le vous-même dans Jira, en note interne |
 | Jira le refuse                                                             | Elle sort avec `1`, et dit que rien n'a été enregistré et pourquoi                                                                    |
 | La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx, un signal) | Elle sort avec `1`, et dit qu'elle ne sait pas. Elle ne renvoie jamais le commentaire : lisez le ticket avant de relancer la commande |
+
+### Modifier un ticket
+
+```bash
+.claude/skills/sf-workflow/workflow-cli.sh edit-ticket PROJ-12 --title "Exporter une facture en PDF"
+.claude/skills/sf-workflow/workflow-cli.sh edit-ticket PROJ-12 --body-file story.md   # ou - pour lire le texte sur l'entrée standard
+```
+
+Le nouveau texte remplace toute la description. La commande lit le ticket, envoie une seule modification, puis relit le ticket. Les parties que votre texte ne change pas restent telles que Jira les
+garde, avec leurs liens et leurs couleurs. Il faut la permission _Edit issues_, et la portée `write:jira-work` pour un jeton avec portées.
+
+| Ce qui arrive                                                                                                            | Ce que fait la commande                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| La description contient une image, un fichier, une mention, un panneau, un tableau fait dans Jira, une carte, un statut… | Elle sort avec `2`, nomme ce qu'elle a trouvé et ne change rien : Markdown ne sait pas le dire, donc une réécriture le détruirait. Modifiez-la dans Jira, ou laissez un commentaire         |
+| Le texte est vide, n'est pas en UTF-8 ou dépasse 32 767 caractères une fois converti, ou le titre dépasse 255 caractères | Elle sort avec `2`. Rien n'a été envoyé                                                                                                                                                     |
+| `--if-revision <revision>` est donné, et le ticket en a une autre                                                        | Elle sort avec `2` et ne change rien : une personne a modifié le ticket depuis que `get-ticket --json` a donné cette `revision`. Un commentaire ou un déplacement ne change pas la révision |
+| `--check` est donné                                                                                                      | Elle fait toutes les vérifications, lecture du ticket comprise, et n'écrit rien                                                                                                             |
+| Le ticket contient déjà ce texte                                                                                         | Elle le dit et n'envoie rien                                                                                                                                                                |
+| Le texte remplacé était en italique, en couleur ou souligné                                                              | Elle le réécrit, et dit quelle mise en forme est perdue. L'historique du ticket garde l'ancien texte                                                                                        |
+| Jira refuse la modification, ou répond 429                                                                               | Elle sort avec `1`, et dit que rien n'a été réécrit et pourquoi                                                                                                                             |
+| La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx)                                                          | Elle ne la renvoie jamais. Elle lit le ticket : code `0` s'il contient le nouveau texte, sinon code `1`, qui dit que l'issue n'est pas connue                                               |
+
+**Jira n'a pas de verrou.** On ne peut pas lui demander d'écrire seulement si rien n'a changé. Si une personne enregistre le même ticket dans l'instant entre la lecture et l'écriture, d'ordinaire
+moins d'une seconde, son texte est remplacé et rien ne vous le dit. L'historique du ticket dans Jira le garde.
+
+`get-ticket --json` liste dans `bodyLocked` ce qui empêche une modification, et n'a pas ce champ quand rien ne l'empêche.
 
 ### Lister les tickets
 

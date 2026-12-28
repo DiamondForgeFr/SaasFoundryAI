@@ -11,6 +11,9 @@
 
 JIRA_MAX_RETRIES=3
 JIRA_MAX_WAIT=60
+# Set by a write that replaces what was just read (lib/edit.sh): it is sent once whatever the answer, a 429 included. Sent again after a wait, it would take away
+# what somebody saved meanwhile.
+JIRA_ONCE=''
 
 # Sets _jira_value to the value inside double quotes, as a curl config file reads it. No value holds a new line.
 # Escaped by sed, on stdin (printf is a builtin, the value is in no argument): `${value//…}` leaves backslashes as
@@ -134,6 +137,7 @@ jira_creates_project() {
 jira_may_resend() {
   jira_only_reads "$1" "$2" && return 0
   jira_creates_project "$1" "$2" && return 1
+  [[ -z "$JIRA_ONCE" ]] || return 1
   case "$2" in
     /rest/api/3/issue | /rest/api/3/issue\?* | */comment | */transitions) return 1 ;;
   esac
@@ -170,7 +174,7 @@ jira_request() {
       jira_give_up "Jira is unavailable (HTTP 503): the $method was not sent again, since it may have been applied. Check in Jira before retrying."
       return 1
     fi
-    ! jira_creates_project "$method" "$path" || break
+    [[ -z "$JIRA_ONCE" ]] && ! jira_creates_project "$method" "$path" || break
     [[ "$retries" -lt "$JIRA_MAX_RETRIES" ]] || break
     delay="$(jira_retry_delay "$((retries + 1))")"
     [[ $((waited + delay)) -le "$JIRA_MAX_WAIT" ]] || break

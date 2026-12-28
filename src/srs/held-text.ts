@@ -64,14 +64,22 @@ export function heldTextOf(tool: string | undefined): HeldText {
 }
 
 /**
+ * A Story of the SRS whose sections also hold the text the tool will give back. `body` is the one spawn sends: a section is read in it, and not
+ * alone, by both spawn and the re-sync, or one of them would hash another text than the other.
+ */
+export function heldFresh(fresh: FreshStory, held: HeldText, body = fresh.sections.map((section) => `## ${section.heading}\n\n${section.content}`).join('\n\n')): FreshStory {
+  const given = appendStoryMarker(body, markerOf(fresh))
+  const back = held(given)
+  if (back === given) return fresh
+  const { sections } = parseStoryBody(back)
+  const text = (heading: string): string | undefined => sections.find((section) => section.heading === heading)?.text
+  return { ...fresh, sections: fresh.sections.map((section) => ({ ...section, held: text(section.heading) ?? section.content })) }
+}
+
+/**
  * The body spawn sends for a Story, whose marker holds the hashes of the sections the tool will give back. The text that is measured has a
  * marker of the same length, so a body the tool takes here is one it takes when it is sent.
  */
 export function heldStoryBody(body: string, fresh: FreshStory, held: HeldText): string {
-  const given = appendStoryMarker(body, markerOf(fresh))
-  const back = held(given)
-  if (back === given) return given
-  const { sections } = parseStoryBody(back)
-  const text = (heading: string): string | undefined => sections.find((section) => section.heading === heading)?.text
-  return appendStoryMarker(body, markerOf({ ...fresh, sections: fresh.sections.map((section) => ({ ...section, content: text(section.heading) ?? section.content })) }))
+  return appendStoryMarker(body, markerOf(heldFresh(fresh, held, body)))
 }

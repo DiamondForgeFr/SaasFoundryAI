@@ -22,12 +22,25 @@ export interface TicketRecord {
   /** The status the board holds; null when the ticket is not on the board. */
   boardStatus: string | null
   comments: Array<{ body: string; authorAssociation: string | null }>
+  /** Stands for the title and the body that were read, for a tool that writes only while a ticket still has them (Jira, #1579). */
+  revision?: string
+  /** What the body holds and a rewrite would destroy, for a tool whose text is no Markdown. */
+  bodyLocked?: string[]
+}
+
+export interface TicketChange {
+  title?: string
+  body?: string
+  /** The one of the ticket the change was made on. */
+  revision?: string
 }
 
 /** What a re-sync reads from and writes to the ticket tool: always through the workflow CLI, never from here. */
 export interface TicketIO {
   readTicket: (number: string) => TicketRecord
-  editTicket: (number: string, change: { title?: string; body?: string }) => void
+  editTicket: (number: string, change: TicketChange) => void
+  /** Whether a change would be taken, asked of a tool that gives a `revision`, and written nowhere. Throws when it would not. */
+  checkEdit?: (number: string, change: TicketChange) => void
   comment: (number: string, body: string) => void
   setComplexity: (number: string, level: Complexity) => void
   /** Those of these adapter commands the ticket tool does not declare. Throws when what it declares cannot be read. */
@@ -90,6 +103,13 @@ export function modeOf(boardStatus: string | null, statuses: string[]): { mode: 
   return { mode: 'comment-only', reason: `in the "${boardStatus}" status, past "${first}"` }
 }
 
+/** The body of a Story that could be rewritten is left alone when the ticket tool says that a rewrite would destroy something in it. */
+function lockedModeOf(ticket: TicketRecord, byStatus: { mode: StoryMode; reason: string }): { mode: StoryMode; reason: string } {
+  const locked = ticket.bodyLocked ?? []
+  if (byStatus.mode !== 'rewrite' || locked.length === 0) return byStatus
+  return { mode: 'comment-only', reason: `${byStatus.reason}, and its description holds what a rewrite would destroy (${locked.join(', ')})` }
+}
+
 function planComplexity(label: Complexity | undefined, fresh: FreshStory, mode: StoryMode, marker: { complexity?: Complexity } | undefined): ComplexityPlan {
   const proposed = fresh.complexity
   const plan: ComplexityPlan = { label, proposed, action: 'none' }
@@ -129,8 +149,8 @@ function recordedTokens(ticket: TicketRecord, frId: string, authorsUntold: boole
   return undefined
 }
 
-export function planStory(ticket: TicketRecord, fresh: FreshStory, frPageUrl: string, statuses: string[], authorsUntold = false): StoryPlan {
-  const { mode, reason } = modeOf(ticket.boardStatus, statuses)
+export function planStory(ticket: TicketRecord, fresh: FreshStory, frPageUrl: string, statuses: string[], authorsUntold = false, takesComment?: (text: string) => boolean): StoryPlan {
+  const { mode, reason } = lockedModeOf(ticket, modeOf(ticket.boardStatus, statuses))
   const marker = parseStoryBody(ticket.body).marker
   const complexity = planComplexity(complexityOf(ticket.labels), fresh, mode, marker)
   const sync = syncStoryBody({ title: ticket.title, body: ticket.body }, fresh, {
@@ -156,7 +176,7 @@ export function planStory(ticket: TicketRecord, fresh: FreshStory, frPageUrl: st
   if (tokens.length > 0) {
     const recorded = recordedTokens(ticket, fresh.frId, authorsUntold)
     plan.comment = recorded && tokens.every((token) => recorded.has(token)) ? 'present' : 'would-post'
-    plan.commentBody = renderSyncComment(plan, fresh, frPageUrl)
+    plan.commentBody = renderSyncComment(plan, fresh, frPageUrl, takesComment)
   }
   return plan
 }
@@ -226,10 +246,17 @@ function renderBody(plan: StoryPlan, fresh: FreshStory, frPageUrl: string, cap: 
   return lines.join('\n')
 }
 
-/** The comment that records what a re-sync did, or tells a Story past Backlog what the FR says now. Its first line is the marker a rerun finds. */
-export function renderSyncComment(plan: StoryPlan, fresh: FreshStory, frPageUrl: string): string {
-  const full = renderBody(plan, fresh, frPageUrl, SNIPPET_CAP)
-  return full.length <= COMMENT_CAP ? full : renderBody(plan, fresh, frPageUrl, 400)
+/**
+ * The comment that records what a re-sync did, or tells a Story past Backlog what the FR says now. Its first line is the marker a rerun finds.
+ * `takes`: whether the ticket tool takes a text as it is. Jira takes less than GitHub, and a longer comment goes there as one block of code,
+ * where no rerun finds the marker: the same comment would be posted each time.
+ */
+export function renderSyncComment(plan: StoryPlan, fresh: FreshStory, frPageUrl: string, takes?: (text: string) => boolean): string {
+  for (const cap of takes ? [SNIPPET_CAP, 1500, 400] : [SNIPPET_CAP]) {
+    const text = renderBody(plan, fresh, frPageUrl, cap)
+    if (text.length <= COMMENT_CAP && (takes?.(text) ?? true)) return text
+  }
+  return renderBody(plan, fresh, frPageUrl, takes ? 100 : 400)
 }
 
 // ── Choosing the Story ───────────────────────────────────────────────────────────────────────────
@@ -347,6 +374,8 @@ export interface ResyncRun {
   tool?: string
   /** The ticket tool never says what the author of a comment is to the project. */
   authorsUntold?: boolean
+  /** Whether the ticket tool takes a comment as it is, for one that takes less than GitHub. */
+  takesComment?: (text: string) => boolean
 }
 
 /** The adapter command each step is written with (`retag` sets the label with `set-complexity`). */
@@ -366,6 +395,33 @@ function undeclaredRefusal(plans: StoryPlan[], tool: string | undefined, io: Tic
       `✗ resync-story: the ${tool ?? 'ticket tool'} adapter does not declare what this run needs, so it cannot write ${what}. Nothing was written, and no comment was posted.\n` +
       `  This is a limit of the ${tool ?? 'ticket tool'} adapter, not of the ticket. \`--dry-run\` shows what the FR page says now: change the ticket by hand in ${tool ?? 'the ticket tool'}.\n`
   }
+}
+
+/** The title and the body a plan would write, with the revision they were planned on when the tool gave one. Undefined when it writes neither. */
+function changeOf({ writes, ticket }: StoryPlan): TicketChange | undefined {
+  if (writes.title === undefined && writes.body === undefined) return undefined
+  return {
+    ...(writes.title !== undefined ? { title: writes.title } : {}),
+    ...(writes.body !== undefined ? { body: writes.body } : {}),
+    ...(ticket.revision !== undefined ? { revision: ticket.revision } : {})
+  }
+}
+
+/** Why the ticket tool would not take a change that is planned: too long, changed meanwhile. Asked only of a tool that can say so. */
+function untakenRefusal(plans: StoryPlan[], io: TicketIO): { code: 2 | 5; message: string } | undefined {
+  for (const plan of plans) {
+    const change = changeOf(plan)
+    if (!change || plan.ticket.revision === undefined || !io.checkEdit) continue
+    try {
+      io.checkEdit(plan.ticket.number, change)
+    } catch (error) {
+      // Exit 2 is a refusal of the adapter, which said why on stderr. Anything else is a ticket it could not read
+      const refused = (error as { status?: unknown }).status === 2
+      const why = refused ? 'the ticket tool refuses its new text, and says why above' : 'the ticket tool could not say whether it takes its new text'
+      return { code: refused ? 2 : 5, message: `✗ resync-story: ${showTicket(plan.ticket.number)} cannot be rewritten: ${why}. Nothing was written, and no comment was posted.\n` }
+    }
+  }
+  return undefined
 }
 
 /** The steps a plan would write, in the order they are written. */
@@ -388,7 +444,7 @@ export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
     for (const ref of run.refs) {
       if (ref.state === 'CLOSED') continue
       const ticket = io.readTicket(ref.number)
-      if (ticket.state === 'OPEN') plans.set(ref.number, planStory(ticket, run.fresh, run.frPageUrl, run.statuses, run.authorsUntold))
+      if (ticket.state === 'OPEN') plans.set(ref.number, planStory(ticket, run.fresh, run.frPageUrl, run.statuses, run.authorsUntold, run.takesComment))
     }
   } catch (error) {
     return { code: 5, message: `✗ resync-story: could not read the Story of ${run.frId} — ${messageOf(error)}. Nothing was written.\n` }
@@ -413,7 +469,7 @@ export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
   const result: ResyncResult = { kind: 'resync-story', frId: run.frId, frPage: run.frPageUrl, dryRun: run.dryRun, stories }
   let refusal: { code: 2 | 5; message: string } | undefined
   try {
-    refusal = undeclaredRefusal([...plans.values()], run.tool, io)
+    refusal = undeclaredRefusal([...plans.values()], run.tool, io) ?? untakenRefusal([...plans.values()], io)
   } catch (error) {
     refusal = { code: 5, message: `✗ resync-story: could not read what the adapter of the ticket tool declares — ${messageOf(error)}. Nothing was written.\n` }
   }
@@ -448,7 +504,7 @@ export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
       if (stepsOf(plan).length > 0) {
         // Read again: someone may have edited the ticket since the plan
         const again = io.readTicket(story.number)
-        if (again.state !== 'OPEN' || canon(again.body) !== canon(plan.ticket.body) || again.title.trim() !== plan.ticket.title.trim()) {
+        if (again.state !== 'OPEN' || canon(again.body) !== canon(plan.ticket.body) || again.title.trim() !== plan.ticket.title.trim() || again.revision !== plan.ticket.revision) {
           story.body = { status: 'refused' }
           return stop('the ticket changed since it was read; run the command again')
         }
@@ -459,8 +515,9 @@ export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
         done.add('comment')
         applied.push(`${showTicket(story.number)} comment`)
       }
-      if (plan.writes.title !== undefined || plan.writes.body !== undefined) {
-        io.editTicket(story.number, { ...(plan.writes.title !== undefined ? { title: plan.writes.title } : {}), ...(plan.writes.body !== undefined ? { body: plan.writes.body } : {}) })
+      const change = changeOf(plan)
+      if (change) {
+        io.editTicket(story.number, change)
         story.body = { status: 'written' }
         done.add('title and body')
         applied.push(`${showTicket(story.number)} title and body`)

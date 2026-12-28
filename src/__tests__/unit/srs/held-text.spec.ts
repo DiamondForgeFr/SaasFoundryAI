@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { heldStoryBody, heldTextOf } from '../../../srs/held-text'
-import { appendStoryMarker, type FreshStory, hashOf, markerOf, parseStoryBody } from '../../../srs/story-body'
+import { heldFresh, heldStoryBody, heldTextOf } from '../../../srs/held-text'
+import { appendStoryMarker, type FreshStory, hashOf, markerOf, parseStoryBody, syncStoryBody } from '../../../srs/story-body'
 
 /** #1579: the hashes of a Story are the ones of the text its tool gives back. The adapter is a double in a folder of its own. */
 const FRESH: FreshStory = {
@@ -93,5 +93,22 @@ describe('the body of a Story', () => {
     expect(marker?.hashes).toEqual({ title: hashOf(FRESH.title), objective: hashOf('- one'), criteria: hashOf('Same') })
     // The text that is measured is as long as the one that is sent
     expect(body).toHaveLength(appendStoryMarker(BODY, markerOf(FRESH)).length)
+  })
+
+  it('is compared as the tool gives it back, and written as the SRS wrote it', () => {
+    const held = (text: string): string => text.replace(/^\* /gm, '- ')
+    const now = { title: FRESH.title, body: held(heldStoryBody(BODY, FRESH, held)) }
+    expect(syncStoryBody(now, heldFresh(FRESH, held))).toMatchObject({ titleChanged: false, bodyChanged: false })
+    // Without the text that comes back, the same Story would look changed
+    expect(syncStoryBody(now, FRESH).bodyChanged).toBe(true)
+
+    const next = { ...FRESH, sections: [{ ...FRESH.sections[0], content: '* two' }, FRESH.sections[1]] }
+    const { sections, marker } = parseStoryBody(syncStoryBody(now, heldFresh(next, held)).body)
+    expect(sections.map(({ text }) => text)).toEqual(['* two', 'Same'])
+    expect(marker?.hashes.objective).toBe(hashOf('- two'))
+  })
+
+  it('is left as it is for a tool that gives back what it is given', () => {
+    expect(heldFresh(FRESH, (text) => text)).toBe(FRESH)
   })
 })

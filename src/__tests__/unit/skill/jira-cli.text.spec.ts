@@ -125,7 +125,9 @@ describe('jira-cli.sh get-ticket', () => {
         comments: [
           { body: 'comment 1', authorAssociation: null },
           { body: 'comment 2', authorAssociation: null }
-        ]
+        ],
+        // No `bodyLocked`: nothing in the description would be destroyed (jira-cli.edit.spec.ts)
+        revision: expect.stringMatching(/^\d+-\d+$/)
       })
     }
   })

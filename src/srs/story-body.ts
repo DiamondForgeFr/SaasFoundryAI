@@ -135,11 +135,19 @@ function keyOfHeading(heading: string): ManagedKey | undefined {
 
 // ── What the SRS says now ────────────────────────────────────────────────────────────────────────
 
+/** A section as the SRS writes it, and `held`, the text the ticket tool will give back for it, when that is another one (#1579, `held-text.ts`). */
+export interface FreshSection extends StorySection {
+  held?: string
+}
+
+/** What a section is compared with and hashed as: a ticket is only ever read as its tool gives it back. */
+const heldOf = (section: FreshSection): string => section.held ?? section.content
+
 /** A Story as the SRS pages say it now: its title, its sections and the complexity of its FR. */
 export interface FreshStory {
   frId: string
   title: string
-  sections: StorySection[]
+  sections: FreshSection[]
   complexity?: Complexity
 }
 
@@ -150,7 +158,7 @@ export function freshStory(frId: string, story: StoryFromPages): FreshStory {
 /** What the marker of a Story holds when it is written from `fresh`: the hash of each field, and the level proposed. */
 export function markerOf(fresh: FreshStory, complexity: Complexity | undefined = fresh.complexity): StoryMarker {
   const hashes: Partial<Record<FieldKey, string>> = { title: hashOf(fresh.title) }
-  for (const section of fresh.sections) if (section.key !== 'dependencies') hashes[section.key] = hashOf(section.content)
+  for (const section of fresh.sections) if (section.key !== 'dependencies') hashes[section.key] = hashOf(heldOf(section))
   return { frId: fresh.frId, hashes, ...(complexity ? { complexity } : {}) }
 }
 
@@ -273,7 +281,10 @@ export function syncStoryBody(current: { title: string; body: string }, fresh: F
 
   for (const key of MANAGED_KEYS) {
     const heading = STORY_HEADINGS[key]
-    const freshText = fresh.sections.find((section) => section.key === key)?.content ?? ''
+    const proposed = fresh.sections.find((section) => section.key === key)
+    // What is written is the text of the SRS, what is compared is the one the tool gives back: that one has lost links
+    const freshText = proposed?.content ?? ''
+    const freshHeld = proposed ? heldOf(proposed) : ''
     const found = parsed.sections.filter((section) => sameText(section.heading, heading))
     if (found.length === 0) {
       // A section the ticket lacks is never added; one the FR leaves empty has nothing to say about it
@@ -288,7 +299,7 @@ export function syncStoryBody(current: { title: string; body: string }, fresh: F
         heading,
         current: text,
         fresh: freshText,
-        ...decide(key, text, freshText, marker, options, () => (isTemplateShaped(key, text) ? { rewrite: true, reason: '' } : { rewrite: false, reason: 'it holds text the template does not write' }))
+        ...decide(key, text, freshHeld, marker, options, () => (isTemplateShaped(key, text) ? { rewrite: true, reason: '' } : { rewrite: false, reason: 'it holds text the template does not write' }))
       })
     }
   }

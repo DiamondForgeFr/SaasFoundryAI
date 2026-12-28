@@ -938,7 +938,116 @@ describe('sf srs resync-story', () => {
     })
   })
 
-  // A tool that posts a comment and cannot edit a ticket (Jira today): "its body was re-synced" was posted, the edit refused, and again on every retry
+  // Jira (#1579): it gives a `revision` with each read, names what a rewrite would destroy, and takes shorter texts
+  describe('a ticket tool that gives a revision', () => {
+    const jira = { workflow: { tool: 'jira', statuses: STATUSES } }
+    const refusal = (status?: number): Error => Object.assign(new Error('Command failed'), status === undefined ? {} : { status })
+    beforeEach(() => writeManifest(jira))
+
+    it('is asked first whether it takes the change, then told the revision it was made on', async () => {
+      await spawnInto({ revision: '10-20' })
+      await amendRouting()
+      const said: unknown[] = []
+
+      const { code } = await resync(
+        {},
+        {
+          checkEdit: (number, change) => void said.push(['check', number, Object.keys(change), change.revision]),
+          comment: () => void said.push(['comment']),
+          editTicket: (number, change) => void said.push(['edit', number, Object.keys(change), change.revision])
+        }
+      )
+
+      expect(code).toBe(0)
+      expect(said).toEqual([['check', '1017', ['body', 'revision'], '10-20'], ['comment'], ['edit', '1017', ['body', 'revision'], '10-20']])
+    })
+
+    it.each([
+      ['refuses it', 2, 2, 'the ticket tool refuses its new text'],
+      ['cannot say', 1, 5, 'could not say whether it takes its new text'],
+      ['does not run', undefined, 5, 'could not say whether it takes its new text']
+    ])('posts no comment and writes nothing when the tool %s', async (_name, status, expected, says) => {
+      await spawnInto({ revision: '10-20' })
+      await amendRouting()
+      const checkEdit = (): void => {
+        throw refusal(status)
+      }
+
+      const { code, stderr, stdout } = await resync({}, { checkEdit })
+
+      expect([code, stdout, board.writes]).toEqual([expected, '', []])
+      expect(stderr).toContain(says)
+      expect(stderr).toContain('Nothing was written, and no comment was posted.')
+      const dry = await resync({ dryRun: true }, { checkEdit })
+      expect(dry.code).toBe(0)
+      expect(dry.stderr).toContain('The run without --dry-run is refused')
+    })
+
+    it('writes nothing when the revision changed between the plan and the write, even with the same text', async () => {
+      await spawnInto({ revision: '10-20' })
+      await amendRouting()
+      board.readHook = (ticket, nth) => (nth === 1 ? ticket : { ...ticket, revision: '10-21' })
+
+      const { code, stderr } = await resync({}, { checkEdit: () => undefined })
+
+      expect(code).toBe(6)
+      expect(stderr).toContain('the ticket changed since it was read')
+      expect(board.writes).toEqual([])
+    })
+
+    it('tells a Story whose description a rewrite would destroy, once, with the reason, and rewrites nothing', async () => {
+      const story = await spawnInto({ revision: '10-20', bodyLocked: ['media'] })
+      await amend({ description: 'Routes by the cost of delivering a ticket.', complexity: 'low' })
+      const { body, title } = story
+
+      const first = await resync()
+      const second = await resync()
+
+      expect([first.code, second.code]).toEqual([0, 0])
+      expect(first.json.stories[0].mode).toBe('comment-only')
+      expect(lastComment()).toContain('its description holds what a rewrite would destroy (media)')
+      expect(lastComment()).not.toContain('past "Backlog"')
+      expect(board.writes.map(({ kind }) => kind)).toEqual(['comment'])
+      expect(board.get('1017')).toMatchObject({ body, title })
+      expect(second.json.stories[0].comment.status).toBe('present')
+    })
+
+    it('shortens the comment until the tool takes it, so that a rerun finds its marker', async () => {
+      await spawnInto({ boardStatus: 'In progress' })
+      await amend({ description: 'word '.repeat(1500) })
+      // Of a comment only: the text of the Story has no marker of this kind
+      const heldText = (limit: number) => (text: string) => {
+        if (text.includes('sf-srs-story-sync') && text.length > limit) throw new Error('too long')
+        return text
+      }
+
+      await resync({}, { heldText: heldText(100_000) })
+      const whole = lastComment().length
+      board.get('1017').comments = []
+      await resync({}, { heldText: heldText(whole - 1) })
+
+      expect(lastComment().length).toBeLessThan(whole)
+      expect(lastComment()).toMatch(/^<!-- sf-srs-story-sync: FR-AEX-014 /)
+    })
+
+    it('says that the text of the FR cannot be held, and reads no ticket', async () => {
+      await spawnInto()
+
+      const { code, stderr } = await resync(
+        {},
+        {
+          heldText: () => {
+            throw new Error('the text is 40000 characters long')
+          }
+        }
+      )
+
+      expect([code, board.reads, board.writes]).toEqual([2, [], []])
+      expect(stderr).toContain('cannot hold the text of FR-AEX-014 — the text is 40000 characters long')
+    })
+  })
+
+  // A tool that posts a comment and cannot edit a ticket (an older Jira adapter): "its body was re-synced" was posted, the edit refused, and again on every retry
   describe('a ticket tool that does not declare what the run needs', () => {
     const jira = { workflow: { tool: 'jira', statuses: STATUSES } }
 
@@ -1124,7 +1233,12 @@ describe('sf srs resync-story', () => {
       const cli = join(project, '.claude/skills/sf-workflow/workflow-cli.sh')
       writeFileSync(cli, '#!/usr/bin/env bash\necho "$1" >> calls.log\ntr -d "\\n" < ticket.json\n')
       chmodSync(cli, 0o755)
-      cpSync(join(__dirname, '../../../../../scaffolds/skills-templates/tools/jira'), join(project, '.claude/skills/sf-tool-jira'), { recursive: true })
+      const skill = join(project, '.claude/skills/sf-tool-jira')
+      cpSync(join(__dirname, '../../../../../scaffolds/skills-templates/tools/jira'), skill, { recursive: true })
+      // The adapter as it was before it could edit a ticket
+      const real = readFileSync(join(skill, 'jira-cli.sh'), 'utf8')
+      expect(real).toContain('"edit-ticket", ')
+      writeFileSync(join(skill, 'jira-cli.sh'), real.replace('"edit-ticket", ', ''))
       writeManifest({ workflow: { tool: 'jira', statuses: STATUSES } })
       await amendRouting()
       process.chdir(project)

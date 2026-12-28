@@ -29,10 +29,13 @@ JIRA_RECENT_BYTES=262144
 # How long a creation that got no answer is waited for. Less than the 15 minutes jira_search_creation asks for
 JIRA_SENT_SECONDS=840
 
+# What a refusal says was not done. lib/edit.sh reads a title with the same rules, and has another word
+JIRA_NOT_DONE="Nothing was created."
+
 # jira_refuse_creation <why> [what to do]: before anything is sent
 jira_refuse_creation() {
   JIRA_DIE_NOTE="${2:-}"
-  jira_die "$1. Nothing was created." 2
+  jira_die "$1. $JIRA_NOT_DONE" 2
 }
 
 # One function for each thing the adapter cannot put on a ticket yet, for #1580 to replace

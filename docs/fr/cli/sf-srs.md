@@ -231,10 +231,17 @@ remettre en phase, évite la recherche (qui peut avoir quelques minutes de retar
 ticket fermé comme non planifié est ignoré.
 
 Toute lecture et toute écriture de ticket passent par `workflow-cli.sh` (`get-ticket <n> --json`, `edit-ticket <n> [--title <title>] [--body-file -]`, `comment <n> -` et `retag <n> <level>`), les
-textes arrivant sur l’entrée standard. GitHub Projects les a toutes. Quand l’adaptateur ne déclare pas une commande nécessaire, l’exécution sort avec le code `2` avant sa première écriture et la
-nomme. Avec Jira, une Story sortie du premier statut reçoit son commentaire, et une réécriture est refusée, car `edit-ticket` manque ; l’exécution peut aussi nommer une partie du texte que seul Jira
-écrit autrement (`- item` pour `* item`). Jira ne dit pas qui maintient un projet : tout commentaire de remise en phase y vaut donc trace. Le code `5` couvre un board ou un SRS illisible ; le code `6`
-est une écriture interrompue, avec `applied` et `pending` dans la sortie, et relancer la commande la termine sans reposter le commentaire.
+textes arrivant sur l’entrée standard. Quand l’adaptateur ne déclare pas une commande nécessaire, l’exécution sort avec le code `2` avant sa première écriture et la nomme. Le code `5` couvre un board
+ou un SRS illisible ; le code `6` est une écriture interrompue, avec `applied` et `pending` dans la sortie, et relancer la commande la termine sans reposter le commentaire.
+
+**Avec Jira**, la même commande marche, à ces différences près :
+
+- Une Story que personne n’a touchée n’a rien à changer, même si Jira rend son texte écrit autrement (`- item` pour `* item`) : les deux textes sont comparés tels que Jira les rend.
+- Une Story dont la description contient ce que Markdown ne sait pas dire (une image, une mention, un panneau…) n’est pas réécrite, car cela le détruirait. Elle reçoit le commentaire, avec cette
+  raison, quel que soit son statut.
+- L’exécution demande à Jira s’il accepte le nouveau texte avant de poster le commentaire. Un texte trop long sort avec le code `2`, sans rien écrire.
+- Le texte n’est écrit que tant que le ticket est tel que l’exécution l’a lu. Jira n’a pas de verrou, donc un cas demeure : voir [modifier un ticket](/fr/skills/tool-skills#modifier-un-ticket).
+- Jira ne dit pas qui maintient un projet : tout commentaire de remise en phase y vaut donc trace.
 
 ```json
 {

@@ -239,9 +239,9 @@ A ticket goes through the whole workflow, from its creation to Done, with the sa
 | Create a ticket, a sub-task or an Epic                                  | Works: `create-ticket`, `create-subtask`, `create-epic`. See [creating a ticket](#creating-a-ticket)                 |
 | Create the Epic and the Stories of an SRS version (`sf srs spawn`)      | Works, without `--milestone`. See [Stories from the SRS](#stories-from-the-srs)                                      |
 | Put a ticket under an Epic, or take it out                              | Works: `link-subtask`, `unlink-subtask`. See [the parent of a ticket](#the-parent-of-a-ticket)                       |
-| Edit a ticket                                                           | Not yet: do it in Jira                                                                                               |
+| Edit the title or the description of a ticket                           | Works: `edit-ticket`. See [editing a ticket](#editing-a-ticket)                                                      |
 | Milestones and release lines that wait for one                          | Not yet: use the Fix versions of Jira by hand                                                                        |
-| Rewrite a Story after its FR changed (`sf srs resync-story`)            | Not yet: `edit-ticket` is missing, so the run stops before it writes. A Story past Backlog still gets its comment    |
+| Rewrite a Story after its FR changed (`sf srs resync-story`)            | Works. A Story whose description holds an image, a mention or a panel gets a comment instead                         |
 | Spikes: `create-ticket spike`, `spike`, `decide`                        | Not yet: `update-status` keeps a spike out of In progress. Explore it from Backlog and close it in Jira              |
 | Validation of a mockup                                                  | Not yet: a ticket labelled `ui` is refused on its way to the review                                                  |
 | Move a ticket by itself when its pull request leaves draft or is merged | Not yet: the job on GitHub does not sign in to Jira. Run `update-status` once the review starts, and after the merge |
@@ -270,7 +270,7 @@ A scoped token goes to the Atlassian gateway (`api.atlassian.com`) with the clou
 to `<name>.atlassian.net`. The token is sent to no other host, no redirect is followed, and it never appears in a command line or in the output.
 
 A request answered 429 is retried, up to 3 times and 60 s in all. A 503 is retried the same way for a read; a write is sent again only when Jira asks for it with `Retry-After`, since it may already
-have been applied. A creation, a move and a comment are never sent again after a 503.
+have been applied. A creation, a move and a comment are never sent again after a 503. An edit is sent once, even after a 429: sent later, it could replace what somebody saved meanwhile.
 
 ### Checking the project
 
@@ -355,6 +355,32 @@ wrote a comment (`authorAssociation` is `null`), nor the address of the ticket. 
 | The project is a service desk, or of a kind it does not know | Exits `2` and sends nothing, since customers could read the comment: write it in Jira yourself, as an internal note     |
 | Jira refuses it                                              | Exits `1`, and says that nothing was recorded and why                                                                   |
 | Jira's answer is lost (network, timeout, 409, 5xx, a signal) | Exits `1`, and says that it does not know. It never sends the comment again: read the ticket before you run the command |
+
+### Editing a ticket
+
+```bash
+.claude/skills/sf-workflow/workflow-cli.sh edit-ticket PROJ-12 --title "Export an invoice as PDF"
+.claude/skills/sf-workflow/workflow-cli.sh edit-ticket PROJ-12 --body-file story.md   # or - to read the text on stdin
+```
+
+The new text replaces the whole description. The command reads the ticket, sends one change, then reads the ticket again. The parts your text does not change stay as Jira holds them, with their links
+and colours. It needs the _Edit issues_ permission, and the scope `write:jira-work` for a scoped token.
+
+| What happens                                                                                        | What the command does                                                                                                                                 |
+| --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The description holds an image, a file, a mention, a panel, a table made in Jira, a card, a status… | Exits `2`, names what it found, and changes nothing: Markdown cannot say it, so a rewrite would destroy it. Edit it in Jira, or leave a comment       |
+| The text is empty, is not UTF-8 or passes 32,767 characters once converted, or the title passes 255 | Exits `2`. Nothing was sent                                                                                                                           |
+| `--if-revision <revision>` is given, and the ticket has another one                                 | Exits `2` and changes nothing: somebody edited the ticket since `get-ticket --json` gave that `revision`. Comments and moves do not change a revision |
+| `--check` is given                                                                                  | Makes every check, the read of the ticket included, and writes nothing                                                                                |
+| The ticket holds that text already                                                                  | Says so and sends nothing                                                                                                                             |
+| The replaced text was in italics, coloured or underlined                                            | Rewrites it, and says which look is lost. The history of the ticket keeps the old text                                                                |
+| Jira refuses the change, or answers 429                                                             | Exits `1`, and says that nothing was rewritten and why                                                                                                |
+| Jira's answer is lost (network, timeout, 409, 5xx)                                                  | Never sends it again. It reads the ticket: exit `0` when it holds the new text, else exit `1`, which says that the outcome is not known               |
+
+**Jira has no lock.** It cannot be asked to write only if nothing changed. If somebody saves the same ticket in the instant between the read and the write, usually less than a second, their text is
+replaced and nothing tells you. The history of the ticket in Jira keeps it.
+
+`get-ticket --json` lists what blocks an edit in `bodyLocked`, and has no such field when nothing does.
 
 ### Listing tickets
 
