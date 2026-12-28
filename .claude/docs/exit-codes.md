@@ -66,7 +66,18 @@ Jira), or the ticket exists and is not whole. Only in the last case is its key o
 
 `edit-ticket` on Jira exits `0` when the ticket was read back with its new text, or held it already, and `2` when nothing was sent: the text is empty or too long, the description holds what a rewrite
 would destroy, or the ticket is no longer at the `--if-revision` given. Exit `1` is a wrong usage, a ticket that cannot be read, a refusal of Jira, or an outcome that is not known; the message says
-which. The change is sent once, even after a 429. With `--check` nothing is sent, and exit `0` says that it could be.
+which. The change is sent once, even after a 429. With `--check` nothing is sent, and exit `0` says that it could be. A link whose address is the key of an issue, `[text](PROJ-7)`, which is how Jira's
+own links are given back, is sent as a link to that issue on the site, in a creation and a comment too.
+
+An adapter whose board keeps no Markdown says so with three things, which are part of the contract for any tool that gives a `revision`: `sf srs resync-story` then uses them, and asks nothing of a
+tool that gives none (GitHub).
+
+- `get-ticket --json` gives `revision`, a word that changes with the title or the description and with nothing else. `edit-ticket --if-revision <revision>` then writes only while the ticket has it,
+  and exits `2` otherwise, with nothing sent.
+- `edit-ticket --check` makes every check of the write and sends nothing. Exit `0`: it would be taken. When it would take away something no Markdown says, a second line of stdout names it,
+  `Loses: <kind>, <kind>` (letters only: `alignment`, `em`, `link`…). A re-sync then only comments. Exit `2`: refused, with the reason on stderr. Anything else: the ticket could not be read.
+- `get-ticket --json` gives `bodyLocked`, the kinds (letters only) a rewrite would destroy in the description, and leaves the field out when there is none. `markdown` is the one with a meaning of its
+  own: marks of Markdown typed in the description would make another text of it. `edit-ticket` refuses these with exit `2`.
 
 `list-incomplete-children` on Jira exits `1`, with nothing on stdout, whenever a child could be missing: a page that was not read whole, a list of the tickets this clone just created
 (`saasfoundry/jira-created` in its Git folder) that is there and cannot be read, a line of that list that is not `<id> <key> <time>` (remove it once you looked in Jira), or a clone Git does not open.

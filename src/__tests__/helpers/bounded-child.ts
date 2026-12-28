@@ -44,14 +44,28 @@ function argvAndOptions(second: unknown, third: unknown): [readonly string[], ob
   return [[], second as object]
 }
 
+/**
+ * The error of a child that timed out, or could not start, has an `error` that is itself. A Jest worker sends a failure to its parent as
+ * JSON, which such an error breaks: the run then says "Converting circular structure to JSON", and names neither the test nor the child.
+ */
+function plainError<T>(run: () => T): T {
+  try {
+    return run()
+  } catch (thrown) {
+    const failure = thrown as { error?: unknown } | undefined
+    if (failure && failure.error === thrown) delete failure.error
+    throw thrown
+  }
+}
+
 // The module is read on every call, not once: a spec that spies on `child_process` sees these calls as it saw the direct ones.
 
 export const execFileSync = ((file: string, second?: unknown, third?: unknown) => {
   const [args, options] = argvAndOptions(second, third)
-  return childProcess.execFileSync(file, args, boundedOptions(options as childProcess.ExecFileSyncOptions))
+  return plainError(() => childProcess.execFileSync(file, args, boundedOptions(options as childProcess.ExecFileSyncOptions)))
 }) as typeof childProcess.execFileSync
 
-export const execSync = ((command: string, options?: childProcess.ExecSyncOptions) => childProcess.execSync(command, boundedOptions(options))) as typeof childProcess.execSync
+export const execSync = ((command: string, options?: childProcess.ExecSyncOptions) => plainError(() => childProcess.execSync(command, boundedOptions(options)))) as typeof childProcess.execSync
 
 export const spawnSync = ((command: string, second?: unknown, third?: unknown) => {
   const [args, options] = argvAndOptions(second, third)

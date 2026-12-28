@@ -89,12 +89,18 @@ function trimBlankLines(lines: string[]): string {
 /**
  * Reads a body as a preamble and its level-2 sections. A `## ` inside a code fence starts no section, and the marker line,
  * wherever it stands outside a fence, is taken out of the text and returned apart. The ticket's own line endings are dropped.
+ *
+ * `joined`: for a tool that gives a text back in a form of its own, where blank lines never follow each other (#1579). What is typed
+ * below the marker is then joined to the section above by one blank line, as the tool gives it back once it is written: with the ones
+ * the marker leaves, its hash would change between two runs, and the same comment would be posted twice. GitHub keeps every blank line
+ * it is sent, so its hash does not move, and there nothing is joined.
  */
-export function parseStoryBody(body: string): ParsedBody {
+export function parseStoryBody(body: string, joined = false): ParsedBody {
   const preamble: string[] = []
   const sections: Array<{ heading: string; lines: string[] }> = []
   let marker: StoryMarker | undefined
   let fence: { char: string; length: number } | undefined
+  let cut = false
   for (const line of body.replace(/\r\n?/g, '\n').split('\n')) {
     const fenced = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     if (fence) {
@@ -105,6 +111,7 @@ export function parseStoryBody(body: string): ParsedBody {
       const found = parseMarker(line)
       if (found) {
         marker = found
+        cut = joined
         continue
       }
       const heading = /^##(?!#)[ \t]+(.*\S)[ \t]*$/.exec(line)
@@ -113,8 +120,10 @@ export function parseStoryBody(body: string): ParsedBody {
         continue
       }
     }
-    if (sections.length > 0) sections[sections.length - 1].lines.push(line)
-    else preamble.push(line)
+    const into = sections.length > 0 ? sections[sections.length - 1].lines : preamble
+    if (cut && line.trim() === '' && (into.length === 0 || into[into.length - 1].trim() === '')) continue
+    cut = false
+    into.push(line)
   }
   return { preamble: trimBlankLines(preamble), sections: sections.map((section) => ({ heading: section.heading, text: trimBlankLines(section.lines) })), marker }
 }
@@ -143,10 +152,29 @@ export interface FreshSection extends StorySection {
 /** What a section is compared with and hashed as: a ticket is only ever read as its tool gives it back. */
 const heldOf = (section: FreshSection): string => section.held ?? section.content
 
+/**
+ * A title as Jira takes it, which is one line with no invisible character: the rule of `jira_read_title` in the Jira adapter, and the
+ * two change together (held-text.spec.ts compares them).
+ */
+export function plainTitle(title: string): string {
+  const seen = (code: number): boolean =>
+    code >= 32 &&
+    (code < 127 || code > 159) &&
+    ![0x61c, 0xfeff].includes(code) &&
+    !(code >= 0xe0000 && code <= 0xe007f) &&
+    (code < 0x200b || [0x200c, 0x200d].includes(code) || (code > 0x200f && code < 0x202a) || (code > 0x202e && code < 0x2066) || code > 0x2069)
+  return [...title.replace(/[\t\n\r\v\f\u2028\u2029]+/g, ' ')]
+    .filter((char) => seen(char.codePointAt(0)!))
+    .join('')
+    .replace(/^ +| +$/g, '')
+}
+
 /** A Story as the SRS pages say it now: its title, its sections and the complexity of its FR. */
 export interface FreshStory {
   frId: string
   title: string
+  /** The title as the ticket tool gives it back, for a tool that gives texts back in a form of its own. Both titles are then compared in that form. */
+  heldTitle?: string
   sections: FreshSection[]
   complexity?: Complexity
 }
@@ -157,7 +185,7 @@ export function freshStory(frId: string, story: StoryFromPages): FreshStory {
 
 /** What the marker of a Story holds when it is written from `fresh`: the hash of each field, and the level proposed. */
 export function markerOf(fresh: FreshStory, complexity: Complexity | undefined = fresh.complexity): StoryMarker {
-  const hashes: Partial<Record<FieldKey, string>> = { title: hashOf(fresh.title) }
+  const hashes: Partial<Record<FieldKey, string>> = { title: hashOf(fresh.heldTitle ?? fresh.title) }
   for (const section of fresh.sections) if (section.key !== 'dependencies') hashes[section.key] = hashOf(heldOf(section))
   return { frId: fresh.frId, hashes, ...(complexity ? { complexity } : {}) }
 }
@@ -269,7 +297,8 @@ function decide(
  * section the template does not write, in place and in order; a managed section that is absent is never added.
  */
 export function syncStoryBody(current: { title: string; body: string }, fresh: FreshStory, options: SyncOptions = {}): BodySync {
-  const parsed = parseStoryBody(current.body)
+  const ownForm = fresh.heldTitle !== undefined
+  const parsed = parseStoryBody(current.body, ownForm)
   const marker = parsed.marker
   const fields: FieldResult[] = []
 
@@ -277,7 +306,13 @@ export function syncStoryBody(current: { title: string; body: string }, fresh: F
     rewrite: current.title.trim().toUpperCase().startsWith(`${fresh.frId}:`),
     reason: `it does not read "${fresh.frId}: …", the form spawn gives`
   })
-  fields.push({ key: 'title', heading: 'Title', current: current.title, fresh: fresh.title, ...decide('title', current.title, fresh.title, marker, options, titleLegacy) })
+  fields.push({
+    key: 'title',
+    heading: 'Title',
+    current: current.title,
+    fresh: fresh.title,
+    ...decide('title', ownForm ? plainTitle(current.title) : current.title, fresh.heldTitle ?? fresh.title, marker, options, titleLegacy)
+  })
 
   for (const key of MANAGED_KEYS) {
     const heading = STORY_HEADINGS[key]

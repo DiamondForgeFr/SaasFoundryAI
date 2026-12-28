@@ -46,8 +46,12 @@ const doc = (...content: unknown[]) => ({ version: 1, type: 'doc', content })
 const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] })
 const said = (text: string) => doc(paragraph(text))
 const asCode = (text: string) => doc({ type: 'codeBlock', attrs: { language: 'markdown' }, content: [{ type: 'text', text }] })
-const adfOf = (markdown: string): unknown =>
-  JSON.parse(execFileSync('jq', ['-c', '-L', LIB, 'include "adf"; to_adf'], { input: JSON.stringify(markdown), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
+// The text is in a file: given on stdin, one call in some hundreds never ends on macOS (#1579)
+const adfOf = (markdown: string): unknown => {
+  const file = path.join(sandbox.dir, 'adf-of.json')
+  writeFileSync(file, JSON.stringify(markdown))
+  return JSON.parse(execFileSync('jq', ['-c', '-L', LIB, 'include "adf"; to_adf', file], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
+}
 
 const issue = (change: Partial<SiteIssue> = {}): SiteIssue => ({
   summary: 'Sample ticket',
@@ -342,6 +346,16 @@ describe('jira-cli.sh comment', () => {
     expect(await post(site, markdown)).toMatchObject({ code: 0, stdout: DONE, stderr: '', requests: [READ, SEND] })
     expect(commentsOf(site)).toEqual([adfOf(markdown)])
     expect(existsSync(path.join(sandbox.project, 'ran'))).toBe(false)
+  })
+
+  // The site is a private value: runOnSite fails when a command prints it or gives it to a process as an argument
+  it('gives a link to an issue the address of the site, and nothing else changes on the way back', async () => {
+    const site = open()
+
+    expect(await post(site, 'See [the export](PROJ-7), `[x](PROJ-8)`.')).toMatchObject({ code: 0, stderr: '' })
+
+    expect(JSON.stringify(commentsOf(site)).match(/https:[^"]*/g)).toEqual([`https://${CLASSIC.ATLASSIAN_SITE}/browse/PROJ-7`])
+    expect((await ticketOf(site)).comments[0].body).toBe('See [the export](PROJ-7), `[x](PROJ-8)`.')
   })
 
   it.each(Object.entries(records))('a %s is read back as it was written', async (_name, lines) => {

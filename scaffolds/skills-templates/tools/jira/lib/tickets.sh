@@ -558,6 +558,7 @@ jira_note_creation() {
     exec >/dev/null 2>&1
     JIRA_DIE_AGAIN='' JIRA_DIE_NEEDS=''
     jira_comment_body - < <(printf '%s\n' "$text")
+    jira_own_links
     jira_send_comment "$_key"
   ); then
     return 0
@@ -599,6 +600,7 @@ jira_create_command() {
   for word in ${_labels[@]+"${_labels[@]}"}; do labels+=",\"$word\""; done
 
   jira_resolve_credentials
+  jira_own_links
   if [[ -n "$_parent" ]]; then
     JIRA_DIE_NOTE="The parent $_parent was not read. Nothing was created."
     JIRA_LEFT_CODE=2
