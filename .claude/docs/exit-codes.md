@@ -320,11 +320,12 @@ that `decide go --finish` takes from the record. An exit `2` of `normal-text` me
 cannot be compared would be posted twice.
 
 `workflow-cli.sh spike show` and `spike record` (#1529) exit `2` when they say no on purpose, and nothing was posted: the adapter lacks a command (above), the ticket is not a spike, the update was
-written from another revision than the current one, it changes the Decision section, a revision was damaged by hand (the message names the comment and its repair), the adapter does not say who wrote a
-revision (`authorAssociation`), or its `comment` exits `2`, which means that it sent nothing (a text too long). They exit `1` for a call that cannot be used (its options, a file that does not read as
-sections), for a ticket whose type or comments could not be read, for a ticket that was read and has no record or no such revision (the message tells the two apart), and for a post that the tool did
-not confirm, whose text is not read back, or that landed at the same time as another one. `create-ticket spike` exits `1` when the ticket exists without its record, naming the command that posts it.
-An update that changes nothing, and `--empty` on a spike that has a record, exit `0` and post nothing.
+written from another revision than the current one, it changes the Decision section, the Decision section was edited by hand (the message says what to put back), a revision was damaged by hand, or
+written by a trusted author and edited since by an account that does not count (the message names the comment and its repair), the adapter does not say who wrote a revision (`authorAssociation`), or
+its `comment` exits `2`, which means that it sent nothing (a text too long). They exit `1` for a call that cannot be used (its options, a file that does not read as sections), for a ticket whose type
+or comments could not be read, for a ticket that was read and has no record or no such revision (the message tells the two apart), and for a post that the tool did not confirm, whose text is not read
+back, or that landed at the same time as another one. `create-ticket spike` exits `1` when the ticket exists without its record, naming the command that posts it. An update that changes nothing, and
+`--empty` on a spike that has a record, exit `0` and post nothing.
 
 `workflow-cli.sh decide` (#1530) exits `2` when it says no on purpose, and nothing was done: the adapter lacks a command the decision needs, the ticket is not a spike, the decision was taken on
 another revision than the current one, a `go` asks for a delivery ticket the SRS ticket gate does not exempt, the spike has a pull request or a child that is not `Done`, it is closed, it already led
@@ -332,14 +333,15 @@ to a ticket or a ticket says it comes from this very decision, `--finish` names 
 or it runs in a delegated worktree. It exits `1` for a call that cannot be used (its options, an empty text, a condition that cannot wake the spike up), for a read that failed, and for a decision that
 is recorded and not carried out to its end (a created ticket that still lacks its board place, type or complexity, or two runs that each created one, included): the message then says what was done and
 names the `--finish` command. A decision that was already carried out exits `0`. A Decision section edited by hand, and a ticket where words were typed on the line that names its decision, exit `1`
-with the lines to put back, before anything is written; `update-status` exits `2` for the first.
+with the lines to put back, before anything is written; `update-status` and `spike record` exit `2` for the first. A ticket that holds that line whole, line breaks and marks aside, is taken before the
+ones that only mention it.
 
 `workflow-cli.sh spike search` (#1531) exits `0` once every spike was read, whether one matches or none does. It exits `1` for a call with no word, and whenever something was not read: the list failed
-or was cut short, a spike could not be read, a record is damaged. What it found is still printed, and stderr says what is missing. It exits `2` when the adapter lacks a command it needs.
-`workflow-cli.sh spike revive` exits `2` when it says no on purpose: the adapter lacks a command, the ticket is not a spike, it was decided `go`, its decision is not finished, `--from` names another
-revision than the current one, the revision is longer than a comment may be, or it runs in a delegated worktree. It exits `1` for a call that cannot be used, a spike with no decision, a read that
-failed, and a revival that is recorded and not carried out to its end: the same command finishes it. One already carried out exits `0`. `update-status` exits `2` on a spike whose decision stands, and
-on one whose record cannot be read.
+or was cut short, a spike could not be read, a record is damaged, or edited by an account that does not count. What it found is still printed, and stderr says what is missing. It exits `2` when the
+adapter lacks a command it needs. `workflow-cli.sh spike revive` exits `2` when it says no on purpose: the adapter lacks a command, the ticket is not a spike, it was decided `go`, its decision is not
+finished, `--from` names another revision than the current one, the revision is longer than a comment may be, or it runs in a delegated worktree. It exits `1` for a call that cannot be used, a spike
+with no decision, a read that failed, and a revival that is recorded and not carried out to its end: the same command finishes it. One already carried out exits `0`. `update-status` exits `2` on a
+spike whose decision stands, and on one whose record cannot be read.
 
 `workflow-cli.sh spike convert` (#1588) exits `2` when it says no on purpose, and nothing was done: the adapter lacks a command, the project declares no `sf-spike`, its code is not on GitHub, the
 ticket is an epic, closed, off the board, in another status than Backlog or In progress (or its last guarded status is a testing one, In review or Done, where the adapter gives a `drift`), an SRS

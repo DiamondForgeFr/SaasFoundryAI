@@ -412,11 +412,14 @@ Un [spike](/fr/workflow/github-integration#les-spikes-le-type-sf-spike) fonction
   pas écrite.
 - **Une fermeture peut passer par d'autres statuts.** Quand le workflow de Jira n'a pas de transition entre le statut du spike et Done, la commande passe par In progress et le dit. Une reprise fait de
   même.
-- **Une révision compte quand son auteur a un compte Atlassian**, et la dernière personne qui l'a modifiée aussi. Celle qu'une application, un client d'un centre de services ou un visiteur anonyme a
-  écrite ou modifiée est laissée de côté.
+- **Une révision compte quand son auteur a un compte Atlassian.** Celle qu'une application, un client d'un centre de services ou un visiteur anonyme a écrite est laissée de côté. Quand l'un d'eux
+  modifie une révision écrite par une personne, les commandes s'arrêtent et nomment le commentaire : une personne de l'équipe remet ce qui a changé et l'enregistre.
+- **`spike search` peut manquer un spike qu'un collègue vient de créer**, car la recherche de Jira peut avoir du retard, de quelques secondes à quelques minutes. Les spikes que ce clone a créés dans
+  la dernière heure sont toujours trouvés. Avant d'ouvrir un spike pour une idée, demandez à l'équipe, ou relancez la recherche quelques minutes plus tard.
 
 N'importe qui peut taper des mots dans un commentaire ou une description, dans l'éditeur de Jira. Si cela touche la ligne qui ouvre une révision, les premières lignes de sa décision, ou la ligne qui
-relie un ticket à son spike, les commandes s'arrêtent et disent quelle ligne remettre. Elles ne la prennent jamais pour une autre décision, et ne créent pas de second ticket.
+relie un ticket à son spike, les commandes s'arrêtent et disent quelle ligne remettre. Elles ne la prennent jamais pour une autre décision, et ne créent pas de second ticket. Un retour à la ligne ou
+du gras dans cette dernière ligne ne change rien : le ticket est toujours reconnu.
 
 `decide park --until-milestone` est refusé, car les jalons n'existent pas encore : utilisez `--until` ou `--until-ticket`. Le titre d'un ticket contient 255 caractères, un de moins que sur GitHub.
 

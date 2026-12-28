@@ -638,7 +638,8 @@ then run `github-projects-cli.sh ensure-issue-types`.
   `###` headings included), and fails rather than leave some out. A board that gives some texts back written another way declares `normal-text <file>`, which prints a text as it would come back,
   without a call: an interrupted command recognises its own text through it. That form is never posted, but the sections an update leaves out are carried over as the board gave them back;
 - say who wrote each comment, in the `authorAssociation` field of `get-ticket --json`: `OWNER`, `MEMBER` or `COLLABORATOR` for an author whose revisions count, `NONE` for any other. When everybody who
-  can comment is trusted, the adapter says `MEMBER`. A revision whose author is missing is neither trusted nor left out: the command stops with exit 2 and names the adapter;
+  can comment is trusted, the adapter says `MEMBER`. A revision whose author is missing is neither trusted nor left out: the command stops with exit 2 and names the adapter. An adapter that knows who
+  edited a comment last adds `editedByOther: true` to one that a trusted author wrote and another account edited: the command stops there too, and names the comment;
 - exit 2 from `comment` when it refuses a text before sending anything, for example one longer than the tool takes (65,536 characters on GitHub);
 - carry out its decision: `close-ticket <ticket> --reason <completed|not-planned>` closes the ticket with that reason and reads it back, does nothing on one already closed with it, and fails on one
   closed with another. `find-tickets` finds the ticket a `go` created, by a line of its text;
@@ -740,7 +741,7 @@ script itself in a delegated worktree.
   another program stored in two characters.
 - Every revision is searched. When only an earlier one matches, the result says which. As in `spike show`, a revision whose author is not trusted does not count.
 - **A search that did not read everything exits 1** and says what is missing: the list failed or was cut short, a spike could not be read, a record is damaged. "No spike matches" is said, with exit 0,
-  only once every spike was read.
+  only once every spike was read. On Jira, a spike a colleague created a moment ago [can be missing](/skills/tool-skills#spikes-on-jira).
 - **What it costs.** A brainstorm is in the comments of a ticket, which no search of titles or texts reaches. The adapter lists the tickets of the type `sf-spike` (one call for 100 of them), then each
   spike is read (two calls on GitHub). The other tickets of the project cost nothing: 30 spikes among 600 tickets are about 65 calls.
 - **How long it takes.** Count about one second for each spike, an estimate that depends on the network: half a minute for 30 spikes, about five minutes for 300. A line on stderr says every 25 spikes

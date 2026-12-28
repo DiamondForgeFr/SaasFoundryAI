@@ -32,7 +32,9 @@ JIRA_AUTHOR_JQ='
 JIRA_COMMENTS_JQ="$JIRA_AUTHOR_JQ"'
   def comments($start; $last; $before):
     (.startAt | shape("number")) as $at | (.total | shape("number")) as $total
-    | [.comments | shape("array")[] | {id: (.id | id), body: (.body | shape("object") | to_markdown), authorAssociation: association([.author, .updateAuthor])}]
+    | [.comments | shape("array")[] | {id: (.id | id), body: (.body | shape("object") | to_markdown), authorAssociation: association([.author, .updateAuthor])}
+        # A person wrote it, and what it says now is not theirs
+        + (if association([.author, .updateAuthor]) == "NONE" and association([.author]) == "MEMBER" then {editedByOther: true} else {} end)]
     | (if $last == "" then . else .[1:] end) as $new
     | ($before + ($new | length)) as $read
     | if $at != $start or ($last != "" and .[0].id != $last) then error("another page")
@@ -74,7 +76,7 @@ JIRA_TICKET_JQ=".mapping as \$mapping | $JIRA_DRIFT_JQ"'
       labels,
       # Never null: a reader takes null for a ticket nobody started, and a Story in progress would have its body rewritten
       boardStatus: (.status.id as $id | first($mapping.statuses[] | select(.id == $id) | .logical) // "not mapped: \($id)"),
-      comments: [$comments[] | {body, authorAssociation}],
+      comments: [$comments[] | del(.id)],
       revision: $revision
     } + (if .locked == [] then {} else {bodyLocked: .locked} end)'
 

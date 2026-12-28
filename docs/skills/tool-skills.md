@@ -397,11 +397,14 @@ A [spike](/workflow/github-integration#spikes-the-sf-spike-type) works as on Git
 
 - **Closing is a move to Done.** The reason (completed, or not planned) is kept with the last guarded move, in a property of the ticket that Jira does not show. The resolution of Jira is not written.
 - **A closing may go through other statuses.** When the Jira workflow has no transition from where the spike is to Done, the command goes through In progress and says so. A revival does the same.
-- **A revision counts when its author has an Atlassian account**, and so does the last person who edited it. One written or edited by an app, a customer of a service desk or an anonymous visitor is
-  left out.
+- **A revision counts when its author has an Atlassian account.** One written by an app, a customer of a service desk or an anonymous visitor is left out. When one of these edits a revision that a
+  person wrote, the commands stop and name the comment: a person of the team puts back what was changed and saves it.
+- **`spike search` can miss a spike a colleague created a moment ago**, since the search of Jira can be late by seconds to minutes. The spikes this clone created in the last hour are always found.
+  Before you open a spike for an idea, ask the team, or search again a few minutes later.
 
 Anyone may type words in a comment or a description, in the editor of Jira. If that touches the line that opens a revision, the first lines of its decision, or the line that ties a ticket to its
-spike, the commands stop and say which line to put back. They never take it for another decision, nor create a second ticket.
+spike, the commands stop and say which line to put back. They never take it for another decision, nor create a second ticket. A line break or bold inside that last line changes nothing: the ticket is
+still recognised.
 
 `decide park --until-milestone` is refused, since milestones are not there yet: use `--until` or `--until-ticket`. The title of a ticket holds 255 characters, one less than on GitHub.
 
