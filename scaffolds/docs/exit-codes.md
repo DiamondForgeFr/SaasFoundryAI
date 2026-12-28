@@ -54,15 +54,19 @@ a manifest that names one as `fail`, and an installed adapter that is not the Gi
 an adapter that lacks a core command every move of a ticket reads (`update-status`, `status`, `get-labels`: `WF_EVERY_MOVE_COMMANDS` in `workflow-cli.sh`), since no ticket can move; the others it
 lacks are a `warn`.
 
-The Jira adapter (#1578, #1579) declares the core, the creations, `add-to-project`, `get-ticket`, `comment`, `list`, `set-complexity`, `get-complexity`, `link-subtask`, `unlink-subtask`,
-`list-children`, `inspect-srs-tickets` and `normal-text` (the capability `text`: a tool that declares none gives a text back as it is). So these exit `2` on a Jira project, with nothing sent to Jira:
-`create-ticket spike`, `edit-ticket`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe`, `provision`
-and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is refused whole until
-`sf update` refreshes it.
+The Jira adapter (#1578, #1579) declares the core, the creations, `add-to-project`, `get-ticket`, `edit-ticket`, `comment`, `list`, `set-complexity`, `get-complexity`, `link-subtask`,
+`unlink-subtask`, `list-children`, `inspect-srs-tickets` and `normal-text` (the capability `text`: a tool that declares none gives a text back as it is). So these exit `2` on a Jira project, with
+nothing sent to Jira: `create-ticket spike`, `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike` and `decide`. `jira-cli.sh whoami`, `verify`, `describe`,
+`provision` and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is refused whole
+until `sf update` refreshes it.
 
 A creation on Jira exits `0` when the ticket was read back as it was asked, and `2` when it was refused before the ticket was sent. Exit `1` is one of three things, which its message names: nothing
 was created (a wrong usage, a parent that is not found, a refusal of Jira), a ticket may exist (the answer was lost and the ticket was not found by its random number: no key is printed, so look in
 Jira), or the ticket exists and is not whole. Only in the last case is its key on stdout, and the message says what finishes it. The adapter sends none of them again.
+
+`edit-ticket` on Jira exits `0` when the ticket was read back with its new text, or held it already, and `2` when nothing was sent: the text is empty or too long, the description holds what a rewrite
+would destroy, or the ticket is no longer at the `--if-revision` given. Exit `1` is a wrong usage, a ticket that cannot be read, a refusal of Jira, or an outcome that is not known; the message says
+which. The change is sent once, even after a 429. With `--check` nothing is sent, and exit `0` says that it could be.
 
 `list-incomplete-children` on Jira exits `1`, with nothing on stdout, whenever a child could be missing: a page that was not read whole, a list of the tickets this clone just created
 (`saasfoundry/jira-created` in its Git folder) that is there and cannot be read, a line of that list that is not `<id> <key> <time>` (remove it once you looked in Jira), or a clone Git does not open.

@@ -6,12 +6,13 @@ import { SrsAdapter } from '../../builders/srs/types'
 import { CAPABILITIES_TIMEOUT_MS, declaredCommands } from '../../security/blocker/ticket/board'
 import { installedAdapterPath, LEGACY_UNDECLARED_TOOL } from '../../utils/board-adapter-contract'
 import { expectedForm, readTicketKey, showTicket, TicketKeyStyle } from '../../workflow/ticket-key'
+import { heldFresh, HeldText, heldTextOf } from '../held-text'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { parseEpicPage, parseFrPage } from '../spawn/page-content'
 import { ExistingSrsTicket, findTicketsForFr, ReconciliationRequirement } from '../spawn/reconciliation'
 import { storySpecFromPages } from '../spawn/story-spec'
 import { freshStory } from '../story-body'
-import { ResyncResult, ResyncStory, runResync, selectStories, TicketIO, TicketRecord } from '../story-resync'
+import { ResyncResult, ResyncStory, runResync, selectStories, TicketChange, TicketIO, TicketRecord } from '../story-resync'
 import { SrsTree, SrsTreeFr } from '../tree/walk'
 import { locateFr, readSrsTree } from '../version-extension'
 import { readManifestJson, rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
@@ -41,6 +42,8 @@ export interface ResyncIO extends TicketIO {
   stderr: (chunk: string) => void
   /** The tickets on the board that carry these FRs: the Story an FR page was spawned into. */
   inspectTickets: (requirements: ReconciliationRequirement[]) => ExistingSrsTicket[]
+  /** The text as the ticket tool gives it back, or an error when it cannot hold it. Without one, a text comes back as it is. */
+  heldText?: HeldText
 }
 
 function takeValue(argv: string[], i: number, flag: string): string {
@@ -107,8 +110,25 @@ function readTicketAnswer(output: string): TicketRecord {
     url: parsed.url ?? '',
     labels: Array.isArray(parsed.labels) ? parsed.labels : [],
     boardStatus: parsed.boardStatus ?? null,
-    comments: Array.isArray(parsed.comments) ? parsed.comments.map((comment) => ({ body: comment.body ?? '', authorAssociation: comment.authorAssociation ?? null })) : []
+    comments: Array.isArray(parsed.comments) ? parsed.comments.map((comment) => ({ body: comment.body ?? '', authorAssociation: comment.authorAssociation ?? null })) : [],
+    ...(typeof parsed.revision === 'string' ? { revision: parsed.revision } : {}),
+    ...(Array.isArray(parsed.bodyLocked) ? { bodyLocked: parsed.bodyLocked.filter((kind) => /^[a-zA-Z]+$/.test(String(kind))) } : {})
   }
+}
+
+/** `edit-ticket`: the body on stdin. Only a tool that gives a revision is told the one the change was made on, so nothing changes for the others. */
+function editTicket(number: string, { title, body, revision }: TicketChange, ...options: string[]): void {
+  callWorkflow(
+    [
+      'edit-ticket',
+      number,
+      ...(title !== undefined ? ['--title', title] : []),
+      ...(body !== undefined ? ['--body-file', '-'] : []),
+      ...(revision !== undefined ? ['--if-revision', revision] : []),
+      ...options
+    ],
+    body
+  )
 }
 
 /**
@@ -142,9 +162,9 @@ function defaultIO(tool: string | undefined): ResyncIO {
       return parsed as ExistingSrsTicket[]
     },
     readTicket: (number) => readTicketAnswer(callWorkflow(['get-ticket', number, '--json'])),
-    editTicket: (number, change) => {
-      callWorkflow(['edit-ticket', number, ...(change.title !== undefined ? ['--title', change.title] : []), ...(change.body !== undefined ? ['--body-file', '-'] : [])], change.body)
-    },
+    editTicket: (number, change) => editTicket(number, change),
+    checkEdit: (number, change) => editTicket(number, change, '--check'),
+    heldText: heldTextOf(tool),
     comment: (number, body) => {
       callWorkflow(['comment', number, '-'], body)
     },
@@ -264,6 +284,16 @@ export async function runResyncStory(options: ResyncOptions, given?: ResyncIO): 
     return 5
   }
 
+  const held = io.heldText
+  if (held) {
+    try {
+      fresh = heldFresh(fresh, held)
+    } catch (error) {
+      io.stderr(`✗ resync-story: the ticket tool cannot hold the text of ${fresh.frId} — ${messageOf(error)}\n  Nothing was written. If the text is too long, shorten the FR page.\n`)
+      return 2
+    }
+  }
+
   let selection
   try {
     const requirement: ReconciliationRequirement = { frId: fresh.frId, title: fresh.title, frPageUrl }
@@ -290,7 +320,15 @@ export async function runResyncStory(options: ResyncOptions, given?: ResyncIO): 
   if (statuses.length === 0) io.stderr('resync-story: warning — the manifest declares no workflow.statuses: only a Story that is not on the board is rewritten, the others are commented.\n')
   // GitHub says of every author what they are to the repository, which may be public; a tool that says it of none is one whose people write
   const authorsUntold = tool !== undefined && tool !== 'none' && tool !== LEGACY_UNDECLARED_TOOL
-  const outcome = runResync({ frId: fresh.frId, frPageUrl, fresh, statuses, refs: selection.refs, dryRun: options.dryRun, tool, authorsUntold }, io)
+  const takesComment = (text: string): boolean => {
+    try {
+      held?.(text)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const outcome = runResync({ frId: fresh.frId, frPageUrl, fresh, statuses, refs: selection.refs, dryRun: options.dryRun, tool, authorsUntold, ...(authorsUntold && held ? { takesComment } : {}) }, io)
   if (outcome.code === 0) {
     io.stderr(`resync-story: ${fresh.frId} (${frPageUrl})${options.dryRun ? ' — dry run, nothing written' : ''}\n`)
     for (const story of outcome.result.stories) io.stderr(summarize(story, options.dryRun))

@@ -4,6 +4,7 @@ import { hermeticPath } from '../../helpers/hermetic-path'
 import {
   allowComments,
   allowCreations,
+  allowEdits,
   allowMoves,
   buildSandbox,
   CLASSIC,
@@ -82,7 +83,6 @@ describe('what Jira has no command for yet is refused by name, and nothing is se
   it.each<[string, string[]]>([
     // A spike is created only where its whole life can be followed (SPIKE_LIFE_COMMANDS)
     ['close-ticket', ['create-ticket', 'spike', 'Sample']],
-    ['edit-ticket', ['edit-ticket', '42', '--title', 'Sample']],
     ['milestone', ['milestone', 'list']],
     ['milestone', ['milestone', 'create', 'v1.0.0']],
     ['milestone', ['milestone', 'assign', '42', 'v1.0.0']],
@@ -136,6 +136,14 @@ describe('what Jira has a command for', () => {
 
     expect((await cli(site, 'retag', '42', 'medium')).code).toBe(0)
     expect(site.issues[TICKET].labels).toEqual(['complexity:medium'])
+
+    allowEdits(site, TICKET)
+    const { revision } = JSON.parse(/^\{.*\}$/m.exec((await cli(site, 'get-ticket', '42', '--json')).text)![0]) as { revision: string }
+    // The options of the adapter alone go through the CLI too, which the re-sync of a Story needs
+    const edited = await run(site, { argv: ['edit-ticket', '42', '--title', 'Another title', '--body-file', '-', '--if-revision', revision], stdin: 'A smaller fix.\n' })
+    expect(edited).toMatchObject({ code: 0, text: expect.stringContaining(`title and body of ${TICKET} rewritten`), writes: [`PUT /rest/api/3/issue/${TICKET}`] })
+    expect(await run(site, { argv: ['edit-ticket', '42', '--body-file', '-', '--if-revision', revision], stdin: 'Too late.\n' })).toMatchObject({ code: 2, writes: [] })
+    expect(site.issues[TICKET].summary).toBe('Another title')
 
     const said = await run(site, { argv: ['comment', '42', '-'], stdin: '**Tested** on its head.\n' })
     expect(said.code).toBe(0)

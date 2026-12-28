@@ -218,10 +218,16 @@ with no marker has no record of what was proposed, so its label is replaced and 
 few minutes behind a new ticket), and is refused when that ticket does not link the FR's page or is the Story of an amendment. A ticket closed as not planned is ignored.
 
 Every ticket read and write goes through `workflow-cli.sh` (`get-ticket <n> --json`, `edit-ticket <n> [--title <title>] [--body-file -]`, `comment <n> -` and `retag <n> <level>`), with the texts on
-stdin. GitHub Projects has them all. When the adapter does not declare a command the run needs, the run exits `2` before its first write and names it. On Jira, a Story past the first status gets its
-comment, and a rewrite is refused, since `edit-ticket` is missing; the run can also name a part of the text that only Jira writes otherwise (`- item` for `* item`). Jira does not say who maintains a
-project, so there any sync comment counts as the record. Exit `5` covers a board or an SRS that cannot be read; exit `6` is a write that stopped, with `applied` and `pending` in the output, and
-running the command again finishes it without posting the comment twice.
+stdin. When the adapter does not declare a command the run needs, the run exits `2` before its first write and names it. Exit `5` covers a board or an SRS that cannot be read; exit `6` is a write that
+stopped, with `applied` and `pending` in the output, and running the command again finishes it without posting the comment twice.
+
+**On Jira**, the same command works, with these differences:
+
+- A Story that nobody touched has nothing to change, although Jira gives its text back written another way (`- item` for `* item`): both texts are compared as Jira gives them back.
+- A Story whose description holds what Markdown cannot say (an image, a mention, a panel…) is not rewritten, since that would destroy it. It gets the comment, with this reason, whatever its status.
+- Jira is asked whether it takes the new text before the comment is posted. A text that is too long exits `2`, with nothing written.
+- The text is written only while the ticket is as the run read it. Jira has no lock, so one case stays: see [editing a ticket](/skills/tool-skills#editing-a-ticket).
+- Jira does not say who maintains a project, so any sync comment counts as the record.
 
 ```json
 {

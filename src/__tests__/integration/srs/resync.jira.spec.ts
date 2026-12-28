@@ -1,0 +1,306 @@
+import { execFile } from 'child_process'
+import { cpSync, rmSync, writeFileSync } from 'fs'
+import path from 'path'
+import { pathToFileURL } from 'url'
+
+import { type RawContent } from '../../../builders/srs/types'
+import { type ResyncResult } from '../../../srs/story-resync'
+import { execFileSync } from '../../helpers/bounded-child'
+import {
+  allowComments,
+  allowCreations,
+  allowEdits,
+  allowMoves,
+  buildSandbox,
+  expectNoPrivate,
+  manifestOf,
+  removeSandbox,
+  type Sandbox,
+  seen,
+  serveSite,
+  type Site,
+  type SiteEvent,
+  siteOf,
+  wordsOf
+} from '../../helpers/jira-site-stub'
+import { FILE_BACKEND, type FilePage } from '../../helpers/spawn-from-file'
+
+/**
+ * `sf srs resync-story` on Jira (#1579, slice 5): the Story is spawned by the real command, then the FR changes. As in spawn.jira.spec.ts, only the SRS, a
+ * file, and Jira, the stub site, are replaced.
+ */
+jest.setTimeout(300_000)
+
+const ROOT = path.resolve(__dirname, '../../../..')
+const ENTRY = path.join(ROOT, 'src/__tests__/helpers/spawn-from-file.ts')
+const TSX = pathToFileURL(require.resolve('tsx')).href
+const PUT = 'PUT /rest/api/3/issue/PROJ-2'
+const COMMENT = 'POST /rest/api/3/issue/PROJ-2/comment'
+
+let s: Sandbox
+let site: Site
+let pages: Record<string, FilePage>
+beforeAll(async () => {
+  s = await buildSandbox()
+  cpSync(path.join(ROOT, 'scaffolds/skills-templates/workflow'), path.join(s.project, '.claude/skills/sf-workflow'), { recursive: true })
+  execFileSync('git', ['init', '--quiet', s.project])
+})
+afterAll(() => removeSandbox(s))
+
+const id = (letter: string): string => letter.repeat(32)
+const setCell = (field: string, value: string): void => void (pages[id('1')].blocks[0].rows!.find(([name]) => name === field)![1] = value)
+
+interface Run {
+  code: number
+  stdout: string
+  text: string
+  /** The writes Jira was asked for. */
+  writes: string[]
+}
+async function run(...options: string[]): Promise<Run> {
+  const file = path.join(s.dir, 'srs.json')
+  writeFileSync(file, JSON.stringify(pages))
+  writeFileSync(path.join(s.project, '.saasfoundry.json'), JSON.stringify({ ...manifestOf('solo'), tools: { srs: { backend: FILE_BACKEND, rootPage: { id: id('0') } } } }))
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ATLASSIAN|JIRA|SF|GITHUB|GH|GIT)_|_proxy$/i.test(name)))
+  const env = { ...clean, ...(await serveSite(s, site)), NO_COLOR: '1' }
+  const ended = await new Promise<Omit<Run, 'writes'>>((resolve) => {
+    execFile(process.execPath, ['--import', TSX, ENTRY, file, ...options], { cwd: s.project, env, timeout: 120_000, encoding: 'utf8' }, (error, stdout, stderr) =>
+      resolve({ code: error ? Number(error.code ?? -1) : 0, stdout, text: stdout + stderr })
+    )
+  })
+  expectNoPrivate(ended.text)
+  return { ...ended, writes: seen(s).requests.filter((request) => !request.startsWith('GET ') && !request.endsWith('/search/jql')) }
+}
+const resync = (...options: string[]): Promise<Run> => run('resync-story', '--fr', 'FR-PROJ-001', ...options)
+const storyOf = (ended: Run): ResyncResult['stories'][number] => (JSON.parse(ended.stdout) as ResyncResult).stories[0]
+const outcomes = (ended: Run): Record<string, string> =>
+  Object.fromEntries(
+    storyOf(ended)
+      .sections.filter(({ outcome }) => outcome !== 'unchanged')
+      .map(({ heading, outcome }) => [heading, outcome])
+  )
+
+type Node = { type: string; content?: Node[]; text?: string; attrs?: Record<string, unknown>; marks?: unknown[] }
+const story = () => site.issues['PROJ-2']
+/** The comments of a re-sync: spawn leaves one of its own. */
+const syncComments = (): unknown[] => (story().comments ?? []).filter(({ body }) => wordsOf(body).includes('sf-srs-story-sync'))
+const blocks = (): Node[] => (story().description as Node).content!
+/** The blocks of one section, its heading left out. */
+const section = (heading: string): Node[] => {
+  const all = blocks()
+  const start = all.findIndex((node) => node.type === 'heading' && wordsOf(node) === heading) + 1
+  expect(start).toBeGreaterThan(0)
+  const end = all.findIndex((node, index) => index >= start && node.type === 'heading')
+  return all.slice(start, end === -1 ? undefined : end)
+}
+const headings = (): string[] =>
+  blocks()
+    .filter(({ type }) => type === 'heading')
+    .map(wordsOf)
+/** A person changes the first text of a section in the editor of Jira, which gives an id to every node. */
+const retype = (heading: string, text: string): void => {
+  const first = (node: Node): Node => (node.text !== undefined ? node : first(node.content![0]))
+  first(section(heading)[0]).text = text
+  for (const [index, node] of blocks().entries()) node.attrs = { ...node.attrs, localId: `id-${index}` }
+}
+
+beforeEach(async () => {
+  rmSync(path.join(s.project, '.git/saasfoundry'), { recursive: true, force: true })
+  site = allowCreations(siteOf('team-managed', 'solo'))
+  for (const key of ['PROJ-1', 'PROJ-2']) allowEdits(allowComments(allowMoves(site, key), key), key, { also: ['mediaSingle', 'media'] })
+  const row = (field: string, value: string): string[] => [field, value]
+  pages = {
+    [id('a')]: { title: 'Projects', children: [id('b')], blocks: [] },
+    [id('b')]: { title: 'v1 — First', children: [id('1')], blocks: [{ kind: 'paragraph', text: 'Know what is built.' }] as RawContent['blocks'] },
+    [id('1')]: {
+      title: 'FR-PROJ-001 — Create a project',
+      children: [],
+      blocks: [
+        {
+          kind: 'table',
+          text: '',
+          rows: [
+            row('Field', 'Value'),
+            row('Description', 'Creates it, see [the guide](https://example.com/guide_a).\n\n* once\n* or twice'),
+            row('Priority', 'P1'),
+            row('Complexity', 'low'),
+            row('Acceptance Criteria', '• Names a project\n• Says *why*'),
+            row('Validation Rules', '• 80 characters | at most')
+          ]
+        }
+      ]
+    },
+    // The root of the tree resync-story walks. Last: spawn takes the first page as the feature
+    [id('0')]: { title: 'SRS', children: [id('a')], blocks: [] }
+  }
+  const spawned = await run('--epic', 'projects', '--version', 'v1 — First')
+  expect(spawned.text).toContain('created 1, reused 0')
+  site.indexed = {}
+})
+
+describe('a Story that nothing changed', () => {
+  it('has nothing to change, though Jira does not give back the text it was sent', async () => {
+    for (const option of [['--dry-run'], []]) {
+      const same = await resync(...option)
+
+      expect([same.code, same.writes, outcomes(same)]).toEqual([0, [], {}])
+      expect(same.text).toContain('already what the FR page says; comment none')
+    }
+  })
+
+  it('nor once somebody opened and saved it in the editor of Jira, which gives ids to its nodes', async () => {
+    for (const [index, node] of blocks().entries()) node.attrs = { ...node.attrs, localId: `id-${index}` }
+
+    expect(await resync()).toMatchObject({ code: 0, writes: [] })
+  })
+})
+
+describe('a sentence of the FR changed', () => {
+  it('rewrites that section and nothing else, after one comment, and has nothing left to do', async () => {
+    const before = structuredClone(blocks())
+    setCell('Description', 'Creates it for a team, see [the guide](https://example.com/guide_a).\n\n* once\n* or twice')
+
+    const dry = await resync('--dry-run')
+    expect([dry.code, dry.writes, outcomes(dry)]).toEqual([0, [], { Objective: 'would-rewrite' }])
+    expect(blocks()).toEqual(before)
+
+    const done = await resync()
+
+    expect([done.code, done.writes]).toEqual([0, [COMMENT, PUT]])
+    expect(wordsOf(section('Objective'))).toBe('')
+    expect(section('Objective').map(wordsOf).join(' ')).toContain('Creates it for a team, see')
+    // Every other block is the one Jira held, node for node: the links of the Specifications too
+    const changed = blocks().filter((node) => !before.some((held) => JSON.stringify(held) === JSON.stringify(node)))
+    expect(changed.map(wordsOf).map((words) => words.slice(0, 22))).toEqual(['Creates it for a team,', expect.stringContaining('sf-srs')])
+    expect(JSON.stringify(section('Specifications'))).toContain('"href":"https://www.notion.so/')
+    expect(syncComments()).toHaveLength(1)
+
+    expect(await resync()).toMatchObject({ code: 0, writes: [] })
+  })
+
+  it('changes a title, a table and the complexity too', async () => {
+    pages[id('1')].title = 'FR-PROJ-001 — Start a project'
+    setCell('Acceptance Criteria', '• Names a project\n• Says *why*\n• Names an owner')
+    setCell('Complexity', 'medium')
+
+    const done = await resync()
+
+    expect([done.code, done.writes]).toEqual([0, [COMMENT, PUT, 'PUT /rest/api/3/issue/PROJ-2?returnIssue=true']])
+    expect(story()).toMatchObject({ summary: 'FR-PROJ-001: Start a project', labels: ['complexity:medium'] })
+    expect(section('Acceptance Criteria').map(wordsOf).join(' ')).toContain('Names an owner')
+    expect(await resync()).toMatchObject({ code: 0, writes: [] })
+  })
+})
+
+describe('what a person wrote in Jira', () => {
+  it('is held, beside a section that is rewritten, and a section of their own stays', async () => {
+    retype('Constraints', 'A person wrote this.')
+    blocks().splice(-1, 0, { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Notes' }] }, { type: 'paragraph', content: [{ type: 'text', text: 'My own notes.' }] })
+    setCell('Description', 'Creates it for a team.')
+    setCell('Validation Rules', '• 90 characters')
+    const kept = structuredClone(section('Constraints'))
+    const order = headings()
+
+    const done = await resync()
+
+    expect([done.code, done.writes, outcomes(done)]).toEqual([0, [COMMENT, PUT], { Objective: 'rewritten', Constraints: 'held' }])
+    expect(section('Constraints')).toEqual(kept)
+    expect(section('Notes').map(wordsOf)[0]).toBe('My own notes.')
+    expect(headings()).toEqual(order)
+    const said = JSON.stringify(story().comments)
+    expect(said).toContain('A person wrote this.')
+    expect(said).toContain('90 characters')
+    expect(await resync()).toMatchObject({ code: 0, writes: [] })
+  })
+
+  it('an image in the description: a comment with the reason, once, and no write', async () => {
+    blocks().splice(1, 0, { type: 'mediaSingle', attrs: { layout: 'center' }, content: [{ type: 'media', attrs: { type: 'file', id: 'x', collection: '' } }] })
+    const held = structuredClone(blocks())
+    setCell('Description', 'Creates it for a team.')
+    setCell('Complexity', 'medium')
+
+    const done = await resync()
+
+    expect([done.code, done.writes, storyOf(done).mode]).toEqual([0, [COMMENT], 'comment-only'])
+    expect(JSON.stringify(story().comments)).toContain('its description holds what a rewrite would destroy (media)')
+    expect([blocks(), story().labels]).toEqual([held, ['complexity:low']])
+    expect(await resync()).toMatchObject({ code: 0, writes: [] })
+  })
+
+  it.each<[string, (request: string) => boolean]>([
+    // The plan is made on the first read of the ticket, and each write is after another one
+    ['after the plan', (request) => request.includes('PROJ-2/comment?')],
+    ['after the comment, before the write', (request) => request === COMMENT]
+  ])('written while the command runs is never replaced: %s', async (_name, when) => {
+    setCell('Description', 'Creates it for a team.')
+    let done = false
+    site.before = (_call, _site, request) => {
+      if (done || !when(request)) return
+      done = true
+      retype('Constraints', 'A person wrote this just now.')
+    }
+
+    const cut = await resync()
+
+    expect(done).toBe(true)
+    expect(cut.code).not.toBe(0)
+    expect(cut.writes).not.toContain(PUT)
+    expect(section('Constraints').map(wordsOf).join(' ')).toContain('A person wrote this just now.')
+    site.before = undefined
+
+    // The same command then makes the change around it, and says nothing twice
+    const next = await resync()
+    expect([next.code, next.writes.filter((write) => write === PUT)]).toEqual([0, [PUT]])
+    expect(section('Constraints').map(wordsOf).join(' ')).toContain('A person wrote this just now.')
+    expect(section('Objective').map(wordsOf)).toEqual(['Creates it for a team.'])
+  })
+})
+
+describe('a write that Jira does not confirm', () => {
+  const onPut = (event: SiteEvent): void => void (site.before = (_call, _site, request) => (request === PUT ? event : undefined))
+
+  it('is read back when its answer is lost: done is done', async () => {
+    setCell('Description', 'Creates it for a team.')
+    onPut({ applied: true, gives: 'lost' })
+
+    const done = await resync()
+
+    expect([done.code, storyOf(done).body.status]).toEqual([0, 'written'])
+    expect(done.text).toContain('Notice: Jira did not confirm the change')
+  })
+
+  it('and not known is not "nothing": the run stops, says so, and the same command ends it with one comment', async () => {
+    setCell('Description', 'Creates it for a team.')
+    onPut({ gives: 'lost' })
+
+    const cut = await resync()
+
+    expect(cut.code).toBe(6)
+    expect(cut.text).toContain('it is not known whether the body of PROJ-2 was rewritten')
+    expect(cut.text).not.toMatch(/nothing was (written|changed)/i)
+    site.before = undefined
+    expect(await resync()).toMatchObject({ code: 0, writes: [PUT] })
+    expect(syncComments()).toHaveLength(1)
+  })
+})
+
+it('a text Jira cannot hold stops the run before a comment, with both numbers', async () => {
+  setCell('Description', 'long '.repeat(9000))
+
+  for (const option of [['--dry-run'], []]) {
+    const refused = await resync(...option)
+
+    expect([refused.code, refused.writes]).toEqual([2, []])
+    expect(refused.text).toContain('32767')
+  }
+})
+
+it('a Story in progress is told once, and is not rewritten', async () => {
+  story().status = '10003'
+  const held = structuredClone(blocks())
+  setCell('Description', `Creates it for a team. ${'More words. '.repeat(900)}`)
+
+  expect(await resync()).toMatchObject({ code: 0, writes: [COMMENT] })
+  expect(await resync()).toMatchObject({ code: 0, writes: [] })
+  expect(blocks()).toEqual(held)
+})

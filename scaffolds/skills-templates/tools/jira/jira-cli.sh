@@ -72,6 +72,8 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/move.sh" || jira_die "lib/move.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/tickets.sh
 . "$JIRA_LIB_DIR/tickets.sh" || jira_die "lib/tickets.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/edit.sh
+. "$JIRA_LIB_DIR/edit.sh" || jira_die "lib/edit.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/srs.sh
 . "$JIRA_LIB_DIR/srs.sh" || jira_die "lib/srs.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/provision.sh
@@ -104,7 +106,8 @@ Reads of one ticket, by its key (PROJ-12). They write nothing, and exit 1 when J
   get-complexity <ticket>    bug, low, medium, complex or (none)
   get-issue-type <ticket>    {"name","id"}: the type of the workflow, and the id of the Jira one
   get-parent <ticket>        {"number","title"}; exits 1 with nothing on stdout when there is none
-  get-ticket <ticket> [--json]   title and description, as Markdown; with --json the state, labels, status and every comment too, or exit 1
+  get-ticket <ticket> [--json]   title and description, as Markdown; with --json the state, labels, status and every comment too, or exit 1. `revision` changes
+             with the title or the description, and `bodyLocked` names what edit-ticket would destroy in the description, when there is something
 
 Its text. Markdown in, and a comment is never sent twice:
   comment <ticket> <file|->  add a comment. Exits 2 with nothing sent when the text cannot be one, or when customers could read it
@@ -129,6 +132,10 @@ Jira gives it. Exit 2: refused, and no ticket was sent. Exit 1, and the message 
 Writes on one ticket. They read it first, so running one again is safe. An error says what may have been written, and what to run next:
   update-status <ticket> <status>    move it and record the move. Run it through workflow-cli.sh, which has the guards: refused (exit 2) otherwise
   set-complexity <ticket> <level>    bug, low, medium or complex. The other labels are kept
+  edit-ticket <ticket> [--title <title>] [--body-file <file|->] [--if-revision <revision>] [--check]
+             rewrite the title, the description or both. Exits 2 with nothing changed when the ticket is not at that revision, and when the description holds
+             what a Markdown text cannot say (an image, a mention, a panel). --check does everything but the write. Jira has no lock: what somebody saves
+             in the instant between the read and the write is replaced, and only the history of the ticket keeps it
   link-subtask <epic> <ticket>       put a ticket that has no parent under an Epic. Exits 2 when it has another parent: it is never moved
   unlink-subtask <epic> <ticket>     take it out of that Epic. Exits 2 when it is under another one, or is a sub-task, which Jira keeps under its parent
 
@@ -138,8 +145,8 @@ Credentials, first source that holds a token (never a mix of two):
   3. the entry `sf tools add atlassian <account>` writes, mode 0600
   4. a .env at the project root, only when Git ignores it
 
-Not there yet: editing a ticket, milestones, spikes, the validation of a mockup. workflow-cli.sh refuses them, and sends nothing to Jira: edit the ticket
-  in Jira. `capabilities` prints what is there, as JSON: it reads no credentials and calls nothing.
+Not there yet: milestones, spikes, the validation of a mockup. workflow-cli.sh refuses them, and sends nothing to Jira.
+  `capabilities` prints what is there, as JSON: it reads no credentials and calls nothing.
 HELP
 }
 
@@ -159,7 +166,7 @@ cmd_capabilities() {
     "list-incomplete-children"
   ],
   "optional": {
-    "ticket": ["create-ticket", "create-subtask", "create-epic", "add-to-project", "get-ticket", "comment", "list"],
+    "ticket": ["create-ticket", "create-subtask", "create-epic", "add-to-project", "get-ticket", "edit-ticket", "comment", "list"],
     "text": ["normal-text"],
     "hierarchy": ["link-subtask", "unlink-subtask", "list-children"],
     "srs": ["inspect-srs-tickets"],
@@ -259,6 +266,7 @@ case "$COMMAND" in
   create-subtask) jira_create_command "$@" ;;
   create-epic) jira_create_command "$@" ;;
   add-to-project) jira_add_to_project "$@" ;;
+  edit-ticket) jira_edit_command "$@" ;;
   update-status) jira_move "$@" ;;
   set-complexity) jira_set_complexity "$@" ;;
   help | --help | -h)
@@ -274,7 +282,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: capabilities, whoami, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, set-complexity, help"
+    echo "Available commands: capabilities, whoami, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, set-complexity, help"
     exit 1
     ;;
 esac

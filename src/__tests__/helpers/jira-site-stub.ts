@@ -621,6 +621,37 @@ export function allowLinks(site: Site, key: string): Site {
   return site
 }
 
+/** The node types of ADF a description may hold, among the ones the adapter could send. A node Jira does not know is a 400. */
+const NODES = ['doc', 'paragraph', 'heading', 'rule', 'blockquote', 'bulletList', 'orderedList', 'listItem', 'codeBlock', 'hardBreak', 'text']
+/** `also`: what a person put there with the editor, which a rewrite may leave where it is. */
+const sound = (node: unknown, also: string[]): boolean => {
+  const { type = '', text, content = [] } = node as { type?: string; text?: unknown; content?: unknown[] }
+  return [...NODES, ...also].includes(type) && (type !== 'text' || (typeof text === 'string' && text !== '')) && content.every((child) => sound(child, also))
+}
+
+/**
+ * The rewrite of a title and a description, on one ticket, and nothing else: another field throws, which fails the run. What Jira refuses gets its 400, with
+ * the names of the fields. As on a real site, the answer is an empty 204: only a read says what the ticket holds.
+ */
+export function allowEdits(site: Site, key: string, { also = [], change }: { also?: string[]; change?: (issue: SiteIssue) => void } = {}): Site {
+  site.writes[`PUT /rest/api/3/issue/${key}`] = (body, { issues }) => {
+    const { fields } = body as { fields: { summary?: string; description?: { version: number; type: string; content: unknown[] } } }
+    if (keysOf(body) !== 'fields' || !['summary', 'description', 'summary,description'].includes(keysOf(fields)))
+      throw new Error(`only a title and a description are written: ${keysOf(fields ?? body)}`)
+    const { summary, description } = fields
+    const wrong = [
+      ...(summary === undefined || (summary.trim() !== '' && summary.length <= 255 && !/[\r\n]/.test(summary)) ? [] : ['summary']),
+      ...(description === undefined || (description.version === 1 && description.type === 'doc' && sound(description, also) && JSON.stringify(description).length <= 32767) ? [] : ['description'])
+    ]
+    if (wrong.length > 0) return { status: 400, body: { ...PERSONAL, errors: Object.fromEntries(wrong.map((name) => [name, 'Message localise'])) } }
+    if (summary !== undefined) issues[key].summary = summary
+    if (description !== undefined) issues[key].description = description
+    change?.(issues[key])
+    return { status: 204, body: undefined }
+  }
+  return site
+}
+
 /** The body of a creation, as the adapter sent it. */
 export interface CreationBody {
   fields: { project: { key: string }; issuetype: { id: string }; summary: string; description: { version: number; type: string; content: unknown[] }; parent?: { key: string }; labels?: string[] }

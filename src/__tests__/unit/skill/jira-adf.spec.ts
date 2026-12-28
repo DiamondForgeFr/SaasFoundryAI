@@ -507,4 +507,47 @@ describe('texts drawn at random from the marks of Markdown', () => {
     },
     120_000
   )
+
+  // An edit (#1579): a text written over another one says exactly what it says alone, and nothing the converter writes ever locks a description
+  it('a text over another one reads as the new one, and locks nothing', () => {
+    const texts = draw(4, 1500, 25)
+    const pairs = texts.map((text, index) => ({ old: `${text}\n\n${texts[(index + 1) % texts.length]}`, text: `${texts[(index + 2) % texts.length]}\n\n${text}` }))
+    const filter =
+      'map((.old | to_adf) as $held | (.text | to_adf) as $sent | {over: ({$held, $sent} | adf_over | .doc), sent: $sent, locked: ($held | adf_locked)} | . + {a: (.over | to_markdown), b: (.sent | to_markdown)})'
+    jq<{ over: Node; a: string; b: string; locked: string[] }[]>(filter, JSON.stringify(pairs)).forEach(({ over, a, b, locked }, index) => {
+      expectValid(over, pairs[index].text)
+      if (a !== b) throw new Error(`Changed by the old text: ${JSON.stringify({ ...pairs[index], a, b })}`)
+      expect(locked).toEqual([])
+    })
+  }, 120_000)
+})
+
+describe('a description that is written over', () => {
+  const p = (text: string, ...marks: { type: string; attrs?: Record<string, unknown> }[]): Node => ({ type: 'paragraph', content: [{ type: 'text', text, ...(marks.length > 0 ? { marks } : {}) }] })
+  const docOf = (...content: Node[]): Node => ({ type: 'doc', content }) as Node
+  const over = (held: Node | null, text: string): { doc: Node; lost: string[] } => jq('{held, sent: (.text | to_adf)} | adf_over', JSON.stringify({ held, text }))
+
+  it('keeps a block for each time it was there, and no more', () => {
+    const red = { type: 'textColor', attrs: { color: '#ff0000' } }
+    const { doc, lost } = over(docOf(p('Same', red), p('Same'), p('Gone', red)), 'Same\n\nNew\n\nSame\n\nSame')
+
+    expect(doc.content).toEqual([p('Same', red), p('New'), p('Same'), p('Same')])
+    expect(lost).toEqual(['textColor'])
+  })
+
+  it('writes the text alone over no description', () => {
+    expect(over(null, 'New')).toEqual({ doc: { version: 1, type: 'doc', content: [p('New')] }, lost: [] })
+  })
+
+  it.each([
+    ['nothing', null, []],
+    ['an emoji of the standard set', docOf({ type: 'paragraph', content: [{ type: 'emoji', attrs: { shortName: ':smile:', text: '\u{1F604}' } }] }), []],
+    ['an emoji of the site', docOf({ type: 'paragraph', content: [{ type: 'emoji', attrs: { shortName: ':team:', text: ':team:' } }] }), ['emoji']],
+    ['a person named in the text', docOf(p('Ask [~accountid:5b10ac8d82e05b22cc7d4ef5]')), ['mention']],
+    ['a node of a name it does not know', docOf({ type: 'canary-node' }), ['other']],
+    ['a text instead of a document', 'some text', ['other']],
+    ['two images in a quote', docOf({ type: 'blockquote', content: [{ type: 'mediaSingle', content: [{ type: 'media' }] }] }), ['media']]
+  ])('names what it would destroy: %s', (_name, held, locked) => {
+    expect(jq('adf_locked', JSON.stringify(held))).toEqual(locked)
+  })
 })

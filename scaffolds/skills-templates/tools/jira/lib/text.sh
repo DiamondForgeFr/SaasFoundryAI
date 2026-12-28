@@ -51,6 +51,8 @@ jira_read_comments() {
 }
 
 # Who wrote a comment is not told: Jira has no word for a member of the project, and an account is not printed. The address would name the site.
+# `revision` stands for the title and the description that were read: `edit-ticket --if-revision` writes only while the ticket still has them. `bodyLocked`
+# names what edit-ticket would destroy in the description, and is left out when there is nothing.
 # shellcheck disable=SC2016
 JIRA_TICKET_JQ='
   .mapping as $mapping | [.pages[].data.comments[]] as $comments
@@ -65,11 +67,26 @@ JIRA_TICKET_JQ='
       labels,
       # Never null: a reader takes null for a ticket nobody started, and a Story in progress would have its body rewritten
       boardStatus: (.status.id as $id | first($mapping.statuses[] | select(.id == $id) | .logical) // "not mapped: \($id)"),
-      comments: [$comments[] | {body, authorAssociation: null}]
-    }'
+      comments: [$comments[] | {body, authorAssociation: null}],
+      revision: $revision
+    } + (if .locked == [] then {} else {bodyLocked: .locked} end)'
+
+# What a rewrite reads, and what a revision is made of. `description` is the document itself, as Jira gives it
+JIRA_CONTENT_JQ='summary, description, body: (.description | to_markdown), locked: (.description | adf_locked)'
+
+# jira_revision <json with the content>: sets _revision to the size and the sum of the title and the description. It tells two readings of one ticket apart, and is
+# no protection against a person who would want two texts to have the same sum. Not `updated`, the date Jira gives: a comment changes it too.
+jira_revision() {
+  local content sum size rest
+  _revision=''
+  content="$(printf '%s' "$1" | jq -cS -L "$JIRA_LIB_DIR" "$JIRA_ADF [.summary, (.description | adf_plain)]" 2>/dev/null)" || content=''
+  [[ "$content" == '["'*']' ]] && read -r sum size rest < <(printf '%s' "$content" | cksum 2>/dev/null)
+  [[ "${sum:-}" =~ ^[0-9]+$ && "${size:-}" =~ ^[0-9]+$ ]] || jira_die "the text of the ticket could not be summed up (jq or cksum failed)"
+  _revision="$size-$sum"
+}
 
 jira_show_ticket() {
-  local json='' argument rest=()
+  local json='' argument _revision rest=()
   for argument in "$@"; do
     if [[ "$argument" == --json ]]; then json=yes; else rest+=("$argument"); fi
   done
@@ -85,33 +102,40 @@ jira_show_ticket() {
     return 0
   fi
 
-  jira_issue "$_ticket" summary,description,status,labels '' '{key, summary, status, labels, body: (.description | to_markdown)} | tojson'
+  jira_issue "$_ticket" summary,description,status,labels '' "{key, status, labels, $JIRA_CONTENT_JQ} | tojson"
+  jira_revision "$JIRA_ANSWER"
   JIRA_DIE_NOTE="The comments of $_ticket were not all read. This is a failure, not a ticket with none."
   jira_read_comments "$_ticket"
-  JIRA_ANSWER="$(printf '%s' "{\"mapping\":$JIRA_MAPPING,\"issue\":$JIRA_ANSWER,\"pages\":$JIRA_COMMENTS}" | jq -c "$JIRA_TICKET_JQ" 2>/dev/null)" || JIRA_ANSWER=''
+  JIRA_ANSWER="$(printf '%s' "{\"mapping\":$JIRA_MAPPING,\"issue\":$JIRA_ANSWER,\"pages\":$JIRA_COMMENTS}" | jq -c "\"$_revision\" as \$revision | $JIRA_TICKET_JQ" 2>/dev/null)" || JIRA_ANSWER=''
   [[ "$JIRA_ANSWER" == "{"*"}" ]] || jira_die "the comments could not be put together: Jira gave one of them twice, or jq failed"
   printf '%s\n' "$JIRA_ANSWER"
 }
 
-# What every text given to a command goes through first. The length is the one of the ADF as it is sent, in the units of Java, where an emoji counts for two.
+# The length of an ADF as it is sent, in the units of Java, where an emoji counts for two.
 # shellcheck disable=SC2016
-JIRA_TEXT_JQ='
+JIRA_COUNT_JQ='
   def units: tojson | length + ([explode[] | select(. > 65535)] | length);
-  # What Jira counts for a description: its ADF, until a real site says that it is the text alone (live check L2 of #1579). A creation and `normal-text` ask here
-  def counted: units;
+  # What Jira counts for a description: its ADF, until a real site says that it is the text alone (live check L2 of #1579). A creation, an edit and `normal-text`
+  # ask here
+  def counted: units;'
+
+# What every text given to a command goes through first
+# shellcheck disable=SC2016
+JIRA_TEXT_JQ="$JIRA_COUNT_JQ"'
   def refused:
     if ($text | utf8bytelength) > $bytes then "huge"
     # jq reads what is not UTF-8 as this character: a text that holds it lost something, here or before
     elif any($text | explode[]; . == 0 or . == 65533) then "binary"
-    else null end;'
+    else null end;
+  # A text of characters nobody sees is an empty one: soft hyphen, joiners, word joiner, byte order mark
+  def unseen: $text | adf_clean | test("\\A[\\s\u00ad\u200c\u200d\u2060\ufeff]*\\z");'
 
 # Two lines: what became of the text, and the body to send. "as-is" is the ADF of the text, "as-code" the whole text in one block of code, which costs little
 # more than its characters; a number is the length of that block, too long as well.
 # shellcheck disable=SC2016
 JIRA_COMMENT_JQ='
   if refused != null then refused
-  # Nor is a text of characters nobody sees one: soft hyphen, joiners, word joiner, byte order mark
-  elif $text | adf_clean | test("\\A[\\s\u00ad\u200c\u200d\u2060\ufeff]*\\z") then "blank"
+  elif unseen then "blank"
   else
     ($text | adf_clean | rtrimstr("\n")) as $clean
     | {version: 1, type: "doc", content: [$clean | adf_code_node("markdown")]} as $code

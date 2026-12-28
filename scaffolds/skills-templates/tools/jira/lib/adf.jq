@@ -2,6 +2,7 @@
 #
 #   jq -n -L <this folder> --rawfile text <file> 'include "adf"; $text | to_adf'
 #   jq -r -L <this folder> 'include "adf"; .fields.description | to_markdown'
+#   adf_locked names what a document holds and a rewrite would destroy, adf_over writes a text over the document it replaces
 #
 # The text enters by --rawfile or inside the JSON of an answer, never by --arg (it would show in the process list) and never by -R
 # (jq 1.7 breaks a character that falls on a 64 KiB boundary). <file> is a real file, or a pipe of the shell: /dev/stdin cannot be opened
@@ -561,3 +562,50 @@ def to_markdown:
   if . == null then ""
   elif type == "string" then adf_text
   else [(if adf_type == "doc" then adf_children else [.] end) | adf_block_md(0) | .md | select(. != "")] | join("\n\n") end;
+
+# ── A text over the document it replaces ─────────────────────────────────────────────────────────────────────────────────────────
+
+# The kinds of content in a document that a rewrite would destroy: whatever to_adf does not write. An image reads as "[attachment]", and
+# that word would take its place. It is the one list of them (live check L8 of #1579): if the editor of Jira, on its own, turns something
+# the workflow wrote into another node, the type of that node goes here. The names are the ones below, never one the document gives.
+def adf_locked:
+  def kind:
+    adf_type as $type
+    | if $type | IN("doc", "paragraph", "heading", "rule", "blockquote", "bulletList", "orderedList", "listItem", "codeBlock", "hardBreak") then empty
+      elif $type == "text" then
+        # A person named in the text or in an address reads as "@someone"
+        select(((.text // "" | tostring) as $text | ($text | adf_text) != ($text | adf_string)) or any(.marks | arrays | .[] | objects; .type == "link" and (adf_attr("href") | adf_short) == "@someone"))
+        | "mention"
+      # The character itself stands for an emoji of the standard set. One of the site is an image, with a name between colons
+      elif $type == "emoji" and (adf_attr("text") | . != "" and (startswith(":") | not)) then empty
+      elif $type | IN("media", "mediaSingle", "mediaGroup", "mediaInline", "caption") then "media"
+      elif $type | IN("inlineCard", "blockCard", "embedCard") then "card"
+      elif $type | IN("extension", "bodiedExtension", "inlineExtension", "multiBodiedExtension", "extensionFrame") then "extension"
+      elif $type | IN("table", "tableRow", "tableCell", "tableHeader") then "table"
+      elif $type | IN("taskList", "taskItem", "blockTaskItem") then "tasks"
+      elif $type | IN("decisionList", "decisionItem") then "decisions"
+      elif $type | IN("expand", "nestedExpand") then "expand"
+      elif $type | IN("layoutSection", "layoutColumn") then "layout"
+      elif $type | IN("mention", "panel", "emoji", "date", "status") then $type
+      else "other" end;
+  if . == null then [] elif type != "object" then ["other"] else [recurse(adf_children[]) | kind] | unique end;
+
+# {held, sent}, the document Jira holds and the one of the new text, to {doc, lost}. A block that reads the same in both keeps the node Jira
+# holds: what is written is only what changed, and the links, the colours and the tables of the rest stay, which their Markdown does not
+# tell. `lost` names the marks of the blocks that go, which to_adf does not write: a look, never a text.
+def adf_over:
+  def md: [[.] | adf_block_md(0) | .md | select(. != "")] | join("\n\n");
+  (reduce (.held | if . == null then empty else adf_children[] end) as $node ({}; ($node | md) as $md | if $md == "" then . else .[$md] += [$node] end)) as $kept
+  | .sent as $sent
+  | reduce ($sent.content[]) as $node ({$kept, content: []};
+      ($node | md) as $md
+      | if (.kept[$md] // []) == [] then .content += [$node] else .content += [.kept[$md][0]] | .kept[$md] |= .[1:] end)
+  | {doc: ($sent + {content}),
+     lost: ([.kept[][] | recurse(adf_children[]) | .marks? | arrays | .[] | objects | .type | strings
+       | select(IN("em", "strike", "underline", "textColor", "backgroundColor", "subsup", "border", "annotation"))] | unique)};
+
+# A document without the ids an editor gives its nodes: two of them are the same when these are.
+def adf_plain:
+  if type == "object" then del(.localId) | map_values(adf_plain) | if .attrs == {} then del(.attrs) else . end
+  elif type == "array" then map(adf_plain)
+  else . end;

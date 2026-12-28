@@ -4,7 +4,21 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
-import { allowComments, allowCreations, allowMoves, buildSandbox, CLASSIC, manifestOf, removeSandbox, runOnSite, type Sandbox, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
+import {
+  allowComments,
+  allowCreations,
+  allowEdits,
+  allowMoves,
+  buildSandbox,
+  CLASSIC,
+  manifestOf,
+  removeSandbox,
+  runOnSite,
+  type Sandbox,
+  type Site,
+  type SiteIssue,
+  siteOf
+} from '../../helpers/jira-site-stub'
 
 jest.setTimeout(120_000)
 
@@ -167,7 +181,7 @@ async function onJira(world: World, args: string[]): Promise<Output> {
     if (args[0] === 'link-subtask') site.issues['PROJ-7'] = { ...issue, type: '10010', parent: undefined }
   }
   // The marker workflow-cli.sh sets for a move, which the GitHub adapter ignores, and for a creation, which both ask for
-  return runOnSite(sandbox, allowCreations(allowMoves(allowComments(site))), manifest, args, { ...CLASSIC, SF_WORKFLOW_ROUTED: args[0] })
+  return runOnSite(sandbox, allowEdits(allowCreations(allowMoves(allowComments(site))), 'PROJ-12'), manifest, args, { ...CLASSIC, SF_WORKFLOW_ROUTED: args[0] })
 }
 
 const typeOf = (value: unknown): string => (value === null ? 'null' : Array.isArray(value) ? 'list' : typeof value)
@@ -209,8 +223,8 @@ function differences(before: Output, after: Output): string[] {
 /** Jira's ticket is a key, and Jira can say that a ticket was moved outside the workflow (section 2.3 of the plan). */
 const STATUS = ['ticket: number is string', 'record: only in Jira', 'drift: only in Jira']
 const text = (ticket: string, status: string): string => JSON.stringify(`Issue ${ticket}: Sample ticket\nState: OPEN\nStatus: ${status}\n`)
-/** The address of a Jira ticket would name the site. */
-const TICKET_JSON = ['number: number is string', 'url: string is null']
+/** The address of a Jira ticket would name the site. An edit in Jira is made on a revision, which GitHub does not have. */
+const TICKET_JSON = ['number: number is string', 'url: string is null', 'revision: only in Jira']
 const CREATED = ['ticket: "13" is "PROJ-13"', 'url: string is null']
 const AUTHORS = `comments: ${JSON.stringify(['one', 'two'].map((body) => ({ body, authorAssociation: 'MEMBER' })))} is ${JSON.stringify(['one', 'two'].map((body) => ({ body, authorAssociation: null })))}`
 const row = (ticket: string, status: string): string => JSON.stringify(`${ticket} [${status}] Sample ticket\n`)
@@ -275,6 +289,13 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     ['get-ticket PROJ-12 --json', 'a ticket on a column the workflow does not declare', PARKED, [...TICKET_JSON, 'boardStatus: "Parked" is "not mapped: 10042"']],
     ['get-ticket PROJ-12 --json', 'no such ticket', 'absent', []],
     ['get-ticket PROJ-12 --json', 'a failed read', 'down', []],
+    ['edit-ticket PROJ-12 --title Other', 'a ticket', {}, []],
+    ['edit-ticket PROJ-12 --title Other --body-file note.md', 'a ticket', { body: 'What it is about.' }, []],
+    ['edit-ticket PROJ-12 --body-file note.md', 'no such ticket', 'absent', []],
+    ['edit-ticket PROJ-12 --body-file note.md', 'a failed read', 'down', []],
+    ['edit-ticket PROJ-12', 'no change', {}, []],
+    // GitHub empties the description. In Jira that is a mistake of a caller more than a wish, and exit 2 is "nothing was sent"
+    ['edit-ticket PROJ-12 --body-file blank.md', 'an empty text', {}, ['exit 0 is 2', '"✓ body of #12 rewritten\\n" is ""']],
     ['comment PROJ-12 note.md', 'a ticket', {}, []],
     ['comment PROJ-12 note.md', 'no such ticket', 'absent', []],
     ['comment PROJ-12 note.md', 'a failed read', 'down', []],
@@ -341,7 +362,7 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     const args = command.split(' ').map((arg) => arg.replace('_', ' '))
     const before = await onGithub(world, args)
     // A stub of GitHub that broke would agree with a Jira that fails
-    const refused = /(missing|blank|long)\.md$|^comment PROJ-12$|^update-status .*Parked$|high$|link-subtask PROJ-7/.test(command)
+    const refused = /(missing|blank|long)\.md$|^comment PROJ-12$|^edit-ticket PROJ-12$|^update-status .*Parked$|high$|link-subtask PROJ-7/.test(command)
     if (typeof world !== 'string' && (args[0] !== 'get-parent' || world.parent !== null) && !refused) expect(before).toMatchObject({ code: 0 })
     expect(differences(before, await onJira(world, args)).sort()).toEqual([...expected].sort())
   })
