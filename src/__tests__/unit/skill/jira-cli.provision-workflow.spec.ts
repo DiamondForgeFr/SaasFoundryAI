@@ -204,10 +204,45 @@ describe('the statuses of the whole site (AC-3)', () => {
     ['cannot be read', { gives: 500 }],
     ['are not all there', { gives: { body: [{ id: '3', name: 'x', statusCategory: 'TODO' }] } }]
   ] as [string, SiteEvent][])('that %s after the update are named, and the project is not kept', async (_case, event) => {
-    const site = at(newSite(), SHARED, () => event, 2)
-    // Read once to judge the project, once for the message
-    at(site, SHARED, () => event, 3)
+    // Read twice before the update; then once to judge the project, once for the message
+    const site = at(newSite(), SHARED, () => event, 3)
+    at(site, SHARED, () => event, 4)
     expect((await undone(site)).stderr).toContain('(ids 10002, 3) could not be read again: check them in Jira')
+  })
+
+  // The refusal says that somebody else is changing statuses: the body of the first try would write their former name back
+  it.each([
+    ['409, seen by the preview', 409, { rawName: 'Doing', name: 'Doing' }],
+    ['429, seen by the preview', { status: 429, body: {}, headers: { 'retry-after': '30' } }, { rawName: 'Doing', name: 'Doing' }],
+    ['409, seen in the statuses only', 409, { name: 'Autre factice' }]
+  ] as const)('that an administrator changes while the update waits stay so, and it is not sent again: %s', async (_case, gives, change) => {
+    const site = at(newSite(), UPDATE, (_request, { world }) => {
+      Object.assign(world.statuses.find(({ id }) => id === '3') as object, change)
+      return { gives: gives as SiteEvent['gives'] }
+    })
+    const result = await undone(site)
+    expect(result.requests.filter((request) => request === UPDATE)).toHaveLength(1)
+    expect(siteStatuses(site).find(({ id }) => id === '3')).toMatchObject(change)
+    expect(result.stderr).toContain('A status of the whole site changed during this run (ids 3)')
+    expect(result.stderr).toContain('somebody changed a status of the site')
+  })
+
+  it('that nobody compared after the update are named by a run that was stopped', async () => {
+    const site = at(newSite(), TASK, () => void sandbox.running.end?.('SIGTERM'))
+    const result = await run(site)
+    expect(result.report.outcome).toBe('left')
+    expect(result.stderr).toContain('(ids 10002, 3) were not compared after the change of the workflow: check them in Jira.')
+  })
+
+  it('that changed are said whatever call of jq fails afterwards', async () => {
+    const changed = (): NewSite => at(newSite(), TASK, (_request, { world }) => void ((world.statuses.find(({ id }) => id === '3') as { description: string }).description = 'Autre texte factice'))
+    const { jqCalls } = await undone(changed())
+    for (let call = jqCalls - 25; call <= jqCalls; call++) {
+      const site = changed()
+      const { stderr } = await run(site, 'solo', { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: call % 2 ? '0' : '5' })
+      const applied = siteStatuses(site).some(({ description }) => description === 'Autre texte factice')
+      expect([call, applied && !/of the whole site/.test(stderr)]).toEqual([call, false])
+    }
   })
 
   it('that somebody changes before the update stop the run, and no update is sent', async () => {
@@ -297,6 +332,30 @@ describe('a step that fails before the workflow is in place undoes the project (
     const result = await run(site)
     expect(result.requests.filter((sent) => sent === request)).toHaveLength(1)
     expect(result).toMatchObject({ code: 1, report: { outcome: 'left' } })
+  })
+
+  it.each([RENAME, CREATE, UPDATE])('%s is not sent again when the computer slept while it waited', async (request) => {
+    for (const gives of [409, { status: 429, body: {}, headers: { 'retry-after': '3' } }] as SiteEvent['gives'][]) {
+      resetProvision(sandbox)
+      const site = at(newSite(), request, () => {
+        setClock(sandbox, 30_000)
+        return { gives }
+      })
+      const result = await run(site)
+      expect(result.requests.filter((sent) => sent === request)).toHaveLength(1)
+      expect(result.report.outcome).toBe('left')
+      expect(result.stderr).toContain('more than 10 minutes ago')
+    }
+  })
+
+  it.each([RENAME, CREATE, UPDATE])('%s is sent again after a 429, three times at most', async (request) => {
+    const busy: SiteEvent = { gives: { status: 429, body: {}, headers: { 'retry-after': '2' } } }
+    await whole(at(newSite(), request, () => busy))
+    const site = newSite()
+    site.before = (_call, _site, sent) => (sent === request ? busy : undefined)
+    const result = await undone(site)
+    expect(result.requests.filter((sent) => sent === request)).toHaveLength(4)
+    expect(result.stderr).toContain('Jira is rate limiting (HTTP 429)')
   })
 
   it('an update that Jira accepts and does not make', async () => {
@@ -394,6 +453,36 @@ describe('once the workflow is in place nothing is removed, and the run succeeds
     expect(report.warnings[0].detail).toMatch(/Jira (accepted|still says)/)
   })
 
+  it('a description that a person wrote is left as it is, and said', async () => {
+    const written = (site: NewSite): void => void (mine(site).description = 'Texte factice d une personne')
+    const before = newSite()
+    at(before, FEATURES, () => written(before))
+    // Or while the write waits
+    const meanwhile = newSite()
+    let refused = false
+    meanwhile.before = (_call, site, request) => {
+      if (request !== DESCRIPTION || refused) return undefined
+      refused = true
+      written(site as NewSite)
+      return { gives: { status: 429, body: {}, headers: { 'retry-after': '1' } } }
+    }
+    for (const site of [before, meanwhile]) {
+      const { report } = await whole(site)
+      expect(names(report)).toEqual(['description', 'board-columns'])
+      expect(report.warnings[0].detail).toContain('somebody changed it, and it was left as it is')
+      expect(mine(site).description).toBe('Texte factice d une personne')
+    }
+  })
+
+  it('an interruption keeps the warnings that were there', async () => {
+    const site = at(newSite(), DELETE, () => ({ gives: 400 }))
+    at(site, FEATURES, () => void sandbox.running.end?.('SIGTERM'))
+    const result = await run(site)
+    expect(result).toMatchObject({ code: 1, report: { outcome: 'left' } })
+    expect(names(result.report)[0]).toBe('template-statuses')
+    expect(result.stderr).toContain('! Statuses of the template are still in the workflow')
+  })
+
   it('a leftover that somebody else deleted first is not talked about', async () => {
     expect(names((await whole(at(newSite(), DELETE, () => ({ applied: true, gives: 404 })))).report)).toEqual(['board-columns'])
   })
@@ -456,7 +545,8 @@ describe('once the workflow is in place nothing is removed, and the run succeeds
   })
 
   it('a computer that sleeps then does not stop it', async () => {
-    await whole(at(newSite(), FEATURES, () => setClock(sandbox, 30_000)))
+    // Releases and the description are written all the same
+    expect(names((await whole(at(newSite(), FEATURES, () => setClock(sandbox, 30_000)))).report)).toEqual(['board-columns'])
   })
 })
 

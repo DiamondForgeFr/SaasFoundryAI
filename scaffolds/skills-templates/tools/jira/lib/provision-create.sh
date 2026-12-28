@@ -15,6 +15,7 @@
 JIRA_PROVISION_TEMPLATE=com.pyxis.greenhopper.jira:gh-simplified-agility-kanban
 # How long after its creation a project may still be written by the steps that build it, and removed: the clock tells a laptop that slept
 JIRA_PROVISION_SECONDS=600
+JIRA_PROVISION_OLD='the creation was sent more than 10 minutes ago, or the clock of this computer changed'
 # How often and how long a creation whose answer was lost is looked for, and a busy Jira is asked again
 JIRA_PROVISION_WAIT=3
 JIRA_PROVISION_PATIENCE=60
@@ -36,7 +37,12 @@ jira_provision_report() {
 
 # jira_provision_now <outcome> <what became of the project>: what a run that ends here, whatever ends it, says beside its error
 jira_provision_now() {
+  local nl=$'\n'
+  _note="$2"
+  # With what a run that is cut would otherwise not say: the statuses of the site nobody compared, and the warnings so far
   JIRA_DIE_NOTE="$2"
+  [[ -z "$_unchecked" ]] || JIRA_DIE_NOTE+="$nl$_unchecked"
+  [[ -z "$_said" ]] || JIRA_DIE_NOTE+="$nl${_said%"$nl"}"
   [[ -z "$_json" ]] || JIRA_DIE_JSON="$(jira_provision_report "$1")"
 }
 
@@ -49,6 +55,7 @@ jira_provision_step() {
 jira_provision_warn() {
   _warnings+=",{\"name\":\"$1\",\"detail\":\"$2\",\"remediation\":\"$3\"}"
   _said+="! $2."$'\n'"  $3"$'\n'
+  jira_provision_now left "$_note"
 }
 
 # Why the last request failed, in words that hold nothing of the answer but field names
@@ -87,20 +94,39 @@ jira_provision_fact() {
   return 1
 }
 
-# jira_provision_write <method> <path> [json]: a write after the creation. A 409 says that Jira did nothing, since another change runs on the site: it is
-# sent again for a minute. Leaves the answer in JIRA_BODY, or returns 1 with the reason in JIRA_CAUSE.
+# jira_provision_write <method> <path> [json] [prepare]: a write after the creation. With a 409 or a 429 Jira did nothing: it is sent again, for a minute.
+# The waits are here and not in jira_request, because what allowed the write may not hold after one: `prepare` runs before every try, reads what it needs
+# again, and sets _body or returns 1 with JIRA_CAUSE. Leaves the answer in JIRA_BODY, or returns 1 with the reason in JIRA_CAUSE.
 jira_provision_write() {
-  local waited=0 from=$SECONDS
+  local waited=0 from=$SECONDS retries=0 delay _body="${3:-}"
   while :; do
+    [[ -z "${4:-}" ]] || "$4" || return 1
+    # Right before each try, and after every wait and every read
     if [[ -n "$JIRA_STOPPED" ]]; then
       JIRA_CAUSE=interrupted
       return 1
     fi
-    jira_try "$@" || return 1
-    [[ "$JIRA_STATUS" != 2?? ]] || return 0
-    [[ "$JIRA_STATUS" == 409 && "$waited" -lt "$JIRA_PROVISION_PATIENCE" && $((SECONDS - from)) -lt "$JIRA_PROVISION_PATIENCE" ]] || break
-    sleep "$JIRA_PROVISION_WAIT"
-    waited=$((waited + JIRA_PROVISION_WAIT))
+    if [[ -n "$_building" ]] && ! jira_provision_young; then
+      JIRA_CAUSE="$JIRA_PROVISION_OLD"
+      return 1
+    fi
+    JIRA_ONCE=yes
+    jira_try "$1" "$2" "$_body"
+    JIRA_ONCE=''
+    case "$JIRA_STATUS" in
+      2??) return 0 ;;
+      409) delay="$JIRA_PROVISION_WAIT" JIRA_CAUSE='' ;;
+      429)
+        retries=$((retries + 1))
+        delay="$(jira_retry_delay "$retries")"
+        JIRA_CAUSE='Jira is rate limiting (HTTP 429)'
+        [[ "$retries" -le "$JIRA_MAX_RETRIES" ]] || return 1
+        ;;
+      *) break ;;
+    esac
+    [[ $((waited + delay)) -le "$JIRA_PROVISION_PATIENCE" && $((SECONDS - from)) -lt "$JIRA_PROVISION_PATIENCE" ]] || break
+    [[ -n "$JIRA_STOPPED" ]] || sleep "$delay"
+    waited=$((waited + delay))
   done
   JIRA_CAUSE="$(jira_provision_cause)"
   return 1
@@ -122,7 +148,7 @@ jira_provision_ours_jq() {
 
 # Moves the project to the trash when the six facts hold, read again right before. Sets _removed (yes | no | unknown) and _why.
 jira_provision_undo() {
-  local reads=1
+  local reads=1 refused=''
   _removed=no
   # 1. The id came from the answer to the creation, or from the project that holds the text of this run
   if [[ -z "$_id" ]]; then _why="its id is not known"; return 0; fi
@@ -156,14 +182,20 @@ jira_provision_undo() {
   else
     _why="$(jira_provision_cause)"
     # A refusal is an answer. Without one, a project that is still there may leave a moment later
-    [[ "$JIRA_STATUS" == 4?? && "$JIRA_STATUS" != 408 ]] || _removed=unknown
+    case "$JIRA_STATUS" in
+      408) _removed=unknown ;;
+      404) ;;
+      4??) refused=yes ;;
+      *) _removed=unknown ;;
+    esac
   fi
   # Never sent again. Its statuses and its workflow still answer from the trash, so only the project itself tells
   while :; do
     # shellcheck disable=SC2016
     if jira_provision_fact 'if (.id | id) == $project then .deleted == true else error("shape") end' GET "/rest/api/3/project/$_id"; then
       [[ "$JIRA_FACT" != true ]] || _removed=yes
-    elif [[ "$JIRA_STATUS" == 404 ]]; then
+    # After a refusal it says that the account does not see the project any more, not that it left
+    elif [[ "$JIRA_STATUS" == 404 && -z "$refused" ]]; then
       _removed=yes
     else
       _removed=unknown
@@ -179,7 +211,13 @@ jira_provision_fail() {
   local what="$1" cause="${2:-$JIRA_CAUSE}" first='' _removed _why='' delete
   jira_provision_now left "Project $_key is still there, and it is not finished. Look at it in Jira."
   # Set by lib/provision-workflow.sh once the workflow was written: a change to a status of the whole site is the first thing to say
-  [[ -n "$JIRA_STOPPED" ]] || first="$(jira_provision_shared_changed)"
+  if [[ -z "$JIRA_STOPPED" ]]; then
+    first="$(jira_provision_shared_changed)"
+    _unchecked=''
+  fi
+  # Before the removal, which jq can end at once
+  JIRA_DIE_OUTCOME="$first$what"
+  jira_provision_now left "$_note"
   jira_provision_undo
   # The signal can have cut the read that then failed: it is the reason, whatever that read said
   [[ -z "$JIRA_STOPPED" ]] || cause=interrupted _why="the command was interrupted"
@@ -192,7 +230,6 @@ Its key stays taken until then: use another key, or delete the project for good 
     no) jira_provision_now left "Project $_key is still there, and it is not finished, because $_why. Nothing was removed. $delete" ;;
     *) jira_provision_now unknown "Project $_key may still be there: Jira did not confirm that it went to the trash ($_why). Look in Jira, in the spaces and in the trash. $delete" ;;
   esac
-  JIRA_DIE_OUTCOME="$first$what"
   jira_die "$cause"
 }
 
@@ -222,6 +259,8 @@ jira_provision_find() {
 
 jira_provision_create() {
   local _key="$1" _name="$2" _statuses="$3" _id='' _made='' _warnings='' _said='' _why='' _mark _sent number body answer cause
+  # Until the workflow is in place; what a run says of the statuses of the site while they are not compared; what became of the project
+  local _building=yes _unchecked='' _note=''
   number="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
   [[ "$number" =~ ^[0-9a-f]{32}$ ]] || jira_die "the creation could not be prepared (no random number)"
   _mark="SaaSFoundry is setting up this project. Please do not use it yet. Run $number"
@@ -276,6 +315,6 @@ Look at it in Jira before you run this again, or take another key."
 # Before each step that writes in the project, until its workflow is in place: a run that was stopped, or that slept, goes no further
 jira_provision_next() {
   [[ -z "$JIRA_STOPPED" ]] || jira_provision_fail "The project could not be set up" interrupted
-  jira_provision_young || jira_provision_fail "The project could not be set up" "the creation was sent more than 10 minutes ago, or the clock of this computer changed"
+  jira_provision_young || jira_provision_fail "The project could not be set up" "$JIRA_PROVISION_OLD"
   jira_provision_step "$1"
 }

@@ -261,6 +261,14 @@ describe('the removal of a project whose workflow cannot be built (AC-4)', () =>
     expect((await run(site)).report.outcome).toBe('removed')
   })
 
+  it.each([401, 403, 409])('is not said when Jira refuses it (%i) and then hides the project', async (gives) => {
+    const site = at(failing(), REMOVE, () => ({ gives }))
+    at(site, READ, () => ({ gives: 404 }), 3)
+    const result = await run(site)
+    expect(result.report).toMatchObject({ outcome: 'unknown', removed: null, left: 'PROJ' })
+    expect(result.stderr).not.toContain('was moved to the trash')
+  })
+
   it('is taken as made when somebody else made it a moment before', async () => {
     const site = at(failing(), REMOVE, () => void (mine(site).trashed = true))
     expect((await run(site)).report.outcome).toBe('removed')

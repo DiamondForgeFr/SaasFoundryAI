@@ -146,23 +146,38 @@ jira_provision_statuses() {
   [[ "$count" -gt 0 && "$count" == "$wanted" ]] || jira_provision_fail "The statuses could not be created" "jq failed"
 }
 
-jira_provision_update() {
-  local before="$_state" random body task waited=0 from
-  jira_provision_next "Put the statuses in the workflow"
-  # Read again: the references and the names of the statuses just renamed come from this answer
-  jira_provision_flow || jira_provision_fail "The workflow could not be read again"
-  jira_provision_jq "[.[] | {flow: .flow.id, shared: ($JIRA_SHARED_JQ)}] | .[0] == .[1]" "[$before,$_state]" && [[ "$_value" == true ]] \
-    || jira_provision_fail "The workflow could not be changed" "it is not as it was a moment ago: somebody changed a status of the site, or the project"
+# Prepares _body right before every try. A try that Jira refused because somebody else was changing statuses is the moment one of the site may have changed,
+# and an older body would write its former name back: everything is read and compared again, and a difference ends the run.
+jira_provision_update_body() {
+  local random ids
+  # The references and the names of the statuses just renamed come from this answer
+  jira_provision_flow || return 1
+  JIRA_CAUSE="it is not as it was a moment ago: somebody changed a status of the site, or the project"
+  jira_provision_jq "[.[] | {flow: .flow.id, shared: ($JIRA_SHARED_JQ)}] | .[0] == .[1]" "[$before,$_state]" && [[ "$_value" == true ]] || return 1
+  if [[ "$_shared_count" != 0 ]]; then
+    jira_provision_shared || return 1
+    JIRA_CAUSE="somebody changed a status of the site a moment ago"
+    [[ "$JIRA_FACT" == "$_shared_before" ]] || return 1
+  fi
+  JIRA_CAUSE="the change could not be prepared (jq failed)"
   random="$(od -An -N 256 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
   # A repeat in a regular expression stops at 255 on macOS
   [[ "${#random}" == 512 && "$random" != *[!0-9a-f]* ]] && jira_provision_jq "$JIRA_UPDATE_JQ" \
     "{\"state\":$_state,\"made\":[$_made],\"wanted\":$_statuses,\"types\":$_types,\"project\":\"$_id\",\"random\":\"$random\"}" \
-    || jira_provision_fail "The workflow could not be changed" "the change could not be prepared (jq failed)"
-  body="$_value"
-
-  # From here on the statuses of the site are compared, whatever comes back
+    || return 1
+  _body="$_value"
+  # From here on the statuses of the site are compared, whatever comes back, and a run that ends before that says so
   _updated=yes
-  jira_provision_write POST /rest/api/3/workflows/update "$body" || jira_provision_fail "The workflow could not be changed"
+  [[ "$_shared_count" != 0 ]] || return 0
+  ids="${_shared_query//id=/}"
+  _unchecked="The statuses of the whole site that the template uses (ids ${ids//&/, }) were not compared after the change of the workflow: check them in Jira."
+  jira_provision_now left "$_note"
+}
+
+jira_provision_update() {
+  local before="$_state" task waited=0 from
+  jira_provision_next "Put the statuses in the workflow"
+  jira_provision_write POST /rest/api/3/workflows/update '' jira_provision_update_body || jira_provision_fail "The workflow could not be changed"
   task="$(printf '%s' "$JIRA_BODY" | jq -rs 'if length == 1 and (.[0] | type == "object") then .[0].taskId | if . == null then "none" else tostring end else error("shape") end' 2>/dev/null)" || task=''
   [[ "$task" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || jira_provision_fail "The workflow could not be changed" "Jira gave an answer that cannot be read"
   [[ "$task" != none ]] || return 0
@@ -202,16 +217,23 @@ jira_provision_leftovers_gone() {
     "In Jira, open the project, then Space settings, Board, Columns and statuses, and delete them."
 }
 
+# Before every try: only the mark of this run is written over, never the words of a person
+jira_provision_mark_there() {
+  jira_provision_fact ".description == \"$_mark\"" GET "/rest/api/3/project/$_id" || return 1
+  JIRA_CAUSE="somebody changed it, and it was left as it is"
+  [[ "$JIRA_FACT" == true ]]
+}
+
 jira_provision_description() {
   local cause=''
-  if ! jira_provision_write PUT "/rest/api/3/project/$_id" "{\"description\":\"$JIRA_PROVISION_DESCRIPTION\"}"; then
+  if ! jira_provision_write PUT "/rest/api/3/project/$_id" "{\"description\":\"$JIRA_PROVISION_DESCRIPTION\"}" jira_provision_mark_there; then
     cause="$JIRA_CAUSE"
   elif ! jira_provision_fact ".description == \"$JIRA_PROVISION_DESCRIPTION\"" GET "/rest/api/3/project/$_id"; then
     cause="$JIRA_CAUSE"
   elif [[ "$JIRA_FACT" != true ]]; then
     cause="Jira accepted the change and did not make it"
   fi
-  [[ -z "$cause" ]] || jira_provision_warn description "The description may still say that the project is being set up ($cause)" "In Jira, open the project, then Space settings, Details, and change it."
+  [[ -z "$cause" ]] || jira_provision_warn description "The description was not written ($cause)" "In Jira, open the project, then Space settings, Details, and change it if it still says that the project is being set up."
 }
 
 # ── Once the workflow is in place ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -290,9 +312,11 @@ jira_provision_build() {
   jira_provision_jq "$JIRA_BUILT_JQ" "{\"before\":$before,\"state\":$_state,\"made\":[$_made],\"types\":$_types}" || _value='"it could not be judged (jq failed)"'
   [[ "$_value" == '"built"' ]] || jira_provision_fail "The workflow is not the one that was sent" "${_value//\"/}"
   [[ -z "$(jira_provision_shared_changed)" ]] || jira_provision_fail "The setup stops here" "the statuses of the site do not read as before"
+  _unchecked=''
   [[ -z "$JIRA_STOPPED" ]] || jira_provision_fail "The project could not be set up" interrupted
 
   # The workflow is in place: nothing is removed any more, whatever happens
+  _building=''
   jira_provision_now left "Project $_key is there with its statuses and its workflow. Nothing was removed. Releases, its description and its board may be left to do in Jira."
   jira_provision_leftovers_gone
   jira_provision_then "Turn on Releases"

@@ -11,7 +11,7 @@
 
 JIRA_MAX_RETRIES=3
 JIRA_MAX_WAIT=60
-# Set by a write that replaces what was just read (lib/edit.sh): it is sent once whatever the answer, a 429 included. Sent again after a wait, it would take away
+# Set by a write that replaces what was just read (lib/edit.sh, and lib/provision-create.sh, which waits by itself): it is sent once whatever the answer, a 429 included. Sent again after a wait, it would take away
 # what somebody saved meanwhile.
 JIRA_ONCE=''
 
@@ -131,16 +131,13 @@ jira_sent_once() {
   return 1
 }
 
-# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Some never are, since the first one may have been
-# applied: a ticket or a comment would be there twice (lib/tickets.sh looks for the ticket instead), Jira refuses the second move, which would read as
-# "not made" (lib/move.sh reads the ticket instead), and it refuses a second status of the same name or the same version of a workflow.
+# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Four never are, since the first one may have been
+# applied: a ticket or a comment would be there twice (lib/tickets.sh looks for the ticket instead), and Jira refuses the second move, which would read as
+# "not made" (lib/move.sh reads the ticket instead).
 jira_may_resend() {
   jira_only_reads "$1" "$2" && return 0
   jira_sent_once "$1" "$2" && return 1
   [[ -z "$JIRA_ONCE" ]] || return 1
-  case "$1 $2" in
-    "POST /rest/api/3/statuses" | "POST /rest/api/3/workflows/update") return 1 ;;
-  esac
   case "$2" in
     /rest/api/3/issue | /rest/api/3/issue\?* | */comment | */transitions) return 1 ;;
   esac
