@@ -592,7 +592,8 @@ export function allowMoves(site: Site, key = 'PROJ-12'): Site {
       // Jira removes a label in its own spelling only, and has no error for one that is not there (W5 checks it)
       issue.labels = issue.labels.filter((stored) => stored !== label).concat(verb === 'add' ? [label] : [])
     }
-    return issueAnswer(current, key, new URLSearchParams('fields=project,summary,status,labels,issuetype'))
+    // The fields that were written, and no other: not even `project`, which a real site leaves out when it is asked for too
+    return issueAnswer(current, key, new URLSearchParams('fields=labels'))
   }
   return site
 }

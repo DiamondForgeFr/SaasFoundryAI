@@ -680,7 +680,7 @@ describe('jira-cli.sh set-complexity', () => {
     expect(await set(site)).toMatchObject({ code: 1, stdout: '', requests: [LABELS] })
   })
 
-  const answer = (change: Record<string, unknown>) => ({ body: { key: 'PROJ-12', fields: { project: { key: 'PROJ' }, labels: ['complexity:medium'] }, ...change } })
+  const answer = (change: Record<string, unknown>) => ({ body: { key: 'PROJ-12', fields: { labels: ['complexity:medium'] }, ...change } })
   it.each<[string, SiteEvent]>([
     ['a cut connection', lost(false)],
     ['a cut connection after the write', lost(true)],
@@ -691,10 +691,10 @@ describe('jira-cli.sh set-complexity', () => {
     ['a 503', { gives: 503 }],
     ['no body', { applied: true, gives: 204 }],
     ['a page', { applied: true, gives: { raw: '<!DOCTYPE html>' } }],
-    ['no labels', { applied: true, gives: answer({ fields: { project: { key: 'PROJ' } } }) }],
-    ['the labels of before', { gives: answer({ fields: { project: { key: 'PROJ' }, labels: ['complexity:low'] } }) }],
+    ['no labels', { applied: true, gives: answer({ fields: {} }) }],
+    ['the labels of before', { gives: answer({ fields: { labels: ['complexity:low'] } }) }],
     ['another ticket', { gives: answer({ key: 'PROJ-4' }) }],
-    ['another project', { gives: answer({ fields: { project: { key: 'OTHER' }, labels: ['complexity:medium'] } }) }],
+    ['another project', { gives: answer({ key: 'OTHER-12' }) }],
     ['a signal', { applied: true, gives: 'SIGTERM' }]
   ])('does not say that it is done on %s, and the same command then ends well', async (_name, event) => {
     const site = siteWith({ labels: ['Complexity:Low', 'ui'] })
