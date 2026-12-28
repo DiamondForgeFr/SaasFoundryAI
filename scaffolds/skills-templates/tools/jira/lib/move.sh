@@ -111,8 +111,13 @@ jira_move_target() {
 # whose status offers no transition to its target goes by one of them first, and each move is recorded. Sets _held_reason to the reason the ticket had when
 # nothing had to be written, and to nothing otherwise.
 jira_move_to() {
+  # What a failure says was not done. After a first step, it is not "nothing"
+  local unsent="Nothing was sent." unrecorded="Nothing was recorded." also="nothing was recorded." first=''
+  if [[ -n "${_went:-}" ]]; then
+    unsent="Nothing more was sent." unrecorded="Only its move to '$_went' was recorded." also="this last move was not recorded." first=" after its move to '$_went', which is recorded"
+  fi
   local key="$1" target="$2" name="$3" held held_id drift was way asks json state closed why code _at at step again needs
-  jira_now || jira_die "the date cannot be read, so the move could not be recorded. Nothing was sent."
+  jira_now || jira_die "the date cannot be read, so the move could not be recorded. $unsent"
   at="$_at" again="$JIRA_DIE_AGAIN" needs="$JIRA_DIE_NEEDS"
   _held_reason=''
 
@@ -148,32 +153,33 @@ jira_move_to() {
     "by "[1-9]*)
       step="${way#by }"
       _steps="$(printf '%s' "$_steps" | jq -c --arg step "$step" --arg from "$held_id" 'map(select(. != $step and . != $from))')" && way="$(jira_logical_status "$step")" && [[ -n "$way" && "$_steps" == '['*']' ]] \
-        || jira_die "the way of $key to '$name' could not be read (jq failed). Nothing was sent."
+        || jira_die "the way of $key to '$name' could not be read (jq failed). $unsent"
       printf "Notice: Jira offers no transition from %s to '%s': %s goes by '%s'.\n" "$(jira_held "$held" "$held_id")" "$name" "$key" "$way" >&2
       jira_move_by "$step" "$way"
-      JIRA_DIE_OUTCOME='' JIRA_DIE_NOTE='' JIRA_DIE_AGAIN="$again" JIRA_DIE_NEEDS="$needs"
+      _went="$way"
+      JIRA_DIE_OUTCOME="$key was not moved to '$name': it is at '$way' now, and that move is recorded." JIRA_DIE_NOTE='' JIRA_DIE_AGAIN="$again" JIRA_DIE_NEEDS="$needs"
       jira_move_to "$key" "$target" "$name"
       return
       ;;
     # What was read did not reach these variables whole
-    '' | *[!0-9a-z]*) jira_die "the answer about $key could not be used. Nothing was sent." ;;
+    '' | *[!0-9a-z]*) jira_die "the answer about $key could not be used. $unsent" ;;
     asks)
       JIRA_DIE_NOTE="Move it to '$name' in Jira and fill the field there, or take the field off the transition screen."
-      jira_die "every transition to '$name' asks for a field: $asks. Nothing was sent."
+      jira_die "every transition to '$name' asks for a field: $asks. $unsent"
       ;;
     none)
       JIRA_DIE_NOTE="$JIRA_SELF verify tells which."
-      jira_die "Jira offers no transition from $(jira_held "$held" "$held_id") to '$name' ($target): the workflow of the project has none, or the account lacks the Transition issues permission. Nothing was sent."
+      jira_die "Jira offers no transition from $(jira_held "$held" "$held_id") to '$name' ($target): the workflow of the project has none, or the account lacks the Transition issues permission. $unsent"
       ;;
     *)
-      jira_may_have_written "$key may have moved to '$name', and nothing was recorded."
+      jira_may_have_written "$key may have moved to '$name'$first, and $also"
       JIRA_DIE_NOTE="Read it with: $JIRA_SELF status $key"
       why="$(jira_send_move "$key" "$way")"
       code=$?
       why="${why#Error: }"
       if [[ "$code" -ge 200 ]]; then
         JIRA_STATUS=$((code + 200)) JIRA_DIE_NOTE=''
-        JIRA_DIE_OUTCOME="$key was not moved to '$name', and nothing was recorded."
+        JIRA_DIE_OUTCOME="$key was not moved to '$name'${_went:+: it is at '$_went' now}, and $also"
         JIRA_DIE_NEEDS="The account needs the Transition issues permission, and a scoped token the scope write:jira-work. A field Jira names is filled in Jira, or taken off the transition screen."
         jira_die "${why:-Jira refused the move}"
       fi
@@ -183,15 +189,16 @@ jira_move_to() {
       held="${JIRA_ANSWER%%$'\n'*}" held_id="${JIRA_ANSWER#*$'\n'}"
       if [[ "$held_id" != "$target" ]]; then
         JIRA_DIE_OUTCOME=''
-        [[ "$code" -eq 0 ]] || jira_die "it is not known whether $key was moved to '$name': Jira holds $(jira_held "$held" "$held_id") now. Nothing was recorded."
+        [[ "$code" -eq 0 ]] || jira_die "it is not known whether $key was moved to '$name': Jira holds $(jira_held "$held" "$held_id") now. $unrecorded"
         JIRA_DIE_NOTE="The history of the ticket in Jira says what moved it."
         [[ -n "$_reason" ]] || JIRA_DIE_AGAIN="run, for the status it should have: $JIRA_WORKFLOW_CLI update-status $key \"<status>\""
-        jira_die "$key was sent to '$name' and Jira holds $(jira_held "$held" "$held_id"): another move, or an automation. Nothing was recorded."
+        jira_die "$key was sent to '$name' and Jira holds $(jira_held "$held" "$held_id"): another move, or an automation. $unrecorded"
       fi
       ;;
   esac
 
   if [[ "$way" == held && "$drift" == none ]]; then
+    JIRA_DIE_OUTCOME=''
     _held_reason="$state:$closed"
     return 0
   fi

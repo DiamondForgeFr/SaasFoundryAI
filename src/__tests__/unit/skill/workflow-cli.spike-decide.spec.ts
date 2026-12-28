@@ -607,6 +607,37 @@ describe('workflow-cli.sh decide: the decision of a spike', () => {
       expect(decision()).toContain('- Ticket: #45')
     })
 
+    it('takes the one ticket that has the whole line, whatever others say around it (#1579)', async () => {
+      await decide(go, { FAKE_FAIL: 'issue close*' })
+      const spike = issue()
+      spike.comments.pop()
+      save(spike)
+      save({ ...issue(), number: 30, body: 'See #45: Decided in revision 2 of the brainstorm of spike #12.', comments: [] })
+      const res = await finish('go')
+      expect([res.code, res.stderr]).toEqual([0, ''])
+      expect(created().sort()).toEqual([30, 45])
+      expect(decision()).toContain('- Ticket: #45')
+    })
+
+    it.each<[string, (body: string) => string]>([
+      ['was emptied', (body) => body.replace(/(\n### Decision\n)[\s\S]*$/, '$1')],
+      ['lost the line of its decision', (body) => body.replace(/- Decision: .*\n/, '')]
+    ])('an update of the brainstorm is refused when the Decision section %s (#1579)', async (_name, spoil) => {
+      expect((await decide(['drop', '--reason', 'No'])).code).toBe(0)
+      const spike = issue()
+      const last = spike.comments[spike.comments.length - 1]
+      const spoilt = spoil(last.body)
+      expect(spoilt).not.toBe(last.body)
+      last.body = spoilt
+      save(spike)
+      const before = records()
+      const res = await record('Another one')
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('Nothing was recorded')
+      expect(res.stderr).toContain('Put them back as they were')
+      expect(records()).toEqual(before)
+    })
+
     it('trusts no number when a creation names two', async () => {
       wrapBoard('if [ "$1" = create-ticket ]; then echo "✓ Ticket #45 created"; echo "✓ Ticket #46 created"; exit; fi')
       const res = await decide(go)

@@ -656,7 +656,8 @@ les cinq types dans `.saasfoundry.json`, puis lancez `github-projects-cli.sh ens
   telles que le board les a rendues ;
 - dire qui a écrit chaque commentaire, dans le champ `authorAssociation` de `get-ticket --json` : `OWNER`, `MEMBER` ou `COLLABORATOR` pour un auteur dont les révisions comptent, `NONE` pour tout
   autre. Quand tous ceux qui peuvent commenter sont de confiance, l'adaptateur répond `MEMBER`. Une révision dont l'auteur manque n'est ni acceptée ni écartée : la commande s'arrête avec le code 2 et
-  nomme l'adaptateur ;
+  nomme l'adaptateur. Un adaptateur qui sait qui a modifié un commentaire en dernier ajoute `editedByOther: true` à celui qu'un auteur de confiance a écrit et qu'un autre compte a modifié : la
+  commande s'arrête là aussi, et nomme le commentaire ;
 - sortir de `comment` avec le code 2 quand il refuse un texte avant tout envoi, par exemple un texte plus long que ce que l'outil accepte (65 536 caractères sur GitHub) ;
 - exécuter sa décision : `close-ticket <ticket> --reason <completed|not-planned>` ferme le ticket avec cette raison et la relit, ne fait rien sur un ticket déjà fermé avec elle, et échoue sur un
   ticket fermé avec une autre. `find-tickets` retrouve le ticket qu'un `go` a créé, par une ligne de son texte ;
@@ -762,7 +763,7 @@ installé, et par le script lui-même dans un worktree délégué.
   la même lettre enregistrée en deux caractères par un autre programme non plus.
 - Toutes les révisions sont lues. Quand seule une ancienne correspond, le résultat dit laquelle. Comme pour `spike show`, une révision dont l'auteur n'est pas de confiance ne compte pas.
 - **Une recherche qui n'a pas tout lu sort avec le code 1** et dit ce qui manque : la liste a échoué ou a été coupée, un spike n'a pas pu être lu, une fiche est abîmée. « No spike matches » n'est dit,
-  avec le code 0, qu'une fois tous les spikes lus.
+  avec le code 0, qu'une fois tous les spikes lus. Sur Jira, un spike qu'un collègue vient de créer [peut manquer](/fr/skills/tool-skills#les-spikes-dans-jira).
 - **Ce qu'elle coûte.** Un brainstorm est dans les commentaires d'un ticket, qu'aucune recherche de titre ou de texte n'atteint. L'adaptateur liste les tickets du type `sf-spike` (un appel pour 100),
   puis chaque spike est lu (deux appels sur GitHub). Les autres tickets du projet ne coûtent rien : 30 spikes parmi 600 tickets font environ 65 appels.
 - **Le temps qu'elle prend.** Comptez environ une seconde par spike, une estimation qui dépend du réseau : une demi-minute pour 30 spikes, environ cinq minutes pour 300. Une ligne sur la sortie

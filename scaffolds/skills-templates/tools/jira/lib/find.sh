@@ -28,6 +28,9 @@ JIRA_MAY_HOLD_JQ='
 # What one ticket gives. `wanted` is false for a ticket that is only one of the candidates, whose text goes no further.
 # shellcheck disable=SC2016
 JIRA_FIND_JQ="$JIRA_DRIFT_JQ $JIRA_AUTHOR_JQ"'
+  # A mark (bold, a link) or a line break somebody put in the text in the editor of Jira does not hide it. The caller compares again
+  def flat: gsub("\\[(?<t>[^\\]\n]*)\\]\\([^)\\s]*\\)"; .t) | gsub("[\\s*_~`\\\\]+"; "");
+  def holds($needle): contains($needle) or (($needle | flat) as $flat | $flat != "" and (flat | contains($flat)));
   def own($name): .fields | if has($name) then .[$name] else error("missing") end;
   # Jira writes an offset, that of the account
   def utc: shape("string") | sub("Z\\z"; "+0000")
@@ -44,7 +47,7 @@ JIRA_FIND_JQ="$JIRA_DRIFT_JQ $JIRA_AUTHOR_JQ"'
     | {
         id: (.id | id),
         wanted: ((own("project") | .key | shape("string")) == $home
-          and ($asked.needle == null or ($body | contains($asked.needle)))
+          and ($asked.needle == null or ($body | holds($asked.needle)))
           and ($asked.type == null or ($type | ascii_downcase) == ($asked.type | ascii_downcase))
           and ($asked.since == null or $updated >= $asked.since)
           and ($asked.state == "all" or ($state | ascii_downcase) != (if $asked.state == "open" then "closed" else "open" end)))

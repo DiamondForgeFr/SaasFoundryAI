@@ -100,6 +100,7 @@ const at = (site: Site, preset: Preset = 'solo', key = SPIKE): unknown[] => {
 }
 const DROP = ['decide', SPIKE, 'drop', '--reason', 'Nobody asks for it.']
 const GO = ['decide', SPIKE, 'go', '--ticket', 'task', '--internal', '--complexity', 'low', '--title', 'Keep the drafts offline', '--reason', 'It is **worth** it.']
+const PARK = ['decide', SPIKE, 'park', '--reason', 'Not now.']
 const comments = (site: Site): SiteComment[] => site.issues[SPIKE].comments ?? []
 /** What a person does in the editor: a text of the last comment, or of a description, is replaced by another one. */
 const typed = (node: unknown, from: string, to: string): unknown => {
@@ -173,7 +174,7 @@ describe('a decision that was interrupted', () => {
   it.each<[string, string[], unknown[]]>([
     ['go', GO, ['Done', 'Done', 'completed']],
     ['drop', DROP, ['Done', 'Done', 'not_planned']],
-    ['park', ['decide', SPIKE, 'park', '--reason', 'Not now.'], ['Backlog', 'Backlog', undefined]]
+    ['park', PARK, ['Backlog', 'Backlog', undefined]]
   ])('%s, cut at each of its writes, is finished by the same command, and nothing is created twice', async (word, decision, end) => {
     const cuts: string[] = []
     for (const applied of [true, false]) {
@@ -216,6 +217,47 @@ describe('a decision that was interrupted', () => {
   })
 })
 
+describe('a closing by two moves, whose second one is not made', () => {
+  const half = async (event: 'asks' | 400 | 'lost'): Promise<{ site: Site; stopped: Run }> => {
+    const site = await started('company-managed')
+    await ok(site, [...PARK, '--from', await tokenOf(site)])
+    const done = manifestFor('solo').workflow.jira?.statuses.Done.id
+    const transitions = site.workflows.main.transitions as { to: string; onIssue?: unknown }[]
+    const last = transitions.filter(({ to }) => to === done)
+    expect(last.length).toBeGreaterThan(0)
+    const args = [...DROP, '--from', await tokenOf(site)]
+    let moves = 0
+    if (event === 'asks') for (const way of last) way.onIssue = { hasScreen: true, fields: { customfield_1: { required: true, hasDefaultValue: false } } }
+    else site.before = (_call, _site, request) => (request.startsWith('POST ') && request.endsWith('/transitions') && ++moves === 2 ? { applied: false, gives: event } : undefined)
+    const stopped = await run(site, args)
+    for (const way of last) delete way.onIssue
+    site.before = undefined
+    expect([stopped.code, at(site)]).toEqual([1, ['In Progress', 'In Progress', undefined]])
+    return { site, stopped }
+  }
+
+  it.each(['asks', 400, 'lost'] as const)('%s: it says where the spike is now, not that nothing was done', async (event) => {
+    const { site, stopped } = await half(event)
+    expect(stopped.stderr).toMatch(/it is at 'In Progress' now|Jira holds 'In Progress' now\. Only its move to 'In Progress' was recorded/)
+    expect(stopped.stderr).not.toMatch(/nothing was (sent|recorded)/i)
+    await ok(site, ['decide', SPIKE, 'drop', '--finish'])
+    expect(at(site)).toEqual(['Done', 'Done', 'not_planned'])
+  })
+
+  it('and a drag afterwards: status names what finishes the decision first, and it works', async () => {
+    const { site } = await half(400)
+    site.issues[SPIKE].status = manifestFor('solo').workflow.jira?.statuses['AI Testing'].id ?? ''
+    const told = await run(site, ['status', SPIKE])
+    expect(told.stderr).toContain(`decide ${SPIKE} drop --finish`)
+    expect(told.stderr).toContain(`Once it is there, to take it up again, on their word: workflow-cli.sh spike revive ${SPIKE}`)
+    await ok(site, ['decide', SPIKE, 'drop', '--finish'])
+    expect(at(site)).toEqual(['Done', 'Done', 'not_planned'])
+    // Dragged once its decision was carried out: it is taken up again, and there is nothing to finish
+    site.issues[SPIKE].status = manifestFor('solo').workflow.jira?.statuses['In Progress'].id ?? ''
+    expect((await run(site, ['status', SPIKE])).stderr).not.toContain('--finish')
+  })
+})
+
 describe('whose revision counts', () => {
   const forged = async (change: Pick<SiteComment, 'author' | 'updateAuthor'>): Promise<Run> => {
     const site = await started()
@@ -228,8 +270,7 @@ describe('whose revision counts', () => {
     ['an app', 'app', undefined],
     ['a customer', 'customer', undefined],
     ['nobody', null, undefined],
-    ['somebody of the site, edited by a customer', 'atlassian', 'customer'],
-    ['somebody of the site, edited by an account that is gone', 'atlassian', null]
+    ['a customer, edited by somebody of the site', 'customer', 'atlassian']
   ])('not that of %s', async (_name, author, updateAuthor) => {
     const shown = await forged({ author, updateAuthor })
     expect(shown.stdout).not.toContain('forged words')
@@ -239,6 +280,38 @@ describe('whose revision counts', () => {
 
   it('that of another person of the site', async () => {
     expect((await forged({ author: 'atlassian' })).stdout).toContain('forged words')
+  })
+
+  it.each<[string, SitePerson | null]>([
+    ['an app', 'app'],
+    ['a customer', 'customer'],
+    ['an account that is gone', null]
+  ])('one a person wrote and %s edited stops every command, which names it: the one before it does not come back', async (_name, updateAuthor) => {
+    const site = await started()
+    await ok(site, [...PARK, '--from', await tokenOf(site)])
+    const from = await tokenOf(site)
+    const parked = comments(site)[1]
+    parked.updateAuthor = updateAuthor
+
+    for (const args of [
+      ['update-status', SPIKE, 'In progress'],
+      [...DROP, '--from', from],
+      ['decide', SPIKE, 'park', '--finish'],
+      ['spike', 'record', SPIKE, '--from', from, '--body-file', '-'],
+      ['spike', 'revive', SPIKE, '--reason', 'Sample', '--from', from],
+      ['spike', 'show', SPIKE]
+    ]) {
+      const refused = await run(site, args, { input: '### Problem\n\nNew words.\n' })
+      expect([args, refused.code === 0, refused.writes, refused.stdout.trim()]).toEqual([args, false, [], ''])
+      expect(refused.stderr).toContain('an account that does not count')
+      expect(refused.stderr).toContain('comment 2 of 2, revision 2')
+    }
+    const found = await run(site, ['spike', 'search', 'offline'])
+    expect([found.code, found.stdout]).toEqual([1, expect.stringContaining('Decision: not known, an account that does not count edited comment 2 of its record')])
+
+    // A person saves it again
+    parked.updateAuthor = 'atlassian'
+    await ok(site, [...DROP, '--from', from])
   })
 })
 
@@ -279,6 +352,10 @@ describe('words typed in the editor of Jira', () => {
     expect(refused.text).toContain('Its Decision section opens with the lines of the decision')
     const moved = await run(site, ['update-status', SPIKE, 'Backlog'])
     expect([moved.code === 0, moved.writes]).toEqual([false, []])
+    // An update of the brainstorm would carry the section over, into a revision that looks whole
+    const updated = await run(site, ['spike', 'record', SPIKE, '--from', await tokenOf(site), '--body-file', '-'], { input: '### Problem\n\nNew words.\n' })
+    expect([updated.code, updated.writes]).toEqual([2, []])
+    expect(updated.stderr).toContain('Its Decision section opens with the lines of the decision')
   })
 
   it('on the line that opens a revision: it is said to be damaged, and is not replaced by the one before it', async () => {
@@ -290,14 +367,80 @@ describe('words typed in the editor of Jira', () => {
     expect(shown.stderr).toContain('put back the lines that opened it')
   })
 
-  it('on the line that ties a ticket to its decision: no second ticket is created, and the repair is said', async () => {
+  const line = `Decided in revision 2 of the brainstorm of spike ${SPIKE}.`
+  /** The ticket of a go exists, and the record of the spike does not name it yet: the same go again looks for it. */
+  const unnamed = async (): Promise<{ site: Site; args: string[] }> => {
     const site = await started()
     const args = [...GO, '--from', await tokenOf(site)]
-    // The ticket exists, and the record of the spike does not name it yet
     site.before = (_call, _site, request) => (request.endsWith('/comment') && site.issues[LED] ? { applied: false, gives: 'lost' } : undefined)
     expect((await run(site, args)).code).toBe(1)
     site.before = undefined
-    const line = `Decided in revision 2 of the brainstorm of spike ${SPIKE}.`
+    return { site, args }
+  }
+  type Block = { type: string; content?: unknown[] }
+  const paragraph = (...content: unknown[]): Block => ({ type: 'paragraph', content })
+  const words = (text: string, ...marks: string[]): unknown => ({ type: 'text', text, ...(marks.length > 0 && { marks: marks.map((type) => ({ type })) }) })
+
+  it.each<[string, Block[]]>([
+    ['cut in two paragraphs', [paragraph(words('Decided in revision 2')), paragraph(words(`of the brainstorm of spike ${SPIKE}.`))]],
+    ['cut by a line break', [paragraph(words('Decided in revision 2'), { type: 'hardBreak' }, words(`of the brainstorm of spike ${SPIKE}.`))]],
+    ['partly in bold and in italics', [paragraph(words('Decided', 'strong'), words(' in revision 2 of the '), words('brainstorm', 'em'), words(` of spike ${SPIKE}.`))]]
+  ])('the line that ties a ticket to its decision, %s: it is still that ticket, and no second one is created', async (_name, blocks) => {
+    const { site, args } = await unnamed()
+    const description = site.issues[LED].description as { content: Block[] }
+    const at = description.content.findIndex((node) => JSON.stringify(node).includes(line))
+    expect(at).toBeGreaterThanOrEqual(0)
+    description.content.splice(at, 1, ...blocks)
+    // Another clone, whose own list of what it created is empty
+    rmSync(path.join(s.project, '.git/saasfoundry'), { recursive: true, force: true })
+    site.indexed = {}
+
+    const again = await ok(site, args)
+    expect(again.writes).not.toContain(CREATE)
+    expect(Object.keys(site.issues)).toEqual([SPIKE, LED])
+  })
+
+  it('a ticket that mentions that line does not hide the one that has it', async () => {
+    const { site, args } = await unnamed()
+    site.indexed = {}
+    site.issues['PROJ-3'] = { ...site.issues[LED], id: undefined, summary: 'Follow-up', description: { version: 1, type: 'doc', content: [paragraph(words(`See ${LED}: ${line}`))] } }
+    await ok(site, args)
+    expect((await ok(site, ['spike', 'search', 'offline'])).stdout).toContain(`Led to: ${LED}`)
+  })
+
+  it.each<[string, (site: Site) => void]>([
+    ['fails', (site) => (site.onSearch = () => 500)],
+    ['is cut', (site) => (site.onSearch = ({ asked }) => ({ body: { issues: [], isLast: false, nextPageToken: `${asked?.nextPageToken ?? 'dummy'}x` } }))]
+  ])('the search of the ticket of a go that %s creates nothing, in the go and in its --finish', async (_name, breakSearch) => {
+    const site = await started()
+    const args = [...GO, '--from', await tokenOf(site)]
+    // Only the search of a text: the one of the children of the spike comes before it, and stops the command too
+    const broken = (): void => {
+      breakSearch(site)
+      const answer = site.onSearch
+      site.onSearch = (page) => (/parent/i.test(page.asked?.jql ?? '') ? page.answer() : (answer?.(page) ?? 500))
+    }
+    broken()
+    const refused = await run(site, args)
+    expect([refused.code, refused.writes, refused.stderr]).toEqual([1, [], expect.stringContaining('It is not known whether the ticket was already created')])
+
+    // The decision is recorded and its ticket is not there
+    site.onSearch = undefined
+    site.before = (_call, _site, request) => (request === CREATE ? { applied: false, gives: 400 } : undefined)
+    expect((await run(site, args)).code).toBe(1)
+    site.before = undefined
+    broken()
+    const unfinished = await run(site, ['decide', SPIKE, 'go', '--finish'])
+    expect([unfinished.code, unfinished.writes, unfinished.stderr]).toEqual([1, [], expect.stringContaining('It is not known whether the ticket was already created')])
+    expect(Object.keys(site.issues)).toEqual([SPIKE])
+
+    site.onSearch = undefined
+    await ok(site, ['decide', SPIKE, 'go', '--finish'])
+    expect(Object.keys(site.issues)).toEqual([SPIKE, LED])
+  })
+
+  it('on the line that ties a ticket to its decision: no second ticket is created, and the repair is said', async () => {
+    const { site, args } = await unnamed()
     site.issues[LED].description = typed(site.issues[LED].description, line, `${line} See the thread.`)
 
     const refused = await run(site, args)

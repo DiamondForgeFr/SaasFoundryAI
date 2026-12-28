@@ -718,12 +718,18 @@ warn_drift() {
 # A spike somebody dragged where no update-status may keep it: says what does, if anything, and returns 0. Returns 1 for any other ticket, and for
 # a spike that owes its decision on a board that takes one, whose refusal names that decision.
 explain_kept_spike() {
-  local ticket=$1 decided
+  local ticket=$1 decided end=done
   ticket_is_spike "$ticket" || return 1
   ! (check_spike_guard "$ticket" "$TICKET_STATUS") >/dev/null 2>&1 || return 1
   # Going back is then the only way there is
   spike_has_decision || return 0
   decided=$(read_standing_decision "$ticket" 2>/dev/null) || return 1
+  if [[ "$decided" == park ]]; then end=backlog; fi
+  # The workflow never took it where its decision ends: a closing that was cut. Its revival is refused until then
+  if [[ -n "$decided" && "$(status_slug "$TICKET_FROM")" != "$end" ]]; then
+    explain_decided_spike "$ticket" "$decided"
+    return 0
+  fi
   case "$decided" in
     "") return 1 ;;
     go) ;; # its ticket carries on: no command takes it up again
@@ -752,14 +758,18 @@ explain_unrecorded_spike() {
     echo "  It is a spike, which gets there only through its decision, and none is recorded. Take it back to work: ${TICKET_MOVE_COMMAND} ${ticket} \"In progress\""
     echo "  Then, on the developer's word: ${SPIKE_DECISION_COMMAND} ${ticket} <go|answered|park|drop> …"
   else
-    if [[ "$decided" == park && "$TICKET_STATE" == closed ]]; then
-      first="To take it up again"
-    else
-      echo "  It is a spike the developer decided on (${decided}). To put it where that decision ends: ${SPIKE_DECISION_COMMAND} ${ticket} ${decided} --finish"
-      first="Once it is there, to take it up again"
-    fi
-    [[ "$decided" == go ]] || echo "  ${first}, on their word: $(revive_usage_line "$ticket")"
+    explain_decided_spike "$ticket" "$decided"
   fi
+}
+
+# explain_decided_spike <ticket> <decision>: a decision that is not carried out to its end is finished first, then taken back
+explain_decided_spike() {
+  local first="To take it up again"
+  if [[ "$2" != park || "$TICKET_STATE" != closed ]]; then
+    echo "  It is a spike the developer decided on ($2). To put it where that decision ends: ${SPIKE_DECISION_COMMAND} $1 $2 --finish"
+    first="Once it is there, to take it up again"
+  fi
+  [[ "$2" == go ]] || echo "  ${first}, on their word: $(revive_usage_line "$1")"
 }
 
 # The type is read for the advice alone, where a drift is told and only in a project that has spikes
@@ -1852,6 +1862,8 @@ make_spike_tmp() {
 # with its revision line or two sections, or a section only a record has ("For whom", "Ruled out", "Open questions") among four, or among
 # two with its revision line. One sign alone is an ordinary comment. Quoted lines (`> `) and code blocks count for nothing, except from a
 # block that is never closed. The caller refuses to go on from a damaged one.
+# `overwritten` is a revision of a trusted author that an account which does not count edited since (`editedByOther` of the adapter): its text is not
+# believed, and left out it would bring back the revision before it, so the caller refuses to go on from that too.
 SPIKE_RECORDS_JQ='
   def headings($names): [split("\n")[] | capture("^ {0,3}#{1,6}[ \t]+(?<s>\($names))[ \t:]*$"; "i")? | .s | ascii_downcase] | unique;
   def prose: . as $text
@@ -1867,6 +1879,7 @@ SPIKE_RECORDS_JQ='
   else (.[0].comments | length) as $of
   | [ .[0].comments | to_entries[] | .key as $key | .value
     | ((.authorAssociation // "") | ascii_upcase) as $who
+    | (.editedByOther == true) as $overwritten
     | (.body | gsub("\r"; "")) as $body
     | ([$body | capture("\\A\\s*## Brainstorm[ \t]*\n\\s*Revision (?<n>[0-9]{1,6}), [0-9]{4}-[0-9]{2}-[0-9]{2}(?:, replaces revision [0-9]{1,6})?\\.")] | first // null) as $header
     | if $header != null then { revision: ($header.n | tonumber) }
@@ -1878,9 +1891,11 @@ SPIKE_RECORDS_JQ='
       | ($prose | test("(?:\\A|\n)[ \t*_#]*Revision[ \t]+[0-9]"; "i")) as $line
       | if ($title and ($line or $known >= 2)) or ($own and ($known >= 4 or ($known >= 2 and $line))) then { revision: null } else empty end
       end
-    | . + { body: $body, at: ($key + 1), attributed: ($who != ""), believed: ($who == "OWNER" or $who == "MEMBER" or $who == "COLLABORATOR") } ]
+    | . + { body: $body, at: ($key + 1), attributed: ($who != ""), believed: ($who == "OWNER" or $who == "MEMBER" or $who == "COLLABORATOR") }
+    | . + { overwritten: ($overwritten and (.believed | not)) } ]
   | { revisions: map(select(.believed and .revision != null) | {revision, body}),
-      ignored: (map(select(.attributed and (.believed | not) and .revision != null)) | length),
+      ignored: (map(select(.attributed and (.believed | not) and (.overwritten | not) and .revision != null)) | length),
+      overwritten: map(select(.overwritten) | { at, of: $of, revision }),
       damaged: map(select(.believed and .revision == null) | { at, of: $of, first: ([.body | split("\n")[] | select(test("[^ \t]"))] | first | .[0:80]) }),
       unattributed: (map(select(.attributed | not)) | length) } end'
 read_spike_records() {
@@ -1916,14 +1931,23 @@ trusted_author() {
   if [[ "$WORKFLOW_TOOL" == github-projects ]]; then
     echo "an owner, a member or a collaborator of the repository"
   else
-    echo "a person with an account of $(board_name), or one without such an account edited it since"
+    echo "a person with an account of $(board_name)"
   fi
 }
 
-# Returns 0 when no revision is damaged; else names each on stderr, with the repair, and returns 2
+# Returns 0 when no revision is damaged, nor overwritten by an account that does not count; else names each on stderr, with the repair, and returns 2
 check_spike_damage() {
   local ticket=$1
-  [[ "$(jq '.damaged | length' <<<"$SPIKE_RECORDS")" != 0 ]] || return 0
+  [[ "$(jq '.damaged + .overwritten | length' <<<"$SPIKE_RECORDS")" != 0 ]] || return 0
+  if [[ "$(jq '.overwritten | length' <<<"$SPIKE_RECORDS")" != 0 ]]; then
+    {
+      echo -e "${ERR_RED}✗ A person wrote a revision of the brainstorm record of ${TICKET_REF}${ticket}, and an account that does not count (an app, a customer, or one that is gone) edited it since. Until that is settled, what the record says is not known.${ERR_NC}"
+      jq -r '.overwritten[] | "    comment \(.at) of \(.of)" + (if .revision == null then "" else ", revision \(.revision)" end)' <<<"$SPIKE_RECORDS"
+      echo "  A person of the team reads that comment, puts back what the edit changed, and saves it in $(board_name): it then counts again."
+      echo "  Then read it again: workflow-cli.sh spike show ${ticket}"
+    } >&2
+  fi
+  [[ "$(jq '.damaged | length' <<<"$SPIKE_RECORDS")" != 0 ]] || return 2
   {
     echo -e "${ERR_RED}✗ The brainstorm record of ${TICKET_REF}${ticket} has a comment that looks like a revision and does not open as one. Until that is settled, which revision is the current one is not known.${ERR_NC}"
     jq -r '.damaged[] | "    comment \(.at) of \(.of), which starts with: \(.first)"' <<<"$SPIKE_RECORDS" | spike_clean
@@ -2059,7 +2083,7 @@ spike_show() {
   check_spike_damage "$ticket" || [[ -n "$revision" ]] || return 2
   ignored=$(jq '.ignored' <<<"$SPIKE_RECORDS")
   [[ "$ignored" == 0 ]] || echo "⚠ ${ignored} comment(s) of ${TICKET_REF}${ticket} look like a revision, but their author is not $(trusted_author): left out." >&2
-  if [[ -z "$SPIKE_TOKEN" && "$(jq '.damaged | length' <<<"$SPIKE_RECORDS")" == 0 ]]; then
+  if [[ -z "$SPIKE_TOKEN" && "$(jq '.damaged + .overwritten | length' <<<"$SPIKE_RECORDS")" == 0 ]]; then
     echo "${TICKET_REF}${ticket} was read and has no brainstorm record. On a spike, post the empty one with: workflow-cli.sh spike record ${ticket} --empty" >&2
     return 1
   fi
@@ -2075,7 +2099,7 @@ spike_show() {
   fi
   count=$(jq -r '[.revisions[].revision | tostring] | join(", ")' <<<"$SPIKE_RECORDS")
   # The last revision leaves no gap when it is deleted: that one cannot be told
-  missing=$(jq -r 'select(.damaged == []) | [.revisions[].revision] | [range(1; max)] - . | if length > 5 then .[:5] + ["and others"] else . end | map(tostring) | join(", ")' <<<"$SPIKE_RECORDS")
+  missing=$(jq -r 'select(.damaged + .overwritten == []) | [.revisions[].revision] | [range(1; max)] - . | if length > 5 then .[:5] + ["and others"] else . end | map(tostring) | join(", ")' <<<"$SPIKE_RECORDS")
   {
     echo ""
     [[ -z "$missing" ]] || echo "⚠ Not on ${TICKET_REF}${ticket}: revision ${missing}. A comment was deleted, or a number was changed by hand."
@@ -2217,6 +2241,13 @@ spike_record() {
   fi
 
   require_spike_sections "$ticket" || return 1
+  # The Decision section is carried over as it is: one that lost its lines would end as "nothing decided" in a revision that looks whole
+  spike_section "$SPIKE_TMP/current.md" Decision >"$SPIKE_TMP/decided.md"
+  if ! decision_reads_whole; then
+    echo -e "${ERR_RED}✗ The Decision section of ${TICKET_REF}${ticket} was edited by hand, so whether a decision stands is not known. Nothing was recorded.${ERR_NC}" >&2
+    decision_repair "$ticket" | sed 's/^/  /' >&2
+    return 2
+  fi
   # Both are compared with the current revision as the tool gives texts back; one it cannot take is refused here, with nothing sent
   render_spike_record 0 "" "$SPIKE_TMP/update.md" "$updated" "$SPIKE_TMP/current.md" >"$SPIKE_TMP/next.md"
   as_held "$SPIKE_TMP/next.md" >"$SPIKE_TMP/next-held.md" && as_held "$SPIKE_TMP/update.md" >"$SPIKE_TMP/update-held.md" || {
@@ -2482,6 +2513,24 @@ check_decide_closing() {
 # not read to its end; without it every ticket is looked through. Returns 1 when the answer is not known: the search failed, or did
 # not reach its end, or it named something that is no ticket of the project; 3 with the tickets where words were typed on the line: a board has an editor,
 # and such a ticket is neither forgotten, which would create a second one, nor taken for the one that is looked for. A quoted line counts for nothing.
+# A ticket that has the line as it was written goes before one where a line break or a mark (bold, a link) was put in it, and before the ones with words
+# around it, which may only speak of the decision. The adapter must give all three (`find-tickets` of lib/find.sh for Jira).
+DECIDED_TICKETS_JQ='
+  def flat: gsub("\\[(?<t>[^\\]\n]*)\\]\\([^)\\s]*\\)"; .t) | gsub("[\\s*_~`\\\\]+"; "");
+  ($marker | flat) as $m
+  # The lines from one on that make the whole marker, put end to end; null stands for a quoted line
+  | def made: . as $parts | any(range(length); . as $k
+      | reduce $parts[$k:$k + 40][] as $part ({text: "", made: false};
+          if .made or .text == null then . elif $part == null then .text = null
+          else .text += $part | if .text == $m then .made = true elif .text as $text | $m | startswith($text) then . else .text = null end end)
+      | .made);
+  if length != 1 or .[0].complete != true then error("incomplete") else
+    [.[0].tickets[] | {number: (.number | tostring), lines: ((.body // "") | gsub("\r"; "") | split("\n") | map(sub("[ \t]+\\z"; "")))}
+      | .parts = (.lines | map(if test("^[ \t]*>") then null else flat end | select(. != "")))] as $all
+    | [$all[] | select(any(.lines[]; . == $marker)) | .number] as $whole
+    | [$all[] | select(.parts | made) | .number] as $broken
+    | if $whole != [] then $whole[] elif $broken != [] then $broken[]
+      else [$all[] | select(.parts | map(. // "\n") | join("") | contains($m)) | .number] | select(. != []) | "typed", .[] end end'
 decided_tickets() {
   local marker found ticket typed=0 since=()
   marker=$(decide_marker "$1")
@@ -2491,11 +2540,7 @@ decided_tickets() {
   fi
   # An answer with nothing in it is no answer: it would read as "not created"
   found=$(route_to_tool "$WORKFLOW_TOOL" find-tickets --contains "$marker" --state all ${since[@]+"${since[@]}"} </dev/null) &&
-    found=$(jq -rs --arg marker "$marker" 'if length != 1 or .[0].complete != true then error("incomplete") else
-      [.[0].tickets[] | {number: (.number | tostring), lines: ((.body // "") | gsub("\r"; "") | split("\n") | map(sub("[ \t]+\\z"; "")))}] as $all
-      | [$all[] | select(any(.lines[]; . == $marker)) | .number] as $whole
-      | [$all[] | select(any(.lines[]; . != $marker and contains($marker) and (test("^[ \t]*>") | not))) | .number] - $whole
-      | if . != [] then "typed", .[] else $whole[] end end' <<<"$found" 2>/dev/null) || return 1
+    found=$(jq -rs --arg marker "$marker" "$DECIDED_TICKETS_JQ" <<<"$found" 2>/dev/null) || return 1
   if [[ "${found%%$'\n'*}" == typed ]]; then
     found=${found#*$'\n'}
     typed=3
@@ -3103,7 +3148,7 @@ search_one_spike() {
   echo "${TICKET_REF}${ticket} ${title}"
   echo "  State: $(jq -r '"\(.state // "unknown" | ascii_downcase), \(.boardStatus // "not on the board")"' "$SPIKE_TMP/ticket.json" | spike_clean)"
   if [[ "$whole" -eq 1 ]]; then
-    echo "  Decision: not known, its record is damaged"
+    echo "  Decision: not known, $(jq -r 'if .damaged != [] then "its record is damaged" else "an account that does not count edited comment \([.overwritten[].at | tostring] | join(", ")) of its record" end' <<<"$SPIKE_RECORDS")"
   elif ! read_decision; then
     echo "  Decision: edited by hand and not readable. Read it with: workflow-cli.sh spike show ${ticket}"
   elif [[ -n "$recorded" ]]; then
