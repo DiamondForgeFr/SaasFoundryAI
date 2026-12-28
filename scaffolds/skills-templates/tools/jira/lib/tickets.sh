@@ -336,18 +336,24 @@ jira_sent_settle() {
     [[ -e "$file" || -L "$file" ]] || continue
     number="${file##*/}" at=''
     { IFS= read -r at <"$file"; } 2>/dev/null
-    if [[ "$number" =~ ^[0-9a-f]{32}$ && "$at" =~ ^[1-9][0-9]{9,17}$ ]]; then
-      if [[ $((now - at)) -gt "$JIRA_SENT_SECONDS" ]]; then
-        rm -f "$file" 2>/dev/null
-        continue
-      fi
-      if jira_search_creation "$number"; then
-        _sent_ids+=",$_id"
-        ! jira_recent_add "$_id" "$_key" || rm -f "$file" 2>/dev/null
-        continue
-      fi
+    [[ "$number" =~ ^[0-9a-f]{32}$ ]] || {
+      _sent_why="$file is not a note of the workflow. Remove it, then run the command again"
+      return 1
+    }
+    # Before its time is read: a note that lost it still names its ticket
+    if jira_search_creation "$number"; then
+      _sent_ids+=",$_id"
+      ! jira_recent_add "$_id" "$_key" || rm -f "$file" 2>/dev/null
+      continue
     fi
-    _sent_why="Jira did not say whether it created a ticket this clone just sent, and its search does not show it yet. Wait some minutes, then run the command again. If you looked in Jira and it is not there, remove $file"
+    if [[ "$at" =~ ^[1-9][0-9]{9,11}$ && "$at" -le "$now" ]]; then
+      [[ $((now - at)) -le "$JIRA_SENT_SECONDS" ]] || { rm -f "$file" 2>/dev/null; continue; }
+    elif [[ -n "$(find "$file" -type f -mmin +$((JIRA_SENT_SECONDS / 60)) 2>/dev/null)" ]]; then
+      # It lost its time, so the date of the file says how old it is
+      rm -f "$file" 2>/dev/null
+      continue
+    fi
+    _sent_why="Jira did not say whether it created a ticket this clone just sent, and its search does not show it yet. Wait some minutes, then run the command again. You can remove $file once a search in Jira shows the ticket, or if you looked and it is not there"
     return 1
   done
 }
@@ -770,7 +776,7 @@ jira_write_parent() {
 
 # `link-subtask` and `unlink-subtask` <parent> <child>. A ticket under another parent is refused: work never moves from one Epic to another in silence
 jira_link_command() {
-  local parent child level _type_id _under
+  local parent child level held _type_id _under
   [[ $# -eq 2 ]] || jira_die "usage: jira-cli.sh $COMMAND <parent> <child>"
   parent="$1" child="$2"
   JIRA_LEFT_CODE=2
@@ -800,10 +806,9 @@ jira_link_command() {
     printf '%b✓ Subtask %s is already linked to parent %s%b\n' "$GREEN" "$child" "$parent" "$NC"
     return 0
   fi
-  if [[ -n "$_under" ]]; then
-    [[ "$level" != subtask && "$_under" == "$JIRA_KEY"-* ]] || jira_refuse_link "$child already belongs to parent $_under, and it is not moved to another one" "If it must move, move it in Jira."
-    jira_refuse_link "$child already belongs to parent $_under, and it is not moved to another one" \
-      "If it must move, run: $JIRA_WORKFLOW_CLI unlink-subtask $_under $child"$'\n'"Then run: $JIRA_WORKFLOW_CLI link-subtask $parent $child"
+  held="$_under"
+  if [[ -n "$held" ]] && [[ "$level" == epic || "$level" == subtask || "$held" != "$JIRA_KEY"-* ]]; then
+    jira_refuse_link "$child already belongs to parent $held, and it is not moved to another one" "If it must move, move it in Jira."
   fi
   case "$level" in
     ticket) ;;
@@ -812,8 +817,12 @@ jira_link_command() {
     none) jira_refuse_link "$child has a Jira issue type that workflow.jira does not map ($_type_id)" "Map it with \`sf workflow use <template>\`." ;;
     *) jira_refuse_link "the type of $child could not be told (jq failed)" ;;
   esac
+  # The parent is read before a move is told: taken out first, the ticket would stay with no parent when this one cannot take it
+  JIRA_DIE_NOTE="${held:+$child belongs to parent $held. }Nothing was changed."
   jira_read_link "$parent"
-  [[ "$(jira_level "$_type_id")" == epic ]] || jira_refuse_link "$parent is not an Epic, and Jira puts an existing ticket under an Epic only" "Name an Epic, or create a sub-task: $JIRA_WORKFLOW_CLI create-subtask $parent <title>"
+  [[ "$(jira_level "$_type_id")" == epic ]] || jira_refuse_link "${held:+$child already belongs to parent $held, and }$parent is not an Epic, and Jira puts an existing ticket under an Epic only" "Name an Epic, or create a sub-task: $JIRA_WORKFLOW_CLI create-subtask $parent <title>"
+  [[ -z "$held" ]] || jira_refuse_link "$child already belongs to parent $held, and it is not moved to another one" \
+    "If it must move, run: $JIRA_WORKFLOW_CLI unlink-subtask $held $child"$'\n'"Then run: $JIRA_WORKFLOW_CLI link-subtask $parent $child"
   JIRA_DIE_AGAIN="run: $JIRA_WORKFLOW_CLI $COMMAND $parent $child"
   jira_write_parent "$child" "$parent" "linked to $parent"
   printf '%b✓ Subtask %s linked to parent %s%b\n' "$GREEN" "$child" "$parent" "$NC"

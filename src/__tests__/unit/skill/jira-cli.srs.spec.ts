@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs'
 import path from 'path'
 
 import { execFileSync } from '../../helpers/bounded-child'
@@ -89,7 +89,7 @@ describe('inspect-srs-tickets: what already holds an FR', () => {
     const run = await inspect(site)
 
     expect([run.code, run.stderr]).toEqual([0, ''])
-    const same = { authorAssociation: null, url: null, amends: null }
+    const same = { authorAssociation: null, url: null, amends: null, complexity: null }
     expect(listed(run)).toEqual([
       { ...same, number: 'PROJ-5', title: 'Earlier ticket', state: 'OPEN', stateReason: null, boardStatus: 'Backlog', parentNumber: 'PROJ-4', issueType: 'sf-story', srsLinks: [], frIds: [] },
       {
@@ -141,7 +141,7 @@ describe('inspect-srs-tickets: what already holds an FR', () => {
 
     // A child of the parent is given whatever it is labelled
     expect(numbers(await inspect(site))).toEqual(['PROJ-5', 'PROJ-8'])
-    expect(await inspect(site, '--no-parent')).toMatchObject({ code: 0, stdout: '[]\n', stderr: '', requests: [SEARCH, SEARCH] })
+    expect(await inspect(site, '--no-parent')).toMatchObject({ code: 0, stdout: '[]\n', stderr: '', requests: [SEARCH, SEARCH, SEARCH] })
   })
 
   it('gives the parent last with --with-parent, and never without', async () => {
@@ -167,21 +167,45 @@ describe('inspect-srs-tickets: what already holds an FR', () => {
     ])
   })
 
-  it('a page of another host is known by its address, without what follows it', async () => {
-    const page = 'https://your-domain.atlassian.net/wiki/spaces/SRS/pages/42/FR'
-    const site = siteWith({ 'PROJ-7': issue(STORY, { description: doc('FR-BRD-0059', `${page}?focus=1`), parent: 'PROJ-12' }) })
-    site.onSearch = ({ asked, answer }) => (asked?.jql.startsWith('project') ? { body: { issues: [{ id: issueId('PROJ-7') }], isLast: true } } : answer())
+  // The FR had another id when the Story was created, so no search of its new id finds it: its Epic links the page
+  it.each([
+    [
+      'a page of another host is known by its address, without what follows it',
+      'https://your-domain.atlassian.net/wiki/spaces/SRS/pages/42/FR/',
+      'https://your-domain.atlassian.net/wiki/spaces/SRS/pages/42/FR?focus=1'
+    ],
+    ['a Notion page is known by its id, whatever its title became', PAGE, `https://www.notion.so/Another-title-${PAGE.slice(-32)}`]
+  ])('%s', async (_name, page, linked) => {
+    const site = siteWith({
+      'PROJ-7': issue(STORY, { summary: 'FR-BRD-0059: Tickets', description: doc(linked), parent: 'PROJ-9' }),
+      'PROJ-8': issue(STORY, { summary: 'FR-BRD-0060: Others', parent: 'PROJ-9' }),
+      'PROJ-9': issue(EPIC, { description: doc(linked) })
+    })
 
-    const run = await jira(site, ['inspect-srs-tickets', '--no-parent', '--fr', `FR-X-1=${page}/`])
+    for (const under of ['--no-parent', 'PROJ-9', 'PROJ-12']) {
+      const run = await jira(site, ['inspect-srs-tickets', under, '--fr', `FR-X-1=${page}`])
 
-    expect(numbers(run)).toEqual(['PROJ-7'])
+      expect([under, run.stderr, numbers(run)]).toEqual([under, '', { '--no-parent': ['PROJ-7', 'PROJ-9'], 'PROJ-9': ['PROJ-7', 'PROJ-8'], 'PROJ-12': ['PROJ-7', 'PROJ-9'] }[under]])
+    }
   })
 
-  it('a Notion page is known by its id, whatever its title became', async () => {
-    const site = siteWith({ 'PROJ-7': issue(STORY, { description: doc(`https://www.notion.so/Another-title-${PAGE.slice(-32)}`) }) })
-    site.onSearch = ({ asked, answer }) => (asked?.jql.startsWith('project') ? { body: { issues: [{ id: issueId('PROJ-7') }], isLast: true } } : answer())
+  it.each([
+    ['Epics', 'project = "PROJ" AND issuetype'],
+    ['Stories of an Epic', 'parent = "PROJ-9"']
+  ])('the search of the %s fails: exit 1, and nothing on stdout', async (_name, start) => {
+    const site = siteWith({ 'PROJ-9': issue(EPIC, { description: doc(PAGE) }) })
+    site.onSearch = ({ asked, answer }) => (asked?.jql.startsWith(start) ? 500 : answer())
 
-    expect(numbers(await inspect(site, '--no-parent'))).toEqual(['PROJ-7'])
+    const run = await inspect(site)
+
+    expect([run.code, run.stdout]).toEqual([1, ''])
+    expect(run.stderr).toContain(FAILED)
+  })
+
+  it('says the level of the complexity label, whatever its case', async () => {
+    const site = siteWith({ 'PROJ-7': holding({ labels: ['other', 'Complexity:Medium'] }), 'PROJ-8': holding({ labels: ['complexity:none'] }) })
+
+    expect(listed(await inspect(site, '--no-parent')).map(({ complexity }) => complexity)).toEqual(['medium', null])
   })
 
   it('many FRs are asked in few searches, and more tickets than one call holds are all read', async () => {
@@ -195,8 +219,9 @@ describe('inspect-srs-tickets: what already holds an FR', () => {
       [20, 0],
       [20, 0],
       [5, 0],
+      [0, 0],
       [0, 25],
-      [0, 20]
+      [0, 21]
     ])
   })
 })
@@ -442,8 +467,44 @@ describe('a creation nobody got the answer of (AC-3)', () => {
     expect([run.code, numbers(run), kept()]).toEqual([0, ['PROJ-5'], []])
   })
 
+  it.each([
+    ['nothing', ''],
+    ['a time to come', '9999999999\n']
+  ])('a note that holds %s gives its ticket as soon as Jira shows it, and is not waited for longer than another', async (_name, text) => {
+    const site = losing(siteWith(), true)
+    await create(site, TICKET)
+    site.before = undefined
+    const file = path.join(SENT(), kept()[0])
+    writeFileSync(file, text)
+
+    const early = await inspect(site)
+    expect([early.code, early.stdout]).toEqual([1, ''])
+    expect(early.stderr).toContain('once a search in Jira shows the ticket, or if you looked and it is not there')
+
+    site.indexed = {}
+    expect([numbers(await inspect(site)), kept()]).toEqual([['PROJ-5', 'PROJ-13'], []])
+
+    mkdirSync(SENT(), { recursive: true })
+    writeFileSync(file, text)
+    delete site.issues['PROJ-13']
+    writeFileSync(path.join(NOTES(), 'jira-created'), '')
+    expect((await inspect(site)).code).toBe(1)
+    const old = Date.now() / 1000 - 1000
+    utimesSync(file, old, old)
+    expect([numbers(await inspect(site)), kept()]).toEqual([['PROJ-5'], []])
+  })
+
+  it('a ticket Jira shows is taken from its note, however old the note is', async () => {
+    const site = losing(siteWith(), true)
+    await create(site, TICKET)
+    site.before = undefined
+    writeFileSync(path.join(SENT(), kept()[0]), `${Math.floor(Date.now() / 1000) - 880}\n`)
+    site.indexed['PROJ-13'] = { summary: '', description: null, parent: undefined }
+
+    expect(numbers(await inspect(site))).toEqual(['PROJ-5', 'PROJ-13'])
+  })
+
   it.each<[string, () => void]>([
-    ['an empty file', () => writeFileSync(path.join(SENT(), 'a'.repeat(32)), '')],
     ['a file with another name', () => writeFileSync(path.join(SENT(), 'x" OR 1'), `${Math.floor(Date.now() / 1000)}\n`)],
     ['no folder', () => (rmSync(SENT(), { recursive: true }), writeFileSync(SENT(), ''))]
   ])('a note that cannot be used is a failure that names it: %s', async (_name, broken) => {
@@ -510,6 +571,10 @@ describe('the parent of a ticket (AC-5)', () => {
       'PROJ-5',
       ['PROJ-5 already belongs to parent PROJ-4, and it is not moved to another one', `run: ${WORKFLOW} unlink-subtask PROJ-4 PROJ-5`, `run: ${WORKFLOW} link-subtask PROJ-9 PROJ-5`]
     ],
+    ['a move to a Story is not told as one that works', 'link', 'PROJ-12', 'PROJ-5', ['PROJ-5 already belongs to parent PROJ-4, and PROJ-12 is not an Epic']],
+    ['nor to itself', 'link', 'PROJ-5', 'PROJ-5', ['PROJ-5 already belongs to parent PROJ-4, and PROJ-5 is not an Epic']],
+    ['nor to a type nobody mapped', 'link', 'PROJ-11', 'PROJ-5', ['PROJ-5 already belongs to parent PROJ-4, and PROJ-11 is not an Epic']],
+    ['an Epic that has a parent', 'link', 'PROJ-9', 'PROJ-8', ['PROJ-8 already belongs to parent PROJ-4', 'move it in Jira']],
     ['nor is a sub-task', 'link', 'PROJ-4', 'PROJ-6', ['PROJ-6 already belongs to parent PROJ-5', 'move it in Jira']],
     ['a sub-task with no parent', 'link', 'PROJ-4', 'PROJ-10', ['PROJ-10 is a sub-task']],
     ['an Epic has no parent', 'link', 'PROJ-4', 'PROJ-9', ['PROJ-9 is an Epic']],
@@ -518,12 +583,22 @@ describe('the parent of a ticket (AC-5)', () => {
     ['a ticket under another Epic is not unlinked', 'unlink', 'PROJ-9', 'PROJ-5', ['PROJ-5 belongs to parent PROJ-4, not PROJ-9']],
     ['a sub-task keeps its parent', 'unlink', 'PROJ-5', 'PROJ-6', ['PROJ-6 is a sub-task, and Jira keeps none without a parent']]
   ])('%s: exit 2, and nothing is written', async (_name, what, parent, child, said) => {
-    const site = siteWith({ 'PROJ-9': issue(EPIC), 'PROJ-10': issue(SUBTASK), 'PROJ-11': issue(OTHER) })
+    const site = siteWith({ 'PROJ-8': issue(EPIC, { parent: 'PROJ-4' }), 'PROJ-9': issue(EPIC), 'PROJ-10': issue(SUBTASK), 'PROJ-11': issue(OTHER) })
 
     const run = await (what === 'link' ? link : unlink)(site, parent, child)
 
     expect([run.code, run.stdout]).toEqual([2, ''])
     for (const text of [...said, 'Nothing was changed.']) expect(run.stderr).toContain(text)
+    // Taking the ticket out is told only when the new parent can take it
+    expect(run.stderr.includes('unlink-subtask')).toBe(said.some((text) => text.includes('unlink-subtask')))
+  })
+
+  it('a move to a parent that is not there tells no command either', async () => {
+    const run = await link(siteWith(), 'PROJ-99', 'PROJ-5')
+
+    expect([run.code, run.stdout]).toEqual([1, ''])
+    expect(run.stderr).toContain('PROJ-5 belongs to parent PROJ-4. Nothing was changed.')
+    expect(run.stderr).not.toContain('unlink-subtask')
   })
 
   it.each([

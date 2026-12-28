@@ -1,5 +1,5 @@
 import { spawn as spawnProcess } from 'child_process'
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import path from 'path'
 import { pathToFileURL } from 'url'
 
@@ -276,6 +276,93 @@ describe('spawn on Jira', () => {
     expect(run.text).toContain('✗ spawn: FR-PROJ-002: ')
     expect(run.text).not.toContain('✗ spawn: FR-PROJ-001: ')
     expect(run.text).toContain('Nothing was created. If a text is too long, shorten its SRS page')
+  })
+
+  it('nor the text of the Epic', async () => {
+    pages[id('b')].blocks.push({ kind: 'paragraph', text: 'long '.repeat(9000) } as RawContent['blocks'][number])
+
+    const run = await spawn()
+
+    expect([run.code, run.sent, site.issues]).toEqual([2, 0, {}])
+    expect(run.text).toContain('✗ spawn: the Epic « Projects - v1 — First »: ')
+  })
+
+  it('nor the text of an amendment', async () => {
+    await spawn()
+    cell(pages[id('1')].blocks, 'Description')[1] = 'long '.repeat(9000)
+    pages[id('1')].blocks.push({ kind: 'heading', text: 'Changes' } as RawContent['blocks'][number], { kind: 'list', text: frChangeLine('PROJ-9', 'names it once') } as RawContent['blocks'][number])
+
+    for (const option of [['--dry-run'], []]) {
+      const run = await spawn('--amendment', '--drafting-ticket', 'PROJ-9', ...option)
+
+      expect([run.code, run.sent, stories()]).toEqual([2, 0, ['PROJ-2', 'PROJ-3']])
+      expect(run.text).toContain('✗ spawn: the amendment Story: ')
+      expect(run.text).toContain('Nothing was created.')
+    }
+  })
+
+  it.each([[['1']], [['1', '2']]])('an FR that gets another id keeps its Story, once this clone forgot its tickets (pages %j)', async (letters) => {
+    pages[id('b')].children = letters.map(id)
+    await spawn()
+    const before = Object.keys(site.issues)
+    catchUp()
+    rmSync(path.join(s.project, '.git/saasfoundry'), { recursive: true })
+    pages[id('1')].title = 'FR-PROJ-007 — Create a project'
+
+    const run = await spawn()
+
+    expect([run.code, run.sent, Object.keys(site.issues)]).toEqual([0, 0, before])
+    expect(run.text).toContain('FR-PROJ-007: exists PROJ-2, skipped')
+  })
+
+  it('a Story that was left without its complexity is named, with the command, and is not written', async () => {
+    await spawn()
+    site.issues['PROJ-3'].labels = []
+
+    const run = await spawn()
+
+    expect([run.code, run.sent, site.issues['PROJ-3'].labels]).toEqual([0, 0, []])
+    expect(run.text).toContain('1 Story ticket(s) that already existed have no complexity label. Set the one of the SRS with:\n  workflow-cli.sh retag PROJ-3 low\n')
+
+    site.issues['PROJ-3'].status = '10007'
+    expect((await spawn()).text).not.toContain('no complexity label')
+  })
+
+  it('so is the Story of an amendment', async () => {
+    await spawn()
+    pages[id('1')].blocks.push({ kind: 'heading', text: 'Changes' } as RawContent['blocks'][number], { kind: 'list', text: frChangeLine('PROJ-9', 'names it once') } as RawContent['blocks'][number])
+    await spawn('--amendment', '--drafting-ticket', 'PROJ-9')
+    const labelled = await spawn('--amendment', '--drafting-ticket', 'PROJ-9')
+    expect(labelled.text).not.toContain('no complexity label')
+    site.issues['PROJ-4'].labels = []
+
+    const run = await spawn('--amendment', '--drafting-ticket', 'PROJ-9')
+
+    expect([run.code, site.issues['PROJ-4'].labels]).toEqual([0, []])
+    expect(run.text).toContain('workflow-cli.sh retag PROJ-4 low\n')
+  })
+
+  it('a second spawn in the clone is refused while one runs, and only a run that writes takes the lock', async () => {
+    const folder = path.join(s.project, '.git/saasfoundry')
+    const lock = path.join(folder, 'srs-spawn.lock')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(lock, `${process.pid}\n`)
+
+    for (const options of [[], ['--amendment', '--drafting-ticket', 'PROJ-9']]) {
+      const refused = await spawn(...options)
+      expect([refused.code, refused.requests]).toEqual([10, []])
+      expect(refused.text).toContain(`another spawn runs in this clone (process ${process.pid}).`)
+      expect(refused.text).toMatch(/If none runs, remove \S+saasfoundry\/srs-spawn\.lock\n/)
+    }
+    expect((await spawn('--dry-run')).code).toBe(0)
+    expect(readFileSync(lock, 'utf8')).toBe(`${process.pid}\n`)
+
+    rmSync(lock)
+    let held: string | undefined
+    site.before = (_call, _site, request) => void (request === CREATE && (held ??= readFileSync(lock, 'utf8')))
+    expect((await spawn()).code).toBe(0)
+    expect(held).toMatch(/^\d+\n$/)
+    expect(existsSync(lock)).toBe(false)
   })
 
   it('a milestone, which Jira has no command for yet, stops the run before anything is created', async () => {

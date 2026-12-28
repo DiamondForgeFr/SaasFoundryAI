@@ -67,7 +67,12 @@ export interface ExistingSrsTicket {
    * see `declaredFrIds` (#1117).
    */
   frIds: string[]
+  /** The level its complexity label says, null when it has none (#1579). Absent when the tool does not say it: GitHub's inspection does not. */
+  complexity?: string | null
 }
+
+/** An open ticket its tool says has no complexity label. */
+export const lacksComplexity = (ticket: ExistingSrsTicket): boolean => ticket.state === 'OPEN' && ticket.complexity === null
 
 /** GitHub's `author_association` of someone who may write to the repository. */
 export const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])

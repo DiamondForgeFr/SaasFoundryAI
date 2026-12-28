@@ -440,31 +440,34 @@ ce soit, elle convertit chaque texte pour Jira. Un texte que Jira ne peut pas co
 clone garde donc deux notes dans `.git/saasfoundry` : les tickets qu'il a créés (`jira-created`), et ceux qu'il a envoyés sans recevoir de réponse (`jira-sent`, un fichier pour chacun, qui ne contient
 que l'heure).
 
-| Ce qui arrive                                                               | Ce que fait `spawn`                                                                                                                                      |
-| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Une Story existe et la recherche ne la montre pas encore                    | Elle la trouve grâce à la note, et la réutilise                                                                                                          |
-| Jira n'a jamais dit s'il a créé un ticket, et la recherche ne le montre pas | Elle sort avec `10` et ne crée rien. Relancez-la quelques minutes plus tard. Si le ticket n'est pas dans Jira, supprimez le fichier que nomme le message |
-| La même chose, 14 minutes après l'envoi du ticket                           | Elle se fie à la recherche                                                                                                                               |
-| Une page de la recherche échoue, ou Jira donne un ticket incomplet          | Elle sort avec `10` et ne crée rien                                                                                                                      |
-| Une Story n'a pas de parent                                                 | Elle la rattache à l'Epic                                                                                                                                |
-| Une Story dépend d'un autre Epic                                            | Elle sort avec `10` et la nomme. La Story n'est jamais déplacée                                                                                          |
+| Ce qui arrive                                                                | Ce que fait `spawn`                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Une Story existe et la recherche ne la montre pas encore                     | Elle la trouve grâce à la note, et la réutilise                                                                                                                                                                         |
+| Jira n'a jamais dit s'il a créé un ticket, et la recherche ne le montre pas  | Elle sort avec `10` et ne crée rien. Relancez-la quelques minutes plus tard. Vous pouvez supprimer le fichier que nomme le message dès qu'une recherche dans Jira montre le ticket, ou si le ticket n'est pas dans Jira |
+| Une FR a changé d'identifiant depuis la création de sa Story                 | Elle trouve la Story par son Epic, qui contient le lien de la page de la FR, et la réutilise                                                                                                                            |
+| Une Story existante n'a pas de label de complexité, et sa FR donne un niveau | Elle la nomme à la fin, avec la commande qui pose le label. Elle n'écrit rien                                                                                                                                           |
+| La même chose, 14 minutes après l'envoi du ticket                            | Elle se fie à la recherche                                                                                                                                                                                              |
+| Une page de la recherche échoue, ou Jira donne un ticket incomplet           | Elle sort avec `10` et ne crée rien                                                                                                                                                                                     |
+| Une Story n'a pas de parent                                                  | Elle la rattache à l'Epic                                                                                                                                                                                               |
+| Une Story dépend d'un autre Epic                                             | Elle sort avec `10` et la nomme. La Story n'est jamais déplacée                                                                                                                                                         |
 
-Ces notes appartiennent à un seul clone. Si quelqu'un génère la même version depuis un autre clone, ou crée ses Stories à la main, attendez quelques minutes avant de la générer. Pour l'instant, un
-doublon fermé dans Jira compte encore comme un ticket de sa FR : supprimez-le, ou retirez de son texte la page de la FR.
+Ces notes appartiennent à un seul clone. Si quelqu'un génère la même version depuis un autre clone, ou crée ses Stories à la main, attendez quelques minutes avant de la générer. Une Story sans Epic
+dont la FR a changé d'identifiant n'est pas trouvée : mettez-la d'abord sous son Epic. Pour l'instant, un doublon fermé dans Jira compte encore comme un ticket de sa FR : supprimez-le, ou retirez de
+son texte la page de la FR.
 
 ### Le parent d'un ticket
 
 `workflow-cli.sh link-subtask <epic> <ticket>` met un ticket existant sous un Epic, et `workflow-cli.sh unlink-subtask <epic> <ticket>` l'en retire. Chacune lit le ticket, envoie une seule
 modification et relit le ticket. Il faut la permission _Edit issues_.
 
-| Ce qui arrive                                                   | Ce que fait la commande                                                                                                      |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Le ticket est déjà là où vous le demandez                       | Elle le dit et n'envoie rien                                                                                                 |
-| Le ticket est sous un autre Epic                                | Elle sort avec `2` et nomme cet Epic, avec les deux commandes qui déplacent le ticket. Elle ne le déplace jamais d'elle-même |
-| Le parent n'est pas un Epic                                     | Elle sort avec `2` : Jira ne met un ticket existant que sous un Epic. `create-subtask` crée une sous-tâche                   |
-| Le ticket est une sous-tâche                                    | Elle sort avec `2` : Jira ne garde aucune sous-tâche sans parent. Déplacez-la dans Jira                                      |
-| Jira refuse la modification                                     | Elle sort avec `1`, nomme le ticket, dit pourquoi, et donne la commande qui termine                                          |
-| La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx) | Elle relit le ticket, ce qui dit si la modification est faite. La même commande peut être relancée sans risque               |
+| Ce qui arrive                                                   | Ce que fait la commande                                                                                                                                            |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Le ticket est déjà là où vous le demandez                       | Elle le dit et n'envoie rien                                                                                                                                       |
+| Le ticket est sous un autre Epic                                | Elle sort avec `2` et nomme cet Epic, avec les deux commandes qui déplacent le ticket si le nouveau parent peut le recevoir. Elle ne le déplace jamais d'elle-même |
+| Le parent n'est pas un Epic                                     | Elle sort avec `2` : Jira ne met un ticket existant que sous un Epic. `create-subtask` crée une sous-tâche                                                         |
+| Le ticket est une sous-tâche                                    | Elle sort avec `2` : Jira ne garde aucune sous-tâche sans parent. Déplacez-la dans Jira                                                                            |
+| Jira refuse la modification                                     | Elle sort avec `1`, nomme le ticket, dit pourquoi, et donne la commande qui termine                                                                                |
+| La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx) | Elle relit le ticket, ce qui dit si la modification est faite. La même commande peut être relancée sans risque                                                     |
 
 ### Déplacer un ticket
 

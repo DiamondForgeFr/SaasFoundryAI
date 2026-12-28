@@ -71,8 +71,9 @@ missed for some minutes with no notice: a ticket made in another clone or by han
 
 `inspect-srs-tickets` on Jira exits `1` the same way, with nothing on stdout, and `sf srs spawn` then exits `10` and creates nothing. It has one more reason: a creation of this clone got no answer (a
 file of `saasfoundry/jira-sent` in its Git folder, written before each creation and removed once its outcome is known) and the search does not show the ticket yet. After 14 minutes the search is
-believed. `link-subtask` and `unlink-subtask` exit `2` when the change is not one to make (another parent, a parent that is no Epic, a sub-task), with nothing sent, and `1` when Jira refused it or its
-outcome is not known; the message names the ticket and the command that finishes.
+believed. `sf srs spawn` also exits `10`, with any ticket tool, while another spawn of the clone holds `saasfoundry/srs-spawn.lock` in its Git folder. `link-subtask` and `unlink-subtask` exit `2` when
+the change is not one to make (another parent, a parent that is no Epic, a sub-task), with nothing sent, and `1` when Jira refused it or its outcome is not known; the message names the ticket and the
+command that finishes.
 
 The pull request commands (`create-pr`, `ready-pr`, `draft-pr`, `local-ci-gate`) are not in that table: they are the code host's, not the board's (`github-pr-cli.sh`, #1513). Their refusal tests the
 host of `origin`, never `workflow.tool`: exit `2` with "needs the code on GitHub" when `origin` is not a repository of GitHub (nothing is sent to it). Whatever the board, they run when the code is on

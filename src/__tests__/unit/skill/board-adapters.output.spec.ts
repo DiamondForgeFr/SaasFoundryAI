@@ -163,6 +163,8 @@ async function onJira(world: World, args: string[]): Promise<Output> {
       issue.parent = 'PROJ-4'
       site.issues['PROJ-4'] = { ...issue, summary: ticket.parent, parent: undefined }
     }
+    // An Epic that could take the ticket: the adapter reads it before it tells how to move one
+    if (args[0] === 'link-subtask') site.issues['PROJ-7'] = { ...issue, type: '10010', parent: undefined }
   }
   // The marker workflow-cli.sh sets for a move, which the GitHub adapter ignores, and for a creation, which both ask for
   return runOnSite(sandbox, allowCreations(allowMoves(allowComments(site))), manifest, args, { ...CLASSIC, SF_WORKFLOW_ROUTED: args[0] })

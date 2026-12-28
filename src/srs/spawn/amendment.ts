@@ -10,7 +10,7 @@ import { samePage } from '../page-key'
 import { parseFrPageTitle } from '../tree/fr-title'
 import { finishStory, mayExistHint } from './creation'
 import { FrPageContent, parseEpicPage, parseFrPage } from './page-content'
-import { canonicalSrsIdentity, ExistingSrsTicket, isClosedAsNotPlanned, MAINTAINER_ASSOCIATIONS, ReconciliationRequirement } from './reconciliation'
+import { canonicalSrsIdentity, ExistingSrsTicket, isClosedAsNotPlanned, lacksComplexity, MAINTAINER_ASSOCIATIONS, ReconciliationRequirement } from './reconciliation'
 
 // `spawn --amendment` (#1445): the Story of an `srs:update` ticket. The FRs amended for the ticket
 // keep the Story they were spawned with, whose body holds the text they had then; one Story, under the
@@ -494,6 +494,9 @@ async function spawnAmendment({ options, io, adapter, ticketKey, feature, childr
     } else {
       io.stdout(`spawn: ${show(story)} has no complexity — tag it before it leaves Backlog: workflow-cli.sh retag ${story} <${COMPLEXITIES.join('|')}>\n`)
     }
+  } else if (existing && lacksComplexity(existing) && complexity) {
+    // A run that was cut can leave it without its label. It may also have been taken off, so it is said and not written (#1579)
+    io.stdout(`spawn: ${show(story)} already existed and has no complexity label. Set the one of the SRS with: workflow-cli.sh retag ${story} ${complexity}\n`)
   }
 
   // Only the Story joins the release: the Epic may span several, and keeps the milestone it has

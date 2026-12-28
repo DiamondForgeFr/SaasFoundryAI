@@ -424,31 +424,33 @@ converts every text for Jira. A text that Jira cannot hold stops the run with ex
 **A run never creates a ticket twice**, even when the first run was cut or an answer was lost. The search of Jira knows a new ticket only after some time, so the clone keeps two notes in
 `.git/saasfoundry`: the tickets it created (`jira-created`), and the ones it sent and got no answer for (`jira-sent`, one file for each, which holds only the time).
 
-| What happens                                                              | What `spawn` does                                                                                                                |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| A Story exists and the search does not show it yet                        | Finds it from the note, and reuses it                                                                                            |
-| Jira never said whether it created a ticket, and the search has no answer | Exits `10` and creates nothing. Run it again some minutes later. If the ticket is not in Jira, remove the file the message names |
-| The same, 14 minutes after the ticket was sent                            | Believes the search                                                                                                              |
-| A page of the search fails, or Jira gives a ticket in part                | Exits `10` and creates nothing                                                                                                   |
-| A Story has no parent                                                     | Links it under the Epic                                                                                                          |
-| A Story is under another Epic                                             | Exits `10` and names it. It is never moved                                                                                       |
+| What happens                                                              | What `spawn` does                                                                                                                                                                  |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A Story exists and the search does not show it yet                        | Finds it from the note, and reuses it                                                                                                                                              |
+| Jira never said whether it created a ticket, and the search has no answer | Exits `10` and creates nothing. Run it again some minutes later. You can remove the file the message names once a search in Jira shows the ticket, or if the ticket is not in Jira |
+| An FR got another id since its Story was created                          | Finds the Story through its Epic, which links the page of the FR, and reuses it                                                                                                    |
+| A Story that exists has no complexity label, and its FR states a level    | Names it at the end, with the command that sets the label. It writes nothing                                                                                                       |
+| The same, 14 minutes after the ticket was sent                            | Believes the search                                                                                                                                                                |
+| A page of the search fails, or Jira gives a ticket in part                | Exits `10` and creates nothing                                                                                                                                                     |
+| A Story has no parent                                                     | Links it under the Epic                                                                                                                                                            |
+| A Story is under another Epic                                             | Exits `10` and names it. It is never moved                                                                                                                                         |
 
-These notes belong to one clone. If somebody spawns the same version from another clone, or creates its Stories by hand, wait some minutes before you spawn it. For now, a duplicate that is closed in
-Jira still counts as a ticket of its FR: delete it, or take the FR page out of its text.
+These notes belong to one clone. If somebody spawns the same version from another clone, or creates its Stories by hand, wait some minutes before you spawn it. A Story under no Epic whose FR got
+another id is not found: put it under its Epic first. For now, a duplicate that is closed in Jira still counts as a ticket of its FR: delete it, or take the FR page out of its text.
 
 ### The parent of a ticket
 
 `workflow-cli.sh link-subtask <epic> <ticket>` puts an existing ticket under an Epic, and `workflow-cli.sh unlink-subtask <epic> <ticket>` takes it out. Each reads the ticket, sends one change and
 reads the ticket again. They need the _Edit issues_ permission.
 
-| What happens                                       | What the command does                                                                                        |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| The ticket is already where you ask                | Says so and sends nothing                                                                                    |
-| The ticket is under another Epic                   | Exits `2` and names that Epic, with the two commands that move it. It is never moved without being taken out |
-| The parent is not an Epic                          | Exits `2`: Jira puts an existing ticket under an Epic only. `create-subtask` creates a sub-task              |
-| The ticket is a sub-task                           | Exits `2`: Jira keeps no sub-task without a parent. Move it in Jira                                          |
-| Jira refuses the change                            | Exits `1`, names the ticket, says why, and gives the command that finishes                                   |
-| Jira's answer is lost (network, timeout, 409, 5xx) | Reads the ticket, which says whether the change was made. The same command is safe to run again              |
+| What happens                                       | What the command does                                                                                                                        |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| The ticket is already where you ask                | Says so and sends nothing                                                                                                                    |
+| The ticket is under another Epic                   | Exits `2` and names that Epic, with the two commands that move it when the new parent can take it. It is never moved without being taken out |
+| The parent is not an Epic                          | Exits `2`: Jira puts an existing ticket under an Epic only. `create-subtask` creates a sub-task                                              |
+| The ticket is a sub-task                           | Exits `2`: Jira keeps no sub-task without a parent. Move it in Jira                                                                          |
+| Jira refuses the change                            | Exits `1`, names the ticket, says why, and gives the command that finishes                                                                   |
+| Jira's answer is lost (network, timeout, 409, 5xx) | Reads the ticket, which says whether the change was made. The same command is safe to run again                                              |
 
 ### Moving a ticket
 
