@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Spikes work on a Jira board, from their creation to their decision, their search and their revival. Turning an existing ticket into a spike is not there yet
+  ([#1579](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1579)).
+
 ## [1.5.0] - 2026-12-08
 
 Every project now gets a dependency security scan: it checks the dependencies against a policy the project owns, runs in CI, and writes a report that tools and pipelines can read. A project that

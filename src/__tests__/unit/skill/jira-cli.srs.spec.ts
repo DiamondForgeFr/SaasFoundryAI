@@ -89,7 +89,7 @@ describe('inspect-srs-tickets: what already holds an FR', () => {
     const run = await inspect(site)
 
     expect([run.code, run.stderr]).toEqual([0, ''])
-    const same = { authorAssociation: null, url: null, amends: null, complexity: null }
+    const same = { authorAssociation: 'MEMBER', url: null, amends: null, complexity: null }
     expect(listed(run)).toEqual([
       { ...same, number: 'PROJ-5', title: 'Earlier ticket', state: 'OPEN', stateReason: null, boardStatus: 'Backlog', parentNumber: 'PROJ-4', issueType: 'sf-story', srsLinks: [], frIds: [] },
       {
@@ -346,7 +346,7 @@ describe('a ticket is never missed, or the command fails (AC-3)', () => {
     const run = await inspect(site, '--no-parent')
 
     expect([numbers(run), run.stderr]).toEqual([['PROJ-7', 'PROJ-8'], ''])
-    expect(run.requests.at(-1)).toBe('GET /rest/api/3/issue/20008?fields=summary,description,status,labels,parent,issuetype,project&properties=sf&failFast=true')
+    expect(run.requests.at(-1)).toBe('GET /rest/api/3/issue/20008?fields=summary,description,status,labels,parent,issuetype,project,creator&properties=sf,sf.workflow&failFast=true')
   })
 
   it('one that is gone is said, and the others are given', async () => {

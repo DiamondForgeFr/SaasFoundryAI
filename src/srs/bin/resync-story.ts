@@ -332,8 +332,6 @@ export async function runResyncStory(options: ResyncOptions, given?: ResyncIO): 
 
   const statuses = statusNames(manifest)
   if (statuses.length === 0) io.stderr('resync-story: warning — the manifest declares no workflow.statuses: only a Story that is not on the board is rewritten, the others are commented.\n')
-  // GitHub says of every author what they are to the repository, which may be public; a tool that says it of none is one whose people write
-  const authorsUntold = tool !== undefined && tool !== 'none' && tool !== LEGACY_UNDECLARED_TOOL
   const takesComment = (text: string): boolean => {
     try {
       held?.(text)
@@ -351,9 +349,8 @@ export async function runResyncStory(options: ResyncOptions, given?: ResyncIO): 
       refs: selection.refs,
       dryRun: options.dryRun,
       tool,
-      authorsUntold,
       ...(unheld !== undefined ? { unheld } : {}),
-      ...(authorsUntold && held ? { takesComment } : {})
+      ...(held ? { takesComment } : {})
     },
     io
   )

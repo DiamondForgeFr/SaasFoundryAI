@@ -395,7 +395,8 @@ describe('jira-cli.sh get-issue-type', () => {
     ['a type the workflow does not declare', '10014', { type: 'sf-canary' }, 'sf-task'],
     ['a list', '10011', { type: ['sf-task', 'sf-story'] }, 'sf-task'],
     ['a text', '10011', 'sf-story', 'sf-task'],
-    ['a story on an Epic', '10010', { type: 'sf-story' }, 'sf-epic']
+    ['a story on an Epic', '10010', { type: 'sf-story' }, 'sf-epic'],
+    ['a spike on a sub-task', '10014', { type: 'sf-spike' }, 'sf-task']
   ])('does not believe the property alone: %s', async (_name, id, sf, name) => {
     expect(await typeOf(id, sf, shared())).toEqual({ name, id })
   })
@@ -403,20 +404,19 @@ describe('jira-cli.sh get-issue-type', () => {
   it.each([
     ['10011', 'sf-story'],
     ['10015', 'sf-spike'],
-    ['10014', 'sf-story'],
-    ['10014', 'sf-spike']
+    ['10014', 'sf-story']
   ])('reads the property where it chooses between the types of %s: %s', async (id, name) => {
     expect(await typeOf(id, { type: name }, shared())).toEqual({ name, id })
   })
 
   it('gives the name as the workflow writes it, whatever case the property holds', async () => {
-    expect(await typeOf('10014', { type: 'SF-Spike' }, shared())).toEqual({ name: 'sf-spike', id: '10014' })
+    expect(await typeOf('10014', { type: 'SF-Story' }, shared())).toEqual({ name: 'sf-story', id: '10014' })
     const manifest = shared()
     manifest.workflow.issueTypes = ['SF-Spike', 'sf-story'].map((name) => ({ name }))
     const types = manifest.workflow.jira?.types as Record<string, { id: string }>
     delete types['sf-spike']
     types['SF-Spike'] = { id: '10015' }
-    expect(await typeOf('10014', { type: 'sf-spike' }, manifest)).toEqual({ name: 'SF-Spike', id: '10014' })
+    expect(await typeOf('10015', { type: 'sf-spike' }, manifest)).toEqual({ name: 'SF-Spike', id: '10015' })
     expect(await typeOf('10015', undefined, manifest)).toEqual({ name: 'SF-Spike', id: '10015' })
   })
 

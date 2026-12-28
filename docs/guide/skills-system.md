@@ -82,13 +82,13 @@ before treating it as a delivery contract. Complexity (`bug`, `low`, `medium`, `
 
 Tool skills may require user-scoped credentials outside the repository.
 
-| Surface                        | v1 status                                                                                                                  |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Projects workflow       | Complete delivery adapter                                                                                                  |
-| Jira workflow                  | In part: [tickets go through the workflow, without milestones or spikes yet](/skills/tool-skills#what-works-on-jira-today) |
-| Linear workflow                | Experimental adapter                                                                                                       |
-| Notion SRS                     | Complete v1 SRS backend                                                                                                    |
-| Atlassian/Notion/Figma context | Optional tool skills; capability depends on credentials and host access                                                    |
+| Surface                        | v1 status                                                                                                        |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| GitHub Projects workflow       | Complete delivery adapter                                                                                        |
+| Jira workflow                  | In part: [tickets go through the workflow, without milestones yet](/skills/tool-skills#what-works-on-jira-today) |
+| Linear workflow                | Experimental adapter                                                                                             |
+| Notion SRS                     | Complete v1 SRS backend                                                                                          |
+| Atlassian/Notion/Figma context | Optional tool skills; capability depends on credentials and host access                                          |
 
 Tool-neutral interfaces make future adapters possible; they do not make every adapter equally complete today.
 

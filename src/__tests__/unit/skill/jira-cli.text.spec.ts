@@ -38,7 +38,7 @@ const LIB = path.join(ROOT, 'scaffolds/skills-templates/tools/jira/lib')
 const ISSUE = '/rest/api/3/issue/PROJ-12'
 const READ = `GET ${ISSUE}?fields=project&failFast=true`
 const SEND = `POST ${ISSUE}/comment`
-const ALL = `GET ${ISSUE}?fields=summary,description,status,labels,project&failFast=true`
+const ALL = `GET ${ISSUE}?fields=summary,description,status,labels,project&properties=sf.workflow&failFast=true`
 const page = (start: number): string => `GET ${ISSUE}/comment?startAt=${start}&maxResults=50&orderBy=created`
 const LIMIT = 32767
 
@@ -127,8 +127,8 @@ describe('jira-cli.sh get-ticket', () => {
         labels: ['complexity: medium', 'ui'],
         boardStatus: 'In Progress',
         comments: [
-          { body: 'comment 1', authorAssociation: null },
-          { body: 'comment 2', authorAssociation: null }
+          { body: 'comment 1', authorAssociation: 'MEMBER' },
+          { body: 'comment 2', authorAssociation: 'MEMBER' }
         ],
         // No `bodyLocked`: nothing in the description would be destroyed (jira-cli.edit.spec.ts)
         revision: expect.stringMatching(/^\d+-\d+$/)
@@ -361,7 +361,7 @@ describe('jira-cli.sh comment', () => {
   it.each(Object.entries(records))('a %s is read back as it was written', async (_name, lines) => {
     const site = open()
     expect((await post(site, `${lines.join('\n')}\n`)).code).toBe(0)
-    expect((await ticketOf(site)).comments).toEqual([{ body: lines.join('\n'), authorAssociation: null }])
+    expect((await ticketOf(site)).comments).toEqual([{ body: lines.join('\n'), authorAssociation: 'MEMBER' }])
   })
 
   it.each<[string, string, string]>([

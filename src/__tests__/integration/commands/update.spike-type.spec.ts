@@ -272,7 +272,11 @@ esac
     ['no board', { projectUrl: undefined }, 'workflow.projectUrl names no GitHub board: the board scripts read https://github.com/orgs/'],
     ['a board on another host', { projectUrl: 'https://github.example.com/orgs/FakeOrg/projects/42' }, 'The board of workflow.projectUrl is not on github.com'],
     ['another ticket tool', { tool: 'linear' }, 'creates no ticket type in linear: give sf-spike a type there'],
-    ['Jira', { tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ' }, 'creates no issue type in Jira. Run `sf workflow use <template>` to choose the Jira type of sf-spike.']
+    [
+      'Jira',
+      { tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ' },
+      'creates no issue type in Jira. Run `sf workflow use <template>` to choose the Jira type of sf-spike: create-ticket spike refuses until one is chosen.'
+    ]
   ])('declares the type and leaves the board alone with %s', async (_name, workflow, message) => {
     await project({ issueTypes: EARLIER, ...workflow })
 

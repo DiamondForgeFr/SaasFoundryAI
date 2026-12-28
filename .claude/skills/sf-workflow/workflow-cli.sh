@@ -696,7 +696,9 @@ warn_drift() {
   if [[ -z "$TICKET_FROM" ]]; then
     echo "  Map that status in .saasfoundry.json, or take the ticket to a status of the workflow: ${TICKET_MOVE_COMMAND} ${ticket} <status>" >&2
   elif [[ "$TICKET_DRIFT" == unrecorded ]]; then
-    if adopts_past_testing "$TICKET_STATUS"; then
+    if explain_unrecorded_spike "$ticket" >&2; then
+      :
+    elif adopts_past_testing "$TICKET_STATUS"; then
       echo "  To keep it: ${TICKET_MOVE_COMMAND} ${ticket} \"${TICKET_STATUS}\", judged as a move from AI testing, since nothing says the ticket was tested." >&2
       echo "  Otherwise record an earlier status first: $(adoption_command "$ticket" "$TICKET_STATUS")" >&2
     else
@@ -727,6 +729,37 @@ explain_kept_spike() {
     go) ;; # its ticket carries on: no command takes it up again
     *) echo "  To take it up again, on the developer's word, since their decision (${decided}) stands: $(revive_usage_line "$ticket")" ;;
   esac
+}
+
+# The same for a spike no guarded move is on record for, where there is no status to go back to: names the way that is open to it. Returns 1 for
+# any other ticket, and for a spike that update-status may keep where it is.
+explain_unrecorded_spike() {
+  local ticket=$1 decided first
+  ticket_is_spike "$ticket" || return 1
+  ! (check_spike_guard "$ticket" "$TICKET_STATUS") >/dev/null 2>&1 || return 1
+  if ! spike_has_decision; then
+    first=$(manifest_statuses | head -n 1)
+    if spike_owes_decision "$ticket"; then
+      echo "  It is a spike, which does not stay there. Take it back: ${TICKET_MOVE_COMMAND} ${ticket} \"${first:-Backlog}\""
+    else
+      echo "  It is a spike, and a decision stands on it, or whether one does could not be read: no command moves it. Put it where that decision left it, in $(board_name) itself."
+    fi
+    return 0
+  fi
+  if ! decided=$(read_standing_decision "$ticket" 2>/dev/null); then
+    echo "  It is a spike whose record cannot be relied on: nothing moves it until that is settled. Read it: workflow-cli.sh spike show ${ticket}"
+  elif [[ -z "$decided" ]]; then
+    echo "  It is a spike, which gets there only through its decision, and none is recorded. Take it back to work: ${TICKET_MOVE_COMMAND} ${ticket} \"In progress\""
+    echo "  Then, on the developer's word: ${SPIKE_DECISION_COMMAND} ${ticket} <go|answered|park|drop> …"
+  else
+    if [[ "$decided" == park && "$TICKET_STATE" == closed ]]; then
+      first="To take it up again"
+    else
+      echo "  It is a spike the developer decided on (${decided}). To put it where that decision ends: ${SPIKE_DECISION_COMMAND} ${ticket} ${decided} --finish"
+      first="Once it is there, to take it up again"
+    fi
+    [[ "$decided" == go ]] || echo "  ${first}, on their word: $(revive_usage_line "$ticket")"
+  fi
 }
 
 # The type is read for the advice alone, where a drift is told and only in a project that has spikes
@@ -1518,7 +1551,7 @@ project_declares_spikes() {
 }
 
 # What the life of a spike asks of an adapter, from its creation to each of its ends (#1579). It is one list, for the entry and for every way
-# out: a board that lacks one of them (Jira today) could hold a spike that never leaves In progress (#1578). So there every spike command is
+# out: a board that lacks one of them could hold a spike that never leaves In progress (#1578). So there every spike command is
 # refused, a spike does not enter In progress, and one that is there goes back to an earlier status.
 SPIKE_LIFE_COMMANDS=(get-ticket comment get-issue-type update-status create-ticket close-ticket find-tickets list-incomplete-children)
 
@@ -1878,6 +1911,15 @@ count_spike_revisions() {
   jq '.revisions | length' <<<"$SPIKE_RECORDS"
 }
 
+# Whose text the adapter gives as believed, for a message
+trusted_author() {
+  if [[ "$WORKFLOW_TOOL" == github-projects ]]; then
+    echo "an owner, a member or a collaborator of the repository"
+  else
+    echo "a person with an account of $(board_name), or one without such an account edited it since"
+  fi
+}
+
 # Returns 0 when no revision is damaged; else names each on stderr, with the repair, and returns 2
 check_spike_damage() {
   local ticket=$1
@@ -1918,7 +1960,7 @@ confirm_spike_post() {
     return 1
   fi
   if ! jq -e --rawfile posted "$SPIKE_TMP/next-held.md" 'def text: until((endswith("\n") or endswith(" ")) | not; .[:-1]); ($posted | text) as $posted | any(.revisions[]; (.body | text) == $posted)' <<<"$SPIKE_RECORDS" >/dev/null; then
-    echo -e "${ERR_RED}✗ Revision ${revision} was posted on ${TICKET_REF}${ticket}, but is not read back as one: the post was lost or changed by the tool, or its account is not an owner, a member or a collaborator of the repository. Read the ticket before you try again.${ERR_NC}" >&2
+    echo -e "${ERR_RED}✗ Revision ${revision} was posted on ${TICKET_REF}${ticket}, but is not read back as one: the post was lost or changed by the tool, or its account is not $(trusted_author). Read the ticket before you try again.${ERR_NC}" >&2
     return 1
   fi
   if [[ "$(count_spike_revisions)" -ne $((before + 1)) || "$(cat "$SPIKE_TMP/next-held.md")" != "$(cat "$SPIKE_TMP/current.md")" ]]; then
@@ -2016,7 +2058,7 @@ spike_show() {
   # An intact revision asked for by its number is shown; which one is current cannot be said
   check_spike_damage "$ticket" || [[ -n "$revision" ]] || return 2
   ignored=$(jq '.ignored' <<<"$SPIKE_RECORDS")
-  [[ "$ignored" == 0 ]] || echo "⚠ ${ignored} comment(s) of ${TICKET_REF}${ticket} look like a revision, but their author is not an owner, a member or a collaborator of the repository: left out." >&2
+  [[ "$ignored" == 0 ]] || echo "⚠ ${ignored} comment(s) of ${TICKET_REF}${ticket} look like a revision, but their author is not $(trusted_author): left out." >&2
   if [[ -z "$SPIKE_TOKEN" && "$(jq '.damaged | length' <<<"$SPIKE_RECORDS")" == 0 ]]; then
     echo "${TICKET_REF}${ticket} was read and has no brainstorm record. On a spike, post the empty one with: workflow-cli.sh spike record ${ticket} --empty" >&2
     return 1
@@ -2308,6 +2350,29 @@ decide_marker() {
   echo "Decided in revision $1 of the brainstorm of spike $(decide_ref "$DECIDE_TICKET")."
 }
 
+# Whether the Decision section ($SPIKE_TMP/decided.md) still opens as this script wrote it: with the one line of a decision or of a revival, or with the
+# hint alone. A board has an editor, where a line is deleted, or gets words, as easily as anywhere: a section that lost its first line would read as
+# "nothing decided", and the next decision would then hide the one that stands (#1579). What the other lines hold is judged by read_decision.
+decision_reads_whole() {
+  awk -v hint="$(spike_section_hint Decision)" '
+    { line = $0; sub(/[ \t]+$/, "", line) }
+    line == "" { if (lines) text = 1; next }
+    { lines++; if (lines == 1) first = line }
+    !text && index(line, "- Decision: ") == 1 { opened++ }
+    !text && index(line, "- Revived: ") == 1 { opened++; if (line !~ /^- Revived: [0-9-]+, from the decision (park|drop|answered) of revision [0-9]+$/) spoilt = 1 }
+    END {
+      star = "*" substr(hint, 2, length(hint) - 2) "*"
+      exit !(!spoilt && (opened == 1 || (opened == 0 && lines == 1 && (first == hint || first == star))))
+    }' "$SPIKE_TMP/decided.md"
+}
+
+# How to repair it
+decision_repair() {
+  echo "Read it: workflow-cli.sh spike show $1. Its Decision section opens with the lines of the decision, \"- Decision: …\" then the others, each alone on its line,"
+  echo "with those of a revival, \"- Revived: …\", or holds only this line: $(spike_section_hint Decision)"
+  echo "The revision before it may still have them (spike show $1 --revision <n>). Put them back as they were, in the last comment that opens with \"## Brainstorm\"."
+}
+
 # The value of a field of the recorded decision ($SPIKE_TMP/decided.md), or nothing
 decide_field() {
   awk -v name="- $1: " '$0 == "" { exit } index($0, name) == 1 { print substr($0, length(name) + 1); exit }' "$SPIKE_TMP/decided.md"
@@ -2415,9 +2480,10 @@ check_decide_closing() {
 
 # The tickets that say they come from revision $1 of this spike, one on each line. $2 is the date of the decision, so that a long list is
 # not read to its end; without it every ticket is looked through. Returns 1 when the answer is not known: the search failed, or did
-# not reach its end, or it named something that is no ticket of the project.
+# not reach its end, or it named something that is no ticket of the project; 3 with the tickets where words were typed on the line: a board has an editor,
+# and such a ticket is neither forgotten, which would create a second one, nor taken for the one that is looked for. A quoted line counts for nothing.
 decided_tickets() {
-  local marker found ticket since=()
+  local marker found ticket typed=0 since=()
   marker=$(decide_marker "$1")
   if [[ -n "$2" ]]; then
     found=$(jq -nr --arg d "$2" '"\($d)T00:00:00Z" | fromdateiso8601 - 86400 | todateiso8601' 2>/dev/null) && [[ -n "$found" ]] || return 1
@@ -2425,23 +2491,41 @@ decided_tickets() {
   fi
   # An answer with nothing in it is no answer: it would read as "not created"
   found=$(route_to_tool "$WORKFLOW_TOOL" find-tickets --contains "$marker" --state all ${since[@]+"${since[@]}"} </dev/null) &&
-    found=$(jq -rs --arg marker "$marker" 'if length != 1 or .[0].complete != true then error("incomplete") else .[0].tickets[] | select((.body // "") | gsub("\r"; "") | split("\n") | any(.[]; . == $marker)) | .number | tostring end' <<<"$found" 2>/dev/null) || return 1
+    found=$(jq -rs --arg marker "$marker" 'if length != 1 or .[0].complete != true then error("incomplete") else
+      [.[0].tickets[] | {number: (.number | tostring), lines: ((.body // "") | gsub("\r"; "") | split("\n") | map(sub("[ \t]+\\z"; "")))}] as $all
+      | [$all[] | select(any(.lines[]; . == $marker)) | .number] as $whole
+      | [$all[] | select(any(.lines[]; . != $marker and contains($marker) and (test("^[ \t]*>") | not))) | .number] - $whole
+      | if . != [] then "typed", .[] else $whole[] end end' <<<"$found" 2>/dev/null) || return 1
+  if [[ "${found%%$'\n'*}" == typed ]]; then
+    found=${found#*$'\n'}
+    typed=3
+  fi
   while IFS= read -r ticket; do
     [[ -z "$ticket" ]] || ticket_is_valid "$ticket" || return 1
   done <<<"$found"
   printf '%s' "$found"
+  return "$typed"
 }
 
 # The ticket the decision of revision $1, dated $2, created: prints it, or nothing when there is none. Returns 1 when that is not known,
 # or when several say so. Without a date, a decision about to be recorded: a list too long to be read whole is read from yesterday on.
 find_decided_ticket() {
-  local found
+  local found code=0
   if [[ -n "$2" ]]; then
-    found=$(decided_tickets "$1" "$2") || found="?"
+    found=$(decided_tickets "$1" "$2") || code=$?
   else
-    found=$(decided_tickets "$1" "" 2>/dev/null) || found=$(decided_tickets "$1" "$(date +%Y-%m-%d)") || found="?"
+    found=$(decided_tickets "$1" "" 2>/dev/null) || code=$?
+    if [[ "$code" -ne 0 && "$code" -ne 3 ]]; then
+      code=0
+      found=$(decided_tickets "$1" "$(date +%Y-%m-%d)") || code=$?
+    fi
   fi
-  if [[ "$found" == "?" ]]; then
+  if [[ "$code" -eq 3 ]]; then
+    echo -e "${ERR_RED}✗ Words were typed on the line that ties a ticket to this decision, in $(paste -sd ' ' - <<<"$found"), so whether it is its ticket is not known.${ERR_NC}" >&2
+    echo "  If the decision created it, put this line alone again in its description. If not, take the line out: $(decide_marker "$1")" >&2
+    return 1
+  fi
+  if [[ "$code" -ne 0 ]]; then
     echo -e "${ERR_RED}✗ It is not known whether the ticket was already created: the search failed, did not reach its end, or named what is no ticket of this project.${ERR_NC}" >&2
     return 1
   fi
@@ -2521,6 +2605,7 @@ post_decision() {
 # decision. Returns 1 when it was edited by hand and cannot be read.
 read_decision() {
   spike_section "$SPIKE_TMP/current.md" Decision >"$SPIKE_TMP/decided.md"
+  [[ -z "$SPIKE_TOKEN" ]] || decision_reads_whole || return 1
   recorded=$(decide_field Decision)
   date=$(decide_field Date)
   revision=$(decide_field "Recorded in")
@@ -2546,7 +2631,7 @@ load_decided_spike() {
   board=$(jq -r '.boardStatus // "" | ascii_downcase' "$SPIKE_TMP/ticket.json")
   [[ -n "$board" ]] || decide_refuse 1 "$(decide_ref "$DECIDE_TICKET") is not on the board." "Add it first: workflow-cli.sh add-to-project ${DECIDE_TICKET}"
   read_decision ||
-    decide_refuse 1 "The recorded decision of $(decide_ref "$DECIDE_TICKET") was edited by hand and cannot be read." "Read it, and put its first lines back: workflow-cli.sh spike show ${DECIDE_TICKET}"
+    decide_refuse 1 "The recorded decision of $(decide_ref "$DECIDE_TICKET") was edited by hand and cannot be read." "$(decision_repair "$DECIDE_TICKET")"
 }
 
 # How a closed spike goes back to work: a decided one through its revival, which keeps why; one closed by hand has no decision to keep
@@ -2575,7 +2660,7 @@ decided_spike_left() {
 }
 
 decide_command() {
-  local from="" finish=0 kind="" drafting="" internal="" complexity="" title="" option name recorded="" date="" revision="" created="" named="" others state board current changed=0 resumed=0 whole=0
+  local from="" finish=0 kind="" drafting="" internal="" complexity="" title="" option name recorded="" date="" revision="" created="" named="" others state board current longest changed=0 resumed=0 whole=0
   local -a DECIDE_ARGS=()
   DECIDE_TICKET=$(decide_ticket_arg "${1:-}") || decide_usage ${1:+"'$1' is not a ticket."}
   DECIDE_WORD=${2:-}
@@ -2646,8 +2731,11 @@ decide_command() {
       case "$drafting" in new) DECIDE_TITLE="Draft the SRS: ${DECIDE_TITLE}" ;; update) DECIDE_TITLE="Update the SRS: ${DECIDE_TITLE}" ;; esac
     fi
     DECIDE_TITLE=$(printf '%s' "$DECIDE_TITLE" | spike_clean | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-    jq -ne --arg t "$DECIDE_TITLE" '($t | length) as $n | $n > 0 and $n <= 256 and ($t | test("\\A-|\n") | not)' >/dev/null ||
-      decide_refuse 1 "The title of the ticket to create is one line of 1 to 256 characters that does not start with a dash. Give it with --title."
+    # Jira takes one less than GitHub, and counts UTF-16 units: an emoji is two. Told here, since a creation it refuses comes after the record
+    longest=256
+    [[ "$WORKFLOW_TOOL" != jira ]] || longest=255
+    jq -ne --arg t "$DECIDE_TITLE" --argjson longest "$longest" '($t | explode | map(if $longest == 255 and . > 65535 then 2 else 1 end) | add // 0) as $n | $n > 0 and $n <= $longest and ($t | test("\\A-|\n") | not)' >/dev/null ||
+      decide_refuse 1 "The title of the ticket to create is one line of 1 to ${longest} characters that does not start with a dash. Give it with --title."
   fi
 
   # The same decision again, or --finish: what is recorded is taken up where it stands
@@ -2742,7 +2830,7 @@ decide_command() {
     if decided_spike_is_at backlog; then
       echo "$(decide_ref "$DECIDE_TICKET") is in Backlog."
     else
-      route_to_tool "$WORKFLOW_TOOL" update-status "$DECIDE_TICKET" Backlog || decide_unfinished "$(decide_ref "$DECIDE_TICKET") was not moved to Backlog." || exit 1
+      SF_WORKFLOW_MOVE_BY_STEPS=yes route_to_tool "$WORKFLOW_TOOL" update-status "$DECIDE_TICKET" Backlog || decide_unfinished "$(decide_ref "$DECIDE_TICKET") was not moved to Backlog." || exit 1
       record_status_event "$DECIDE_TICKET" Backlog
     fi
     [[ -n "$DECIDE_WAKE" || "$finish" -eq 1 ]] || echo "Nothing wakes it up: say it with --until, --until-milestone or --until-ticket if there is something to wait for."
@@ -2784,6 +2872,11 @@ read_standing_decision() {
   [[ -n "$SPIKE_TOKEN" ]] || exit 0
   require_spike_sections "$1" || exit 1
   spike_section "$SPIKE_TMP/current.md" Decision >"$SPIKE_TMP/decided.md"
+  if ! decision_reads_whole; then
+    echo -e "${ERR_RED}✗ The Decision section of ${TICKET_REF}$1 was edited by hand, so whether a decision stands is not known.${ERR_NC}" >&2
+    decision_repair "$1" | sed 's/^/  /' >&2
+    exit 1
+  fi
   decide_field Decision
 }
 
@@ -2914,7 +3007,7 @@ spike_revive() {
   fi
 
   # The adapter reopens a closed ticket that leaves Done. What it says is not repeated: only the state read back is announced
-  route_to_tool "$WORKFLOW_TOOL" update-status "$DECIDE_TICKET" "In progress" </dev/null >/dev/null || revive_unfinished "was not put back In progress" || exit 1
+  SF_WORKFLOW_MOVE_BY_STEPS=yes route_to_tool "$WORKFLOW_TOOL" update-status "$DECIDE_TICKET" "In progress" </dev/null >/dev/null || revive_unfinished "was not put back In progress" || exit 1
   status=$(route_to_tool "$WORKFLOW_TOOL" get-ticket "$DECIDE_TICKET" --json </dev/null | jq -ers 'if length == 1 then .[0] | "\(.state) \(.boardStatus)" | ascii_downcase else error("unreadable") end' 2>/dev/null) || status=""
   [[ "$status" == "open in progress" ]] || revive_unfinished "is not read back as open and In progress" || exit 1
   rollup_parent_status "$DECIDE_TICKET" "In progress"
@@ -3331,6 +3424,12 @@ spike_convert() {
   CONVERT_TICKET=$(decide_ticket_arg "$1") || spike_usage
   ref=$(decide_ref "$CONVERT_TICKET")
   shift
+  require_spike_commands "the conversion of a ticket into a spike" "${SPIKE_LIFE_COMMANDS[@]}"
+  if [[ "$ADAPTER_CONTRACT_STATE" == declared && "$WORKFLOW_TOOL" != github-projects ]] && ! adapter_declares "$WORKFLOW_TOOL" assign-type; then
+    decide_refuse 2 "spike convert is not there yet on $(board_name): the commands of the '${WORKFLOW_TOOL}' adapter do not declare 'assign-type', which changes the type of a ticket." \
+      "Open a spike that links to ${ref}: workflow-cli.sh create-ticket spike \"<question>\"" \
+      "Or, if ${ref} has no code, give it the type of a spike in $(board_name) itself, then its record: workflow-cli.sh spike record ${CONVERT_TICKET} --empty"
+  fi
   require_spike_commands "the conversion of a ticket into a spike" "${SPIKE_LIFE_COMMANDS[@]}" list-children assign-type
   # An adapter that predates the contract is taken to have every command, and lacks the list of children
   if [[ "$ADAPTER_CONTRACT_STATE" == legacy ]]; then decide_refuse 2 "This adapter is older than this command." "Refresh it with: sf update"; fi

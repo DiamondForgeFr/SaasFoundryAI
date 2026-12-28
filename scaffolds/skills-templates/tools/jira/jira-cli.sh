@@ -76,6 +76,8 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/edit.sh" || jira_die "lib/edit.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/srs.sh
 . "$JIRA_LIB_DIR/srs.sh" || jira_die "lib/srs.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/find.sh
+. "$JIRA_LIB_DIR/find.sh" || jira_die "lib/find.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/provision.sh
 . "$JIRA_LIB_DIR/provision.sh" || jira_die "lib/provision.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/provision-create.sh
@@ -124,6 +126,8 @@ Reads of several tickets. They write nothing, and exit 1 with nothing on stdout 
   list-children <ticket>              [{"number"}]: every child, finished or not
   inspect-srs-tickets <parent|--no-parent> --fr <FR-ID>=<page-url> [--fr ...] [--with-parent]
              the children of the parent and every ticket that names one of the FRs, as JSON, for sf srs spawn. Exits 1 when a ticket could be missing
+  find-tickets ((--contains <text> | --type <issue type>) [--since <UTC time>] [--state open|closed|all] | --ticket <ticket> [--with-edits])
+             the tickets whose description holds the text, or that have the type, as JSON, newest first. `complete` is false when one could be missing
   list [status]                       KEY [status] title, one line each. Jira's search can be late by seconds to minutes
 
 Creations. Run them through workflow-cli.sh, which has the rules: refused (exit 2) otherwise. A ticket is sent once, and its key is printed as soon as
@@ -137,6 +141,9 @@ Jira gives it. Exit 2: refused, and no ticket was sent. Exit 1, and the message 
 
 Writes on one ticket. They read it first, so running one again is safe. An error says what may have been written, and what to run next:
   update-status <ticket> <status>    move it and record the move. Run it through workflow-cli.sh, which has the guards: refused (exit 2) otherwise
+  close-ticket <ticket> --reason <completed|not-planned>
+             move it to Done and record the reason. Run by `workflow-cli.sh decide`: refused (exit 2) otherwise. A project whose workflow has no direct
+             transition is crossed status by status
   set-complexity <ticket> <level>    bug, low, medium or complex. The other labels are kept
   edit-ticket <ticket> [--title <title>] [--body-file <file|->] [--if-revision <revision>] [--check]
              rewrite the title, the description or both. Exits 2 with nothing changed when the ticket is not at that revision, and when the description holds
@@ -152,7 +159,7 @@ Credentials, first source that holds a token (never a mix of two):
   3. the entry `sf tools add atlassian <account>` writes, mode 0600
   4. a .env at the project root, only when Git ignores it
 
-Not there yet: milestones, spikes, the validation of a mockup. workflow-cli.sh refuses them, and sends nothing to Jira.
+Not there yet: milestones, turning a ticket into a spike, the validation of a mockup. workflow-cli.sh refuses them, and sends nothing to Jira.
   `capabilities` prints what is there, as JSON: it reads no credentials and calls nothing.
 HELP
 }
@@ -177,6 +184,8 @@ cmd_capabilities() {
     "text": ["normal-text"],
     "hierarchy": ["link-subtask", "unlink-subtask", "list-children"],
     "srs": ["inspect-srs-tickets"],
+    "find-or-create": ["find-tickets"],
+    "close": ["close-ticket"],
     "complexity": ["set-complexity", "get-complexity"]
   }
 }
@@ -267,6 +276,7 @@ case "$COMMAND" in
   list-incomplete-children) jira_show_children "$@" ;;
   list-children) jira_show_children "$@" ;;
   inspect-srs-tickets) jira_inspect_srs "$@" ;;
+  find-tickets) jira_find_tickets "$@" ;;
   link-subtask) jira_link_command "$@" ;;
   unlink-subtask) jira_link_command "$@" ;;
   list) jira_list "$@" ;;
@@ -276,6 +286,7 @@ case "$COMMAND" in
   add-to-project) jira_add_to_project "$@" ;;
   edit-ticket) jira_edit_command "$@" ;;
   update-status) jira_move "$@" ;;
+  close-ticket) jira_close "$@" ;;
   set-complexity) jira_set_complexity "$@" ;;
   help | --help | -h)
     show_help
@@ -290,7 +301,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: capabilities, whoami, credentials, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, set-complexity, help"
+    echo "Available commands: capabilities, whoami, credentials, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, find-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, close-ticket, set-complexity, help"
     exit 1
     ;;
 esac

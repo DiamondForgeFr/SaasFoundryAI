@@ -882,7 +882,9 @@ const DECLARED = {
     text: ['normal-text'],
     hierarchy: ['link-subtask', 'unlink-subtask', 'list-children'],
     srs: ['inspect-srs-tickets'],
-    complexity: ['set-complexity', 'get-complexity']
+    complexity: ['set-complexity', 'get-complexity'],
+    'find-or-create': ['find-tickets'],
+    close: ['close-ticket']
   }
 }
 /** Answered, and no command of a board: the connection, the check of the project, its creation, and the help. */

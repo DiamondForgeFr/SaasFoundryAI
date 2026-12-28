@@ -245,7 +245,8 @@ ou un SRS illisible ; le code `6` est une écriture interrompue, avec `applied` 
 - Les mots tapés sous la dernière ligne d’une Story, le marqueur de synchronisation, ou sur cette ligne, sont gardés. Une réécriture les met à la fin de la section du dessus, que chaque remise en
   phase suivante laisse alors telle quelle.
 - Le texte n’est écrit que tant que le ticket est tel que l’exécution l’a lu. Jira n’a pas de verrou, donc un cas demeure : voir [modifier un ticket](/fr/skills/tool-skills#modifier-un-ticket).
-- Jira ne dit pas qui maintient un projet : tout commentaire de remise en phase y vaut donc trace.
+- Jira ne dit pas qui maintient un projet : un commentaire de remise en phase y vaut donc trace quand une personne qui a un compte Atlassian l'a écrit. Ceux d'un compte d'application ne comptent pas :
+  n'utilisez pas son jeton.
 
 ```json
 {

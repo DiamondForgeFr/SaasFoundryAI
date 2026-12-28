@@ -1,6 +1,7 @@
 # The writes on one Jira issue (FR-BRD-004, #1578): its status, the record of that move, and its complexity. Sourced by jira-cli.sh after lib/board.sh.
 #
 #   jira_move <key> <status>              `update-status`: read, move, read back, record; four calls at most
+#   jira_close <key> --reason <reason>    `close-ticket`: the move to Done, with the reason in its record, then one more read
 #   jira_set_complexity <key> <level>     `set-complexity`: read, then one write that names the level labels only
 #
 # A move is said to be made only after Jira was read again, and recorded only then. The record is the property `sf.workflow` of the issue: `status --json`
@@ -42,21 +43,29 @@ jira_now() {
   [[ "$_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
 }
 
-# Seven lines: the status Jira holds ("" when the workflow does not map it), its id, the drift, what the drift is told with, what to do ("held", the id of the
-# transition to send, "asks" or "none"), what each transition asks for, and the name of the target as JSON.
+# Nine lines: the status Jira holds ("" when the workflow does not map it), its id, the drift, what the drift is told with, what to do ("held", the id of
+# the transition to send, "by <id of a status>", "asks" or "none"), what each transition asks for, the name of the target as JSON, whether the ticket is OPEN
+# or CLOSED, and the reason a closed one has.
 # A transition is chosen by the id of the status it leads to: names are translated, and none is printed. The lowest id, so that two runs do the same.
+# `$steps` are the ids of the statuses the ticket may go through when nothing leads to the target from where it is (jira_steps).
 # shellcheck disable=SC2016
 JIRA_MOVE_JQ="$JIRA_DRIFT_JQ"'
   logical_status(.status.id) as $held
+  | .status.id as $at
   | (.properties["sf.workflow"] | record) as $record
-  | ([.transitions[] | select(.to == $target and .available)] | sort_by([(.id | length), .id])) as $ways
+  | def ways($to): [.transitions[] | select(.to == $to and .available)] | sort_by([(.id | length), .id]);
+  ways($target) as $ways
   # A screen whose fields Jira did not give is tried when nothing better is there: Jira then refuses the move if a field is missing
   | (first($ways[] | select(.asks == [])) // first($ways[] | select(.asks == null)) // null) as $way
-  | [ $held, .status.id, (drift($held; $record) // "none"),
+  | . as $ticket
+  | (first($steps[] | . as $step | select($step != $at and any($ticket | ways($step)[]; .asks == [] or .asks == null))) // null) as $step
+  | [ $held, $at, (drift($held; $record) // "none"),
       (if $record == null then "" else ", the last guarded move was to \u0027\($record.status)\u0027 (\($record.at))" end),
-      (if .status.id == $target then "held" elif $way != null then $way.id elif ($ways | length) > 0 then "asks" else "none" end),
+      (if $at == $target then "held" elif $way != null then $way.id elif ($ways | length) > 0 then "asks" elif $step != null then "by \($step)" else "none" end),
       ([$ways[] | select(.asks != null) | "\(.id) (\(.asks | join(", ")))"] | join(", ")),
-      (logical_status($target) | tojson) ]
+      (logical_status($target) | tojson),
+      .status.state,
+      (closed_as(.status.state; $held; $record) // "") ]
   | join("\n")'
 
 # jira_held <status> <id>: the status Jira holds, for a message
@@ -80,28 +89,34 @@ jira_send_move() {
   [[ "$JIRA_STATUS" == 204 ]] || jira_die "HTTP $JIRA_STATUS is not the answer of Jira to a move" 2>&1
 }
 
-jira_move() {
-  local target name='' held held_id drift was way asks json at why code _at
-  [[ $# -eq 2 ]] || jira_die "usage: jira-cli.sh update-status <ticket> <status>"
-  jira_ticket_key "$1"
-  # The record says that the guards ran. Only workflow-cli.sh runs them, and it alone sets this (#1543).
-  if [[ "${SF_WORKFLOW_ROUTED:-}" != update-status ]]; then
-    JIRA_DIE_NOTE="Run: $JIRA_WORKFLOW_CLI update-status $1 \"<status>\""
-    jira_die "a move goes through workflow-cli.sh, which runs the guards of the workflow. Nothing was sent." 2
-  fi
-  jira_need_mapping
-  target="$(jira_status_id "$2" 2>/dev/null)" && name="$(jira_logical_status "$target")" || name=''
-  if [[ -z "$name" ]]; then
+# jira_steps <target id>: sets _steps to the ids a ticket may go through on its way there: In progress, then the first status of the workflow. Only the end of
+# a spike and its revival ask for it: a company-managed project offers no move from Backlog to Done, nor from Done to In progress, and update-status takes a
+# decided spike nowhere, so it would be left where it is for good (#1579).
+jira_steps() {
+  _steps="$(printf '%s' "$JIRA_MAPPING" | jq -c --arg target "$1" '[(.statuses[] | select((.logical | ascii_downcase) == "in progress")), .statuses[0] | .id | select(. != $target)] | reduce .[] as $id ([]; if index($id) then . else . + [$id] end)' 2>/dev/null)" \
+    && [[ "$_steps" == '['*']' ]] || jira_die "the statuses of the workflow could not be read (jq failed). Nothing was sent."
+}
+
+# jira_move_target <key> <status>: sets _target and _name, or ends the script with nothing sent
+jira_move_target() {
+  _name=''
+  _target="$(jira_status_id "$2" 2>/dev/null)" && _name="$(jira_logical_status "$_target")" || _name=''
+  if [[ -z "$_name" ]]; then
     JIRA_DIE_NOTE="Available statuses:"$'\n'"$(printf '%s' "$JIRA_MAPPING" | jq -r '.statuses[] | "  - " + .logical')"
     jira_die "that status is not one of the workflow. Nothing was sent."
   fi
-  jira_move_again "$1" "$name"
-  JIRA_DIE_NEEDS="The account needs the Browse projects permission, and a scoped token the scope read:jira-work."
-  jira_now || jira_die "the date cannot be read, so the move could not be recorded. Nothing was sent."
-  at="$_at"
-  jira_resolve_credentials
+}
 
-  jira_issue "$1" status sf.workflow "$JIRA_MAPPING as \$mapping | \"$target\" as \$target | $JIRA_MOVE_JQ" transitions
+# jira_move_to <key> <status id> <its name>: read, move, read back, record. With _reason, the record says why the ticket was closed. With _steps, a ticket
+# whose status offers no transition to its target goes by one of them first, and each move is recorded. Sets _held_reason to the reason the ticket had when
+# nothing had to be written, and to nothing otherwise.
+jira_move_to() {
+  local key="$1" target="$2" name="$3" held held_id drift was way asks json state closed why code _at at step again needs
+  jira_now || jira_die "the date cannot be read, so the move could not be recorded. Nothing was sent."
+  at="$_at" again="$JIRA_DIE_AGAIN" needs="$JIRA_DIE_NEEDS"
+  _held_reason=''
+
+  jira_issue "$key" status sf.workflow "$JIRA_MAPPING as \$mapping | \"$target\" as \$target | $_steps as \$steps | $JIRA_MOVE_JQ" transitions
   {
     IFS= read -r held
     IFS= read -r held_id
@@ -110,13 +125,15 @@ jira_move() {
     IFS= read -r way
     IFS= read -r asks
     IFS= read -r json
+    IFS= read -r state
+    IFS= read -r closed
   } < <(printf '%s\n' "$JIRA_ANSWER")
 
   if [[ "$drift" != none ]]; then
     if [[ "$drift" == moved ]]; then
-      why="$1 was moved outside the workflow: Jira holds $(jira_held "$held" "$held_id")$was. No guard saw it."
+      why="$key was moved outside the workflow: Jira holds $(jira_held "$held" "$held_id")$was. No guard saw it."
     else
-      why="$1 has no guarded move on record: Jira holds $(jira_held "$held" "$held_id"), and the workflow did not put it there."
+      why="$key has no guarded move on record: Jira holds $(jira_held "$held" "$held_id"), and the workflow did not put it there."
     fi
     if [[ -n "${SF_WORKFLOW_SYNC_MOVE:-}" ]]; then
       # Nobody watches a sync, and the ticket was moved since it checked
@@ -128,8 +145,18 @@ jira_move() {
 
   case "$way" in
     held) ;;
+    "by "[1-9]*)
+      step="${way#by }"
+      _steps="$(printf '%s' "$_steps" | jq -c --arg step "$step" --arg from "$held_id" 'map(select(. != $step and . != $from))')" && way="$(jira_logical_status "$step")" && [[ -n "$way" && "$_steps" == '['*']' ]] \
+        || jira_die "the way of $key to '$name' could not be read (jq failed). Nothing was sent."
+      printf "Notice: Jira offers no transition from %s to '%s': %s goes by '%s'.\n" "$(jira_held "$held" "$held_id")" "$name" "$key" "$way" >&2
+      jira_move_by "$step" "$way"
+      JIRA_DIE_OUTCOME='' JIRA_DIE_NOTE='' JIRA_DIE_AGAIN="$again" JIRA_DIE_NEEDS="$needs"
+      jira_move_to "$key" "$target" "$name"
+      return
+      ;;
     # What was read did not reach these variables whole
-    '' | *[!0-9a-z]*) jira_die "the answer about $1 could not be used. Nothing was sent." ;;
+    '' | *[!0-9a-z]*) jira_die "the answer about $key could not be used. Nothing was sent." ;;
     asks)
       JIRA_DIE_NOTE="Move it to '$name' in Jira and fill the field there, or take the field off the transition screen."
       jira_die "every transition to '$name' asks for a field: $asks. Nothing was sent."
@@ -139,41 +166,116 @@ jira_move() {
       jira_die "Jira offers no transition from $(jira_held "$held" "$held_id") to '$name' ($target): the workflow of the project has none, or the account lacks the Transition issues permission. Nothing was sent."
       ;;
     *)
-      jira_may_have_written "$1 may have moved to '$name', and nothing was recorded."
-      JIRA_DIE_NOTE="Read it with: $JIRA_SELF status $1"
-      why="$(jira_send_move "$1" "$way")"
+      jira_may_have_written "$key may have moved to '$name', and nothing was recorded."
+      JIRA_DIE_NOTE="Read it with: $JIRA_SELF status $key"
+      why="$(jira_send_move "$key" "$way")"
       code=$?
       why="${why#Error: }"
       if [[ "$code" -ge 200 ]]; then
         JIRA_STATUS=$((code + 200)) JIRA_DIE_NOTE=''
-        JIRA_DIE_OUTCOME="$1 was not moved to '$name', and nothing was recorded."
+        JIRA_DIE_OUTCOME="$key was not moved to '$name', and nothing was recorded."
         JIRA_DIE_NEEDS="The account needs the Transition issues permission, and a scoped token the scope write:jira-work. A field Jira names is filled in Jira, or taken off the transition screen."
         jira_die "${why:-Jira refused the move}"
       fi
-      [[ "$code" -eq 0 ]] || printf 'Notice: Jira did not confirm the move (%s). %s is read again.\n' "${why:-no answer}" "$1" >&2
+      [[ "$code" -eq 0 ]] || printf 'Notice: Jira did not confirm the move (%s). %s is read again.\n' "${why:-no answer}" "$key" >&2
 
-      jira_issue "$1" status '' "$JIRA_MAPPING as \$mapping | $JIRA_DRIFT_JQ logical_status(.status.id) + \"\\n\" + .status.id"
+      jira_issue "$key" status '' "$JIRA_MAPPING as \$mapping | $JIRA_DRIFT_JQ logical_status(.status.id) + \"\\n\" + .status.id"
       held="${JIRA_ANSWER%%$'\n'*}" held_id="${JIRA_ANSWER#*$'\n'}"
       if [[ "$held_id" != "$target" ]]; then
         JIRA_DIE_OUTCOME=''
-        [[ "$code" -eq 0 ]] || jira_die "it is not known whether $1 was moved to '$name': Jira holds $(jira_held "$held" "$held_id") now. Nothing was recorded."
+        [[ "$code" -eq 0 ]] || jira_die "it is not known whether $key was moved to '$name': Jira holds $(jira_held "$held" "$held_id") now. Nothing was recorded."
         JIRA_DIE_NOTE="The history of the ticket in Jira says what moved it."
-        JIRA_DIE_AGAIN="run, for the status it should have: $JIRA_WORKFLOW_CLI update-status $1 \"<status>\""
-        jira_die "$1 was sent to '$name' and Jira holds $(jira_held "$held" "$held_id"): another move, or an automation. Nothing was recorded."
+        [[ -n "$_reason" ]] || JIRA_DIE_AGAIN="run, for the status it should have: $JIRA_WORKFLOW_CLI update-status $key \"<status>\""
+        jira_die "$key was sent to '$name' and Jira holds $(jira_held "$held" "$held_id"): another move, or an automation. Nothing was recorded."
       fi
       ;;
   esac
 
-  if [[ "$way" != held || "$drift" != none ]]; then
-    jira_may_have_written "$1 is at '$name' in Jira, but Jira did not confirm its record: without it, the ticket reads as moved outside the workflow."
-    JIRA_DIE_NOTE="The command below only writes the record."
-    JIRA_DIE_NEEDS="If Jira refuses it again, the account may not edit the ticket: that takes the Edit issues permission, and the scope write:jira-work for a scoped token. If the account has them, the status '$name' may forbid every edit (its property jira.issue.editable, in the Jira workflow), and the record is refused each time until that is fixed in Jira. Stop and tell the developer."
-    jira_call PUT "/rest/api/3/issue/$1/properties/sf.workflow" "{\"status\":$json,\"at\":\"$at\",\"by\":\"workflow-cli\"}"
-    # 201 for a new record, 200 for another one. A page, of a proxy or a sign-in, is not Jira's answer
-    [[ "$JIRA_STATUS" == 20[01] && "${JIRA_BODY#"${JIRA_BODY%%[![:space:]]*}"}" != '<'* ]] || jira_die "HTTP $JIRA_STATUS came back without the answer of Jira to a record"
-    trap - HUP INT TERM
+  if [[ "$way" == held && "$drift" == none ]]; then
+    _held_reason="$state:$closed"
+    return 0
   fi
-  printf '%b✓ Ticket %s → %s%b\n' "$GREEN" "$1" "$name" "$NC"
+  jira_may_have_written "$key is at '$name' in Jira, but Jira did not confirm its record: without it, the ticket reads as moved outside the workflow."
+  JIRA_DIE_NOTE="The command below only writes the record."
+  JIRA_DIE_NEEDS="If Jira refuses it again, the account may not edit the ticket: that takes the Edit issues permission, and the scope write:jira-work for a scoped token. If the account has them, the status '$name' may forbid every edit (its property jira.issue.editable, in the Jira workflow), and the record is refused each time until that is fixed in Jira. Stop and tell the developer."
+  jira_call PUT "/rest/api/3/issue/$key/properties/sf.workflow" "{\"status\":$json,\"at\":\"$at\",\"by\":\"workflow-cli\"${_reason:+,\"reason\":\"$_reason\"}}"
+  # 201 for a new record, 200 for another one. A page, of a proxy or a sign-in, is not Jira's answer
+  [[ "$JIRA_STATUS" == 20[01] && "${JIRA_BODY#"${JIRA_BODY%%[![:space:]]*}"}" != '<'* ]] || jira_die "HTTP $JIRA_STATUS came back without the answer of Jira to a record"
+  trap - HUP INT TERM
+}
+
+# jira_move_by <status id> <its name>: one of the moves on the way of jira_move_to, whose ticket is `key`. It has no reason and no step of its own
+jira_move_by() {
+  local _reason='' _steps='[]'
+  jira_move_to "$key" "$1" "$2"
+}
+
+jira_move() {
+  local _target='' _name='' _reason='' _steps='[]' _held_reason=''
+  [[ $# -eq 2 ]] || jira_die "usage: jira-cli.sh update-status <ticket> <status>"
+  jira_ticket_key "$1"
+  # The record says that the guards ran. Only workflow-cli.sh runs them, and it alone sets this (#1543).
+  if [[ "${SF_WORKFLOW_ROUTED:-}" != update-status ]]; then
+    JIRA_DIE_NOTE="Run: $JIRA_WORKFLOW_CLI update-status $1 \"<status>\""
+    jira_die "a move goes through workflow-cli.sh, which runs the guards of the workflow. Nothing was sent." 2
+  fi
+  jira_need_mapping
+  jira_move_target "$1" "$2"
+  [[ "${SF_WORKFLOW_MOVE_BY_STEPS:-}" != yes ]] || jira_steps "$_target"
+  jira_move_again "$1" "$_name"
+  JIRA_DIE_NEEDS="The account needs the Browse projects permission, and a scoped token the scope read:jira-work."
+  jira_resolve_credentials
+  jira_move_to "$1" "$_target" "$_name"
+  printf '%b✓ Ticket %s → %s%b\n' "$GREEN" "$1" "$_name" "$NC"
+}
+
+# `close-ticket`: on Jira a ticket is closed when its status is in the Done category, so this is the move to Done, and its record holds the reason. The
+# resolution of Jira is not written: a team-managed project sets it by itself, and elsewhere it is the choice of the project.
+jira_close() {
+  local _target='' _name='' _reason='' _steps='[]' _held_reason='' said found
+  [[ $# -eq 3 && "$2" == --reason ]] || jira_die "usage: jira-cli.sh close-ticket <ticket> --reason <completed|not-planned>"
+  case "$3" in
+    completed) _reason=completed said=completed ;;
+    not-planned) _reason=not_planned said='not planned' ;;
+    *) jira_die "usage: jira-cli.sh close-ticket <ticket> --reason <completed|not-planned>" ;;
+  esac
+  jira_ticket_key "$1"
+  if [[ "${SF_WORKFLOW_ROUTED:-}" != close-ticket ]]; then
+    JIRA_DIE_NOTE="A spike is closed by the decision of the developer: $JIRA_WORKFLOW_CLI decide $1 <go|answered|drop>. Any other ticket: $JIRA_WORKFLOW_CLI update-status $1 Done"
+    jira_die "a closing goes through workflow-cli.sh, which runs the guards of the workflow. Nothing was sent." 2
+  fi
+  jira_need_mapping
+  jira_move_target "$1" Done
+  jira_steps "$_target"
+  JIRA_DIE_AGAIN="run the same command of workflow-cli.sh again."
+  JIRA_DIE_NEEDS="The account needs the Browse projects permission, and a scoped token the scope read:jira-work."
+  jira_resolve_credentials
+  jira_move_to "$1" "$_target" "$_name"
+  found="$_held_reason"
+  if [[ -z "$found" ]]; then
+    # What Jira answered to the writes is not believed: the ticket says whether it is closed, and why
+    JIRA_DIE_OUTCOME='' JIRA_DIE_NOTE="$1 is at '$_name', and whether it reads as closed is not known."
+    jira_issue "$1" status sf.workflow "$JIRA_MAPPING as \$mapping | $JIRA_DRIFT_JQ (.properties[\"sf.workflow\"] | record) as \$record | logical_status(.status.id) as \$held | .status.state + \":\" + (if drift(\$held; \$record) == null then closed_as(.status.state; \$held; \$record) // \"\" else \"\" end)"
+    found="$JIRA_ANSWER"
+  fi
+  JIRA_DIE_NOTE=''
+  case "$found" in
+    "CLOSED:$_reason") ;;
+    OPEN:*)
+      JIRA_DIE_NOTE="$JIRA_SELF verify tells which status has the wrong category."
+      jira_die "$1 is at '$_name', and Jira still counts it as open: that status is not in its Done category, or the ticket was moved meanwhile"
+      ;;
+    *)
+      if [[ -n "$_held_reason" ]]; then
+        JIRA_DIE_AGAIN=''
+        JIRA_DIE_NOTE="Nothing was changed. To close it for another reason, reopen it first."
+        jira_die "$1 is already closed, and not as $said"
+      fi
+      jira_die "$1 is at '$_name', and is not read back as closed as $said"
+      ;;
+  esac
+  if [[ -n "$_held_reason" ]]; then said="is already closed as $said"; else said="closed as $said"; fi
+  printf '%b✓ %s %s%b\n' "$GREEN" "$1" "$said" "$NC"
 }
 
 # Names the level labels only, each as Jira stores it: a label somebody adds meanwhile is kept. Empty when the level is there and is the only one.
