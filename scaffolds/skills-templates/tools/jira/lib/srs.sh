@@ -29,8 +29,8 @@ JIRA_SRS_REQUESTS_JQ='
         | . as $address
         | if test("\\Ahttps?://([^/:]+\\.)?notion\\.(so|com|site)([/:]|\\z)") then (split("-") | join("") | if test("[0-9a-f]{32}\\z") then .[-32:] else $address end) else . end)}]'
 
-# The searches, one on each line, as they stand inside a JSON string. It is the one place that relies on a phrase finding an FR id in a title or a description
-# (live check L3 of #1579). If Jira did not find it, ask here for `project = "…"` alone: every ticket would then be read, and matched as it is now.
+# The searches, one on each line, as they stand inside a JSON string. It is the one place that relies on a phrase finding an FR id in a title or a description,
+# which a real site does, 0.4 s after the ticket was created (live check L3 of #1579). Each ticket found is then read, and matched here.
 # shellcheck disable=SC2016
 JIRA_SRS_SEARCHES_JQ='
   [.requests[].id | ascii_upcase] as $ids | .project as $project | .size as $size

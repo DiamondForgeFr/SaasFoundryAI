@@ -724,13 +724,13 @@ jira_joined() {
 
 # ── The parent of a ticket ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-# jira_parent_body <parent, empty for none>: the body of the PUT. It is the one place that says how a parent is set and taken away (live check L5 of #1579):
-# if Jira answered otherwise, this function alone changes.
+# jira_parent_body <parent, empty for none>: the body of the PUT, the one place that says how a parent is set and taken away. On a real site, of both kinds of
+# project, the `update` forms (`set` of `none` or of null, `remove`) answer 204 and change nothing: a 204 is never believed (live check L5 of #1579).
 jira_parent_body() {
   if [[ -n "$1" ]]; then
     printf '{"fields":{"parent":{"key":"%s"}}}' "$1"
   else
-    printf '{"update":{"parent":[{"set":{"none":true}}]}}'
+    printf '{"fields":{"parent":null}}'
   fi
 }
 
@@ -813,6 +813,7 @@ jira_link_command() {
   case "$level" in
     ticket) ;;
     epic) jira_refuse_link "$child is an Epic, and an Epic has no parent in Jira" ;;
+    # Asked to, a company-managed project moves a sub-task under an Epic with a 204: this refusal is all that stops it
     subtask) jira_refuse_link "$child is a sub-task, and Jira gives it a parent only when it is created" "Set its parent in Jira." ;;
     none) jira_refuse_link "$child has a Jira issue type that workflow.jira does not map ($_type_id)" "Map it with \`sf workflow use <template>\`." ;;
     *) jira_refuse_link "the type of $child could not be told (jq failed)" ;;
