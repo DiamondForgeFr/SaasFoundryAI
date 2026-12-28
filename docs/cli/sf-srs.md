@@ -264,6 +264,9 @@ Before creating anything, `spawn` searches the repository for tickets that alrea
 `spawn` waits 60 seconds and retries, up to three times. Set `SF_SEARCH_RATE_LIMIT_WAIT` (seconds) to change the wait. On Jira, whose search is late for a new ticket, see
 [Stories from the SRS](/skills/tool-skills#stories-from-the-srs).
 
+One `spawn` at a time writes in a clone, its worktrees included: a second one stops with exit `10`, creates nothing and names the lock, `saasfoundry/srs-spawn.lock` in the Git folder. The lock of a
+run that was killed is taken over. A dry run takes no lock, and a lock says nothing of another clone: do not spawn one version from two clones at once.
+
 `spawn` reuses the ticket that already carries an FR's canonical page, with or without `--reconciliation-plan`. A closed ticket is reused as it is and never reopened, a ticket closed as not planned
 (how a duplicate is closed) is ignored, and an FR with no ticket is created. Two candidates for one FR, a ticket whose title names the FR id but links another page, or a candidate that belongs to
 another parent, stop the run with exit `10` before anything is written. An FR id that a Story only cites in its body, such as a related FR of the same version, makes it no candidate. Without

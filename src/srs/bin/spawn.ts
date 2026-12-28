@@ -15,6 +15,7 @@ import {
   ExistingSrsTicket,
   isAmendmentTicket,
   isClosedAsNotPlanned,
+  lacksComplexity,
   loadReconciliationPlan,
   matchExistingTickets,
   reconcileRequirements,
@@ -22,6 +23,7 @@ import {
   ReconciliationError,
   ReconciliationRequirement
 } from '../spawn/reconciliation'
+import { SpawnLock, takeSpawnLock } from '../spawn/lock'
 import { storySpecFromPages } from '../spawn/story-spec'
 import { HeldText, heldStoryBody, heldTextOf } from '../held-text'
 import { samePage } from '../page-key'
@@ -146,6 +148,8 @@ export interface SpawnIO {
   setComplexity: (ticket: string, level: Complexity) => void
   /** The text as the ticket tool will give it back (#1579), or an error when it cannot hold it. Without one, the text is given back as it is. */
   heldText?: HeldText
+  /** Taken by a run that writes, before it reads the board (#1579). Without one, or with no clone to keep it in, nothing is locked. */
+  lock?: () => SpawnLock | undefined
 }
 
 function takeValue(argv: string[], i: number, flag: string): string {
@@ -229,6 +233,7 @@ export function parseArgs(argv: string[]): SpawnOptions {
 function defaultIO(ticketKey: () => TicketKeyStyle, heldText: HeldText): SpawnIO {
   return {
     heldText,
+    lock: () => takeSpawnLock(),
     stdout: (chunk) => process.stdout.write(chunk),
     stderr: (chunk) => process.stderr.write(chunk),
     createSubtask: (parent, title, body, bypassReason) => {
@@ -403,6 +408,15 @@ function describeMatch(ticket: ExistingSrsTicket | undefined, blocked: string | 
 }
 
 export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<number> {
+  let release: (() => void) | undefined
+  try {
+    return await spawnVersion(options, given, (taken) => (release = taken))
+  } finally {
+    release?.()
+  }
+}
+
+async function spawnVersion(options: SpawnOptions, given: SpawnIO | undefined, onLock: (release: () => void) => void): Promise<number> {
   let ticketKey = NUMBER_STYLE
   let toolHolds: HeldText | undefined
   const io =
@@ -436,6 +450,17 @@ export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<
     return 2
   }
   const show = ticketWriter(ticketKey)
+
+  // Two runs at once would each read a board without the tickets of the other, and create them twice (#1579)
+  const lock = options.dryRun ? undefined : io.lock?.()
+  if (lock && 'heldBy' in lock) {
+    const { pid, file } = lock.heldBy
+    io.stderr(`✗ spawn: another spawn runs in this clone${pid === undefined ? '' : ` (process ${pid})`}.\n`)
+    io.stderr(`  Nothing was created. Wait until it ends, then run the command again. If none runs, remove ${file}\n`)
+    return 10
+  }
+  if (lock && 'unwritable' in lock) io.stderr(`Notice: spawn could not write ${lock.unwritable}, so nothing stops a second spawn in this clone. Run one at a time.\n`)
+  if (lock && 'release' in lock) onLock(lock.release)
 
   let adapter
   try {
@@ -858,6 +883,15 @@ export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<
     )
   } else if (created.length > 0) {
     io.stdout(`spawn: every created Story carries its complexity.\n`)
+  }
+  // A run that was cut can leave a Story without its label. It may also have been taken off, so it is said and not written (#1579)
+  const unlabelled = decisions.flatMap(({ action, frId, ticket }) => {
+    const level = planned.find((item) => item.frId === frId)?.complexity
+    return action === 'reuse' && ticket && lacksComplexity(ticket) && level ? [{ ticket: ticket.number, level }] : []
+  })
+  if (unlabelled.length > 0) {
+    io.stdout(`spawn: ${unlabelled.length} Story ticket(s) that already existed have no complexity label. Set the one of the SRS with:\n`)
+    for (const { ticket, level } of unlabelled) io.stdout(`  workflow-cli.sh retag ${ticket} ${level}\n`)
   }
 
   if (options.milestone) {

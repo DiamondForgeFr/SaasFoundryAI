@@ -6,6 +6,9 @@
 # stdout otherwise. The search only says which tickets to look at: each one is then read as Jira holds it, and matched here. Three sources beside the search
 # cover the time it takes to learn of a ticket: the sub-tasks of the parent, the tickets this clone just created, and those it sent and got no answer for.
 # What they do not cover is a ticket another clone created in the last minutes.
+# A ticket is also known by the page of its FR, which stays when the FR gets another id. A page is a link, and Atlassian does not say that a link is searched.
+# So every Epic of the project is read, and the children of each one that names an FR or links its page: the Epic of a version links the page of each FR.
+# A Story under no such Epic whose FR got another id is not found.
 # The JQL holds the key of the project and FR ids whose shape was checked, quoted by jq. Works with bash 3.2 and jq 1.7.
 { set +x +v; } 2>/dev/null
 
@@ -62,6 +65,8 @@ JIRA_SRS_TICKET_JQ="$JIRA_DRIFT_JQ"'
           # Jira has no word for a member of the project, and an address would name the site
           authorAssociation: null,
           url: null,
+          # The GitHub adapter does not say it: spawn reads a field that is absent as not known
+          complexity: ([own("labels")[] | ascii_downcase | select(IN("complexity:bug", "complexity:low", "complexity:medium", "complexity:complex")) | ltrimstr("complexity:")] | .[0]),
           srsLinks: ([$body | scan("https?://[^\\]\\[()<>[:space:]]+") | sub("[.,;]+\\z"; "")] | unique),
           frIds: ([$whole | [splits("https?://[^\\]\\[()<>[:space:]]+")] | join(" ") | scan("FR-(?:[A-Za-z0-9]+-)+[0-9]+"; "i") | ascii_upcase] | unique),
           amends: ([$body | scan("\\A<!--[[:space:]]*sf-srs-amendment:[[:space:]]*#?([A-Z][A-Z0-9_]+-[1-9][0-9]*|[0-9]+)[[:space:]]*-->")] | .[0][0]?)
@@ -69,8 +74,11 @@ JIRA_SRS_TICKET_JQ="$JIRA_DRIFT_JQ"'
       }
     | if .ticket.state == "CLOSED" then .ticket.stateReason = "completed" else . end;'
 
+# The Epics whose children are read, one on each line, then "end". The children of the parent are searched already
+JIRA_SRS_EPICS_JQ='.parent as $parent | ([.read[][] | select(.named and .ticket.issueType == "sf-epic" and (.away | not)) | .ticket.number | select(. != $parent)] | unique | .[]), "end"'
+
 # The ids to read, some on each line, then "end", which tells no id from a jq that gave nothing
-JIRA_SRS_IDS_JQ='.size as $size | [.ids[] | strings, (arrays | .[] | if type == "array" then .[] else . end)] | unique
+JIRA_SRS_IDS_JQ='.size as $size | ([.ids[] | strings, (arrays | .[] | if type == "array" then .[] else . end)] | unique) - [.read[][].id]
   | (range(0; length; $size) as $from | .[$from:$from + $size] | join(",")), "end"'
 
 # A child of the parent is always given, any other ticket when it names an FR and is not one that drafts the SRS. The first line names the tickets of another
@@ -108,8 +116,19 @@ jira_srs_read() {
   [[ -z "$alone" ]] || read+=",[${alone#,}]"
 }
 
+# jira_srs_read_all <ids>: the same for ids in lists of JSON, but for the tickets `read` already holds
+jira_srs_read_all() {
+  local batches ids
+  batches="$(printf '%s' "{\"size\":$JIRA_SRS_BATCH,\"ids\":[$1],\"read\":[${read#,}]}" | jq -r "$JIRA_SRS_IDS_JQ" 2>/dev/null)" || batches=''
+  [[ "$batches" == end || "$batches" == *$'\n'end ]] || jira_die "the tickets could not be put in order (jq failed)"
+  while IFS= read -r ids; do
+    [[ "$ids" != end ]] || break
+    jira_srs_read "$ids"
+  done < <(printf '%s\n' "$batches")
+}
+
 jira_inspect_srs() {
-  local parent='' with=false lines='' id page requests searches jql batches ids own='null' found='' read='' away
+  local parent='' with=false lines='' id page requests searches jql epics epic own='null' found='' read='' away
   local _recent _recent_ids _recent_keys _recent_why _sent_ids _sent_why _refusable='' _token_checked=''
   [[ $# -ge 3 ]] || jira_srs_usage
   # What is asked can be wrong only before the first call
@@ -139,6 +158,7 @@ jira_inspect_srs() {
   jira_declared_types
   requests="$(printf '%s' "$lines" | jq -Rsc "$JIRA_SRS_REQUESTS_JQ" 2>/dev/null)" && [[ "$requests" == '[{'* ]] || jira_die "the FRs could not be read (jq failed). Nothing was sent."
   searches="$(printf '%s' "{\"requests\":$requests,\"project\":\"$JIRA_KEY\",\"size\":$JIRA_SRS_FRS}" | jq -r "$JIRA_SRS_SEARCHES_JQ" 2>/dev/null)" && [[ -n "$searches" ]] || jira_die "the search could not be prepared (jq failed). Nothing was sent."
+  epics="$(printf '%s' "$JIRA_MAPPING" | jq -r '[.types[] | select(.logical == "sf-epic") | .id] | unique | join(",")' 2>/dev/null)" && [[ "$epics" =~ ^[0-9]+(,[0-9]+)*$ ]] || jira_die "the type of an Epic could not be read from workflow.jira. Nothing was sent."
   jira_resolve_credentials
 
   JIRA_DIE_NOTE="The tickets that may hold these FRs were not all read. This is a failure, not an empty list: create no ticket for them."
@@ -157,14 +177,22 @@ jira_inspect_srs() {
     jira_search "$jql" '"id"' '' '.id | id'
     found+=",$JIRA_FOUND"
   done < <(printf '%s\n' "$searches")
+  jira_search "project = \\\"$JIRA_KEY\\\" AND issuetype in ($epics) ORDER BY key" '"id"' '' '.id | id'
+  found+=",$JIRA_FOUND"
 
-  batches="$(printf '%s' "{\"size\":$JIRA_SRS_BATCH,\"ids\":[$own$found]}" | jq -r "$JIRA_SRS_IDS_JQ" 2>/dev/null)" || batches=''
-  [[ "$batches" == end || "$batches" == *$'\n'end ]] || jira_die "the tickets could not be put in order (jq failed)"
   JIRA_FACT_INCLUDE="$JIRA_ADF"
-  while IFS= read -r ids; do
-    [[ "$ids" != end ]] || break
-    jira_srs_read "$ids"
-  done < <(printf '%s\n' "$batches")
+  jira_srs_read_all "$own$found"
+
+  # The Stories of the Epics that link one of the pages, whatever id their FR had when they were created
+  epics="$(printf '%s' "{\"parent\":$([[ -n "$parent" ]] && printf '"%s"' "$parent" || printf null),\"read\":[${read#,}]}" | jq -r "$JIRA_SRS_EPICS_JQ" 2>/dev/null)" || epics=''
+  [[ "$epics" == end || "$epics" == *$'\n'end ]] || jira_die "the Epics could not be told (jq failed)"
+  found='null'
+  while IFS= read -r epic; do
+    [[ "$epic" != end ]] || break
+    jira_search "parent = \\\"$epic\\\" ORDER BY key" '"id"' '' '.id | id'
+    found+=",$JIRA_FOUND"
+  done < <(printf '%s\n' "$epics")
+  jira_srs_read_all "$found"
 
   JIRA_ANSWER="$(printf '%s' "{\"parent\":$([[ -n "$parent" ]] && printf '"%s"' "$parent" || printf null),\"withParent\":$with,\"read\":[${read#,}]}" | jq -r "$JIRA_SRS_ANSWER_JQ" 2>/dev/null)" || JIRA_ANSWER=''
   [[ "$JIRA_ANSWER" == *$'\n['*']' ]] || jira_die "the tickets could not be put together: the parent was not given, or jq failed"
