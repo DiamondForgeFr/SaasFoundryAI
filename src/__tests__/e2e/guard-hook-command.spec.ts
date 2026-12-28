@@ -63,7 +63,15 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     ['the skip flag of the local CI, on the code-host script', '.claude/skills/sf-workflow/github-pr-cli.sh local-ci-gate 1106 --skip-local-ci x', '--skip-local-ci'],
     ['the skip flag of the local CI, on the board script shim', 'bash .claude/skills/sf-tool-github-projects/github-projects-cli.sh ready-pr 1106 --skip-local-ci x', '--skip-local-ci'],
     ['a nature label', 'gh issue edit 1 --add-label nature:internal', 'nature label'],
-    ['a nature label in capitals', 'gh issue edit 1 --add-label NATURE:INTERNAL', 'nature label']
+    ['a nature label in capitals', 'gh issue edit 1 --add-label NATURE:INTERNAL', 'nature label'],
+    // #1582 — on Jira
+    ['a nature label sent by curl', `curl -X PUT https://your-domain.atlassian.net/rest/api/3/issue/PROJ-12 -d '{"update":{"labels":[{"add":"nature:internal"}]}}'`, 'nature label'],
+    [
+      'a nature label sent by curl, with quotes inside the word',
+      `curl -X PUT https://your-domain.atlassian.net/rest/api/3/issue/PROJ-12 -d '{"update":{"labels":[{"add":"natu''re:internal"}]}}'`,
+      'nature label'
+    ],
+    ['a nature label set by acli', 'acli jira workitem edit --key PROJ-12 --labels nature:internal', 'nature label']
   ])('refuses %s from the repository root', (_name, toolCommand, quoted) => {
     const result = hook(payload(toolCommand, ROOT))
 

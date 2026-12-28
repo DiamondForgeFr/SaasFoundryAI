@@ -19,6 +19,7 @@ import type { LineBranch, LineBranchReader } from '../lines/line-branches'
 import { getSkillDirectory, type HookProvider } from './agent-registry'
 import type { CheckoutKind } from './checkout-kind'
 import { pushRewrites, type PushContext, type PushRewrite } from './git-push'
+import { acliGivesNature, curlGivesNature, isReservedNature, namesNatureLabel, readLine, type LineReading } from './jira-nature-write'
 import { analyzeShellShape, queuedInner, readAnsiCString, SHELLS, squash, unwrap, WRAPPERS, type ShapeAnalysis, type ShapeFinding, type ShapeKind } from './shell-shape'
 
 /** The hosts whose hooks the harness installs: the agents whose profile declares `capabilities.hooks`. */
@@ -622,10 +623,59 @@ function skipLocalCi(command: SimpleCommand): Finding | undefined {
   return command.words.some((word) => word === '--skip-local-ci' || word.startsWith('--skip-local-ci=')) ? { rule: 'skip-local-ci' } : undefined
 }
 
-/** R3: a nature label put on a ticket by the agent itself. */
-function natureLabel(command: SimpleCommand): Finding | undefined {
+/** Every command of the line a rule reads, and the place of the one it is asked about. The variables of the line are read once, and only when a rule needs them. */
+interface Line {
+  commands: readonly SimpleCommand[]
+  index: number
+  reading: () => LineReading
+}
+
+/** Programs that read or filter: a label in their words is what they look for, not what a later command sends. `curl` and `acli` are read by their own rule. */
+const SILENT_PROGRAMS = new Set(['curl', 'acli', 'gh', 'git', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'test', '['])
+
+/** The name of a program, without the case and the `.exe` a file system does not tell apart. */
+const plainName = (program: string | undefined): string => (program ?? '').toLowerCase().replace(/\.exe$/, '')
+
+function readingOf(commands: readonly SimpleCommand[]): () => LineReading {
+  let reading: LineReading | undefined
+  return () =>
+    (reading ??= readLine(
+      commands.map((command) => ({
+        words: command.words,
+        bodies: command.bodies,
+        assignments: assignmentWords(command),
+        silent: SILENT_PROGRAMS.has(plainName(programOf(command.words)?.program)) || nestedScripts(command).length > 0
+      }))
+    ))
+}
+
+/** A program the Jira rule reads, or one a variable names. */
+const isJiraClient = (command: SimpleCommand): boolean => /^(?:curl|acli|\$.*)$/s.test(plainName(programOf(command.words)?.program))
+
+/** `curl` to the Jira REST API and `acli` that put a nature label on a ticket (#1582, `jira-nature-write.ts`). */
+function writesNatureToJira(command: SimpleCommand, line: Line): boolean {
+  if (!isJiraClient(command)) return false
+  try {
+    const { commands, firstCarrier, lastCarrier } = line.reading()
+    const { words, bodies } = commands[line.index]
+    const found = programOf(words)
+    const program = plainName(found?.program)
+    if (!found || (program !== 'curl' && program !== 'acli')) return false
+    const written = command.written ?? command.words
+    const open = command.cut === true || written.some((word) => basename(word) === 'xargs')
+    const call = { args: found.args, bodies, open, before: firstCarrier < line.index, anywhere: lastCarrier >= 0 }
+    return program === 'curl' ? curlGivesNature(call) : acliGivesNature(call)
+  } catch {
+    // an error here must not end the hook, which would let through what the other rules refuse: a call that names the label is refused, the rest goes on to them
+    return [...command.words, ...command.bodies].some(namesNatureLabel)
+  }
+}
+
+/** R3: a nature label put on a ticket by the agent itself, on GitHub or on Jira. */
+function natureLabel(command: SimpleCommand, line: Line): Finding | undefined {
   const gh = ghCall(command)
-  return gh && (labelsNature(gh) || writesNatureThroughApi(gh, command)) ? { rule: 'nature-label' } : undefined
+  if (gh && (labelsNature(gh) || writesNatureThroughApi(gh, command))) return { rule: 'nature-label' }
+  return writesNatureToJira(command, line) ? { rule: 'nature-label' } : undefined
 }
 
 /**
@@ -917,9 +967,20 @@ function mergePr(command: SimpleCommand): Finding | undefined {
   return undefined
 }
 
-/** R7: a ticket created with a nature that skips Human Testing. */
-function natureAtCreation(command: SimpleCommand): Finding | undefined {
-  if (!invokedScript(command.words) || !command.words.includes('create-ticket')) return undefined
+/**
+ * R7: a ticket created with a nature that skips Human Testing. `jira-cli.sh` is refused the option whatever its command (#1582), and a value the line hides
+ * in a variable as well.
+ */
+function natureAtCreation(command: SimpleCommand, line: Line): Finding | undefined {
+  const script = invokedScript(command.words)
+  if (!script) return undefined
+  if (script === 'jira-cli.sh') {
+    const given = flagValues(command.words, ['--nature'])
+    const hidden = given.some((value) => value.includes('$'))
+    if (given.some(isReservedNature) && !(hidden && flagValues(line.reading().commands[line.index].words, ['--nature']).every((value) => !isReservedNature(value))))
+      return { rule: 'nature-at-creation' }
+  }
+  if (!command.words.includes('create-ticket')) return undefined
   return flagValues(command.words, ['--nature']).some((value) => value === 'internal' || value === 'bundled-pr') ? { rule: 'nature-at-creation' } : undefined
 }
 
@@ -1537,10 +1598,11 @@ export function evaluateToolCall(call: ToolCall): GuardDecision | undefined {
     (typeof call.agentId === 'string' && call.agentId !== '') ||
     inWorktree(call.cwd ? posix.normalize(call.cwd.replace(/\\/g, '/')) : undefined) ||
     commands.some((command) => targetDirectories(command).some(inWorktree))
+  const reading = readingOf(commands)
   for (const rules of delegated ? [EVERYWHERE, DELEGATED_ONLY] : [EVERYWHERE]) {
-    for (const command of commands) {
+    for (const [index, command] of commands.entries()) {
       for (const rule of rules) {
-        const finding = rule(command)
+        const finding = rule(command, { commands, index, reading })
         if (finding) return { decision: 'deny', rule: finding.rule, reason: reasonFor(finding, call.host) }
       }
     }

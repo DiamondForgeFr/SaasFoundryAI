@@ -361,7 +361,12 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'bash .claude/skills/sf-workflow/github-pr-cli.sh create-pr 42 --skip-local-ci=x',
       '.claude/skills/sf-tool-github-projects/github-projects-cli.sh local-ci-gate 42 --skip-local-ci x'
     ],
-    'nature-label': ['gh issue edit 1106 --add-label nature:internal', 'gh issue edit 1106 --add-label NATURE:INTERNAL'],
+    'nature-label': [
+      'gh issue edit 1106 --add-label nature:internal',
+      'gh issue edit 1106 --add-label NATURE:INTERNAL',
+      // #1582 — on Jira; the `curl` form is in the e2e spec, since a backslash inside its quoted body is one the shell keeps
+      'acli jira workitem edit --key PROJ-12 --labels nature:internal'
+    ],
     'delegation-consent': ['sf agents delegation allow', 'sf agents -- delegation decline', 'npx saasfoundryai agents delegation clear'],
     'security-choice': ['sf security scan keep', 'sf security -- scan replace', 'node bin/sf.js security declare --molten replace'],
     'ci-policy': [
