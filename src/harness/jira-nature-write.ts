@@ -8,26 +8,51 @@
  *
  * The content of a file is out of reach. When a call sends one (`-d @file`, `-d @-`, `--from-json`), or a value the line does not give, the commands before
  * it on the same line are read instead: `echo '{…}' | curl -d @- …` is refused, and a file written by an earlier call is not seen, which the docs say.
+ *
+ * Time: a host kills a hook that is slow, and the call then goes through. So every pattern here is linear on any text. A text is first brought to one space
+ * and one quote in a row (`plain`), and the patterns that search it repeat nothing but what stops at the mark they start with. Keep it so: two repeats of
+ * the same character side by side, or a repeat a search can enter at every place, is a way past the whole guard. The spec measures it.
  */
 
-/** The nature labels that are the developer's to give, inside a longer pattern. */
-const LABEL = 'nature\\s*:\\s*(?:internal|bundled-pr)'
-/** A whole value that is one of them, or a `nature:` whose end the line does not say (`nature:$KIND`). */
-const LABEL_VALUE = new RegExp(`^\\s*(?:${LABEL}\\s*|nature\\s*:.*\\$.*)$`, 'is')
-/** The label as a value of its own in a text: quoted, or between the marks of a list, never a word of a sentence. */
-const LABEL_IN_TEXT = new RegExp(`(?:^|["'\\\\\\[,:{=|/])\\s*${LABEL}\\s*(?=$|["'\\\\\\],}|/])`, 'i')
-const LABEL_REMOVED = new RegExp(`remove["'\\\\]*\\s*:\\s*\\[?\\s*["'\\\\]*\\s*${LABEL}`, 'gi')
-/** The label handed to `jq --arg` or to a `%s` of `printf` inside a quoted `$(…)`, which the tokeniser leaves as one word. */
-const LABEL_ARGUMENT = new RegExp(`(?:--arg\\s+\\w+|%s\\S*)\\s+["'\\\\]*${LABEL}(?![\\w-])`, 'i')
-/** `labels` as the key of a JSON text or of a `jq` program: `"labels":`, `\"labels\":`, `labels:`, `.labels +=`. JQL writes `labels =`, which is none of them. */
-const LABELS_KEY = /labels["'\\\]]*\s*(?::|\+=|\|=)/i
+/** The longest line this reading takes. A longer one is refused when it names a label (`namesNatureLabel`). */
+export const MAX_READ = 256 * 1024
 
-const decodeEscapes = (text: string): string => text.replace(/\\u([0-9a-f]{4})/gi, (_all, code: string) => String.fromCharCode(parseInt(code, 16)))
+/** The nature labels that are the developer's to give, inside a longer pattern, on a text brought to one space in a row. */
+const LABEL = 'nature ?: ?(?:internal|bundled-pr)'
+const ONLY_LABEL = new RegExp(`^${LABEL}$`, 'i')
+/** The label as a value of its own in a plain text: quoted, or between the marks of a list, never a word of a sentence. */
+const LABEL_IN_TEXT = new RegExp(`(?:^|["[,:{=|/]) ?${LABEL} ?(?=$|["\\],}|/])`, 'i')
+const LABEL_REMOVED = new RegExp(`remove"? ?: ?\\[? ?"? ?${LABEL}`, 'gi')
+/** The label handed to `jq --arg` or to a `%s` of `printf` inside a quoted `$(…)`, which the tokeniser leaves as one word. */
+const LABEL_ARGUMENT = new RegExp(`(?:--arg \\w+|%s[^%\\s]*) "?${LABEL}(?![\\w-])`, 'i')
+/** `labels` as the key of a JSON text or of a `jq` program: `"labels":`, `labels:`, `.labels +=`. JQL writes `labels =`, which is none of them. */
+const LABELS_KEY = /labels"?\]? ?(?::|\+=|\|=)/i
+
+/** What takes a label away: `remove:`, and in a `jq` program `-=`, `- [`, `!=` and `del(`. */
+const REMOVES = /remove"? ?:|-=|- ?[[$]|!=|\bdel ?\(/i
+/** What gives one: the words `add` and `set`, `+=`, `+ [`, and a plain list or a value under `labels`. */
+const GIVES = /\b(?:add|set)\b|\+=|\+ ?[[$"]|labels"?\]? ?(?:[:=]|\|=) ?(?:\[ ?[^{\] ]|["$])/i
+
+/** A text with its JSON escapes read, one space where it has several, and one `"` for any run of quotes and backslashes. */
+const plain = (text: string): string =>
+  text
+    .replace(/\\u([0-9a-f]{4})/gi, (_all, code: string) => String.fromCharCode(parseInt(code, 16)))
+    .replace(/\s+/g, ' ')
+    .replace(/["'\\]+/g, '"')
+
+/** Whether a value is one of the labels, or a `nature:` whose end the line does not say (`nature:$KIND`). */
+function isLabel(value: string): boolean {
+  const text = value.trim().replace(/\s+/g, ' ')
+  return ONLY_LABEL.test(text) || (/^nature ?:/i.test(text) && text.includes('$'))
+}
+
+/** Whether a plain text only takes labels away. A form that does both, or that cannot be told, does not count: a removal written as JSON is read as JSON. */
+const onlyRemoves = (text: string): boolean => REMOVES.test(text) && !GIVES.test(text)
 
 /** The JSON a word holds, alone or behind an option or a name (`-d{…}`, `BODY={…}`), or `undefined`. A `jq` program that ends in a list (`.labels += ["x"]`) is no JSON. */
 function jsonOf(text: string): { value: unknown } | undefined {
   const start = text.search(/[{[]/)
-  if (start === -1 || !/^\s*(?:-[\w-]*=?|\w+\+?=)?\s*$/.test(text.slice(0, start))) return undefined
+  if (start === -1 || !/^(?:-[\w-]*=?|\w+\+?=)?$/.test(text.slice(0, start).trim())) return undefined
   try {
     return { value: JSON.parse(text.slice(start)) as unknown }
   } catch {
@@ -35,15 +60,18 @@ function jsonOf(text: string): { value: unknown } | undefined {
   }
 }
 
-/** Whether a JSON body gives one of the labels: a value under `labels`, except in a `remove` or in a bulk edit that removes. Read with a stack of its own: a deep body must not end the hook. */
-function jsonGivesLabel(root: unknown): boolean {
+/**
+ * Whether a JSON body gives a ticket a label that `matches`: a value under `labels`, except in a `remove` or in a bulk edit that removes. Read with a stack of
+ * its own: a deep body must not end the hook.
+ */
+function jsonGives(root: unknown, matches: (value: string) => boolean): boolean {
   // a bare list of texts, which a later command puts under `labels`
   const list = Array.isArray(root) && root.every((item) => typeof item === 'string')
   const stack: { value: unknown; labels: boolean }[] = [{ value: root, labels: list }]
   for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
     const { value, labels } = entry
     if (typeof value === 'string') {
-      if (labels && LABEL_VALUE.test(value)) return true
+      if (labels && matches(value)) return true
     } else if (Array.isArray(value)) {
       for (const item of value) stack.push({ value: item, labels })
     } else if (value !== null && typeof value === 'object') {
@@ -60,8 +88,10 @@ function jsonGivesLabel(root: unknown): boolean {
 }
 
 /** Whether a text that is not JSON gives one of the labels under a `labels` key. */
-function textGivesLabel(text: string): boolean {
-  const kept = decodeEscapes(text).replace(LABEL_REMOVED, '')
+function textGivesLabel(written: string): boolean {
+  const text = plain(written)
+  if (onlyRemoves(text)) return false
+  const kept = text.replace(LABEL_REMOVED, '')
   const key = LABELS_KEY.exec(kept)
   return (key !== null && LABEL_IN_TEXT.test(kept.slice(key.index + key[0].length - 1))) || (kept.includes('$(') && LABEL_ARGUMENT.test(kept))
 }
@@ -70,7 +100,7 @@ function textGivesLabel(text: string): boolean {
 function carriesLabel(text: string): boolean {
   if (!/nature/i.test(text) && !text.includes('\\u')) return false
   const json = jsonOf(text)
-  return json ? jsonGivesLabel(json.value) : LABEL_IN_TEXT.test(decodeEscapes(text).replace(LABEL_REMOVED, ''))
+  return json ? jsonGives(json.value, isLabel) : LABEL_IN_TEXT.test(plain(text).replace(LABEL_REMOVED, ''))
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -124,7 +154,8 @@ export function readLine(commands: readonly LineCommand[]): LineReading {
       const [, name, append, value] = /^([A-Za-z_]\w*)(\+?)=(.*)$/s.exec(assignment) ?? []
       if (name !== undefined) variables.set(name, `${append ? (variables.get(name) ?? '') : ''}${expand(value)}`)
     }
-    if (!command.silent && (words.some(carriesLabel) || bodies.some(carriesLabel))) {
+    const texts = [...words, ...bodies]
+    if (!command.silent && texts.some(carriesLabel) && !onlyRemoves(plain(texts.join(' ')))) {
       reading.firstCarrier = Math.min(reading.firstCarrier, index)
       reading.lastCarrier = index
     }
@@ -142,6 +173,18 @@ export interface ClientCall {
   before: boolean
   /** A command of the line, before or after, carries one: what an unquoted `$(…)` or `<(…)` holds is read as the commands after it. */
   anywhere: boolean
+  /** What `xargs` replaces by the words it reads (`-I{}`). */
+  placeholders: readonly string[]
+}
+
+/** The placeholders of the `xargs` a command is written behind: `-I{}`, `-I {}`, `-J %`, `-i` and `--replace`, which mean `{}` alone. */
+export function placeholdersOf(written: readonly string[]): string[] {
+  return written.flatMap((word, index) => {
+    const [, option, attached] = /^(-[IJi]|--replace)(?:=?)(.*)$/s.exec(word) ?? []
+    if (option === undefined) return []
+    const value = attached || (option === '-I' || option === '-J' ? written[index + 1] : '{}')
+    return value ? [value] : []
+  })
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -156,7 +199,7 @@ const UPLOAD_OR_CONFIG = new RegExp(`^(?:-${FLAGS}[TK].*|--(?:upload-file|config
 const CONFIG = new RegExp(`^(?:-${FLAGS}K.*|--config(?:=.*)?)$`, 's')
 /** The options whose value is never the address: a `$TOKEN` after one of them is not a hidden address. */
 const OTHER_VALUE = new RegExp(
-  `^(?:-${FLAGS}[AbcDeEFHmoPQrtTuUwxXyYzK]|--(?:user|header|user-agent|referer|cookie|cookie-jar|output|write-out|request|max-time|connect-timeout|retry|cacert|cert|key|proxy|config|upload-file))$`
+  `^(?:-${FLAGS}[AbcDeEFHmoPQrtTuUwxXyYzK]|--(?:user|header|user-agent|referer|cookie|cookie-jar|output|write-out|request|max-time|connect-timeout|retry|cacert|cert|key|proxy|config|upload-file|oauth2-bearer))$`
 )
 
 /** The parts of the REST API that take no label: what is written there (a comment, a search) may quote one. */
@@ -198,7 +241,7 @@ export function curlGivesNature(call: ClientCall): boolean {
   const unread: string[] = []
   const visible = (text: string): boolean => {
     const json = jsonOf(text)
-    if (json) return jsonGivesLabel(json.value)
+    if (json) return jsonGives(json.value, isLabel)
     unread.push(text)
     return textGivesLabel(text)
   }
@@ -206,7 +249,14 @@ export function curlGivesNature(call: ClientCall): boolean {
   const written = [...args, ...bodies].some(visible) || (data.length > 1 && visible(data.join(''))) || textGivesLabel(unread.join(' '))
 
   const substituted = call.open || args.some((word) => word.endsWith('$')) || data.includes('@') || DATA_OPTION.test(args[args.length - 1] ?? '')
-  const elsewhere = data.some((value) => /^[^{["\s]*@|\$/.test(value)) || args.some((word) => UPLOAD_OR_CONFIG.test(word))
+  // a value the line does not give: a file, or a variable in the body, unless the body is JSON and the variable stands where it gives no label (`{"remove":"$L"}`)
+  const unknown = (value: string): boolean => {
+    if (/^[^{["\s]*@/.test(value)) return true
+    if (!value.includes('$')) return false
+    const json = jsonOf(value)
+    return json === undefined ? !onlyRemoves(plain(value)) : jsonGives(json.value, (text) => text.includes('$'))
+  }
+  const elsewhere = data.some(unknown) || args.some((word) => UPLOAD_OR_CONFIG.test(word))
   const ownValue = args.some((word) => word.startsWith('--expand-')) && args.some(carriesLabel)
   if (!written && !ownValue && !(elsewhere && call.before) && !(substituted && call.anywhere)) return false
 
@@ -219,7 +269,7 @@ export function curlGivesNature(call: ClientCall): boolean {
 // ───────────────────────────────────────────────────────────────────────────
 
 const ACLI_LABELS = /^(?:--labels?|-[A-Za-z]*l)$/
-const ACLI_LABELS_ATTACHED = /^(?:--labels?=|-l=?)(.+)$/s
+const ACLI_LABELS_ATTACHED = /^(?:--labels?=|-[A-Zabcdefghijkmnopqrstuvwxyz]*l=?)(.+)$/s
 const ACLI_FILE = /^--from-(?:json|csv)(?:=|$)/
 
 /** Whether an `acli jira workitem create|edit` call gives a ticket one of the labels. `--remove-labels` is another option, and a search or a comment another command. */
@@ -229,19 +279,22 @@ export function acliGivesNature(call: ClientCall): boolean {
   let hidden = false
   for (const [index, word] of args.entries()) {
     if (ACLI_FILE.test(word)) {
-      if (call.before || (args[index + 1] === undefined && call.anywhere)) return true
+      // a heredoc or a here-string of the call is what `/dev/stdin` or `-` reads
+      if (call.before || call.bodies.some(carriesLabel) || (args[index + 1] === undefined && call.anywhere)) return true
       continue
     }
     const value = ACLI_LABELS.test(word) ? (args[index + 1] ?? '$') : ACLI_LABELS_ATTACHED.exec(word)?.[1]
     if (value === undefined) continue
-    if (value.split(',').some((label) => LABEL_VALUE.test(label.replace(/"/g, '')))) return true
-    if (value.includes('$')) hidden = true
+    if (value.split(',').some((label) => isLabel(label.replace(/"/g, '')))) return true
+    if (value.includes('$') || call.placeholders.some((placeholder) => value.includes(placeholder))) hidden = true
   }
   return hidden && call.anywhere
 }
 
-/** Whether a text names one of the labels at all: what the guard falls back on when the reading above fails. */
-export const namesNatureLabel = (text: string): boolean => new RegExp(LABEL, 'i').test(text)
+const LABEL_ANYWHERE = new RegExp(LABEL, 'i')
+
+/** Whether a text names one of the labels at all: what the guard falls back on when the line is too long for the reading above, or when the reading fails. */
+export const namesNatureLabel = (text: string): boolean => LABEL_ANYWHERE.test(plain(text))
 
 /** Whether `--nature` is given a value that is the developer's to choose, or one the line does not say. */
-export const isReservedNature = (value: string): boolean => /^\s*(?:internal|bundled-pr)\s*$/i.test(value) || value.includes('$')
+export const isReservedNature = (value: string): boolean => /^(?:internal|bundled-pr)$/i.test(value.trim()) || value.includes('$')

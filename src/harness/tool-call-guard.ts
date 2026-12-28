@@ -19,7 +19,7 @@ import type { LineBranch, LineBranchReader } from '../lines/line-branches'
 import { getSkillDirectory, type HookProvider } from './agent-registry'
 import type { CheckoutKind } from './checkout-kind'
 import { pushRewrites, type PushContext, type PushRewrite } from './git-push'
-import { acliGivesNature, curlGivesNature, isReservedNature, namesNatureLabel, readLine, type LineReading } from './jira-nature-write'
+import { acliGivesNature, curlGivesNature, isReservedNature, MAX_READ, namesNatureLabel, placeholdersOf, readLine, type LineReading } from './jira-nature-write'
 import { analyzeShellShape, queuedInner, readAnsiCString, SHELLS, squash, unwrap, WRAPPERS, type ShapeAnalysis, type ShapeFinding, type ShapeKind } from './shell-shape'
 
 /** The hosts whose hooks the harness installs: the agents whose profile declares `capabilities.hooks`. */
@@ -623,12 +623,16 @@ function skipLocalCi(command: SimpleCommand): Finding | undefined {
   return command.words.some((word) => word === '--skip-local-ci' || word.startsWith('--skip-local-ci=')) ? { rule: 'skip-local-ci' } : undefined
 }
 
-/** Every command of the line a rule reads, and the place of the one it is asked about. The variables of the line are read once, and only when a rule needs them. */
+/** What the Jira rules read of the whole line, each once and only when one of them needs it. */
 interface Line {
-  commands: readonly SimpleCommand[]
-  index: number
+  /** Its commands with the variables it sets replaced. Throws on a line too long to read (`MAX_READ`). */
   reading: () => LineReading
+  /** Whether it names one of the labels, wherever: the answer when the reading fails. */
+  named: () => boolean
 }
+
+/** A rule that reads one command, with its place in the line. */
+type LineRule = (command: SimpleCommand, index: number, line: Line) => Finding | undefined
 
 /** Programs that read or filter: a label in their words is what they look for, not what a later command sends. `curl` and `acli` are read by their own rule. */
 const SILENT_PROGRAMS = new Set(['curl', 'acli', 'gh', 'git', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'test', '['])
@@ -636,46 +640,64 @@ const SILENT_PROGRAMS = new Set(['curl', 'acli', 'gh', 'git', 'grep', 'egrep', '
 /** The name of a program, without the case and the `.exe` a file system does not tell apart. */
 const plainName = (program: string | undefined): string => (program ?? '').toLowerCase().replace(/\.exe$/, '')
 
-function readingOf(commands: readonly SimpleCommand[]): () => LineReading {
+function lineOf(text: string, commands: readonly SimpleCommand[]): Line {
   let reading: LineReading | undefined
-  return () =>
-    (reading ??= readLine(
-      commands.map((command) => ({
-        words: command.words,
-        bodies: command.bodies,
-        assignments: assignmentWords(command),
-        silent: SILENT_PROGRAMS.has(plainName(programOf(command.words)?.program)) || nestedScripts(command).length > 0
-      }))
-    ))
+  let named: boolean | undefined
+  return {
+    reading: () => {
+      if (text.length > MAX_READ) throw new RangeError('the line is too long to read')
+      return (reading ??= readLine(
+        commands.map((command) => ({
+          words: command.words,
+          bodies: command.bodies,
+          assignments: assignmentWords(command),
+          silent: SILENT_PROGRAMS.has(plainName(programOf(command.words)?.program)) || nestedScripts(command).length > 0
+        }))
+      ))
+    },
+    named: () => (named ??= commands.some((command) => command.words.some(namesNatureLabel) || command.bodies.some(namesNatureLabel)))
+  }
 }
 
 /** A program the Jira rule reads, or one a variable names. */
 const isJiraClient = (command: SimpleCommand): boolean => /^(?:curl|acli|\$.*)$/s.test(plainName(programOf(command.words)?.program))
 
-/** `curl` to the Jira REST API and `acli` that put a nature label on a ticket (#1582, `jira-nature-write.ts`). */
-function writesNatureToJira(command: SimpleCommand, line: Line): boolean {
-  if (!isJiraClient(command)) return false
+/**
+ * R3 on Jira: `curl` to the REST API and `acli` that put a nature label on a ticket (#1582, `jira-nature-write.ts`). It is asked after every other rule, so
+ * that nothing it does can keep one of them from refusing.
+ */
+function jiraNatureLabel(command: SimpleCommand, index: number, line: Line): Finding | undefined {
+  return isJiraClient(command) && writesNatureToJira(command, index, line) ? { rule: 'nature-label' } : undefined
+}
+
+function writesNatureToJira(command: SimpleCommand, index: number, line: Line): boolean {
   try {
     const { commands, firstCarrier, lastCarrier } = line.reading()
-    const { words, bodies } = commands[line.index]
+    const { words, bodies } = commands[index]
     const found = programOf(words)
     const program = plainName(found?.program)
     if (!found || (program !== 'curl' && program !== 'acli')) return false
     const written = command.written ?? command.words
-    const open = command.cut === true || written.some((word) => basename(word) === 'xargs')
-    const call = { args: found.args, bodies, open, before: firstCarrier < line.index, anywhere: lastCarrier >= 0 }
+    const fed = written.some((word) => basename(word) === 'xargs')
+    const call = {
+      args: found.args,
+      bodies,
+      open: command.cut === true || fed,
+      before: firstCarrier < index,
+      anywhere: lastCarrier >= 0,
+      placeholders: fed ? placeholdersOf(written) : []
+    }
     return program === 'curl' ? curlGivesNature(call) : acliGivesNature(call)
   } catch {
-    // an error here must not end the hook, which would let through what the other rules refuse: a call that names the label is refused, the rest goes on to them
-    return [...command.words, ...command.bodies].some(namesNatureLabel)
+    // too long to read, or an error, which must not end the hook: refused when the line names a label
+    return line.named()
   }
 }
 
-/** R3: a nature label put on a ticket by the agent itself, on GitHub or on Jira. */
-function natureLabel(command: SimpleCommand, line: Line): Finding | undefined {
+/** R3: a nature label put on a ticket by the agent itself. On Jira: `jiraNatureLabel`. */
+function natureLabel(command: SimpleCommand): Finding | undefined {
   const gh = ghCall(command)
-  if (gh && (labelsNature(gh) || writesNatureThroughApi(gh, command))) return { rule: 'nature-label' }
-  return writesNatureToJira(command, line) ? { rule: 'nature-label' } : undefined
+  return gh && (labelsNature(gh) || writesNatureThroughApi(gh, command)) ? { rule: 'nature-label' } : undefined
 }
 
 /**
@@ -967,21 +989,22 @@ function mergePr(command: SimpleCommand): Finding | undefined {
   return undefined
 }
 
-/**
- * R7: a ticket created with a nature that skips Human Testing. `jira-cli.sh` is refused the option whatever its command (#1582), and a value the line hides
- * in a variable as well.
- */
-function natureAtCreation(command: SimpleCommand, line: Line): Finding | undefined {
-  const script = invokedScript(command.words)
-  if (!script) return undefined
-  if (script === 'jira-cli.sh') {
-    const given = flagValues(command.words, ['--nature'])
-    const hidden = given.some((value) => value.includes('$'))
-    if (given.some(isReservedNature) && !(hidden && flagValues(line.reading().commands[line.index].words, ['--nature']).every((value) => !isReservedNature(value))))
-      return { rule: 'nature-at-creation' }
-  }
-  if (!command.words.includes('create-ticket')) return undefined
+/** R7: a ticket created with a nature that skips Human Testing. */
+function natureAtCreation(command: SimpleCommand): Finding | undefined {
+  if (!invokedScript(command.words) || !command.words.includes('create-ticket')) return undefined
   return flagValues(command.words, ['--nature']).some((value) => value === 'internal' || value === 'bundled-pr') ? { rule: 'nature-at-creation' } : undefined
+}
+
+/** R7 on Jira (#1582): `jira-cli.sh` is refused the option whatever its command, and a value the line hides in a variable as well. */
+function jiraNatureAtCreation(command: SimpleCommand, index: number, line: Line): Finding | undefined {
+  if (invokedScript(command.words) !== 'jira-cli.sh') return undefined
+  const reserved = (words: string[]): boolean => flagValues(words, ['--nature']).some(isReservedNature)
+  if (!reserved(command.words)) return undefined
+  try {
+    return reserved(line.reading().commands[index].words) ? { rule: 'nature-at-creation' } : undefined
+  } catch {
+    return { rule: 'nature-at-creation' }
+  }
 }
 
 /**
@@ -1587,9 +1610,12 @@ function shellShapeDecision(call: ToolCall, mode: 'refuse' | 'warn'): GuardDecis
  * or a `git stash` that moves changes, run in the primary checkout of the clone rather than a linked worktree, is
  * refused with the worktree command to use instead (`primaryCheckoutDecision`).
  *
- * The shape rule comes last (#1251): when none of the rules above fires, a line that chains commands, substitutes
+ * The shape rule comes next (#1251): when none of the rules above fires, a line that chains commands, substitutes
  * one into another, loops or runs an inline script is refused (or, in `warn` mode, flagged) with the split to make
  * instead. It reads the Bash-like tools only: a PowerShell line has other quoting, and the bash lexer would misread it.
+ *
+ * The nature label on Jira comes last (#1582), and before a mere warning on the shape: it reads the bodies of the calls, and a host lets a call through when
+ * the hook is slow, so what the other rules refuse is refused before it starts.
  */
 export function evaluateToolCall(call: ToolCall): GuardDecision | undefined {
   if (!GUARDED_TOOLS[call.host].includes(call.toolName) || !call.command.trim()) return undefined
@@ -1598,11 +1624,10 @@ export function evaluateToolCall(call: ToolCall): GuardDecision | undefined {
     (typeof call.agentId === 'string' && call.agentId !== '') ||
     inWorktree(call.cwd ? posix.normalize(call.cwd.replace(/\\/g, '/')) : undefined) ||
     commands.some((command) => targetDirectories(command).some(inWorktree))
-  const reading = readingOf(commands)
   for (const rules of delegated ? [EVERYWHERE, DELEGATED_ONLY] : [EVERYWHERE]) {
-    for (const [index, command] of commands.entries()) {
+    for (const command of commands) {
       for (const rule of rules) {
-        const finding = rule(command, { commands, index, reading })
+        const finding = rule(command)
         if (finding) return { decision: 'deny', rule: finding.rule, reason: reasonFor(finding, call.host) }
       }
     }
@@ -1612,5 +1637,20 @@ export function evaluateToolCall(call: ToolCall): GuardDecision | undefined {
   const checkout = primaryCheckoutDecision(call, commands)
   if (checkout) return checkout
   const mode = call.shellShape ?? 'refuse'
-  return mode === 'off' || call.toolName === 'PowerShell' ? undefined : shellShapeDecision(call, mode)
+  const shape = mode === 'off' || call.toolName === 'PowerShell' ? undefined : shellShapeDecision(call, mode)
+  if (shape?.decision === 'deny') return shape
+  return jiraNatureDecision(call, commands, delegated) ?? shape
+}
+
+/** The decision of the Jira rules (#1582), the last ones asked. */
+function jiraNatureDecision(call: ToolCall, commands: SimpleCommand[], delegated: boolean): GuardDecision | undefined {
+  const line = lineOf(call.command, commands)
+  const rules: LineRule[] = delegated ? [jiraNatureLabel, jiraNatureAtCreation] : [jiraNatureLabel]
+  for (const [index, command] of commands.entries()) {
+    for (const rule of rules) {
+      const finding = rule(command, index, line)
+      if (finding) return { decision: 'deny', rule: finding.rule, reason: reasonFor(finding, call.host) }
+    }
+  }
+  return undefined
 }
