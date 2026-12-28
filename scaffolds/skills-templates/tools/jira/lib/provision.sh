@@ -1,8 +1,10 @@
 # The creation of a Jira project that carries the workflow (FR-BRD-007, #1581). Sourced by jira-cli.sh after lib/project.sh.
 #
-#   jira_provision --name <name> --account <setup account> --dry-run     `provision`: the checks, then every call a creation would send
+#   jira_provision --name <name> --account <setup account> [--dry-run | --json]     `provision`: the checks, then the creation (lib/provision-create.sh), or
+#                                                                                   with --dry-run every call it would send
 #
-# This part only reads. It sends five kinds of GET and nothing else, and a run without --dry-run is refused before any credentials are read.
+# This file only reads: it sends five kinds of GET and nothing else. A run without --dry-run is refused before any credentials are read, but with the marker
+# SF_WORKFLOW_ROUTED=provision, which stands for a person who said yes on a terminal. No command of the CLI sets it yet.
 # Two accounts take part. The setup one, named by --account, has administration rights and is read from its own entry only, never from the environment or a
 # .env. The daily one is skillsAccounts.jira, read as for every other command. A message names them by their label, and never tells the site.
 # Exit 2 is a refusal, with what to do; exit 1 is an answer Jira did not give. Works with bash 3.2 and jq 1.7.
@@ -11,19 +13,24 @@
 # A refusal: what is wrong, then what to do
 jira_provision_refuse() {
   printf '✗ %s.\n  %s\n  Nothing was created.\n' "$1" "$2" >&2
-  exit 2
+  jira_end 2
 }
 
-# The statuses of the manifest with their category, as JSON, or null when they are not those of a preset, in its order: verify wants the first one as the
+# The statuses of the manifest with their category and description, as JSON, or null when they are not those of a preset, in its order: verify wants the first one as the
 # start status, and the category of any other status would be a guess.
 # shellcheck disable=SC2016
 JIRA_PRESET_STATUSES_JQ='
   ["Backlog", "In Progress", "AI Testing", "In Review", "Done"] as $solo
   | ["Backlog", "Ready", "In Progress", "AI Testing", "Human Testing", "In Review", "Done"] as $team
   | def folded: map(ascii_downcase);
-  [.workflow? | objects | .statuses | arrays | .[] | if type == "object" then .name else . end] as $names
+  [.workflow? | objects | .statuses | arrays | .[] | if type == "object" then . else {name: .} end] as $statuses
+  | [$statuses[].name] as $names
   | if ($names | all(.[]; type == "string")) and ($names | folded | . == ($solo | folded) or . == ($team | folded))
-    then [$names[] | {name: ., category: (ascii_downcase | if . == "backlog" or . == "ready" then "TODO" elif . == "done" then "DONE" else "IN_PROGRESS" end)}]
+    then [$statuses[] | {
+      name,
+      category: (.name | ascii_downcase | if . == "backlog" or . == "ready" then "TODO" elif . == "done" then "DONE" else "IN_PROGRESS" end),
+      description: (.description | if type == "string" then .[0:1000] else "" end)
+    }]
     else null end'
 
 # 80 characters is what people report as the limit of Jira, which Atlassian does not document (#1581). A project may be called after a product, "Node.js" or
@@ -36,13 +43,12 @@ jira_provision_who() {
   printf '"%s" (%s)' "$_jira_account" "$_jira_source"
 }
 
-# jira_provision_read <setup | daily> <filter> <path> [status]: one read with that account, cut by the filter into JIRA_FACT. It ends the script when Jira
-# does not give the fact, but for the status named last, which the caller judges.
+# jira_provision_read <setup | daily> <filter> <path>: one read with that account, cut by the filter into JIRA_FACT. It ends the script when Jira does not
+# give the fact.
 jira_provision_read() {
   jira_use_account "$1"
   JIRA_DIE_NOTE="The account was $(jira_provision_who), the $1 one. Nothing was created."
   jira_fact "$2" GET "$3"
-  [[ -z "${4:-}" || "$JIRA_STATUS" != "$4" ]] || return 0
   if [[ "$JIRA_STATUS" != 2?? ]]; then
     if [[ "$1" == setup && "$_jira_kind" == scoped && ("$JIRA_STATUS" == 401 || "$JIRA_STATUS" == 403) ]]; then
       JIRA_DIE_NOTE+=" Its token needs read:jira-user, read:jira-work, manage:jira-project and manage:jira-configuration."
@@ -59,12 +65,37 @@ jira_provision_site() {
   [[ -n "$_jira_value" ]] || jira_die "the address of the site could not be read (jq failed)"
 }
 
-jira_provision_check() {
-  local key="$1" name="$2" setup="$3" set site who
+# Whether Jira gives this name back. Its answer is a text, and was no JSON on a real site: it is compared as a text first, then without the quotes of JSON.
+jira_provision_name_free() {
+  local text decoded
+  jira_use_account setup
+  JIRA_DIE_NOTE="The account was $(jira_provision_who), the setup one. Nothing was created."
+  jira_request GET "/rest/api/3/projectvalidate/validProjectName?name=$(printf '%s' "$1" | jq -sRr @uri)"
+  [[ "$JIRA_STATUS" != 404 ]] || return 1
+  [[ "$JIRA_STATUS" == 2?? ]] || jira_fail_status
+  # Without the line ends that follow it
+  text="$(printf '%s' "$JIRA_BODY")"
+  [[ "$text" != "$1" ]] || return 0
+  if [[ "$text" == '"'*'"' ]]; then
+    decoded="$(printf '%s' "$text" | jq -r strings 2>/dev/null)" && [[ -n "$decoded" ]] || jira_die "Jira gave an answer that cannot be read"
+    [[ "$decoded" == "$1" ]]
+    return
+  fi
+  # Nothing, a page, or JSON that is no text: that is no other name
+  if [[ -z "$text" || "$text" == '<'* ]] || printf '%s' "$text" | jq -e '. == null or type == "object" or type == "array"' >/dev/null 2>&1; then
+    jira_die "Jira gave an answer that cannot be read"
+  fi
+  return 1
+}
 
-  for set in setup daily; do
-    jira_provision_read "$set" '.accountId | shape("string") | if length > 0 then true else error("shape") end' /rest/api/3/myself
-  done
+jira_provision_check() {
+  local key="$1" name="$2" setup="$3" site who
+
+  jira_provision_read setup '.accountId | shape("string") | if length > 0 then . else error("shape") end' /rest/api/3/myself
+  # The lead of the project, as a JSON string. It is never printed
+  _lead="${JIRA_FACT#*,\"data\":}"
+  _lead="${_lead%\}}"
+  jira_provision_read daily '.accountId | shape("string") | if length > 0 then true else error("shape") end' /rest/api/3/myself
 
   jira_provision_site setup
   site="$_jira_value" who="$(jira_provision_who)"
@@ -76,14 +107,14 @@ jira_provision_check() {
   [[ "$JIRA_FACT" == *',"data":true}' ]] || jira_provision_refuse "the account \"$setup\" does not have the Administer Jira permission" \
     "Name another account with --account, or ask an administrator of the site for that permission."
 
-  # The answer is 200 in both cases. Its text is translated and is never printed: only whether there is one counts.
+  # The answer is 200 in both cases. Its text is translated and holds the name of the project that has the key, so it is never printed: only whether there is
+  # one counts. A key in use, one of a project in the trash and a former one all read the same.
   jira_provision_read setup '(.errors | shape("object") | length > 0) or (.errorMessages // [] | shape("array") | length > 0)' "/rest/api/3/projectvalidate/key?key=$key"
   [[ "$JIRA_FACT" == *',"data":false}' ]] || jira_provision_refuse "Jira does not accept $key as the key of a new project" \
     "It is most likely in use: by a project, maybe one you cannot see, by a project that had this key before it was renamed, or by one in the trash. Choose another key."
 
   # Jira gives the name back when it is free, another one when it is not, and 404 when it finds none
-  jira_provision_read setup 'shape("string")' "/rest/api/3/projectvalidate/validProjectName?name=$(printf '%s' "$name" | jq -sRr @uri)" 404
-  [[ "$JIRA_STATUS" != 404 && "$(printf '%s' "$JIRA_FACT" | jq -r .data)" == "$name" ]] || jira_provision_refuse "Jira does not accept that name for a new project" \
+  jira_provision_name_free "$name" || jira_provision_refuse "Jira does not accept that name for a new project" \
     "Another project most likely has it: choose another name."
 }
 
@@ -130,11 +161,13 @@ jira_provision_plan() {
 }
 
 jira_provision() {
-  local name='' account='' dry='' key statuses daily usage='usage: jira-cli.sh provision --name <name> --account <setup account> --dry-run [--manifest <file>]'
+  local name='' account='' dry='' key statuses daily _json='' _lead=''
+  local usage='usage: jira-cli.sh provision --name <name> --account <setup account> [--dry-run | --json] [--manifest <file>]'
   JIRA_DIE_NOTE='Nothing was created.'
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --dry-run) dry=yes ;;
+      --json) _json=yes ;;
       --name | --account | --manifest)
         [[ -n "${2:-}" && "$2" != --* ]] || jira_die "$1 takes a value. $usage"
         case "$1" in
@@ -149,8 +182,11 @@ jira_provision() {
     esac
     shift
   done
-  [[ -n "$name" && -n "$account" ]] || jira_die "$usage"
-  [[ -n "$dry" ]] || jira_provision_refuse "this version creates no Jira project yet" "Add --dry-run to check the accounts, the key and the name, and to see the calls."
+  [[ -n "$name" && -n "$account" && (-z "$dry" || -z "$_json") ]] || jira_die "$usage"
+  [[ -z "$_json" ]] || JIRA_DIE_JSON='{"provisionVersion":1,"outcome":"nothing","project":null,"statuses":[],"removed":null,"left":null,"warnings":[]}'
+  [[ -n "$dry" || "${SF_WORKFLOW_ROUTED:-}" == provision ]] \
+    || jira_provision_refuse "only a person on a terminal creates a Jira project, and no command starts it yet" \
+      "Add --dry-run to check the accounts, the key and the name, and to see the calls."
   command -v jq >/dev/null 2>&1 || jira_die "jq is required"
 
   jira_manifest_readable
@@ -195,5 +231,9 @@ jira_provision() {
     || printf '! The accounts "%s" and "%s" hold the same token: the daily work would keep the administration rights of the setup.\n' "$account" "$daily" >&2
 
   jira_provision_check "$key" "$name" "$account"
-  jira_provision_plan "$key" "$name" "$statuses"
+  if [[ -n "$dry" ]]; then
+    jira_provision_plan "$key" "$name" "$statuses"
+  else
+    jira_provision_create "$key" "$name" "$statuses"
+  fi
 }

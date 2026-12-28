@@ -116,22 +116,34 @@ describe('jira-cli.sh provision --dry-run (AC-5)', () => {
 })
 
 describe('without --dry-run', () => {
-  // No marker opens it: this part holds no code that creates a project
-  it.each([[{}], [{ SF_WORKFLOW_ROUTED: 'provision' }]])('creates nothing, and reads neither Jira nor the credentials (%j)', async (env) => {
+  // Only the marker of this command opens it, which no command of the CLI sets yet
+  it.each([[{}], [{ SF_WORKFLOW_ROUTED: 'yes' }], [{ SF_WORKFLOW_ROUTED: 'create-ticket' }]])('creates nothing, and reads neither Jira nor the credentials (%j)', async (env) => {
     const run = await provision(freshSite(), project(), ARGS.slice(0, -1), { ...CLASSIC, ...env })
     expect(run).toMatchObject({ code: 2, stdout: '', signed: [] })
-    expect(run.stderr).toContain('this version creates no Jira project yet')
+    expect(run.stderr).toContain('only a person on a terminal creates a Jira project')
     expect(run.stderr).toContain('Nothing was created.')
   })
 
-  it.each([[[]], [['--dry-run']], [['--name', NAME, '--dry-run']], [['--account', 'admin', '--dry-run']], [['--name', '--account', 'admin', '--dry-run']], [[...ARGS, 'PROJ']], [[...ARGS, '--yes']]])(
-    'exits 1 for the arguments %j',
-    async (args) => {
-      const run = await provision(freshSite(), project(), args)
-      expect(run).toMatchObject({ code: 1, stdout: '', signed: [] })
-      expect(run.stderr).toContain('usage: jira-cli.sh provision --name <name> --account <setup account> --dry-run')
-    }
-  )
+  it('says it as JSON too, for a program', async () => {
+    const run = await provision(freshSite(), project(), [...ARGS.slice(0, -1), '--json'])
+    expect(run).toMatchObject({ code: 2, signed: [] })
+    expect(JSON.parse(run.stdout)).toEqual({ provisionVersion: 1, outcome: 'nothing', project: null, statuses: [], removed: null, left: null, warnings: [] })
+  })
+
+  it.each([
+    [[]],
+    [['--dry-run']],
+    [['--name', NAME, '--dry-run']],
+    [['--account', 'admin', '--dry-run']],
+    [['--name', '--account', 'admin', '--dry-run']],
+    [[...ARGS, 'PROJ']],
+    [[...ARGS, '--yes']],
+    [[...ARGS, '--json']]
+  ])('exits 1 for the arguments %j', async (args) => {
+    const run = await provision(freshSite(), project(), args)
+    expect(run).toMatchObject({ code: 1, stdout: '', signed: [] })
+    expect(run.stderr).toContain('usage: jira-cli.sh provision --name <name> --account <setup account> [--dry-run | --json]')
+  })
 
   it('does not repeat an argument it does not know', async () => {
     const run = await provision(freshSite(), project(), [...ARGS, '--token=canary'])
@@ -318,6 +330,19 @@ describe('what Jira refuses (exit 2)', () => {
     for (const place of ['by a project', 'before it was renamed', 'in the trash']) expect(stderr).toContain(place)
   })
 
+  // A real site gives a text that is no JSON. Atlassian documents a JSON text: both are read
+  it.each([
+    ['the name as a JSON text', { body: NAME }, 0],
+    ['another name as a JSON text', { body: `${NAME} 2` }, 2],
+    ['the name with a line end', { raw: `${NAME}\n` }, 0],
+    ['another name as a text', { raw: `${NAME} 2` }, 2]
+  ] as [string, Site['answers'][string], number][])('compares %s with the one it asked', async (_case, answer, code) => {
+    const run = await provision(freshSite({ answers: { 'GET /rest/api/3/projectvalidate/validProjectName': answer } }))
+    expect(run.code).toBe(code)
+    expect(run.stderr.includes('Jira does not accept that name')).toBe(code === 2)
+    expect(run.stderr).not.toContain(`${NAME} 2`)
+  })
+
   it('takes one address written in two ways for one site', async () => {
     const answers = { 'daily GET /rest/api/3/serverInfo': { body: { baseUrl: 'https://Placeholder-Site.atlassian.net/' } } }
     expect((await provision(freshSite({ answers }))).code).toBe(0)
@@ -334,7 +359,11 @@ describe('what Jira does not answer (exit 1)', () => {
     ['no address', { 'daily GET /rest/api/3/serverInfo': { body: { baseUrl: '' } } }, 'cannot be read', 'the daily one', 4],
     ['a permission with no value', { 'setup GET /rest/api/3/mypermissions': { body: { permissions: { ADMINISTER: {} } } } }, 'cannot be read', 'the setup one', 5],
     ['no judgement on the key', { 'GET /rest/api/3/projectvalidate/key': { body: {} } }, 'cannot be read', 'the setup one', 6],
-    ['no name', { 'GET /rest/api/3/projectvalidate/validProjectName': { body: null } }, 'cannot be read', 'the setup one', 7]
+    ['no name', { 'GET /rest/api/3/projectvalidate/validProjectName': { body: null } }, 'cannot be read', 'the setup one', 7],
+    ['an empty name', { 'GET /rest/api/3/projectvalidate/validProjectName': { raw: '' } }, 'cannot be read', 'the setup one', 7],
+    ['a page instead of a name', { 'GET /rest/api/3/projectvalidate/validProjectName': { raw: '<html>canary</html>' } }, 'cannot be read', 'the setup one', 7],
+    ['an object instead of a name', { 'GET /rest/api/3/projectvalidate/validProjectName': { body: { name: 'canary' } } }, 'cannot be read', 'the setup one', 7],
+    ['no permission to ask for a name', { 'GET /rest/api/3/projectvalidate/validProjectName': 403 }, 'permission denied', 'the setup one', 7]
   ] as [string, Site['answers'], string, string, number][])('%s', async (_case, answers, says, whose, calls) => {
     const run = await provision(freshSite({ answers }))
     expect(run).toMatchObject({ code: 1, stdout: '' })
@@ -365,7 +394,7 @@ describe('what Jira does not answer (exit 1)', () => {
   // Whatever call of jq fails, with or without an exit code: the whole plan or none of it
   it.each(['0', '5'])('never prints a plan in part when jq gives nothing (exit %s)', async (exit) => {
     const whole = await provision()
-    expect(whole.jqCalls).toBeGreaterThan(20)
+    expect(whole.jqCalls).toBeGreaterThan(15)
     for (let call = 1; call <= whole.jqCalls; call++) {
       const run = await provision(freshSite(), project(), ARGS, { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
       expect([call, run.code === 0 ? run.stdout === whole.stdout : run.stdout === '']).toEqual([call, true])

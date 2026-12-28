@@ -78,6 +78,10 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/srs.sh" || jira_die "lib/srs.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/provision.sh
 . "$JIRA_LIB_DIR/provision.sh" || jira_die "lib/provision.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/provision-create.sh
+. "$JIRA_LIB_DIR/provision-create.sh" || jira_die "lib/provision-create.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/provision-workflow.sh
+. "$JIRA_LIB_DIR/provision-workflow.sh" || jira_die "lib/provision-workflow.sh is missing next to jira-cli.sh: run sf update"
 
 # The manifest every command reads. Set here, so nothing in the environment can point it elsewhere; only --manifest does.
 JIRA_MANIFEST=.saasfoundry.json
@@ -94,8 +98,9 @@ Commands:
              exits 0 when no check fails (a warning is not a failure), 2 when one does, 1 when it could not run
   describe The issue types and workflows of the project, as JSON (--json is accepted; --manifest <file> as above)
   provision --name <name> --account <setup account> --dry-run
-           Whether a Jira project can be created with the key and the statuses of .saasfoundry.json, and the calls that would do it. It only reads, and
-           creates nothing yet. The setup account comes from sources 2 and 3 below only, and is another one than skillsAccounts.jira
+           Whether a Jira project can be created with the key and the statuses of .saasfoundry.json, and the calls that would do it. It only reads. Without
+           --dry-run it is refused: only a person on a terminal creates a project, and no command starts it yet. The setup account comes from sources 2 and
+           3 below only, and is another one than skillsAccounts.jira
              --manifest <file>   as above
              exits 0 when it can, 2 when it is refused, with what to do, 1 when Jira gave no answer
   help     This text
