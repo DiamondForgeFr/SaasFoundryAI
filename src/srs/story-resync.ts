@@ -222,7 +222,7 @@ function renderBody(plan: StoryPlan, fresh: FreshStory, frPageUrl: string, cap: 
   // no longer reads as the SRS wrote it
   const kept = ticket.revision === undefined ? 'Dependencies and every section of your own were left as they were.' : 'The text of Dependencies and of every section of your own was kept.'
   const { belowMarker } = parseStoryBody(ticket.body, ticket.revision !== undefined)
-  const moved = belowMarker === undefined ? '' : ` What was typed below the sync marker is now the end of "${belowMarker}", and every later re-sync leaves that section as it is.`
+  const moved = belowMarker === undefined ? '' : ` What was typed beside or below the sync marker is now the end of "${belowMarker}", and every later re-sync leaves that section as it is.`
   const lines: string[] = [`<!-- sf-srs-story-sync: ${fresh.frId} ${plan.tokens.join(' ')} -->`, `## SRS re-sync of ${fresh.frId}`, '']
   lines.push(`The FR page [${fresh.title}](${frPageUrl}) says something this Story does not.`)
   lines.push(

@@ -64,6 +64,26 @@ export function parseMarker(line: string): StoryMarker | undefined {
   return marker
 }
 
+/** The start of a line that opens a block which would not come back as it is typed, or would take what follows it: it is never cut from a marker. */
+const OPENS_BLOCK = /^(?:[*+](?: |$)|[>#|]|`{3}|~{3}|-{3})/
+
+/**
+ * A marker with words on its line, for a tool that shows it as text (#1579). In Jira it is the last line of a Story, and the caret goes to its
+ * end: what a person types there goes on the marker's own line. The rule that tells such a marker from one a sentence quotes:
+ * - a line that is only a marker is the marker, and then no other line is read for one;
+ * - else it is the last line, out of code, lists, quotes and tables, that starts or ends with a marker. With words on both sides of it, and so
+ *   between backticks, it is a quotation.
+ */
+function parseTypedMarker(line: string): { marker: StoryMarker; words: string } | undefined {
+  const [, before, quoted, after] = /^(.*?)(<!--\s*sf-srs-story:\s*[^\s<>]+(?:\s+[a-z]+=[^\s<>]+)*\s*-->)(.*)$/.exec(line) ?? []
+  const marker = quoted === undefined ? undefined : parseMarker(quoted)
+  if (!marker || (before.trim() !== '' && after.trim() !== '')) return undefined
+  const words = (before.trim() === '' ? after : before).trim()
+  // An indented line belongs to an item, and so does one that starts with its dash or its number
+  const inside = /^(?: |- |\d{1,9}\. )/.test(line)
+  return inside || OPENS_BLOCK.test(words) ? undefined : { marker, words }
+}
+
 // ── The body ─────────────────────────────────────────────────────────────────────────────────────
 
 export interface BodySection {
@@ -77,7 +97,7 @@ export interface ParsedBody {
   preamble: string
   sections: BodySection[]
   marker?: StoryMarker
-  /** The heading of the section that words typed below the marker are read in, for a tool with its own text form. */
+  /** The heading of the section that words typed beside or below the marker are read in, for a tool with its own text form. */
   belowMarker?: string
 }
 
@@ -103,12 +123,20 @@ export function parseStoryBody(body: string, ownForm = false): ParsedBody {
   const preamble: string[] = []
   const sections: Array<{ heading: string; lines: string[] }> = []
   let marker: StoryMarker | undefined
-  const isCode = ownForm ? nestedCodeLines() : plainCodeLines()
+  const lines = body.replace(/\r\n?/g, '\n').split('\n')
+  const code = lines.map(ownForm ? nestedCodeLines() : plainCodeLines())
+  const typedOn = ownForm && !lines.some((line, at) => !code[at] && parseMarker(line)) ? lines.map((line, at) => !code[at] && parseTypedMarker(line) !== undefined).lastIndexOf(true) : -1
   let cut = false
   let below = false
   let belowMarker: string | undefined
-  for (const line of body.replace(/\r\n?/g, '\n').split('\n')) {
-    if (!isCode(line)) {
+  for (const [at, read] of lines.entries()) {
+    let line = read
+    if (at === typedOn) {
+      const typed = parseTypedMarker(line)!
+      marker = typed.marker
+      below = true
+      line = typed.words
+    } else if (!code[at]) {
       const found = parseMarker(line)
       if (found) {
         marker = found
@@ -274,8 +302,6 @@ export interface BodySync {
   fields: FieldResult[]
   /** The marker the ticket carries now. */
   marker?: StoryMarker
-  /** The heading of the section that words typed below the marker are read in, for a tool with its own text form. */
-  belowMarker?: string
   /** The title after the sync: the ticket's own when nothing is rewritten. */
   title: string
   /** The body after the sync, in the ticket's own text when nothing is rewritten. */

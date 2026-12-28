@@ -190,6 +190,58 @@ describe('a block of code in a list', () => {
   })
 })
 
+// Where the caret goes in Jira at the end of a ticket: the end of the marker's own line (live check of #1579)
+describe('words on the line of the marker', () => {
+  const line = formatMarker({ frId: FR.id, hashes: { title: 'aaaaaaaa' }, complexity: 'medium' })
+  const read = (...tail: string[]) => parseStoryBody(['## Notes', '', 'Above.', '', ...tail].join('\n'), true)
+
+  it.each<[string, string[], string]>([
+    ['after it', [`${line}EDITED `], 'Above.\n\nEDITED'],
+    ['before it', [`EDITED ${line}`], 'Above.\n\nEDITED'],
+    ['after it, and on the next line', [`${line}EDITED`, 'more', '', 'And more.'], 'Above.\n\nEDITED\nmore\n\nAnd more.'],
+    ['in bold', [`${line} **EDITED**`], 'Above.\n\n**EDITED**'],
+    ['a dash', [`${line}- one`], 'Above.\n\n- one']
+  ])('are read as typed below it, for a tool with its own text form: %s', (_name, tail, text) => {
+    const parsed = read(...tail)
+    expect(parsed).toMatchObject({ marker: { frId: FR.id, hashes: { title: 'aaaaaaaa' }, complexity: 'medium' }, belowMarker: 'Notes', sections: [{ text }] })
+    // Written again, the marker has its line back, and the text the same hash
+    expect(renderStoryBody(parsed).endsWith(`\n\n${line}`)).toBe(true)
+    expect(parseStoryBody(renderStoryBody(parsed), true).sections).toEqual(parsed.sections)
+  })
+
+  it('is the last such line, when a sentence above ends with one', () => {
+    const other = formatMarker({ frId: 'FR-X-1', hashes: {} })
+    const parsed = read(`It ends with ${other}`, '', `${line}EDITED`)
+    expect(parsed.marker?.frId).toBe(FR.id)
+    expect(parsed.sections[0].text).toBe(`Above.\n\nIt ends with ${other}\n\nEDITED`)
+  })
+
+  const quoted = formatMarker({ frId: 'FR-X-1', hashes: {} })
+  it.each<[string, string[]]>([
+    ['in the middle of a sentence', [`The line ${quoted} is the marker.`]],
+    ['between backticks', [`\`${quoted}\``]],
+    ['in a block of code', ['```', `${quoted} x`, '```']],
+    ['in a list', [`- ${quoted}`, `- a ${quoted}`, `  b ${quoted}`]],
+    ['in a quote', [`> a ${quoted}`]],
+    ['in a table', [`| a | ${quoted}`]],
+    ['before a fence, which would take what follows', [`${quoted}\`\`\``]]
+  ])('are not looked for where the marker is quoted: %s', (_name, tail) => {
+    expect(read(...tail)).toEqual({ preamble: '', sections: [{ heading: 'Notes', text: ['Above.', '', ...tail].join('\n') }], marker: undefined })
+  })
+
+  it('are not looked for when a line is only the marker', () => {
+    const parsed = read(`See ${quoted}`, '', line)
+    expect(parsed.marker?.frId).toBe(FR.id)
+    expect(parsed.belowMarker).toBeUndefined()
+    expect(parsed.sections[0].text).toBe(`Above.\n\nSee ${quoted}`)
+  })
+
+  it('change nothing for GitHub', () => {
+    const parsed = parseStoryBody(`## Notes\n\n${line}EDITED`)
+    expect(parsed).toEqual({ preamble: '', sections: [{ heading: 'Notes', text: `${line}EDITED` }], marker: undefined })
+  })
+})
+
 describe('a title a tool gives back its own way', () => {
   const raw = { ...freshStory(FR.id, storyOf()), title: `${FR.id}: a\tb\u200bc\u2028d` }
   const spawned = (fresh: typeof raw): string => `## Notes\n\n${formatMarker(markerOf(fresh))}`

@@ -242,8 +242,8 @@ ou un SRS illisible ; le code `6` est une écriture interrompue, avec `applied` 
   paragraphe centré). Elle reçoit le commentaire, avec cette raison, quel que soit son statut.
 - L’exécution demande à Jira s’il accepte le nouveau texte avant de poster le commentaire. Un texte trop long, ou qui ouvre un bloc de code sans jamais le fermer, sort avec le code `2`, sans rien
   écrire. Une Story qui a quitté le premier statut n’a besoin que du commentaire, et le reçoit.
-- Les mots tapés sous la dernière ligne d’une Story, le marqueur de synchronisation, sont gardés. Une réécriture les met à la fin de la section du dessus, que chaque remise en phase suivante laisse
-  alors telle quelle.
+- Les mots tapés sous la dernière ligne d’une Story, le marqueur de synchronisation, ou sur cette ligne, sont gardés. Une réécriture les met à la fin de la section du dessus, que chaque remise en
+  phase suivante laisse alors telle quelle.
 - Le texte n’est écrit que tant que le ticket est tel que l’exécution l’a lu. Jira n’a pas de verrou, donc un cas demeure : voir [modifier un ticket](/fr/skills/tool-skills#modifier-un-ticket).
 - Jira ne dit pas qui maintient un projet : tout commentaire de remise en phase y vaut donc trace.
 

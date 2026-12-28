@@ -329,6 +329,8 @@ describe('what somebody typed in Jira and a rewrite cannot say (review of #1622)
   }
 
   it.each<[string, () => void]>([
+    ['on the line of the marker', () => void marker().content!.push(t('Wait for '), t('the export', toIssue))],
+    ['before the marker, on its line', () => void marker().content!.unshift(t('Wait for '), t('the export', toIssue), t(' '))],
     ['in the paragraph of the marker', () => void marker().content!.push({ type: 'hardBreak' }, t('Wait for '), t('the export', toIssue))],
     ['in one below it', () => void blocks().push(p(t('Wait for '), t('the export', toIssue)), p(t('Then go on.')))]
   ])('words and a link to an issue, %s, are kept with the link, and told once', async (_name, type) => {
@@ -350,7 +352,7 @@ describe('what somebody typed in Jira and a rewrite cannot say (review of #1622)
     blocks().push(p(t('Then go on.')))
     setCell('Description', 'Creates it for a team.')
     await resync()
-    expect(JSON.stringify(syncComments())).toContain('What was typed below the sync marker is now the end of \\"Design References\\", and every later re-sync leaves that section as it is.')
+    expect(JSON.stringify(syncComments())).toContain('What was typed beside or below the sync marker is now the end of \\"Design References\\", and every later re-sync leaves that section as it is.')
 
     setCell('Description', 'Creates it for two teams.')
     const next = await resync()

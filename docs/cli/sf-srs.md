@@ -228,7 +228,8 @@ stopped, with `applied` and `pending` in the output, and running the command aga
   would destroy it. Nor is one where the rewrite would take away a look somebody gave the text (italics, a colour, a centred paragraph). It gets the comment, with this reason, whatever its status.
 - Jira is asked whether it takes the new text before the comment is posted. A text that is too long, or that opens a block of code it never closes, exits `2`, with nothing written. A Story past the
   first status needs only the comment, and gets it.
-- Words typed below the last line of a Story, the sync marker, are kept. A rewrite puts them at the end of the section above, and every later re-sync then leaves that section as it is.
+- Words typed below the last line of a Story, the sync marker, or on that line, are kept. A rewrite puts them at the end of the section above, and every later re-sync then leaves that section as it
+  is.
 - The text is written only while the ticket is as the run read it. Jira has no lock, so one case stays: see [editing a ticket](/skills/tool-skills#editing-a-ticket).
 - Jira does not say who maintains a project, so any sync comment counts as the record.
 
