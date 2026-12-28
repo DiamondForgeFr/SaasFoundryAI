@@ -181,6 +181,20 @@ describe('--check does everything but the write', () => {
   })
 })
 
+// The text alone would fit: the blocks that are kept weigh more than their Markdown, by their colours here
+it('counts the length of what is sent, with the blocks that are kept', async () => {
+  const lines = Array.from({ length: 200 }, (_, index) => `Line ${index}`)
+  const held = doc(...lines.map((line) => p(text(line, { type: 'textColor', attrs: { color: '#ff5630' } }))))
+  const site = siteWith(held)
+  const longer = [...lines, 'a'.repeat(10_000)].join('\n\n')
+  expect(await edit(siteWith(null), longer)).toMatchObject({ code: 0 })
+
+  const run = await edit(site, longer)
+
+  expect(run).toMatchObject({ code: 2, stderr: expect.stringContaining('and Jira takes 32767 characters at most'), requests: [READ] })
+  untouched(site, held)
+})
+
 describe('what is refused before anything is sent', () => {
   it.each<[string, string[], string, string]>([
     ['no change', [], '', 'usage:'],
@@ -277,6 +291,13 @@ describe('when Jira does not say that it was done', () => {
     expect(run.stderr).toContain('Jira may still apply the change')
     expect(run.stderr).not.toMatch(/nothing was (changed|written)/i)
     expect(puts(run)).toBe(1)
+  })
+
+  it('says of a 503 that the change was not sent again, not that it gave up', async () => {
+    const site = siteWith()
+    site.before = onPut({ gives: { status: 503, body: {}, headers: { 'retry-after': '1' } } })
+
+    expect((await edit(site, 'Another text.')).stderr).toContain('the PUT was not sent again, since it may have been applied')
   })
 
   it('the ticket cannot be read after a lost answer', async () => {
