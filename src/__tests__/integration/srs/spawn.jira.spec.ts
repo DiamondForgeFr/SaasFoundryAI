@@ -351,13 +351,22 @@ describe('spawn on Jira', () => {
     for (const options of [[], ['--amendment', '--drafting-ticket', 'PROJ-9']]) {
       const refused = await spawn(...options)
       expect([refused.code, refused.requests]).toEqual([10, []])
-      expect(refused.text).toContain(`another spawn runs in this clone (process ${process.pid}).`)
+      expect(refused.text).toContain(`another spawn may be running in this clone (process ${process.pid}).`)
       expect(refused.text).toMatch(/If none runs, remove \S+saasfoundry\/srs-spawn\.lock\n/)
     }
     expect((await spawn('--dry-run')).code).toBe(0)
     expect(readFileSync(lock, 'utf8')).toBe(`${process.pid}\n`)
 
+    // A run that was killed while it took a dead lock over leaves two files, and only a person removes them
+    writeFileSync(lock, '999999999\n')
+    writeFileSync(`${lock}.takeover`, '999999999\n')
+    const stuck = await spawn()
+    expect([stuck.code, stuck.requests]).toEqual([10, []])
+    expect(stuck.text).toContain('another spawn may be running in this clone.')
+    expect(stuck.text).toMatch(/If none runs, remove \S+srs-spawn\.lock and \S+srs-spawn\.lock\.takeover\n/)
+
     rmSync(lock)
+    rmSync(`${lock}.takeover`)
     let held: string | undefined
     site.before = (_call, _site, request) => void (request === CREATE && (held ??= readFileSync(lock, 'utf8')))
     expect((await spawn()).code).toBe(0)

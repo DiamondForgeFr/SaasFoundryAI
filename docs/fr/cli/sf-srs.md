@@ -279,7 +279,8 @@ atteint cette limite, `spawn` attend 60 secondes puis réessaie, jusqu’à troi
 un nouveau ticket qu’après un certain temps, voyez [les Stories du SRS](/fr/skills/tool-skills#les-stories-du-srs).
 
 Un seul `spawn` à la fois écrit dans un clone, worktrees compris : un second s’arrête avec le code `10`, ne crée rien et nomme le verrou, `saasfoundry/srs-spawn.lock` dans le dossier Git. Le verrou
-d’une exécution tuée est repris. Un essai avec `--dry-run` ne prend pas de verrou, et un verrou ne dit rien d’un autre clone : ne générez pas une même version depuis deux clones en même temps.
+d’une exécution tuée est repris ; si le message revient alors qu’aucun `spawn` ne tourne, supprimez les fichiers qu’il nomme. Un essai avec `--dry-run` ne prend pas de verrou, et un verrou ne dit rien
+d’un autre clone : ne générez pas une même version depuis deux clones en même temps.
 
 `spawn` réutilise le ticket qui porte déjà la page canonique d’une FR, avec ou sans `--reconciliation-plan`. Un ticket fermé est réutilisé tel quel et jamais rouvert, un ticket fermé comme « not
 planned » (la façon de fermer un doublon) est ignoré, et une FR sans ticket est créée. Deux candidats pour une même FR, un ticket dont le titre nomme l’identifiant de la FR mais qui pointe vers une
