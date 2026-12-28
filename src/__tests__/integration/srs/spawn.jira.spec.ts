@@ -148,6 +148,9 @@ describe('spawn on Jira', () => {
 
     expect(first.text).toContain('spawn: created 2, reused 0, skipped 0 Story ticket(s) under PROJ-1.')
     expect([first.code, first.sent]).toEqual([0, 3])
+    // Each level was set, and the answer of Jira to it was understood
+    expect(first.text).toContain('spawn: every created Story carries its complexity.\n')
+    expect(first.text).not.toContain('not set')
     expect(Object.entries(site.issues).map(([key, { type, parent, labels, summary }]) => [key, type, parent, labels, summary])).toEqual([
       ['PROJ-1', '10010', undefined, [], 'Projects - v1 — First'],
       ['PROJ-2', '10011', 'PROJ-1', ['complexity:low'], 'FR-PROJ-001: Create a project'],

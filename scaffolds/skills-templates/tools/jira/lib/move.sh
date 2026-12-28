@@ -201,8 +201,9 @@ jira_set_complexity() {
     JIRA_DIE_NOTE="Read it with: $JIRA_SELF get-complexity $1"
     JIRA_DIE_NEEDS="The account needs the Edit issues permission, and a scoped token the scope write:jira-work."
     jira_call PUT "/rest/api/3/issue/$1?returnIssue=true" "$JIRA_ANSWER"
-    levels="$(printf '%s' "$JIRA_BODY" | jq -r "$JIRA_FACT_JQ $JIRA_ISSUE_JQ issue(\"$1\"; \"$JIRA_KEY\"; \"labels\")"'
-      | if .other then error("other") else "=" + ([.labels[] | select(is_level) | ltrimstr("complexity: ")] | join(", ")) end' 2>/dev/null)" && [[ "$levels" == =* ]] ||
+    # Jira gives the fields that were written and no other, not even `project` when it is asked for: the key alone tells the ticket (live check of #1579)
+    levels="$(printf '%s' "$JIRA_BODY" | jq -r "$JIRA_FACT_JQ $JIRA_ISSUE_JQ if .key != \"$1\" then error(\"other\") else .fields end"'
+      | shape("object") | issue_field("labels") | "=" + (map(select(is_level) | ltrimstr("complexity: ")) | join(", "))' 2>/dev/null)" && [[ "$levels" == =* ]] ||
       jira_die "Jira did not give the labels of $1 back"
     levels="${levels#=}"
     if [[ "$levels" != "$2" ]]; then
