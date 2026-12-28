@@ -122,6 +122,7 @@ jira_provision_ours_jq() {
 
 # Moves the project to the trash when the six facts hold, read again right before. Sets _removed (yes | no | unknown) and _why.
 jira_provision_undo() {
+  local reads=1
   _removed=no
   # 1. The id came from the answer to the creation, or from the project that holds the text of this run
   if [[ -z "$_id" ]]; then _why="its id is not known"; return 0; fi
@@ -150,21 +151,27 @@ jira_provision_undo() {
 
   jira_provision_step "Move $_key to the trash of Jira"
   if jira_try DELETE "/rest/api/3/project/$_id?enableUndo=true" && [[ "$JIRA_STATUS" == 2?? ]]; then
-    _removed=yes
-    return 0
-  fi
-  _why="$(jira_provision_cause)"
-  # A refusal is an answer. Without one, a project that is still there may leave a moment later
-  [[ "$JIRA_STATUS" == 4?? && "$JIRA_STATUS" != 408 ]] || _removed=unknown
-  # Never sent again. Its statuses and its workflow still answer from the trash, so only the project itself tells
-  # shellcheck disable=SC2016
-  if jira_provision_fact 'if (.id | id) == $project then .deleted == true else error("shape") end' GET "/rest/api/3/project/$_id"; then
-    [[ "$JIRA_FACT" != true ]] || _removed=yes
-  elif [[ "$JIRA_STATUS" == 404 ]]; then
-    _removed=yes
+    # Jira can accept a write and change nothing: the project is read, a few times
+    _removed=unknown _why="Jira accepted the removal, and it was not seen" reads=4
   else
-    _removed=unknown
+    _why="$(jira_provision_cause)"
+    # A refusal is an answer. Without one, a project that is still there may leave a moment later
+    [[ "$JIRA_STATUS" == 4?? && "$JIRA_STATUS" != 408 ]] || _removed=unknown
   fi
+  # Never sent again. Its statuses and its workflow still answer from the trash, so only the project itself tells
+  while :; do
+    # shellcheck disable=SC2016
+    if jira_provision_fact 'if (.id | id) == $project then .deleted == true else error("shape") end' GET "/rest/api/3/project/$_id"; then
+      [[ "$JIRA_FACT" != true ]] || _removed=yes
+    elif [[ "$JIRA_STATUS" == 404 ]]; then
+      _removed=yes
+    else
+      _removed=unknown
+    fi
+    reads=$((reads - 1))
+    [[ "$_removed" != yes && "$reads" -gt 0 ]] || return 0
+    sleep "$JIRA_PROVISION_WAIT"
+  done
 }
 
 # jira_provision_fail <what could not be done> [cause]: undoes what may be undone, says what is left, and ends the run. Only before the workflow is in place.
