@@ -454,9 +454,9 @@ async function spawnVersion(options: SpawnOptions, given: SpawnIO | undefined, o
   // Two runs at once would each read a board without the tickets of the other, and create them twice (#1579)
   const lock = options.dryRun ? undefined : io.lock?.()
   if (lock && 'heldBy' in lock) {
-    const { pid, file } = lock.heldBy
-    io.stderr(`✗ spawn: another spawn runs in this clone${pid === undefined ? '' : ` (process ${pid})`}.\n`)
-    io.stderr(`  Nothing was created. Wait until it ends, then run the command again. If none runs, remove ${file}\n`)
+    const { pid, files } = lock.heldBy
+    io.stderr(`✗ spawn: another spawn may be running in this clone${pid === undefined ? '' : ` (process ${pid})`}.\n`)
+    io.stderr(`  Nothing was created. Wait until it ends, then run the command again. If none runs, remove ${files.join(' and ')}\n`)
     return 10
   }
   if (lock && 'unwritable' in lock) io.stderr(`Notice: spawn could not write ${lock.unwritable}, so nothing stops a second spawn in this clone. Run one at a time.\n`)
@@ -774,6 +774,11 @@ async function spawnVersion(options: SpawnOptions, given: SpawnIO | undefined, o
   }
 
   const created: string[] = []
+  // A run that was cut can leave a Story without its label. It may also have been taken off, so it is said and not written (#1579)
+  const unlabelled = decisions.flatMap(({ action, frId, ticket }) => {
+    const level = planned.find((item) => item.frId === frId)?.complexity
+    return action === 'reuse' && ticket && lacksComplexity(ticket) && level ? [{ ticket: ticket.number, level }] : []
+  })
   const complexityOf = new Map<string, Complexity | undefined>()
   const reused = decisions.filter((decision) => decision.action === 'reuse' && decision.ticket).map((decision) => decision.ticket!.number)
   // A reused ticket with no parent joins the delivery parent: it was counted, never linked
@@ -804,6 +809,7 @@ async function spawnVersion(options: SpawnOptions, given: SpawnIO | undefined, o
           if (!recovered[0].parentNumber) io.linkSubtask(parentTicket, recovered[0].number)
           io.stdout(`  ↻ ${p.frId} → ${show(recovered[0].number)} recovered after an uncertain create response\n`)
           reused.push(recovered[0].number)
+          if (lacksComplexity(recovered[0]) && p.complexity) unlabelled.push({ ticket: recovered[0].number, level: p.complexity })
           continue
         }
       } catch {
@@ -884,11 +890,6 @@ async function spawnVersion(options: SpawnOptions, given: SpawnIO | undefined, o
   } else if (created.length > 0) {
     io.stdout(`spawn: every created Story carries its complexity.\n`)
   }
-  // A run that was cut can leave a Story without its label. It may also have been taken off, so it is said and not written (#1579)
-  const unlabelled = decisions.flatMap(({ action, frId, ticket }) => {
-    const level = planned.find((item) => item.frId === frId)?.complexity
-    return action === 'reuse' && ticket && lacksComplexity(ticket) && level ? [{ ticket: ticket.number, level }] : []
-  })
   if (unlabelled.length > 0) {
     io.stdout(`spawn: ${unlabelled.length} Story ticket(s) that already existed have no complexity label. Set the one of the SRS with:\n`)
     for (const { ticket, level } of unlabelled) io.stdout(`  workflow-cli.sh retag ${ticket} ${level}\n`)

@@ -414,7 +414,7 @@ const only = (from: Record<string, unknown>, wanted: string[]): Record<string, u
 
 /** What the adapter may send to the search, and nothing else: another JQL, or a list of ids Jira does not take, is refused. */
 const JQL =
-  /^(?:parent = "([A-Z]+-\d+)"|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m"| AND issuetype in \((\d+(?:,\d+)*)\)| AND \((text ~ "\\"FR-[A-Z0-9-]+\\""(?: OR text ~ "\\"FR-[A-Z0-9-]+\\"")*)\))?)(?: ORDER BY key)?$/
+  /^(?:parent = "([A-Z]+-\d+)"|parent in \(("[A-Z]+-\d+"(?:,"[A-Z]+-\d+"){0,49})\)|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m"| AND issuetype in \((\d+(?:,\d+)*)\)| AND \((text ~ "\\"FR-[A-Z0-9-]+\\""(?: OR text ~ "\\"FR-[A-Z0-9-]+\\"")*)\))?)(?: ORDER BY key)?$/
 /** The words of an ADF document a reader sees. The address a link leads to is not one: Atlassian does not say that its search knows it. */
 export const wordsOf = (node: unknown): string => {
   const { text = '', content = [] } = (node ?? {}) as { text?: string; content?: unknown[] }
@@ -429,7 +429,7 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
   const jql = JQL.exec(asked?.jql ?? '')
   const known = asked?.reconcileIssues ?? []
   if (!asked || !jql || known.length > 50 || known.some((id) => !Number.isInteger(id))) return 400
-  const [, parent, ids, project, status, types, phrases] = jql
+  const [, parent, parents, ids, project, status, types, phrases] = jql
   const wanted = [...(phrases ?? '').matchAll(/\\"(FR-[A-Z0-9-]+)\\"/g)].map(([, id]) => id.toLowerCase())
   // As documented, `text` is the title, the description and the comments
   const says = ({ summary, description, comments = [] }: SiteIssue): string => [summary, wordsOf(description), ...comments.map(({ body }) => wordsOf(body))].join(' ').toLowerCase()
@@ -447,13 +447,15 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
     .filter(({ key, id, issue }) =>
       parent !== undefined
         ? issue.parent === parent
-        : ids !== undefined
-          ? ids.split(',').includes(id)
-          : key.startsWith(`${project}-`) &&
-            (status === undefined || issue.status === status) &&
-            (types === undefined || types.split(',').includes(issue.type)) &&
-            // A phrase is made of whole words: FR-A-1 is not in FR-A-12
-            (wanted.length === 0 || wanted.some((phrase) => new RegExp(`(?<![a-z0-9])${phrase}(?![a-z0-9])`).test(says(issue))))
+        : parents !== undefined
+          ? issue.parent !== undefined && parents.split(',').includes(`"${issue.parent}"`)
+          : ids !== undefined
+            ? ids.split(',').includes(id)
+            : key.startsWith(`${project}-`) &&
+              (status === undefined || issue.status === status) &&
+              (types === undefined || types.split(',').includes(issue.type)) &&
+              // A phrase is made of whole words: FR-A-1 is not in FR-A-12
+              (wanted.length === 0 || wanted.some((phrase) => new RegExp(`(?<![a-z0-9])${phrase}(?![a-z0-9])`).test(says(issue))))
     )
   const size = Math.min(asked.maxResults ?? 50, site.searchPageSize)
   const page = found.slice(from, from + size)

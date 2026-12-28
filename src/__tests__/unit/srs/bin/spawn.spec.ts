@@ -588,6 +588,26 @@ describe('runSpawn', () => {
     expect(code).toBe(0)
     expect(io.linkSubtask).toHaveBeenCalledWith('42', '77')
     expect(io.stdoutBuffer.join('')).toMatch(/recovered after an uncertain create response/)
+    // This tool does not say the level of a ticket, so nothing is claimed of it
+    expect(io.stdoutBuffer.join('')).not.toContain('no complexity label')
+
+    // #1579 — one that does: the run that recovers the Story names it, and writes nothing
+    const says = async (complexity: string | null): Promise<string> => {
+      const other = makeIO({
+        inspectTickets: jest
+          .fn()
+          .mockReturnValueOnce([])
+          .mockReturnValueOnce([{ ...orphan, complexity }]),
+        createSubtask: jest.fn(() => {
+          throw new Error('response lost')
+        })
+      })
+      expect(await runSpawn(baseOptions({ reconciliationPlanPath, complexity: 'low' }), other)).toBe(0)
+      expect(other.setComplexity).not.toHaveBeenCalled()
+      return other.stdoutBuffer.join('')
+    }
+    expect(await says(null)).toContain('have no complexity label. Set the one of the SRS with:\n  workflow-cli.sh retag 77 low\n')
+    expect(await says('low')).not.toContain('no complexity label')
   })
 
   // #1037 — only a run with a reconciliation plan looked at the board, so every other run

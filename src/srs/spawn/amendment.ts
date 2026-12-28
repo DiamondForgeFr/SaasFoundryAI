@@ -419,6 +419,7 @@ async function spawnAmendment({ options, io, adapter, ticketKey, feature, childr
 
   let story = ''
   let created = false
+  let reused = existing
   if (existing) {
     story = existing.number
     if (!existing.parentNumber) {
@@ -444,6 +445,7 @@ async function spawnAmendment({ options, io, adapter, ticketKey, feature, childr
         return 8
       }
       story = recovered.number
+      reused = recovered
       io.stdout(`  ↻ ${show(story)} recovered after an uncertain create response\n`)
       if (!recovered.parentNumber) {
         try {
@@ -494,7 +496,7 @@ async function spawnAmendment({ options, io, adapter, ticketKey, feature, childr
     } else {
       io.stdout(`spawn: ${show(story)} has no complexity — tag it before it leaves Backlog: workflow-cli.sh retag ${story} <${COMPLEXITIES.join('|')}>\n`)
     }
-  } else if (existing && lacksComplexity(existing) && complexity) {
+  } else if (reused && lacksComplexity(reused) && complexity) {
     // A run that was cut can leave it without its label. It may also have been taken off, so it is said and not written (#1579)
     io.stdout(`spawn: ${show(story)} already existed and has no complexity label. Set the one of the SRS with: workflow-cli.sh retag ${story} ${complexity}\n`)
   }

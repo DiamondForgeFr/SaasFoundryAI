@@ -137,6 +137,8 @@ class FakeBoard {
   prefix = ''
   /** What the next Story creation answers besides the ticket: `incomplete`, or a number that cannot be read. */
   answer: { childNumber?: string; incomplete?: string } = {}
+  /** What the tool says of the complexity label of every ticket. GitHub says nothing. */
+  saidComplexity: string | null | undefined
   writes = 0
   private next = 10
 
@@ -182,6 +184,7 @@ class FakeBoard {
     const links = (text: string): string[] => [...new Set((text.match(/https?:\/\/[^\][()<>\s]+/g) ?? []).map((link) => link.replace(/[.,;]+$/, '')))]
     const record = (issue: Issue): ExistingSrsTicket => ({
       number: issue.number,
+      ...(this.saidComplexity === undefined ? {} : { complexity: this.saidComplexity }),
       title: issue.title,
       body: issue.body,
       state: issue.state,
@@ -767,6 +770,21 @@ describe('sf srs spawn --amendment (#1445)', () => {
   })
 
   describe('a Story recovered after a lost create response', () => {
+    // #1579 — only a tool that says the level of a ticket: GitHub does not
+    it.each([[null], [undefined]])('is named by the same run when it has no complexity label (%s)', async (complexity) => {
+      await spawnedV1()
+      await amendRouting()
+      board.loseNextCreateResponse = true
+      board.saidComplexity = complexity
+
+      await expect(spawnAmendment({ complexity: 'medium' })).resolves.toBe(0)
+
+      const story = board.amendmentStories()[0].number
+      const said = `has no complexity label. Set the one of the SRS with: workflow-cli.sh retag ${story} medium\n`
+      expect(board.drain().includes(said)).toBe(complexity === null)
+      expect(board.complexities.has(story)).toBe(false)
+    })
+
     it('that cannot be linked under the Epic ends in exit 8 with the message of the link, not a stack trace', async () => {
       await spawnedV1()
       await amendRouting()

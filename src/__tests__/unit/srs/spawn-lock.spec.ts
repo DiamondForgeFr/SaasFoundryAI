@@ -1,5 +1,5 @@
 import { spawn } from 'child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'fs'
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'os'
 import path from 'path'
 import { pathToFileURL } from 'url'
@@ -39,7 +39,7 @@ describe('the lock of a spawn', () => {
   it('holds the id of the process, refuses another run, and goes away', () => {
     const lock = takeSpawnLock(clone)
     expect(readFileSync(file, 'utf8')).toBe(`${process.pid}\n`)
-    expect(takeSpawnLock(clone)).toEqual({ heldBy: { pid: process.pid, file } })
+    expect(takeSpawnLock(clone)).toEqual({ heldBy: { pid: process.pid, files: [file] } })
 
     release(lock)
 
@@ -53,7 +53,7 @@ describe('the lock of a spawn', () => {
     git('worktree', 'add', '--quiet', path.join(root, 'other'))
     const lock = takeSpawnLock(path.join(root, 'other'))
 
-    expect(takeSpawnLock(clone)).toEqual({ heldBy: { pid: process.pid, file } })
+    expect(takeSpawnLock(clone)).toEqual({ heldBy: { pid: process.pid, files: [file] } })
     release(lock)
   })
 
@@ -76,14 +76,14 @@ describe('the lock of a spawn', () => {
   ])('is not taken over with %s', (_name, text, age) => {
     hold(text, age)
 
-    expect(takeSpawnLock(clone)).toEqual({ heldBy: { pid: undefined, file } })
+    expect(takeSpawnLock(clone)).toEqual({ heldBy: { pid: undefined, files: [file] } })
     expect(readFileSync(file, 'utf8')).toBe(text)
   })
 
   it('a folder in its place is refused, and stays', () => {
     mkdirSync(file, { recursive: true })
 
-    expect(takeSpawnLock(clone)).toEqual({ heldBy: { pid: undefined, file } })
+    expect(takeSpawnLock(clone)).toEqual({ heldBy: { pid: undefined, files: [file] } })
     expect(existsSync(file)).toBe(true)
   })
 
@@ -96,17 +96,73 @@ describe('the lock of a spawn', () => {
     expect(readFileSync(file, 'utf8')).toBe(`${GONE}\n`)
   })
 
-  it('while another run judges a lock, this one waits for no answer and takes nothing', () => {
+  it('a takeover that is there, however old, is refused with both files, and none is removed', () => {
     hold(`${GONE}\n`)
-    writeFileSync(`${file}.takeover`, '1\n')
-    expect(takeSpawnLock(clone)).toEqual({ heldBy: { file } })
+    const takeover = `${file}.takeover`
+    writeFileSync(takeover, '1\n')
+    utimesSync(takeover, 1, 1)
 
-    const old = Date.now() / 1000 - 60
-    utimesSync(`${file}.takeover`, old, old)
-    release(takeSpawnLock(clone))
-    expect(readdirSync(folder)).toEqual([])
+    expect(takeSpawnLock(clone)).toEqual({ heldBy: { files: [file, takeover] } })
+    expect(readdirSync(folder).sort()).toEqual([SPAWN_LOCK, `${SPAWN_LOCK}.takeover`])
   })
 
+  it('a lock written just after the dead one was removed by another run stays, and is refused', () => {
+    hold(`${GONE}\n`)
+    const read = fs.readFileSync
+    let reads = 0
+    const live = `${process.ppid}\n`
+    const spy = jest.spyOn(fs, 'readFileSync').mockImplementation(((from: string, ...rest: []) => {
+      if (from !== file || ++reads !== 2) return read(from, ...rest)
+      // This run holds the takeover and reads again: the dead lock is gone, and the live one comes between that read and what follows
+      rmSync(file)
+      try {
+        return read(from, ...rest)
+      } finally {
+        writeFileSync(file, live)
+      }
+    }) as typeof fs.readFileSync)
+    try {
+      expect(takeSpawnLock(clone)).toEqual({ heldBy: { pid: process.ppid, files: [file] } })
+    } finally {
+      spy.mockRestore()
+    }
+
+    expect(reads).toBeGreaterThan(2)
+    expect(readFileSync(file, 'utf8')).toBe(live)
+    expect(readdirSync(folder)).toEqual([SPAWN_LOCK])
+  })
+
+  it('a Git that prints back an option it does not know leaves no folder in the project', () => {
+    const real = String(execFileSync('/usr/bin/which', ['git'], { encoding: 'utf8' })).trim()
+    const bin = path.join(root, 'bin')
+    mkdirSync(bin)
+    // As before 2.31: an unknown option of rev-parse is an answer like another
+    writeFileSync(
+      path.join(bin, 'git'),
+      `#!/bin/bash\necho asked >> '${path.join(root, 'asked')}'\nargs=()\nfor each in "$@"; do\n  case "$each" in --path-format=*) printf '%s\\n' "$each" ;; *) args+=("$each") ;; esac\ndone\nexec '${real}' "\${args[@]}"\n`,
+      { mode: 0o755 }
+    )
+    mkdirSync(path.join(clone, 'sub'))
+    // In a process of its own: a PATH set in here does not reach a command the code starts
+    const script = path.join(root, 'held.ts')
+    writeFileSync(
+      script,
+      `import { existsSync } from 'node:fs'
+import { takeSpawnLock } from ${JSON.stringify(path.resolve(__dirname, '../../../srs/spawn/lock.ts'))}
+const lock = takeSpawnLock()
+process.stdout.write(existsSync(${JSON.stringify(file)}) ? 'held' : 'elsewhere')
+if (lock && 'release' in lock) lock.release()
+`
+    )
+    for (const cwd of [clone, path.join(clone, 'sub')]) {
+      const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` }
+      const said = execFileSync(process.execPath, ['--import', pathToFileURL(require.resolve('tsx')).href, script], { cwd, env, encoding: 'utf8' })
+      expect(String(said)).toBe('held')
+    }
+
+    expect(readFileSync(path.join(root, 'asked'), 'utf8').split('\n')).toHaveLength(3)
+    expect([readdirSync(clone).sort(), readdirSync(path.join(clone, 'sub'))]).toEqual([['.git', 'sub'], []])
+  })
   it('there is none outside a clone, and one that cannot be written says so', () => {
     mkdirSync(path.join(root, 'plain'))
     expect(takeSpawnLock(path.join(root, 'plain'))).toBeUndefined()

@@ -265,7 +265,8 @@ Before creating anything, `spawn` searches the repository for tickets that alrea
 [Stories from the SRS](/skills/tool-skills#stories-from-the-srs).
 
 One `spawn` at a time writes in a clone, its worktrees included: a second one stops with exit `10`, creates nothing and names the lock, `saasfoundry/srs-spawn.lock` in the Git folder. The lock of a
-run that was killed is taken over. A dry run takes no lock, and a lock says nothing of another clone: do not spawn one version from two clones at once.
+run that was killed is taken over; if the message still comes back when no spawn runs, remove the files it names. A dry run takes no lock, and a lock says nothing of another clone: do not spawn one
+version from two clones at once.
 
 `spawn` reuses the ticket that already carries an FR's canonical page, with or without `--reconciliation-plan`. A closed ticket is reused as it is and never reopened, a ticket closed as not planned
 (how a duplicate is closed) is ignored, and an FR with no ticket is created. Two candidates for one FR, a ticket whose title names the FR id but links another page, or a candidate that belongs to

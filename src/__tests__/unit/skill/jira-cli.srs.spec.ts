@@ -191,7 +191,7 @@ describe('inspect-srs-tickets: what already holds an FR', () => {
 
   it.each([
     ['Epics', 'project = "PROJ" AND issuetype'],
-    ['Stories of an Epic', 'parent = "PROJ-9"']
+    ['Stories of the Epics', 'parent in ("PROJ-9")']
   ])('the search of the %s fails: exit 1, and nothing on stdout', async (_name, start) => {
     const site = siteWith({ 'PROJ-9': issue(EPIC, { description: doc(PAGE) }) })
     site.onSearch = ({ asked, answer }) => (asked?.jql.startsWith(start) ? 500 : answer())
@@ -200,6 +200,31 @@ describe('inspect-srs-tickets: what already holds an FR', () => {
 
     expect([run.code, run.stdout]).toEqual([1, ''])
     expect(run.stderr).toContain(FAILED)
+  })
+
+  it('the children of many Epics are asked in few searches, every page of each one, or the command fails', async () => {
+    const many = Array.from({ length: 400 }, (_, index) => 100 + index)
+    const site = siteWith({
+      ...Object.fromEntries(many.map((number) => [`PROJ-${number}`, issue(EPIC, { description: doc(PAGE) })])),
+      // They are on the second page of the first and of the last search
+      ...Object.fromEntries(Array.from({ length: 110 }, (_, index) => [`PROJ-${600 + index}`, issue(STORY, { parent: 'PROJ-100' })])),
+      'PROJ-900': issue(STORY, { parent: 'PROJ-100', description: doc(PAGE) }),
+      'PROJ-901': issue(STORY, { parent: 'PROJ-499', description: doc(PAGE) })
+    })
+
+    const run = await inspect(site, '--no-parent')
+
+    expect([run.code, run.stderr]).toEqual([0, ''])
+    expect(numbers(run)).toEqual([...many.map((number) => `PROJ-${number}`), 'PROJ-900', 'PROJ-901'])
+    const parents = searches(run).filter(({ jql }) => jql.startsWith('parent in'))
+    expect(parents.map(({ jql }) => jql.split(',').length)).toEqual([50, 50, 50, 50, 50, 50, 50, 50, 50])
+    // 1 for the text, 5 pages of Epics and 17 reads, 9 pages of children and 5 reads. One search for each Epic made it more than 400
+    expect(run.requests).toHaveLength(37)
+
+    site.onSearch = ({ asked, answer }) => (asked?.jql.startsWith('parent in') && asked.nextPageToken ? 500 : answer())
+    const cut = await inspect(site, '--no-parent')
+    expect([cut.code, cut.stdout]).toEqual([1, ''])
+    expect(cut.stderr).toContain(FAILED)
   })
 
   it('says the level of the complexity label, whatever its case', async () => {

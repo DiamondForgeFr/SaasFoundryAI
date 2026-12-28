@@ -16,6 +16,8 @@
 JIRA_SRS_BATCH=25
 # How many FRs one search asks for
 JIRA_SRS_FRS=20
+# How many Epics one search asks the children of
+JIRA_SRS_PARENTS=50
 JIRA_SRS_FIELDS='"summary","description","status","labels","parent","issuetype","project"'
 
 # On stdin, an FR id then the address of its page, a line each. The identity of a page is the one of github-projects-cli.sh: the id Notion gives it, which
@@ -74,8 +76,9 @@ JIRA_SRS_TICKET_JQ="$JIRA_DRIFT_JQ"'
       }
     | if .ticket.state == "CLOSED" then .ticket.stateReason = "completed" else . end;'
 
-# The Epics whose children are read, one on each line, then "end". The children of the parent are searched already
-JIRA_SRS_EPICS_JQ='.parent as $parent | ([.read[][] | select(.named and .ticket.issueType == "sf-epic" and (.away | not)) | .ticket.number | select(. != $parent)] | unique | .[]), "end"'
+# The Epics whose children are read, some on each line as they stand inside a JSON string, then "end". The children of the parent are searched already
+JIRA_SRS_EPICS_JQ='.parent as $parent | .size as $size | ([.read[][] | select(.named and .ticket.issueType == "sf-epic" and (.away | not)) | .ticket.number | select(. != $parent)] | unique)
+  | (range(0; length; $size) as $from | .[$from:$from + $size] | map("\\\"" + . + "\\\"") | join(",")), "end"'
 
 # The ids to read, some on each line, then "end", which tells no id from a jq that gave nothing
 JIRA_SRS_IDS_JQ='.size as $size | ([.ids[] | strings, (arrays | .[] | if type == "array" then .[] else . end)] | unique) - [.read[][].id]
@@ -184,12 +187,12 @@ jira_inspect_srs() {
   jira_srs_read_all "$own$found"
 
   # The Stories of the Epics that link one of the pages, whatever id their FR had when they were created
-  epics="$(printf '%s' "{\"parent\":$([[ -n "$parent" ]] && printf '"%s"' "$parent" || printf null),\"read\":[${read#,}]}" | jq -r "$JIRA_SRS_EPICS_JQ" 2>/dev/null)" || epics=''
+  epics="$(printf '%s' "{\"size\":$JIRA_SRS_PARENTS,\"parent\":$([[ -n "$parent" ]] && printf '"%s"' "$parent" || printf null),\"read\":[${read#,}]}" | jq -r "$JIRA_SRS_EPICS_JQ" 2>/dev/null)" || epics=''
   [[ "$epics" == end || "$epics" == *$'\n'end ]] || jira_die "the Epics could not be told (jq failed)"
   found='null'
   while IFS= read -r epic; do
     [[ "$epic" != end ]] || break
-    jira_search "parent = \\\"$epic\\\" ORDER BY key" '"id"' '' '.id | id'
+    jira_search "parent in ($epic) ORDER BY key" '"id"' '' '.id | id'
     found+=",$JIRA_FOUND"
   done < <(printf '%s\n' "$epics")
   jira_srs_read_all "$found"
