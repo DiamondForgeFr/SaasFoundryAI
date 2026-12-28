@@ -122,22 +122,25 @@ jira_only_reads() {
   return 1
 }
 
-# The creation of a project. It is sent once whatever the answer, a 429 included: Jira would refuse the second one for the key the first one took, and that
-# would read as "nothing was created" (#1581).
-jira_creates_project() {
+# The creation and the removal of a project (#1581). Each is sent once whatever the answer, a 429 included. Jira would refuse a second creation for the key
+# the first one took, and that would read as "nothing was created". A removal is proved right just before it is sent, and a wait would undo that proof.
+jira_sent_once() {
   case "$1 $2" in
-    "POST /rest/api/3/project" | "POST /rest/api/3/project?"*) return 0 ;;
+    "POST /rest/api/3/project" | "POST /rest/api/3/project?"* | "DELETE /rest/api/3/project/"*) return 0 ;;
   esac
   return 1
 }
 
-# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Four never are, since the first one may have been
-# applied: a ticket or a comment would be there twice (lib/tickets.sh looks for the ticket instead), and Jira refuses the second move, which would read as
-# "not made" (lib/move.sh reads the ticket instead).
+# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Some never are, since the first one may have been
+# applied: a ticket or a comment would be there twice (lib/tickets.sh looks for the ticket instead), Jira refuses the second move, which would read as
+# "not made" (lib/move.sh reads the ticket instead), and it refuses a second status of the same name or the same version of a workflow.
 jira_may_resend() {
   jira_only_reads "$1" "$2" && return 0
-  jira_creates_project "$1" "$2" && return 1
+  jira_sent_once "$1" "$2" && return 1
   [[ -z "$JIRA_ONCE" ]] || return 1
+  case "$1 $2" in
+    "POST /rest/api/3/statuses" | "POST /rest/api/3/workflows/update") return 1 ;;
+  esac
   case "$2" in
     /rest/api/3/issue | /rest/api/3/issue\?* | */comment | */transitions) return 1 ;;
   esac
@@ -174,7 +177,7 @@ jira_request() {
       jira_give_up "Jira is unavailable (HTTP 503): the $method was not sent again, since it may have been applied. Check in Jira before retrying."
       return 1
     fi
-    [[ -z "$JIRA_ONCE" ]] && ! jira_creates_project "$method" "$path" || break
+    [[ -z "$JIRA_ONCE" ]] && ! jira_sent_once "$method" "$path" || break
     [[ "$retries" -lt "$JIRA_MAX_RETRIES" ]] || break
     delay="$(jira_retry_delay "$((retries + 1))")"
     [[ $((waited + delay)) -le "$JIRA_MAX_WAIT" ]] || break

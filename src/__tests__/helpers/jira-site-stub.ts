@@ -149,6 +149,16 @@ export interface Site {
   answers: Record<string, SiteAnswer>
   /** The most fields one page of a create screen holds, whatever is asked. */
   pageSize: number
+  /**
+   * A site whose project is made during the run (#1581, `jira-new-project.ts`): it answers every call but the ones about the accounts, writes included, and
+   * none comes from a file. One that throws fails the run, as a write no spec allows.
+   */
+  live?: (request: LiveRequest) => SiteAnswer
+}
+export interface LiveRequest {
+  method: string
+  url: URL
+  body: unknown
 }
 
 const STATUSES = {
@@ -719,8 +729,34 @@ export interface Sandbox {
 const textOf = (answer: SiteAnswer): string => (typeof answer === 'number' ? JSON.stringify(PERSONAL) : 'raw' in answer ? answer.raw : JSON.stringify(answer.body))
 const insteadOf = (site: Site, request: string): SiteAnswer | undefined => Object.entries(site.answers).find(([start]) => request.startsWith(start))?.[1]
 
+/** What Jira says of a key that is held, whoever holds it: a translated text with the name of the other project (P4 of the live checks of #1581). */
+export const KEY_HELD = 'Le projet Voisin factice utilise cette cle'
+
+/** Whether a key and a name are free. Both answer 200 whatever they say, and the name comes back as a text that is not JSON, as on a real site. */
+function validation(site: Site, url: URL): SiteAnswer | undefined {
+  if (url.pathname === '/rest/api/3/projectvalidate/key') {
+    const held = (site.taken?.keys ?? []).includes(url.searchParams.get('key') ?? '')
+    return { body: { errorMessages: [], errors: held ? { projectKey: KEY_HELD } : {} } }
+  }
+  if (url.pathname === '/rest/api/3/projectvalidate/validProjectName') {
+    const name = url.searchParams.get('name') ?? ''
+    return { raw: (site.taken?.names ?? []).includes(name) ? `${name} 2` : name }
+  }
+  return undefined
+}
+
 function answerRequest(site: Site, method: string, at: string, body: string, refuse: (request: string) => void): SiteAnswer {
   const request = `${method} ${at}`
+  if (site.live) {
+    try {
+      return (
+        insteadOf(site, request) ?? validation(site, new URL(at, 'http://localhost')) ?? site.live({ method, url: new URL(at, 'http://localhost'), body: body === '' ? undefined : JSON.parse(body) })
+      )
+    } catch (error) {
+      refuse(`${request}: ${(error as Error).message}`)
+      return 400
+    }
+  }
   const search = request === 'POST /rest/api/3/search/jql'
   if (method !== 'GET' && !search && !site.writes[request]) {
     refuse(request)
@@ -742,15 +778,8 @@ function answerRequest(site: Site, method: string, at: string, body: string, ref
     }
   }
   const url = new URL(at, 'http://localhost')
-  // Both answer 200 whatever they say, as Atlassian documents them
-  if (url.pathname === '/rest/api/3/projectvalidate/key') {
-    const held = (site.taken?.keys ?? []).includes(url.searchParams.get('key') ?? '')
-    return { body: { errorMessages: [], errors: held ? { projectKey: 'Message localise' } : {} } }
-  }
-  if (url.pathname === '/rest/api/3/projectvalidate/validProjectName') {
-    const name = url.searchParams.get('name') ?? ''
-    return { body: (site.taken?.names ?? []).includes(name) ? `${name} 2` : name }
-  }
+  const judged = validation(site, url)
+  if (judged !== undefined) return judged
   const commented = /^\/rest\/api\/3\/issue\/([^/]+)\/comment$/.exec(url.pathname)?.[1]
   if (commented !== undefined) return commentPage(site, commented, url.searchParams)
   const key = /^\/rest\/api\/3\/issue\/([^/]+)$/.exec(url.pathname)?.[1]
@@ -779,7 +808,7 @@ export async function buildSandbox(): Promise<Sandbox> {
       s.running.calls += 1
       const event = site.before?.(s.running.calls, site, `${method} ${at}`) ?? undefined
       // A write no spec allows is refused, whatever was to happen to the call
-      const answer = !event || event.applied || (method !== 'GET' && !site.writes[`${method} ${at}`]) ? answerRequest(site, method, at, body, refuse) : 500
+      const answer = !event || event.applied || (method !== 'GET' && !site.live && !site.writes[`${method} ${at}`]) ? answerRequest(site, method, at, body, refuse) : 500
       const given = event ? event.gives : answer
       if (typeof given === 'string') {
         if (given !== 'lost') s.running.end?.(given)
@@ -870,6 +899,7 @@ async function publish(s: Sandbox, site: Site): Promise<void> {
     const rights = { ADMINISTER: { id: '0', key: 'ADMINISTER', name: 'Droit factice', type: 'GLOBAL', havePermission: who === 'setup' } }
     answerTo(who, 'GET /rest/api/3/mypermissions?permissions=ADMINISTER', { permissions: rights })
   }
+  if (site.live) return
 
   const permission = (names: string[]): unknown => ({
     permissions: Object.fromEntries(names.map((key) => [key, { id: '1', key, name: 'Droit factice', type: 'PROJECT', havePermission: site.permissions[key] }]))
