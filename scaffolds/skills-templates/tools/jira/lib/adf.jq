@@ -651,7 +651,8 @@ def adf_unwritten:
 # whose name the new text still says.
 def adf_over:
   def marked($mark): [recurse(adf_children[]) | objects | select(any(.marks | arrays | .[] | objects; .type == $mark)) | .text | strings | split(" ") | join("")] | join("") | length;
-  def links: recurse(adf_children[]) | objects | .marks | arrays | .[] | objects | select(.type == "link") | .attrs | objects | .href | strings;
+  # The addresses of the links, one for each link: the texts of one link that differ by a mark are one
+  def links: recurse(adf_children[]) | objects | [adf_children[] | [objects | .marks | arrays | .[] | objects | select(.type == "link") | .attrs | objects | .href | strings] | .[0]] | adf_runs(.) | .[0] | strings;
   # What a node reads as, one text for each block to_adf makes of it: a paragraph with an empty line in it is two
   def pieces: [.] | adf_reads | if any(.[]; contains("\n\n")) then join("\n\n") | to_adf.content | adf_reads else . end;
   (reduce (.held | if . == null then empty else adf_children[] end) as $node ({}; ($node | pieces) as $as | if $as == [] then . else .[$as | tojson] += [$node] end)) as $kept
@@ -676,8 +677,10 @@ def adf_over:
      lost: ([
        ($gone | adf_unwritten),
        (("strong", "code") as $mark | select(($gone | marked($mark)) > ($again | marked($mark))) | $mark),
-       ($gone | links | select(. as $href | all($links[]; . != $href)) | adf_address | select(. != "") as $name
-         | select($said | split($name) | any(.[1:][]; test("\\A[0-9A-Za-z/?#=&_-]") | not)) | "link")] | unique)};
+       ([$gone | links] | group_by(.)[] | length as $had | .[0] as $href | ($href | adf_address | select(. != "")) as $name
+         | ([$links[] | select(. == $href)] | length) as $has
+         # The new text names it more often than it links to it: one of the names was a link
+         | select($had > $has and ([$said | split($name) | .[1:][] | select(test("\\A[0-9A-Za-z/?#=&_-]") | not)] | length) > $has) | "link")] | unique)};
 
 # A document without the ids an editor gives its nodes: two of them are the same when these are.
 def adf_plain:

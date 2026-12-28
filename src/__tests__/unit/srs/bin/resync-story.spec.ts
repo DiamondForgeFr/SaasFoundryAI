@@ -1022,7 +1022,7 @@ describe('sf srs resync-story', () => {
 
       expect((await resync()).code).toBe(0)
 
-      expect(lastComment()).toContain('marks of Markdown were typed in its description (a line of three backticks, a "1.")')
+      expect(lastComment()).toContain('marks of Markdown typed in it (a line of three backticks, a "1.") would become code or a list, and two lists that follow each other would become one')
       expect(board.writes.map(({ kind }) => kind)).toEqual(['comment'])
     })
 

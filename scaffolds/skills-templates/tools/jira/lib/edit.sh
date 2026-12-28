@@ -95,7 +95,7 @@ jira_edit_command() {
     locked\ *)
       answer="${answer%%$'\n'*}"
       answer="${answer#locked }"
-      [[ "$answer" != markdown ]] || jira_refuse_creation "the description of $ticket would not read the same once it is written again (markdown): marks of Markdown were typed in it in Jira, such as a line of three backticks or a \`1.\`" "Take them out in Jira, or edit it there. A comment can say what to change: $JIRA_WORKFLOW_CLI comment $ticket <file|->"
+      [[ "$answer" != markdown ]] || jira_refuse_creation "the description of $ticket would not read the same once it is written again (markdown): marks of Markdown were typed in it in Jira, such as a line of three backticks or a \`1.\`, or two lists follow each other" "Take them out in Jira, or edit it there. A comment can say what to change: $JIRA_WORKFLOW_CLI comment $ticket <file|->"
       jira_refuse_creation "the description of $ticket holds what this adapter cannot write again ($answer), and a rewrite would destroy it" "Edit it in Jira. A comment can say what to change: $JIRA_WORKFLOW_CLI comment $ticket <file|->"
       ;;
     long\ *)

@@ -77,7 +77,7 @@ tool that gives none (GitHub).
 - `edit-ticket --check` makes every check of the write and sends nothing. Exit `0`: it would be taken. When it would take away something no Markdown says, a second line of stdout names it,
   `Loses: <kind>, <kind>` (letters only: `alignment`, `em`, `link`…). A re-sync then only comments. Exit `2`: refused, with the reason on stderr. Anything else: the ticket could not be read.
 - `get-ticket --json` gives `bodyLocked`, the kinds (letters only) a rewrite would destroy in the description, and leaves the field out when there is none. `markdown` is the one with a meaning of its
-  own: marks of Markdown typed in the description would make another text of it. `edit-ticket` refuses these with exit `2`.
+  own: marks of Markdown typed in the description, or two lists that follow each other, would make another text of it. `edit-ticket` refuses these with exit `2`.
 
 `list-incomplete-children` on Jira exits `1`, with nothing on stdout, whenever a child could be missing: a page that was not read whole, a list of the tickets this clone just created
 (`saasfoundry/jira-created` in its Git folder) that is there and cannot be read, a line of that list that is not `<id> <key> <time>` (remove it once you looked in Jira), or a clone Git does not open.

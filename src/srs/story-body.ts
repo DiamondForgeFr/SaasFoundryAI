@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { STORY_HEADINGS, StorySection, storyTicketSections } from '../builders/srs/templates/tickets/story.tpl'
 import { Complexity, isComplexity } from '../builders/srs/types'
+import { nestedCodeLines, plainCodeLines } from './code-lines'
 import { StoryFromPages } from './spawn/story-spec'
 
 // The body of a Story, as a model (#1057). Spawn writes a Story from an FR page; once the FR is amended, `sf srs resync-story`
@@ -76,6 +77,8 @@ export interface ParsedBody {
   preamble: string
   sections: BodySection[]
   marker?: StoryMarker
+  /** The heading of the section that words typed below the marker are read in, for a tool with its own text form. */
+  belowMarker?: string
 }
 
 function trimBlankLines(lines: string[]): string {
@@ -90,33 +93,33 @@ function trimBlankLines(lines: string[]): string {
  * Reads a body as a preamble and its level-2 sections. A `## ` inside a code fence starts no section, and the marker line,
  * wherever it stands outside a fence, is taken out of the text and returned apart. The ticket's own line endings are dropped.
  *
- * `joined`: for a tool that gives a text back in a form of its own, where blank lines never follow each other (#1579). What is typed
+ * `ownForm`: for a tool that gives a text back in a form of its own (#1579). A fence is then seen behind a list marker too: the hashes on
+ * GitHub were made without. And blank lines never follow each other in it. What is typed
  * below the marker is then joined to the section above by one blank line, as the tool gives it back once it is written: with the ones
  * the marker leaves, its hash would change between two runs, and the same comment would be posted twice. GitHub keeps every blank line
  * it is sent, so its hash does not move, and there nothing is joined.
  */
-export function parseStoryBody(body: string, joined = false): ParsedBody {
+export function parseStoryBody(body: string, ownForm = false): ParsedBody {
   const preamble: string[] = []
   const sections: Array<{ heading: string; lines: string[] }> = []
   let marker: StoryMarker | undefined
-  let fence: { char: string; length: number } | undefined
+  const isCode = ownForm ? nestedCodeLines() : plainCodeLines()
   let cut = false
+  let below = false
+  let belowMarker: string | undefined
   for (const line of body.replace(/\r\n?/g, '\n').split('\n')) {
-    const fenced = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
-    if (fence) {
-      if (fenced && fenced[1][0] === fence.char && fenced[1].length >= fence.length && fenced[2].trim() === '') fence = undefined
-    } else if (fenced && !(fenced[1][0] === '`' && fenced[2].includes('`'))) {
-      fence = { char: fenced[1][0], length: fenced[1].length }
-    } else {
+    if (!isCode(line)) {
       const found = parseMarker(line)
       if (found) {
         marker = found
-        cut = joined
+        cut = ownForm
+        below = ownForm
         continue
       }
       const heading = /^##(?!#)[ \t]+(.*\S)[ \t]*$/.exec(line)
       if (heading) {
         sections.push({ heading: heading[1], lines: [] })
+        below = false
         continue
       }
     }
@@ -124,8 +127,14 @@ export function parseStoryBody(body: string, joined = false): ParsedBody {
     if (cut && line.trim() === '' && (into.length === 0 || into[into.length - 1].trim() === '')) continue
     cut = false
     into.push(line)
+    if (below && line.trim() !== '') belowMarker ??= sections[sections.length - 1]?.heading
   }
-  return { preamble: trimBlankLines(preamble), sections: sections.map((section) => ({ heading: section.heading, text: trimBlankLines(section.lines) })), marker }
+  return {
+    preamble: trimBlankLines(preamble),
+    sections: sections.map((section) => ({ heading: section.heading, text: trimBlankLines(section.lines) })),
+    marker,
+    ...(belowMarker !== undefined ? { belowMarker } : {})
+  }
 }
 
 export function renderStoryBody(parsed: ParsedBody): string {
@@ -265,6 +274,8 @@ export interface BodySync {
   fields: FieldResult[]
   /** The marker the ticket carries now. */
   marker?: StoryMarker
+  /** The heading of the section that words typed below the marker are read in, for a tool with its own text form. */
+  belowMarker?: string
   /** The title after the sync: the ticket's own when nothing is rewritten. */
   title: string
   /** The body after the sync, in the ticket's own text when nothing is rewritten. */

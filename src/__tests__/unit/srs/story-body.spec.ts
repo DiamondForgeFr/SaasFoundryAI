@@ -150,6 +150,46 @@ describe('what is typed below the marker', () => {
   })
 })
 
+// A fence behind a list marker (#1622, second review): its closing line was taken for an opening one, which hid all that follows it
+describe('a block of code in a list', () => {
+  const fresh = (own: boolean) => ({ ...freshStory(FR.id, storyOf()), ...(own ? { heldTitle: `${FR.id}: x` } : {}) })
+  const shapes: Array<[string, string]> = [
+    ['a dash', '- ```\n  a\n  ```'],
+    ['a number and a language', '1. ```bash\n   a\n   ```\n2. then'],
+    ['a wide number', '10. ```\n    a\n    ```'],
+    ['an item in an item', '- a\n  - ```\n    a\n    ```\n- b'],
+    ['two markers on a line', '- 1. ```\n     a\n     ```'],
+    ['a list in a quote', '> - ```\n>   a\n>   ```'],
+    ['a second paragraph of an item', '10. a\n\n    ```\n    a\n    ```'],
+    ['a block that ends with its item', '- ```\n  a']
+  ]
+
+  it.each(shapes)('hides nothing below it, for a tool with its own text form: %s', (_name, list) => {
+    const { sections, marker } = parseStoryBody(`## Notes\n\n${list}\n\n## More\n\nx\n\n${formatMarker({ frId: FR.id, hashes: {} })}`, true)
+    expect(sections).toEqual([
+      { heading: 'Notes', text: list },
+      { heading: 'More', text: 'x' }
+    ])
+    expect(marker?.frId).toBe(FR.id)
+  })
+
+  it.each(shapes)('leaves one marker after a rewrite, with the old one quoted as it was: %s', (_name, list) => {
+    const now = fresh(true)
+    const old = { ...now, sections: now.sections.map((section) => ({ ...section, content: `${section.content} before` })) }
+    const quoted = `## Notes\n\n${list.replace(/^((?: |> )* *)a$/m, (_all, indent: string) => `${indent}${formatMarker({ frId: 'FR-X-1', hashes: {} })}`)}`
+    const { body, fields } = syncStoryBody({ title: old.heldTitle!, body: `${quoted}\n\n${spawnedBody({ ...storyOf() })}` }, now)
+    expect(fields.length).toBeGreaterThan(0)
+    expect(body.split('\n').filter((line) => line.startsWith('<!-- sf-srs-story:'))).toHaveLength(1)
+    expect(body.startsWith(quoted)).toBe(true)
+  })
+
+  // What GitHub reads stays what it was: the hashes of the Stories that exist depend on it
+  it('is read on GitHub as it always was', () => {
+    const { sections } = parseStoryBody('## Notes\n\n- ```\n  a\n  ```\n\n## More\n\nx')
+    expect(sections).toEqual([{ heading: 'Notes', text: '- ```\n  a\n  ```\n\n## More\n\nx' }])
+  })
+})
+
 describe('a title a tool gives back its own way', () => {
   const raw = { ...freshStory(FR.id, storyOf()), title: `${FR.id}: a\tb\u200bc\u2028d` }
   const spawned = (fresh: typeof raw): string => `## Notes\n\n${formatMarker(markerOf(fresh))}`
