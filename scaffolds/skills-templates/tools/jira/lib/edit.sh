@@ -19,7 +19,7 @@ JIRA_EDIT_USAGE='edit-ticket <ticket> [--title <title>] [--body-file <file|->] [
 JIRA_EDIT_JQ="$JIRA_COUNT_JQ"'
   .ticket as $held
   | (if .title == null or .title == $held.summary then null else .title end) as $title
-  | (if .body == null or (.body | to_markdown) == $held.body then null else .body end) as $sent
+  | (if .body == null or (.body | adf_reading) == ($held.description | adf_reading) then null else .body end) as $sent
   | (if $sent == null then null else {held: $held.description, $sent} | adf_over end) as $new
   | if $sent != null and $held.locked != [] then "locked \($held.locked | join(", "))\n"
     elif $new != null and ($new.doc | counted) > $limit then "long \($new.doc | counted)\n"
@@ -37,7 +37,7 @@ jira_read_content() {
 # jira_holds <title as JSON> <ADF of the text>: whether _content, just read, says both. An empty one was not asked for
 jira_holds() {
   [[ "$(printf '%s' "{\"ticket\":$_content,\"title\":${1:-null},\"body\":${2:-null}}" | jq -r -L "$JIRA_LIB_DIR" "$JIRA_ADF"'
-    (.title == null or .title == .ticket.summary) and (.body == null or (.body | to_markdown) == .ticket.body)' 2>/dev/null)" == true ]]
+    (.title == null or .title == .ticket.summary) and (.body == null or (.body | adf_reading) == (.ticket.description | adf_reading))' 2>/dev/null)" == true ]]
 }
 
 jira_edit_command() {
@@ -77,6 +77,7 @@ jira_edit_command() {
   what="${has_title:+title}${has_title:+${has_body:+ and }}${has_body:+body}"
 
   jira_resolve_credentials
+  jira_own_links
   JIRA_FACT_INCLUDE="$JIRA_ADF"
   JIRA_DIE_NOTE="$ticket was not read. $JIRA_NOT_DONE"
   jira_read_content "$ticket"
@@ -93,7 +94,9 @@ jira_edit_command() {
       ;;
     locked\ *)
       answer="${answer%%$'\n'*}"
-      jira_refuse_creation "the description of $ticket holds what this adapter cannot write again (${answer#locked }), and a rewrite would destroy it" "Edit it in Jira. A comment can say what to change: $JIRA_WORKFLOW_CLI comment $ticket <file|->"
+      answer="${answer#locked }"
+      [[ "$answer" != markdown ]] || jira_refuse_creation "the description of $ticket would not read the same once it is written again (markdown): marks of Markdown were typed in it in Jira, such as a line of three backticks or a \`1.\`" "Take them out in Jira, or edit it there. A comment can say what to change: $JIRA_WORKFLOW_CLI comment $ticket <file|->"
+      jira_refuse_creation "the description of $ticket holds what this adapter cannot write again ($answer), and a rewrite would destroy it" "Edit it in Jira. A comment can say what to change: $JIRA_WORKFLOW_CLI comment $ticket <file|->"
       ;;
     long\ *)
       answer="${answer%%$'\n'*}"
@@ -101,13 +104,15 @@ jira_edit_command() {
       ;;
     *) jira_refuse_creation "the change could not be prepared (jq failed)" ;;
   esac
-  if [[ -n "$check" ]]; then
-    printf '%b✓ %s of %s can be rewritten%b\n' "$GREEN" "$what" "$ticket" "$NC"
-    return 0
-  fi
   request="${answer#*$'\n'}"
   lost="${request%%$'\n'*}" request="${request#*$'\n'}"
-  [[ -z "$lost" ]] || printf 'Notice: the text that is replaced had a look the new one cannot have (%s). The history of %s in Jira keeps it.\n' "$lost" "$ticket" >&2
+  if [[ -n "$check" ]]; then
+    printf '%b✓ %s of %s can be rewritten%b\n' "$GREEN" "$what" "$ticket" "$NC"
+    # For a caller, one line with names of lib/adf.jq: what the write would take away, and only say
+    [[ -z "$lost" ]] || printf 'Loses: %s\n' "$lost"
+    return 0
+  fi
+  [[ -z "$lost" ]] || printf 'Notice: the text that is replaced had what the new one cannot have (%s). The history of %s in Jira keeps it.\n' "$lost" "$ticket" >&2
 
   jira_may_have_written "it is not known whether the $what of $ticket was rewritten."
   # Exit 2 would say that nothing was sent
@@ -127,6 +132,11 @@ jira_edit_command() {
     4??:* | :*"(curl exit "[567]")")
       JIRA_DIE_OUTCOME="the $what of $ticket was not rewritten."
       JIRA_DIE_NOTE='' JIRA_DIE_AGAIN="run the command again."
+      case "$JIRA_STATUS" in
+        # Sent again as it is, it would be refused again, and no permission changes that
+        413) JIRA_DIE_NOTE="Shorten the text, or put the detail in a page and link to it." JIRA_DIE_AGAIN='' ;;
+        400) JIRA_DIE_NOTE="Jira does not take this $what as it is: too long, or against a rule of the project. Change it, or edit the ticket in Jira." JIRA_DIE_AGAIN='' ;;
+      esac
       [[ -z "$JIRA_CAUSE" ]] || jira_die "$cause"
       jira_fail_status
       ;;

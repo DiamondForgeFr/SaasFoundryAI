@@ -184,6 +184,17 @@ jira_convert_text() {
   esac
 }
 
+# Gives the links of _body that name an issue by its key alone the address of this site (adf_own_host of lib/adf.jq), after jira_resolve_credentials and before
+# anything is sent. Jira's own text is given with the key in place of that address, and would else go back with a link that leads nowhere. The site goes to jq
+# on stdin and into the request: it is in no argument, and nothing prints it.
+jira_own_links() {
+  local linked
+  [[ "$_body" == *'"href":"https://---'* ]] || return 0
+  linked="$(printf '%s' "{\"site\":\"$_jira_site\",\"body\":$_body}" | jq -c -L "$JIRA_LIB_DIR" "$JIRA_ADF"' .site as $site | .body | adf_linked($site)' 2>/dev/null)" && [[ "$linked" == '{'* ]] \
+    || jira_die "the links of the text could not be prepared (jq failed). Nothing was sent." 2
+  _body="$linked"
+}
+
 # jira_comment_body <file|->: sets _body, or ends the script with nothing sent.
 jira_comment_body() {
   local _way
@@ -243,6 +254,7 @@ jira_comment() {
   jira_ticket_key "$1"
   jira_comment_body "$2"
   jira_resolve_credentials
+  jira_own_links
 
   # The ticket is still in the project, and what is written there stays between its members
   JIRA_DIE_NOTE="$1 was not read, so the comment was not sent."

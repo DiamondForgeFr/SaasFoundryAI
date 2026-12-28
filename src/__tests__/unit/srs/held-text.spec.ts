@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { heldFresh, heldStoryBody, heldTextOf } from '../../../srs/held-text'
+import { heldApart, heldFresh, heldStoryBody, heldTextOf, TextNotHeld } from '../../../srs/held-text'
 import { appendStoryMarker, type FreshStory, hashOf, markerOf, parseStoryBody, syncStoryBody } from '../../../srs/story-body'
 
 /** #1579: the hashes of a Story are the ones of the text its tool gives back. The adapter is a double in a folder of its own. */
@@ -106,6 +106,51 @@ describe('the body of a Story', () => {
     const { sections, marker } = parseStoryBody(syncStoryBody(now, heldFresh(next, held)).body)
     expect(sections.map(({ text }) => text)).toEqual(['* two', 'Same'])
     expect(marker?.hashes.objective).toBe(hashOf('- two'))
+  })
+
+  it('has the title the tool gives back, for one that says how', () => {
+    adapter('jira', ['normal-text'])
+    const dirty = { ...FRESH, title: 'FR-PROJ-001:\tCreate\u200b' }
+
+    expect(heldFresh(dirty, heldTextOf('jira'))).toMatchObject({ title: dirty.title, heldTitle: 'FR-PROJ-001: Create' })
+    expect(parseStoryBody(heldStoryBody(BODY, dirty, heldTextOf('jira'))).marker?.hashes.title).toBe(hashOf('FR-PROJ-001: Create'))
+    adapter('linear', ['get-ticket'])
+    for (const tool of ['linear', 'github-projects']) expect(heldFresh(dirty, heldTextOf(tool))).toBe(dirty)
+  })
+
+  // The last section, whose fence takes the marker, and one before it, whose fence takes the next sections
+  it.each([
+    ['Objective', 0],
+    ['Acceptance Criteria', 1]
+  ])('is refused when its section %s opens a block of code it never closes, unless the tool gives texts back', (heading, at) => {
+    const open = { ...FRESH, sections: FRESH.sections.map((section, index) => (index === at ? { ...section, content: 'See\n\n```\nlet a' } : section)) }
+    const held = Object.assign((text: string) => `${text}\n\`\`\``, { title: (title: string) => title })
+
+    expect(() => heldFresh(open, held)).toThrow(
+      new TextNotHeld(`its section "${heading}" opens a block of code (a line of three backticks) that it never closes, and what follows would be part of it: close it in the FR page`)
+    )
+    expect(heldFresh(open, (text) => text)).toBe(open)
+    expect(heldApart(open, held).sections[at].held).toBe('See\n\n```\nlet a\n```')
+  })
+
+  it('is read section by section when it cannot be held whole, and an adapter that gives no answer is no such text', () => {
+    const limited = (text: string): string => {
+      if (text.includes('* one')) throw new TextNotHeld('too long')
+      return text.toUpperCase()
+    }
+    expect(heldApart(FRESH, limited)).toMatchObject({ heldTitle: FRESH.title, sections: [{ held: '* one' }, { held: 'SAME' }] })
+    expect(() =>
+      heldApart(FRESH, () => {
+        throw new Error('no answer')
+      })
+    ).toThrow('no answer')
+  })
+
+  it('knows a refusal of the adapter from an adapter that fails', () => {
+    adapter('jira', ['normal-text'], 'exit 2')
+    expect(() => heldTextOf('jira')('x')).toThrow(TextNotHeld)
+    adapter('jira', ['normal-text'], 'exit 1')
+    expect(() => heldTextOf('jira')('x')).not.toThrow(TextNotHeld)
   })
 
   it('is left as it is for a tool that gives back what it is given', () => {

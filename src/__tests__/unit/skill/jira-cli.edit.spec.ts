@@ -1,6 +1,7 @@
 import { writeFileSync } from 'fs'
 import path from 'path'
 
+import { plainTitle } from '../../../srs/story-body'
 import { allowComments, allowEdits, buildSandbox, CLASSIC, manifestOf, removeSandbox, runOnSite, type Run, type Sandbox, SCOPED, type Site, type SiteEvent, siteOf } from '../../helpers/jira-site-stub'
 
 jest.setTimeout(300_000)
@@ -52,6 +53,18 @@ describe('a title and a description are rewritten in one write, between two read
     expect(await shown(site)).toMatchObject({ title, body: expect.stringContaining(goal) })
   })
 
+  // `sf srs resync-story` compares a title with the one it will find: its rule is this one, or a Story reads as edited right after spawn
+  it('takes a title as plainTitle of src/srs/story-body.ts says', async () => {
+    const codes = [...Array(0x20).keys()]
+      .slice(1)
+      .concat(0x7f, 0x85, 0x9f, 0xa0, 0xad, 0x61c, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202e, 0x2060, 0x2065, 0x2066, 0x2069, 0x206a, 0xfeff, 0x1f600, 0xe0067, 0xe007f)
+    for (const title of [`  FR-1:\tone \n two  `, codes.map((code, index) => `${index}${String.fromCodePoint(code)}`).join('')]) {
+      const site = siteWith()
+      expect(await jira(site, ['edit-ticket', 'PROJ-12', '--title', title])).toMatchObject({ code: 0 })
+      expect(site.issues['PROJ-12'].summary).toBe(plainTitle(title))
+    }
+  })
+
   it('works with a scoped token, and with a file', async () => {
     const site = siteWith()
     const file = path.join(sandbox.dir, 'body.md')
@@ -75,7 +88,7 @@ describe('a title and a description are rewritten in one write, between two read
   it('says which look the replaced text had, and that the history keeps it', async () => {
     const run = await edit(siteWith(), 'Nothing of it is left.')
 
-    expect(run).toMatchObject({ code: 0, stderr: expect.stringContaining('had a look the new one cannot have (textColor). The history of PROJ-12 in Jira keeps it.') })
+    expect(run).toMatchObject({ code: 0, stderr: expect.stringContaining('had what the new one cannot have (textColor). The history of PROJ-12 in Jira keeps it.') })
   })
 
   it('never puts the text in an argument', async () => {
@@ -157,6 +170,36 @@ describe('what a person did in Jira is never overwritten', () => {
     expect(site.issues['PROJ-12']).toMatchObject({ summary: 'A new title', description })
   })
 
+  // A caller that read the ticket gives its revision: that it is the last one does not unlock it
+  it('is refused when the description holds an image and the revision is the one the ticket has, and when it has another', async () => {
+    const site = siteWith(doc(p(text('The old goal.')), image))
+    const { revision } = await shown(site)
+
+    expect(await edit(site, 'Another text.', '--if-revision', revision)).toMatchObject({ code: 2, stderr: expect.stringContaining('cannot write again (media)'), requests: [READ] })
+    expect(await edit(site, 'Another text.', '--if-revision', '1-1')).toMatchObject({ code: 2, stderr: expect.stringContaining('was changed since it was read'), requests: [READ] })
+  })
+
+  it('is refused when marks of Markdown were typed in it, which would make code of the text below', async () => {
+    const description = doc(p(text('The old goal.')), p(text('```')), h2('Notes'), p(text('My own.')))
+    const site = siteWith(description)
+    const { body, bodyLocked } = await shown(site)
+
+    const run = await edit(site, body.replace('old', 'new'))
+
+    expect(bodyLocked).toEqual(['markdown'])
+    expect(run).toMatchObject({ code: 2, stdout: '', stderr: expect.stringContaining('would not read the same once it is written again (markdown)'), requests: [READ] })
+    untouched(site, description)
+  })
+
+  it('is not touched by a text that only a tab or a space at the end tells from its own', async () => {
+    const description = doc(p(text('One ')), { type: 'codeBlock', attrs: { language: 'make' }, content: [text('all:\n\tls')] })
+    const site = siteWith(description)
+
+    expect(await edit(site, 'One\n\n```make\nall:\n    ls\n```')).toMatchObject({ code: 0, stdout: expect.stringContaining('nothing to write') })
+    expect(await edit(site, 'Two\n\n```make\nall:\n    ls\n```')).toMatchObject({ code: 0 })
+    expect((site.issues['PROJ-12'].description as { content: Node[] }).content[1]).toEqual((description as { content: Node[] }).content[1])
+  })
+
   it('has nothing locked in what the adapter writes itself', async () => {
     const site = siteWith()
     const all = '# One\n\nA **bold** `code` [link](https://example.com/a) 😀\n\n- a\n  - b\n\n1. c\n\n> said\n\n```sh\nls\n```\n\n---\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n'
@@ -169,12 +212,45 @@ describe('what a person did in Jira is never overwritten', () => {
   })
 })
 
+/** The address of an issue of the site the stub is, a private value: jira() fails when a command prints it or gives it to a process as an argument. */
+const own = (key: string): string => `https://${CLASSIC.ATLASSIAN_SITE}/browse/${key}`
+const to = (href: string): Node => ({ type: 'link', attrs: { href } })
+
+describe('a link to an issue, which Jira gives back with the key alone', () => {
+  // The case of the review of #1622: one word of the paragraph changes, and its links and its place were gone without a word
+  it('is a link to the same issue once the words around it changed, and what is lost is said', async () => {
+    const centred: Node = { ...p(text('Ask for '), text('the export', to(own('PROJ-7'))), text(' and '), text('it', to(own('PROJ-8')))), marks: [{ type: 'alignment', attrs: { align: 'center' } }] }
+    const site = siteWith(doc(centred, LINK))
+    const { body, revision } = await shown(site)
+    expect(body).toContain('Ask for [the export](PROJ-7) and [it](PROJ-8)')
+
+    const run = await edit(site, body.replace('Ask for', 'Wait for'), '--if-revision', revision)
+
+    expect(run).toMatchObject({ code: 0, stderr: expect.stringContaining('had what the new one cannot have (alignment)') })
+    expect(site.issues['PROJ-12'].description).toEqual(doc(p(text('Wait for '), text('the export', to(own('PROJ-7'))), text(' and '), text('it', to(own('PROJ-8')))), LINK))
+    expect(await edit(site, (await shown(site)).body)).toMatchObject({ code: 0, stdout: expect.stringContaining('nothing to write') })
+  })
+
+  it('to the issue of another site leads to this one, and that is said too', async () => {
+    const site = siteWith(doc(p(text('See '), text('it', to('https://your-domain.atlassian.net/browse/DEMO-7')))))
+
+    expect(await edit(site, 'Read [it](DEMO-7)')).toMatchObject({ code: 0, stderr: expect.stringContaining('(link)') })
+    expect(await edit(site, 'Read [it](DEMO-7) now')).toMatchObject({ code: 0, stderr: '' })
+  })
+})
+
 describe('--check does everything but the write', () => {
+  it('names on one line what the write would take away, which is still a yes', async () => {
+    const site = siteWith(doc(p(text('Old', { type: 'em' }, { type: 'underline' }))))
+
+    expect(await edit(site, 'New', '--check')).toMatchObject({ code: 0, stdout: '✓ body of PROJ-12 can be rewritten\nLoses: em, underline\n', stderr: '', requests: [READ] })
+  })
+
   it('says yes, and what a write would refuse', async () => {
     const site = siteWith()
-    const { revision } = await shown(site)
+    const { body, revision } = await shown(site)
 
-    expect(await edit(site, 'Another text.', '--check', '--if-revision', revision)).toMatchObject({ code: 0, stdout: '✓ body of PROJ-12 can be rewritten\n', requests: [READ] })
+    expect(await edit(site, `${body}\n\nMore.`, '--check', '--if-revision', revision)).toMatchObject({ code: 0, stdout: '✓ body of PROJ-12 can be rewritten\n', requests: [READ] })
     expect(await edit(site, 'Another text.', '--check', '--if-revision', '1-1')).toMatchObject({ code: 2, requests: [READ] })
     expect(await edit(site, 'a'.repeat(40_000), '--check')).toMatchObject({ code: 2 })
     untouched(site)
@@ -267,6 +343,36 @@ describe('when Jira does not say that it was done', () => {
     expect(run).toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining(says) })
     expect(puts(run)).toBe(1)
     untouched(site)
+  })
+
+  // No permission changes it, and the same text would be refused again
+  it.each<[number, string]>([
+    [400, 'Jira does not take this body as it is'],
+    [413, 'Shorten the text']
+  ])('a text Jira does not take is not a matter of permission, nor of trying again: %i', async (status, says) => {
+    const site = siteWith()
+    site.before = onPut({ gives: { status, body: {} } })
+
+    const { stderr } = await edit(site, 'Another text.')
+
+    expect(stderr).toContain('the body of PROJ-12 was not rewritten')
+    expect(stderr).toContain(`HTTP ${status}`)
+    expect(stderr).toContain(says)
+    expect(stderr).not.toMatch(/permission|run the command again|scope/i)
+  })
+
+  // The PUT is sent once whatever the answer. The read that follows it is an ordinary one
+  it('waits when the read after the write gets a 429, and reads again', async () => {
+    const site = siteWith(doc(p(text('The old goal.'))))
+    let limited = false
+    site.before = (call, _site, request) => {
+      if (call === 1 || !request.startsWith('GET ') || limited) return undefined
+      limited = true
+      return { gives: { status: 429, body: {}, headers: { 'retry-after': '1' } } }
+    }
+
+    expect(await edit(site, 'Another text.')).toMatchObject({ code: 0, stdout: '✓ body of PROJ-12 rewritten\n', stderr: '', requests: [READ, PUT, READ, READ] })
+    expect(limited).toBe(true)
   })
 
   const unknown: SiteEvent['gives'][] = ['lost', 408, 409, 500, 502, { status: 503, body: {}, headers: { 'retry-after': '1' } }, 504]

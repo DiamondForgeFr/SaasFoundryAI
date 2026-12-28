@@ -6,7 +6,7 @@ import { SrsAdapter } from '../../builders/srs/types'
 import { CAPABILITIES_TIMEOUT_MS, declaredCommands } from '../../security/blocker/ticket/board'
 import { installedAdapterPath, LEGACY_UNDECLARED_TOOL } from '../../utils/board-adapter-contract'
 import { expectedForm, readTicketKey, showTicket, TicketKeyStyle } from '../../workflow/ticket-key'
-import { heldFresh, HeldText, heldTextOf } from '../held-text'
+import { heldApart, heldFresh, HeldText, heldTextOf, TextNotHeld } from '../held-text'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { parseEpicPage, parseFrPage } from '../spawn/page-content'
 import { ExistingSrsTicket, findTicketsForFr, ReconciliationRequirement } from '../spawn/reconciliation'
@@ -117,8 +117,8 @@ function readTicketAnswer(output: string): TicketRecord {
 }
 
 /** `edit-ticket`: the body on stdin. Only a tool that gives a revision is told the one the change was made on, so nothing changes for the others. */
-function editTicket(number: string, { title, body, revision }: TicketChange, ...options: string[]): void {
-  callWorkflow(
+function editTicket(number: string, { title, body, revision }: TicketChange, ...options: string[]): string {
+  return callWorkflow(
     [
       'edit-ticket',
       number,
@@ -151,6 +151,12 @@ function undeclaredByAdapter(tool: string | undefined, commands: string[]): stri
   return commands.filter((command) => !declared.has(command))
 }
 
+/** What `edit-ticket --check` says the write would take away: a line `Loses: <kind>, <kind>`, of kinds the adapter names. */
+function losesOf(output: string): string[] {
+  const kinds = /^Loses: (.+)$/m.exec(output)?.[1].split(', ') ?? []
+  return kinds.filter((kind) => /^[a-zA-Z]+$/.test(kind))
+}
+
 function defaultIO(tool: string | undefined): ResyncIO {
   return {
     stdout: (chunk) => process.stdout.write(chunk),
@@ -162,8 +168,8 @@ function defaultIO(tool: string | undefined): ResyncIO {
       return parsed as ExistingSrsTicket[]
     },
     readTicket: (number) => readTicketAnswer(callWorkflow(['get-ticket', number, '--json'])),
-    editTicket: (number, change) => editTicket(number, change),
-    checkEdit: (number, change) => editTicket(number, change, '--check'),
+    editTicket: (number, change) => void editTicket(number, change),
+    checkEdit: (number, change) => losesOf(editTicket(number, change, '--check')),
     heldText: heldTextOf(tool),
     comment: (number, body) => {
       callWorkflow(['comment', number, '-'], body)
@@ -285,12 +291,20 @@ export async function runResyncStory(options: ResyncOptions, given?: ResyncIO): 
   }
 
   const held = io.heldText
+  // A Story that only gets a comment needs no body the tool can hold: which one it is, only its ticket says
+  let unheld: string | undefined
   if (held) {
     try {
       fresh = heldFresh(fresh, held)
     } catch (error) {
-      io.stderr(`✗ resync-story: the ticket tool cannot hold the text of ${fresh.frId} — ${messageOf(error)}\n  Nothing was written. If the text is too long, shorten the FR page.\n`)
-      return 2
+      unheld = `✗ resync-story: the ticket tool cannot hold the text of ${fresh.frId} — ${messageOf(error)}\n  Nothing was written. If the text is too long, shorten the FR page.\n`
+      try {
+        if (!(error instanceof TextNotHeld)) throw error
+        fresh = heldApart(fresh, held)
+      } catch {
+        io.stderr(unheld)
+        return 2
+      }
     }
   }
 
@@ -328,7 +342,21 @@ export async function runResyncStory(options: ResyncOptions, given?: ResyncIO): 
       return false
     }
   }
-  const outcome = runResync({ frId: fresh.frId, frPageUrl, fresh, statuses, refs: selection.refs, dryRun: options.dryRun, tool, authorsUntold, ...(authorsUntold && held ? { takesComment } : {}) }, io)
+  const outcome = runResync(
+    {
+      frId: fresh.frId,
+      frPageUrl,
+      fresh,
+      statuses,
+      refs: selection.refs,
+      dryRun: options.dryRun,
+      tool,
+      authorsUntold,
+      ...(unheld !== undefined ? { unheld } : {}),
+      ...(authorsUntold && held ? { takesComment } : {})
+    },
+    io
+  )
   if (outcome.code === 0) {
     io.stderr(`resync-story: ${fresh.frId} (${frPageUrl})${options.dryRun ? ' — dry run, nothing written' : ''}\n`)
     for (const story of outcome.result.stories) io.stderr(summarize(story, options.dryRun))

@@ -198,7 +198,12 @@ def adf_cut_brackets:
         | (if $j > 0 then {b: "]"} else empty end), (if $in[$j] != "" then {t: $in[$j]} else empty end))
   end;
 
-# [text](address), for http, https and mailto only. The text holds no bracket outside code; an image is not a link.
+# The host of a link whose address is only the key of an issue, [text](PROJ-7), which is how to_markdown gives the address of one. The site is a
+# private value no program holds: jira_own_links (lib/text.sh) puts it in place of this host, which is no name a site can have, before anything is
+# sent. It is as long as the longest one, so that a length counted before is never too short.
+def adf_own_host: "https://" + ("-" * 63) + ".atlassian.net/browse/";
+
+# [text](address), for http, https, mailto and the key of an issue only. The text holds no bracket outside code; an image is not a link.
 def adf_read_links:
   if any(.[]; .t != null and (.t | contains("]("))) | not then .
   else
@@ -208,8 +213,8 @@ def adf_read_links:
           if $k[$i].b == "]" then
             .out = null
             | .open = (($k[$i + 1].t // "")
-                | if startswith("(") then (capture("\\A\\((?<href>(?i:https?://|mailto:)(?>(?:[^\\s()<>]|\\([^\\s()<>]*\\))+))\\)") // null) else null end
-                | if . == null then null else {href, end: $i, cut: ((.href | length) + 2)} end)
+                | if startswith("(") then (capture("\\A\\((?<href>(?i:https?://|mailto:)(?>(?:[^\\s()<>]|\\([^\\s()<>]*\\))+)|[A-Z][A-Z0-9_]*-[0-9]+)\\)") // null) else null end
+                | if . == null then null else {href: (.href | if test("\\A[A-Z][A-Z0-9_]*-") then adf_own_host + . else . end), end: $i, cut: ((.href | length) + 2)} end)
           elif $k[$i].b == "[" then
             .out = (if .open != null
                 and (($i > 0 and ($k[$i - 1].t // "" | endswith("!"))) | not)
@@ -394,6 +399,13 @@ def adf_blocks($inside; $depth):
           | {type: "listItem", content: ([.[] | select(.k == "list") | .t] | [adf_blocks(true; $depth + 1)] | if . == [] then [{type: "paragraph", content: []}] else . end)}]}
     end;
 
+# An ADF where the links that name an issue by its key lead to the site, "your-domain.atlassian.net".
+def adf_linked($site):
+  if type == "array" then map(adf_linked($site))
+  elif type != "object" then .
+  elif .type == "link" and (.attrs.href | type == "string" and startswith(adf_own_host)) then .attrs.href |= "https://" + $site + "/browse/" + .[(adf_own_host | length):]
+  else map_values(adf_linked($site)) end;
+
 # Markdown (a string, null for none) to an ADF document.
 def to_adf:
   (. // "") | adf_clean | split("\t") | join("    ") | split("\n")
@@ -565,9 +577,33 @@ def to_markdown:
 
 # ── A text over the document it replaces ─────────────────────────────────────────────────────────────────────────────────────────
 
-# The kinds of content in a document that a rewrite would destroy: whatever to_adf does not write. An image reads as "[attachment]", and
-# that word would take its place. It is the one list of them (live check L8 of #1579): if the editor of Jira, on its own, turns something
-# the workflow wrote into another node, the type of that node goes here. The names are the ones below, never one the document gives.
+# An array of nodes to the texts of its blocks, for a comparison only: without what to_adf does not keep and nobody sees, which is the spaces
+# at the end of a line, those before a paragraph, its empty lines at both ends, and a tab, which becomes four spaces.
+def adf_reads:
+  def even: split("\t") | join("    ");
+  def tidy:
+    if type != "object" then .
+    else
+      if (adf_type | . == "paragraph" or . == "heading") and (.content | type) == "array"
+        and (.content[0] | type == "object" and .type == "text" and (.text | type) == "string" and (any(.marks | arrays | .[] | objects; .type == "code") | not))
+      then .content[0].text |= (even | .[adf_indent:]) else . end
+      | if (.content | type) == "array" then .content |= map(tidy) else . end
+    end;
+  def edges:
+    split("\n") | map(adf_rtrim) as $lines
+    | [range($lines | length) | select($lines[.] != "")] as $full
+    | if $full == [] then "" else $lines[$full[0]:$full[-1] + 1] | join("\n") end;
+  [map(tidy) | adf_block_md(0) | .md | even | edges | select(. != "")];
+
+# A document to one text, for the same comparison: two documents that say the same have the same one.
+def adf_reading:
+  if . == null then "" elif type == "string" then to_markdown else (if adf_type == "doc" then adf_children else [.] end) | adf_reads | join("\n\n") end;
+
+# What a document holds and a rewrite would destroy: whatever to_adf does not write. An image reads as "[attachment]", and that word would
+# take its place. It is the one list of them (live check L8 of #1579): if the editor of Jira, on its own, turns something the workflow wrote
+# into another node, the type of that node goes here. The names are the ones below, never one the document gives.
+# "markdown" is typed text that would not be the same text once written again: a line of three backticks makes code of all that follows it,
+# and two paragraphs that start with "1." and "2." become a list.
 def adf_locked:
   def kind:
     adf_type as $type
@@ -588,21 +624,60 @@ def adf_locked:
       elif $type | IN("layoutSection", "layoutColumn") then "layout"
       elif $type | IN("mention", "panel", "emoji", "date", "status") then $type
       else "other" end;
-  if . == null then [] elif type != "object" then ["other"] else [recurse(adf_children[]) | kind] | unique end;
+  if . == null then [] elif type != "object" then ["other"]
+  else
+    . as $doc
+    | [recurse(adf_children[]) | kind] | unique
+    | if . == [] and ($doc | to_markdown | to_adf | adf_reading) != ($doc | adf_reading) then ["markdown"] else . end
+  end;
+
+# The marks and the attributes of a block that to_adf does not write: a look, never a text. Here too the names are the ones below. The id
+# an editor gives a node is none of them.
+def adf_unwritten:
+  recurse(adf_children[]) | objects
+  | adf_type as $type
+  | (.marks | arrays | .[] | objects | .type | strings
+      | if IN("strong", "code", "link") then empty
+        elif IN("em", "strike", "underline", "textColor", "backgroundColor", "subsup", "border", "annotation", "alignment", "indentation", "breakout", "fontSize") then .
+        else "other" end),
+    (.attrs | objects | to_entries[] | select(.value != null and .value != "" and .key != "localId")
+      | if ($type == "heading" and .key == "level") or ($type == "orderedList" and .key == "order") or $type == "emoji" then empty
+        elif $type == "codeBlock" and .key == "language" then .value | tostring | if test("\\A[A-Za-z0-9+#._-]{1,30}\\z") then empty else "language" end
+        else "other" end);
 
 # {held, sent}, the document Jira holds and the one of the new text, to {doc, lost}. A block that reads the same in both keeps the node Jira
-# holds: what is written is only what changed, and the links, the colours and the tables of the rest stay, which their Markdown does not
-# tell. `lost` names the marks of the blocks that go, which to_adf does not write: a look, never a text.
+# holds: what is written is only what changed, and the links, the colours and the shape of the rest stay, which their Markdown does not
+# tell. `lost` names what the blocks that go had and the new ones have not, since to_adf does not write it: a look, or the address of a link
+# whose name the new text still says.
 def adf_over:
-  def md: [[.] | adf_block_md(0) | .md | select(. != "")] | join("\n\n");
-  (reduce (.held | if . == null then empty else adf_children[] end) as $node ({}; ($node | md) as $md | if $md == "" then . else .[$md] += [$node] end)) as $kept
+  def marked($mark): [recurse(adf_children[]) | objects | select(any(.marks | arrays | .[] | objects; .type == $mark)) | .text | strings | split(" ") | join("")] | join("") | length;
+  def links: recurse(adf_children[]) | objects | .marks | arrays | .[] | objects | select(.type == "link") | .attrs | objects | .href | strings;
+  # What a node reads as, one text for each block to_adf makes of it: a paragraph with an empty line in it is two
+  def pieces: [.] | adf_reads | if any(.[]; contains("\n\n")) then join("\n\n") | to_adf.content | adf_reads else . end;
+  (reduce (.held | if . == null then empty else adf_children[] end) as $node ({}; ($node | pieces) as $as | if $as == [] then . else .[$as | tojson] += [$node] end)) as $kept
   | .sent as $sent
-  | reduce ($sent.content[]) as $node ({$kept, content: []};
-      ($node | md) as $md
-      | if (.kept[$md] // []) == [] then .content += [$node] else .content += [.kept[$md][0]] | .kept[$md] |= .[1:] end)
-  | {doc: ($sent + {content}),
-     lost: ([.kept[][] | recurse(adf_children[]) | .marks? | arrays | .[] | objects | .type | strings
-       | select(IN("em", "strike", "underline", "textColor", "backgroundColor", "subsup", "border", "annotation"))] | unique)};
+  | ($sent.content | map([.] | adf_reads | .[0] // "")) as $read
+  | ([$kept | keys[] | fromjson | length] | unique | reverse) as $sizes
+  | reduce range($read | length) as $at ({$kept, content: [], fresh: [], next: 0};
+      if $at < .next then .
+      else
+        .kept as $left
+        | first(($sizes[] as $size | ($read[$at:$at + $size] | tojson) | select(($left[.] // []) != []) | {key: ., $size}), null) as $found
+        | if $found == null then .content += [$sent.content[$at]] | .fresh += [$sent.content[$at]]
+          else .content += [$left[$found.key][0]] | .kept[$found.key] |= .[1:] | .next = $at + $found.size end
+      end)
+  | .content as $content
+  | {type: "doc", content: [.kept[][]]} as $gone
+  | {type: "doc", content: .fresh} as $fresh
+  | ($gone | to_markdown | to_adf) as $again
+  | [$fresh | links] as $links
+  | ($fresh | adf_reading) as $said
+  | {doc: ($sent + {$content}),
+     lost: ([
+       ($gone | adf_unwritten),
+       (("strong", "code") as $mark | select(($gone | marked($mark)) > ($again | marked($mark))) | $mark),
+       ($gone | links | select(. as $href | all($links[]; . != $href)) | adf_address | select(. != "") as $name
+         | select($said | split($name) | any(.[1:][]; test("\\A[0-9A-Za-z/?#=&_-]") | not)) | "link")] | unique)};
 
 # A document without the ids an editor gives its nodes: two of them are the same when these are.
 def adf_plain:

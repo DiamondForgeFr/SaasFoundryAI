@@ -119,6 +119,18 @@ describe('a ticket is created whole, in one write and one read', () => {
     expect(move).toMatchObject({ code: 0, stderr: '' })
   })
 
+  // The site is a private value: runOnSite fails when a command prints it or gives it to a process as an argument
+  it('gives a link to an issue the address of the site, in the body and in the comment that says why it has no SRS page', async () => {
+    const site = allowComments(siteWith(), 'PROJ-13')
+    const link = { type: 'link', attrs: { href: `https://${CLASSIC.ATLASSIAN_SITE}/browse/PROJ-7` } }
+
+    const run = await create(site, ['create-subtask', 'PROJ-4', 'Sample', 'After [the export](PROJ-7)', '--bypass-srs', 'see [it](PROJ-7)'])
+
+    expect(run).toMatchObject({ code: 0, stderr: '' })
+    expect(site.issues['PROJ-13'].description).toMatchObject({ content: [{ content: [{ text: 'After ' }, { text: 'the export', marks: [link] }] }] })
+    expect(JSON.stringify(site.issues['PROJ-13'].comments)).toContain(JSON.stringify(link))
+  })
+
   it('works with a scoped token too', async () => {
     expect(await create(siteWith(), TASK, { env: SCOPED })).toMatchObject({ code: 0, stdout: '✓ Ticket PROJ-13 created\n' })
   })

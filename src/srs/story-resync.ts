@@ -39,8 +39,11 @@ export interface TicketChange {
 export interface TicketIO {
   readTicket: (number: string) => TicketRecord
   editTicket: (number: string, change: TicketChange) => void
-  /** Whether a change would be taken, asked of a tool that gives a `revision`, and written nowhere. Throws when it would not. */
-  checkEdit?: (number: string, change: TicketChange) => void
+  /**
+   * Whether a change would be taken, asked of a tool that gives a `revision`, and written nowhere. Throws when it would not. It answers with what
+   * the write would take away without a word in the text (an alignment, a colour, the address of a link), which only a person can have added.
+   */
+  checkEdit?: (number: string, change: TicketChange) => string[] | undefined
   comment: (number: string, body: string) => void
   setComplexity: (number: string, level: Complexity) => void
   /** Those of these adapter commands the ticket tool does not declare. Throws when what it declares cannot be read. */
@@ -103,11 +106,23 @@ export function modeOf(boardStatus: string | null, statuses: string[]): { mode: 
   return { mode: 'comment-only', reason: `in the "${boardStatus}" status, past "${first}"` }
 }
 
-/** The body of a Story that could be rewritten is left alone when the ticket tool says that a rewrite would destroy something in it. */
-function lockedModeOf(ticket: TicketRecord, byStatus: { mode: StoryMode; reason: string }): { mode: StoryMode; reason: string } {
+/**
+ * The body of a Story that could be rewritten is left alone when the ticket tool says that a rewrite would destroy something in it, or, once
+ * asked about this very change, that it would take away a look somebody gave it (`lost`).
+ */
+function lockedModeOf(ticket: TicketRecord, byStatus: { mode: StoryMode; reason: string }, lost: string[]): { mode: StoryMode; reason: string } {
+  if (byStatus.mode !== 'rewrite') return byStatus
   const locked = ticket.bodyLocked ?? []
-  if (byStatus.mode !== 'rewrite' || locked.length === 0) return byStatus
-  return { mode: 'comment-only', reason: `${byStatus.reason}, and its description holds what a rewrite would destroy (${locked.join(', ')})` }
+  const kinds = locked.filter((kind) => kind !== 'markdown')
+  const why =
+    kinds.length > 0
+      ? `its description holds what a rewrite would destroy (${kinds.join(', ')})`
+      : locked.length > 0
+        ? 'marks of Markdown were typed in its description (a line of three backticks, a "1."), which a rewrite would turn into code or into a list'
+        : lost.length > 0
+          ? `a rewrite would take away what somebody gave its text in the ticket tool, and Markdown cannot say (${lost.join(', ')})`
+          : undefined
+  return why ? { mode: 'comment-only', reason: `${byStatus.reason}, and ${why}` } : byStatus
 }
 
 function planComplexity(label: Complexity | undefined, fresh: FreshStory, mode: StoryMode, marker: { complexity?: Complexity } | undefined): ComplexityPlan {
@@ -149,8 +164,16 @@ function recordedTokens(ticket: TicketRecord, frId: string, authorsUntold: boole
   return undefined
 }
 
-export function planStory(ticket: TicketRecord, fresh: FreshStory, frPageUrl: string, statuses: string[], authorsUntold = false, takesComment?: (text: string) => boolean): StoryPlan {
-  const { mode, reason } = lockedModeOf(ticket, modeOf(ticket.boardStatus, statuses))
+export function planStory(
+  ticket: TicketRecord,
+  fresh: FreshStory,
+  frPageUrl: string,
+  statuses: string[],
+  authorsUntold = false,
+  takesComment?: (text: string) => boolean,
+  lost: string[] = []
+): StoryPlan {
+  const { mode, reason } = lockedModeOf(ticket, modeOf(ticket.boardStatus, statuses), lost)
   const marker = parseStoryBody(ticket.body).marker
   const complexity = planComplexity(complexityOf(ticket.labels), fresh, mode, marker)
   const sync = syncStoryBody({ title: ticket.title, body: ticket.body }, fresh, {
@@ -195,11 +218,13 @@ function fenced(text: string, cap: number): string {
 
 function renderBody(plan: StoryPlan, fresh: FreshStory, frPageUrl: string, cap: number): string {
   const { ticket, sync, complexity } = plan
+  // A tool with a revision joins what is typed under the marker to the section above it: the text is kept, its place is not
+  const kept = ticket.revision === undefined ? 'Dependencies and every section of your own were left as they were.' : 'The text of Dependencies and of every section of your own was kept.'
   const lines: string[] = [`<!-- sf-srs-story-sync: ${fresh.frId} ${plan.tokens.join(' ')} -->`, `## SRS re-sync of ${fresh.frId}`, '']
   lines.push(`The FR page [${fresh.title}](${frPageUrl}) says something this Story does not.`)
   lines.push(
     plan.mode === 'rewrite'
-      ? `This Story is ${plan.modeReason}; its body was re-synced from the FR page. Dependencies and every section of your own were left as they were.`
+      ? `This Story is ${plan.modeReason}; its body was re-synced from the FR page. ${kept}`
       : `This Story is ${plan.modeReason}; its body is not rewritten. What the FR page says now is below, for you to take where it applies.`
   )
   const rewritten = sync.fields.filter((field) => field.outcome === 'rewrite')
@@ -376,6 +401,8 @@ export interface ResyncRun {
   authorsUntold?: boolean
   /** Whether the ticket tool takes a comment as it is, for one that takes less than GitHub. */
   takesComment?: (text: string) => boolean
+  /** Why the ticket tool cannot hold the body of the Story: it is then never rewritten, and only told by a comment. */
+  unheld?: string
 }
 
 /** The adapter command each step is written with (`retag` sets the label with `set-complexity`). */
@@ -407,21 +434,21 @@ function changeOf({ writes, ticket }: StoryPlan): TicketChange | undefined {
   }
 }
 
-/** Why the ticket tool would not take a change that is planned: too long, changed meanwhile. Asked only of a tool that can say so. */
-function untakenRefusal(plans: StoryPlan[], io: TicketIO): { code: 2 | 5; message: string } | undefined {
-  for (const plan of plans) {
-    const change = changeOf(plan)
-    if (!change || plan.ticket.revision === undefined || !io.checkEdit) continue
-    try {
-      io.checkEdit(plan.ticket.number, change)
-    } catch (error) {
-      // Exit 2 is a refusal of the adapter, which said why on stderr. Anything else is a ticket it could not read
-      const refused = (error as { status?: unknown }).status === 2
-      const why = refused ? 'the ticket tool refuses its new text, and says why above' : 'the ticket tool could not say whether it takes its new text'
-      return { code: refused ? 2 : 5, message: `✗ resync-story: ${showTicket(plan.ticket.number)} cannot be rewritten: ${why}. Nothing was written, and no comment was posted.\n` }
-    }
+/**
+ * What the ticket tool says of a change that is planned: `lost`, what it would take away, or why it would not take it (too long, changed
+ * meanwhile). Asked only of a tool that can say so.
+ */
+function askEdit(plan: StoryPlan, io: TicketIO): { lost: string[] } | { refusal: { code: 2 | 5; message: string } } {
+  const change = changeOf(plan)
+  if (!change || plan.ticket.revision === undefined || !io.checkEdit) return { lost: [] }
+  try {
+    return { lost: io.checkEdit(plan.ticket.number, change) ?? [] }
+  } catch (error) {
+    // Exit 2 is a refusal of the adapter, which said why on stderr. Anything else is a ticket it could not read
+    const refused = (error as { status?: unknown }).status === 2
+    const why = refused ? 'the ticket tool refuses its new text, and says why above' : 'the ticket tool could not say whether it takes its new text'
+    return { refusal: { code: refused ? 2 : 5, message: `✗ resync-story: ${showTicket(plan.ticket.number)} cannot be rewritten: ${why}. Nothing was written, and no comment was posted.\n` } }
   }
-  return undefined
 }
 
 /** The steps a plan would write, in the order they are written. */
@@ -440,14 +467,30 @@ function stepsOf(plan: StoryPlan): string[] {
  */
 export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
   const plans = new Map<string, StoryPlan>()
+  const planOf = (ticket: TicketRecord, lost: string[] = []): StoryPlan => planStory(ticket, run.fresh, run.frPageUrl, run.statuses, run.authorsUntold, run.takesComment, lost)
   try {
     for (const ref of run.refs) {
       if (ref.state === 'CLOSED') continue
       const ticket = io.readTicket(ref.number)
-      if (ticket.state === 'OPEN') plans.set(ref.number, planStory(ticket, run.fresh, run.frPageUrl, run.statuses, run.authorsUntold, run.takesComment))
+      if (ticket.state === 'OPEN') plans.set(ref.number, planOf(ticket))
     }
   } catch (error) {
     return { code: 5, message: `✗ resync-story: could not read the Story of ${run.frId} — ${messageOf(error)}. Nothing was written.\n` }
+  }
+
+  if (run.unheld !== undefined && [...plans.values()].some((plan) => plan.mode === 'rewrite')) return { code: 2, message: run.unheld }
+
+  let refusal: { code: 2 | 5; message: string } | undefined
+  try {
+    refusal = undeclaredRefusal([...plans.values()], run.tool, io)
+  } catch (error) {
+    refusal = { code: 5, message: `✗ resync-story: could not read what the adapter of the ticket tool declares — ${messageOf(error)}. Nothing was written.\n` }
+  }
+  // Asked before anything is told: a change that would take a person's look away is not made, and the comment gives that reason
+  for (const [number, plan] of refusal ? [] : [...plans]) {
+    const asked = askEdit(plan, io)
+    if ('refusal' in asked) refusal ??= asked.refusal
+    else if (asked.lost.length > 0) plans.set(number, planOf(plan.ticket, asked.lost))
   }
 
   const stories: ResyncStory[] = run.refs.map((ref) => {
@@ -467,12 +510,6 @@ export function runResync(run: ResyncRun, io: TicketIO): ResyncOutcome {
     }
   })
   const result: ResyncResult = { kind: 'resync-story', frId: run.frId, frPage: run.frPageUrl, dryRun: run.dryRun, stories }
-  let refusal: { code: 2 | 5; message: string } | undefined
-  try {
-    refusal = undeclaredRefusal([...plans.values()], run.tool, io) ?? untakenRefusal([...plans.values()], io)
-  } catch (error) {
-    refusal = { code: 5, message: `✗ resync-story: could not read what the adapter of the ticket tool declares — ${messageOf(error)}. Nothing was written.\n` }
-  }
   if (run.dryRun) return { code: 0, result, ...(refusal ? { warning: `The run without --dry-run is refused:\n${refusal.message}` } : {}) }
   // Before the first write: the comment says the body was re-synced, so it must not be posted when the body cannot be
   if (refusal) return refusal

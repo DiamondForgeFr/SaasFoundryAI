@@ -12,6 +12,7 @@ import {
   allowEdits,
   allowMoves,
   buildSandbox,
+  CLASSIC,
   expectNoPrivate,
   manifestOf,
   removeSandbox,
@@ -303,4 +304,122 @@ it('a Story in progress is told once, and is not rewritten', async () => {
   expect(await resync()).toMatchObject({ code: 0, writes: [COMMENT] })
   expect(await resync()).toMatchObject({ code: 0, writes: [] })
   expect(blocks()).toEqual(held)
+})
+
+describe('what somebody typed in Jira and a rewrite cannot say (review of #1622)', () => {
+  const t = (text: string, ...marks: unknown[]): Node => ({ type: 'text', text, ...(marks.length > 0 ? { marks } : {}) })
+  const p = (...content: Node[]): Node => ({ type: 'paragraph', content })
+  const toIssue = { type: 'link', attrs: { href: `https://${CLASSIC.ATLASSIAN_SITE}/browse/PROJ-7` } }
+  /** The paragraph of the marker, the last one of the description. */
+  const marker = (): Node => blocks()[blocks().length - 1]
+  /** The run makes one comment and no other write, says why, and says it once. */
+  const toldOnce = async (why: string): Promise<void> => {
+    const before = structuredClone(blocks())
+    setCell('Description', 'Creates it for a team.')
+
+    const done = await resync()
+
+    expect([done.code, done.writes, storyOf(done).mode]).toEqual([0, [COMMENT], 'comment-only'])
+    expect(JSON.stringify(syncComments())).toContain('its body is not rewritten')
+    expect(JSON.stringify(syncComments())).toContain(why)
+    expect(JSON.stringify(syncComments())).not.toContain('your own')
+    expect(blocks()).toEqual(before)
+    expect(await resync()).toMatchObject({ code: 0, writes: [] })
+  }
+
+  it.each<[string, () => void]>([
+    ['in the paragraph of the marker', () => void marker().content!.push({ type: 'hardBreak' }, t('Wait for '), t('the export', toIssue))],
+    ['in one below it', () => void blocks().push(p(t('Wait for '), t('the export', toIssue)), p(t('Then go on.')))]
+  ])('words and a link to an issue, %s, are kept with the link, and told once', async (_name, type) => {
+    type()
+    setCell('Description', 'Creates it for a team.')
+
+    const done = await resync()
+
+    expect([done.code, done.writes, outcomes(done).Objective]).toEqual([0, [COMMENT, PUT], 'rewritten'])
+    expect(JSON.stringify(blocks())).toContain(JSON.stringify([t('Wait for '), t('the export', toIssue)]).slice(1, -1))
+    expect(JSON.stringify(syncComments())).toContain('The text of Dependencies and of every section of your own was kept.')
+    // The marker is the last line again, and the text above it has the hash the comment tells
+    expect(wordsOf(marker())).toContain('sf-srs-story:')
+    expect(await resync()).toMatchObject({ code: 0, writes: [] })
+    expect(syncComments()).toHaveLength(1)
+  })
+
+  it('italics in the paragraph of the marker: only a comment', async () => {
+    marker().content!.push({ type: 'hardBreak' }, t('Wait for it', { type: 'em' }))
+
+    await toldOnce('a rewrite would take away what somebody gave its text in the ticket tool, and Markdown cannot say (em)')
+  })
+
+  it('a section the SRS would rewrite, centred: only a comment', async () => {
+    Object.assign(section('Objective')[0], { marks: [{ type: 'alignment', attrs: { align: 'center' } }] })
+
+    await toldOnce('Markdown cannot say (alignment)')
+  })
+
+  it.each<[string, Node[]]>([
+    ['a line of three backticks', [p(t('```')), p(t('Below it.'))]],
+    ['paragraphs numbered by hand', [p(t('1. first')), p(t('2. second'))]]
+  ])('%s in a section of their own: only a comment', async (_name, typed) => {
+    blocks().splice(-1, 0, { type: 'heading', attrs: { level: 2 }, content: [t('Notes')] }, ...typed)
+
+    await toldOnce('marks of Markdown were typed in its description')
+  })
+})
+
+describe('an FR that is not written as Jira gives it back', () => {
+  const respawn = async (): Promise<Run> => {
+    rmSync(path.join(s.project, '.git/saasfoundry'), { recursive: true, force: true })
+    site = allowCreations(siteOf('team-managed', 'solo'))
+    for (const key of ['PROJ-1', 'PROJ-2']) allowEdits(allowComments(allowMoves(site, key), key), key)
+    const spawned = await run('--epic', 'projects', '--version', 'v1 — First')
+    site.indexed = {}
+    return spawned
+  }
+
+  it('a title with a tab, a character nobody sees and a line end is not one somebody edited', async () => {
+    pages[id('1')].title = 'FR-PROJ-001 — Create\ta\u200b pro\u2028ject'
+    expect((await respawn()).code).toBe(0)
+
+    const same = await resync()
+
+    expect([same.code, same.writes, storyOf(same).title]).toEqual([0, [], undefined])
+    pages[id('1')].title = 'FR-PROJ-001 — Start\ta project'
+    expect(await resync()).toMatchObject({ code: 0, writes: [COMMENT, PUT] })
+    expect(story().summary).toBe('FR-PROJ-001: Start a project')
+    expect(await resync()).toMatchObject({ code: 0, writes: [] })
+  })
+
+  // Written, it would take the link to the FR page and the marker into the code, and no search would find the Story again
+  it('a block of code that is never closed is refused before anything is written, by a re-sync and by spawn', async () => {
+    const held = structuredClone(blocks())
+    setCell('Description', 'Creates it.\n\n```\nlet a = 1')
+
+    for (const option of [['--dry-run'], []]) {
+      const refused = await resync(...option)
+
+      expect([refused.code, refused.writes]).toEqual([2, []])
+      expect(refused.text).toContain('its section "Objective" opens a block of code (a line of three backticks) that it never closes')
+    }
+    expect(blocks()).toEqual(held)
+
+    const refused = await respawn()
+    expect([refused.code, refused.writes]).toEqual([2, []])
+    expect(refused.text).toContain('that it never closes')
+  })
+
+  it.each([
+    ['is too long for Jira', 'long '.repeat(9000)],
+    ['holds a block of code that is never closed', 'Creates it for a team.\n\n```\nlet a = 1']
+  ])('a Story in progress whose FR %s only needs a comment: it gets it, once', async (_name, description) => {
+    story().status = '10003'
+    const held = structuredClone(blocks())
+    setCell('Description', description)
+
+    const told = await resync()
+
+    expect([told.code, told.writes, Object.keys(outcomes(told))]).toEqual([0, [COMMENT], ['Objective']])
+    expect(await resync()).toMatchObject({ code: 0, writes: [] })
+    expect(blocks()).toEqual(held)
+  })
 })

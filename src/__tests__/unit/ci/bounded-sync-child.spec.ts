@@ -185,6 +185,18 @@ describe('every synchronous child process of the specs is bounded (#1344)', () =
       expect(elapsed).toBeLessThan(10_000)
     })
 
+    // A Jest worker sends a failure as JSON: an error that holds itself hid the test, and the child with it (#1579)
+    it('and neither throws an error that refers to itself, whether the child timed out or never started', () => {
+      const thrown = [
+        timed(() => execFileSync(process.execPath, ['-e', HANG], { timeout: 500, stdio: 'pipe' })),
+        timed(() => execSync(`"${process.execPath}" -e "${HANG}"`, { timeout: 500, stdio: 'pipe' })),
+        timed(() => execFileSync('no-such-command-here', { stdio: 'pipe' }))
+      ].map(({ error }) => error)
+
+      expect(thrown.map((error) => error?.code)).toEqual(['ETIMEDOUT', 'ETIMEDOUT', 'ENOENT'])
+      for (const error of thrown) expect(() => JSON.stringify(error)).not.toThrow()
+    })
+
     it('spawnSync returns an ETIMEDOUT error, the child killed with SIGKILL', () => {
       const { result, elapsed } = timed(() => spawnSync(process.execPath, ['-e', HANG], { timeout: 500, encoding: 'utf8' }))
       expect((result?.error as NodeJS.ErrnoException | undefined)?.code).toBe('ETIMEDOUT')

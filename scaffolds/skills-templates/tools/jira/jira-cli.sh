@@ -134,7 +134,8 @@ Writes on one ticket. They read it first, so running one again is safe. An error
   set-complexity <ticket> <level>    bug, low, medium or complex. The other labels are kept
   edit-ticket <ticket> [--title <title>] [--body-file <file|->] [--if-revision <revision>] [--check]
              rewrite the title, the description or both. Exits 2 with nothing changed when the ticket is not at that revision, and when the description holds
-             what a Markdown text cannot say (an image, a mention, a panel). --check does everything but the write. Jira has no lock: what somebody saves
+             what a Markdown text cannot say (an image, a mention, a panel), or marks of Markdown typed by hand that would be read as code or as a list.
+             --check does everything but the write, and names after "Loses:" what the new text cannot keep. Jira has no lock: what somebody saves
              in the instant between the read and the write is replaced, and only the history of the ticket keeps it
   link-subtask <epic> <ticket>       put a ticket that has no parent under an Epic. Exits 2 when it has another parent: it is never moved
   unlink-subtask <epic> <ticket>     take it out of that Epic. Exits 2 when it is under another one, or is a sub-task, which Jira keeps under its parent

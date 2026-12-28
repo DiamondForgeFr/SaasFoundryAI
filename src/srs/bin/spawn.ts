@@ -418,12 +418,14 @@ export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<
 
 async function spawnVersion(options: SpawnOptions, given: SpawnIO | undefined, onLock: (release: () => void) => void): Promise<number> {
   let ticketKey = NUMBER_STYLE
-  let toolHolds: HeldText | undefined
+  let tool: HeldText | undefined
+  // The tool is known once the manifest is read
+  const toolHolds = (): HeldText => (tool ??= heldTextOf(manifest.workflow?.tool))
   const io =
     given ??
     defaultIO(
       () => ticketKey,
-      (text) => (toolHolds ??= heldTextOf(manifest.workflow?.tool))(text)
+      Object.assign((text: string) => toolHolds()(text), { title: (title: string) => toolHolds().title?.(title) })
     )
   const manifestPath = resolve(options.manifestPath)
   let manifest: SrsManifestSubset & { workflow?: { tool?: string } }

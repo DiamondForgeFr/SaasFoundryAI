@@ -513,11 +513,13 @@ describe('texts drawn at random from the marks of Markdown', () => {
     const texts = draw(4, 1500, 25)
     const pairs = texts.map((text, index) => ({ old: `${text}\n\n${texts[(index + 1) % texts.length]}`, text: `${texts[(index + 2) % texts.length]}\n\n${text}` }))
     const filter =
-      'map((.old | to_adf) as $held | (.text | to_adf) as $sent | {over: ({$held, $sent} | adf_over | .doc), sent: $sent, locked: ($held | adf_locked)} | . + {a: (.over | to_markdown), b: (.sent | to_markdown)})'
-    jq<{ over: Node; a: string; b: string; locked: string[] }[]>(filter, JSON.stringify(pairs)).forEach(({ over, a, b, locked }, index) => {
+      'map((.old | to_adf) as $held | (.text | to_adf) as $sent | ({$held, $sent} | adf_over) as $over | {over: $over.doc, lost: $over.lost, sent: $sent, locked: ($held | adf_locked)} | . + {a: (.over | to_markdown), b: (.sent | to_markdown)})'
+    jq<{ over: Node; a: string; b: string; locked: string[]; lost: string[] }[]>(filter, JSON.stringify(pairs)).forEach(({ over, a, b, locked, lost }, index) => {
       expectValid(over, pairs[index].text)
       if (a !== b) throw new Error(`Changed by the old text: ${JSON.stringify({ ...pairs[index], a, b })}`)
       expect(locked).toEqual([])
+      // Of what the converter wrote itself, only the link of a bare address does not come back
+      expect(lost.filter((kind) => kind !== 'link')).toEqual([])
     })
   }, 120_000)
 })
@@ -544,10 +546,96 @@ describe('a description that is written over', () => {
     ['an emoji of the standard set', docOf({ type: 'paragraph', content: [{ type: 'emoji', attrs: { shortName: ':smile:', text: '\u{1F604}' } }] }), []],
     ['an emoji of the site', docOf({ type: 'paragraph', content: [{ type: 'emoji', attrs: { shortName: ':team:', text: ':team:' } }] }), ['emoji']],
     ['a person named in the text', docOf(p('Ask [~accountid:5b10ac8d82e05b22cc7d4ef5]')), ['mention']],
+    ['a link to the profile of a person', docOf(p('Ask her', { type: 'link', attrs: { href: 'https://your-domain.atlassian.net/people/5b10ac8d82e05b22cc7d4ef5' } })), ['mention']],
     ['a node of a name it does not know', docOf({ type: 'canary-node' }), ['other']],
     ['a text instead of a document', 'some text', ['other']],
     ['two images in a quote', docOf({ type: 'blockquote', content: [{ type: 'mediaSingle', content: [{ type: 'media' }] }] }), ['media']]
   ])('names what it would destroy: %s', (_name, held, locked) => {
     expect(jq('adf_locked', JSON.stringify(held))).toEqual(locked)
+  })
+
+  // What no Markdown says of a block that goes: whatever to_adf does not write, whose name is said (#1622, review)
+  const link = (href: string) => ({ type: 'link', attrs: { href } })
+  const of = (site: string, key: string): string => `https://${site}.atlassian.net/browse/${key}`
+  it.each<[string, Node, string, string[]]>([
+    ['italics', p('Gone', { type: 'em' }), 'New', ['em']],
+    ['a strike', p('Gone', { type: 'strike' }), 'New', ['strike']],
+    ['an underline', p('Gone', { type: 'underline' }), 'New', ['underline']],
+    ['a centred paragraph', { ...p('Gone'), marks: [{ type: 'alignment', attrs: { align: 'center' } }] }, 'New', ['alignment']],
+    ['an indented title', { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Gone' }], marks: [{ type: 'indentation', attrs: { level: 1 } }] }, '## New', ['indentation']],
+    ['a mark and an attribute of tomorrow', { ...p('Gone', { type: 'glow' }), attrs: { pace: 2, localId: 'a', none: null } }, 'New', ['other']],
+    ['a colour deep in a list', { type: 'bulletList', content: [{ type: 'listItem', content: [p('Gone', { type: 'textColor', attrs: { color: '#ff5630' } })] }] }, '- New', ['textColor']],
+    ['code in bold', p('ls', { type: 'code' }, { type: 'strong' }), '`ls -l`', ['strong']],
+    ['a language a fence cannot say', { type: 'codeBlock', attrs: { language: 'plain text' }, content: [{ type: 'text', text: 'ls' }] }, '```\nls -l\n```', ['language']],
+    ['bold, code and a language that come back', { type: 'bulletList', content: [{ type: 'listItem', content: [p('a', { type: 'strong' })] }] }, '- **b**', []],
+    ['a link with a text of its own', p('the guide', link('https://example.com/a')), 'See [the guide](https://example.com/a)', []],
+    ['an address typed in the editor, which makes a link of it', p('https://example.com/a', link('https://example.com/a')), 'See https://example.com/a', ['link']],
+    ['the key of an issue that was a link', p('PROJ-7', link(of('your-domain', 'PROJ-7'))), 'See PROJ-7', ['link']],
+    ['a link to the issue of another site', p('it', link(of('your-domain', 'DEMO-7'))), 'See [it](DEMO-7)', ['link']],
+    ['a link that the new text does not name', p('PROJ-7', link(of('your-domain', 'PROJ-7'))), 'See PROJ-70 and MORE', []]
+  ])('says what the replaced text had and the new one cannot have: %s', (_name, held, text, lost) => {
+    expect(over(docOf(held), text).lost).toEqual(lost)
+    // Of a block that stays, nothing is lost
+    expect(over(docOf(held), toMarkdown(docOf(held)))).toEqual({ doc: { version: 1, type: 'doc', content: [held] }, lost: [] })
+  })
+
+  it('keeps a paragraph with an empty line in it, spaces before it or a tab, though its Markdown is read otherwise', () => {
+    const gap: Node = { type: 'paragraph', content: [{ type: 'text', text: 'one' }, { type: 'hardBreak' }, { type: 'hardBreak' }, { type: 'text', text: 'two' }] }
+    const code: Node = { type: 'codeBlock', attrs: { language: 'make' }, content: [{ type: 'text', text: 'all:\n\tls' }] }
+    const blocks = [p('  spaces  '), gap, code, { ...p('last'), content: [{ type: 'text', text: 'last' }, { type: 'hardBreak' }] }]
+    const held = docOf(p('Old'), ...blocks)
+
+    expect(over(held, toMarkdown(held).replace('Old', 'New')).doc.content).toEqual([p('New'), ...blocks])
+    expect(jq('adf_locked', JSON.stringify(held))).toEqual([])
+  })
+
+  // Text somebody typed in Jira with the marks of Markdown: once written again, it would be code or a list
+  it.each<[string, Node[]]>([
+    ['a line of three backticks', [p('One'), p('```'), p('Two')]],
+    ['a line of three backticks at the end', [p('One'), p('```')]],
+    ['two paragraphs numbered by hand', [p('1. first'), p('2. second')]],
+    ['two paragraphs with a dash', [p('- first'), p('- second')]],
+    ['a paragraph with two spaces after a list', [{ type: 'bulletList', content: [{ type: 'listItem', content: [p('a')] }] }, p('  b')]],
+    ['two lists that follow each other', [1, 2].map((order) => ({ type: 'orderedList', attrs: { order: 1 }, content: [{ type: 'listItem', content: [p(`item ${order}`)] }] }))]
+  ])('locks a description that would not read the same: %s', (_name, blocks) => {
+    expect(jq('adf_locked', JSON.stringify(docOf(...blocks)))).toEqual(['markdown'])
+  })
+
+  // The body of a Story as spawn sends it, then as the editor of Jira may give it back (live check L8 of #1579)
+  it('locks no Story that spawn wrote, nor once the editor saved it', () => {
+    const story = `## Objective\n\nCreates it, see [the guide](https://example.com/a).\n\n* once\n* or twice\n\n1. a\n   - b\n\n## Context\n\n- **UR-PROJ-1** — As a member\n\n## Acceptance Criteria\n\n| AC | Criterion | Source FR |\n| --- | --- | --- |\n| AC-1 | Says *why* | FR-PROJ-001 |\n\n## Specifications\n\n- FR page: [https://example.com/fr](https://example.com/fr)\n\n## Constraints\n\n80 characters \\| \`at most\`\n\n<!-- sf-srs-story: FR-PROJ-001 title=0a1b2c3d complexity=low -->`
+    const written = jq<Node>('to_adf', JSON.stringify(story))
+    const saved = (node: Node): Node => ({ ...node, ...(node.type === 'text' ? {} : { attrs: { ...node.attrs, localId: 'x' } }), ...(node.content ? { content: node.content.map(saved) } : {}) })
+    const opened = saved(written)
+    opened.content!.push({ type: 'paragraph', attrs: { localId: 'y' } }, { type: 'paragraph', content: [{ type: 'hardBreak' }] })
+    opened.content!.filter(({ type }) => type === 'codeBlock').forEach((node) => (node.attrs = { ...node.attrs, language: null }))
+
+    for (const held of [written, opened]) expect(jq('adf_locked', JSON.stringify(held))).toEqual([])
+    expect(over(opened, toMarkdown(opened).replace('or twice', 'or three times')).lost).toEqual([])
+  })
+})
+
+describe('a link to an issue, whose address is given as its key', () => {
+  const own = `https://${'-'.repeat(63)}.atlassian.net/browse/`
+  const hrefs = (node: Node): unknown[] => [...(node.marks ?? []).filter(({ type }) => type === 'link').map(({ attrs }) => attrs?.href), ...(node.content ?? []).flatMap(hrefs)]
+  const linked = (text: string): Node => jq<Node>(`to_adf | adf_linked("name.atlassian.net")`, JSON.stringify(text))
+
+  it('is a link again, to the site that is given last, and reads as it was', () => {
+    const text = 'See [the **export**](PROJ-7) and [it](MY_APP2-10).\n\n- [in a list](PROJ-8)'
+
+    expect(hrefs(trip(text).adf)).toEqual([`${own}PROJ-7`, `${own}PROJ-7`, `${own}MY_APP2-10`, `${own}PROJ-8`])
+    expect(hrefs(linked(text))).toEqual(['PROJ-7', 'PROJ-7', 'MY_APP2-10', 'PROJ-8'].map((key) => `https://name.atlassian.net/browse/${key}`))
+    expect([trip(text).normal, toMarkdown(linked(text))]).toEqual([text, text])
+  })
+
+  it.each(['`[a](PROJ-7)`', '```\n[a](PROJ-7)\n```', '![a](PROJ-7)', '[a](proj-7)', '[a](PROJ-7/x)', '[a](PROJ-)', '[a] (PROJ-7)', 'PROJ-7'])('stays text: %s', (text) => {
+    expect([hrefs(trip(text).adf), trip(text).normal]).toEqual([[], text])
+  })
+
+  it('changes no other address', () => {
+    expect(hrefs(linked('[a](https://example.com/browse/PROJ-7) [b](https://your-domain.atlassian.net/browse/PROJ-7)'))).toEqual([
+      'https://example.com/browse/PROJ-7',
+      'https://your-domain.atlassian.net/browse/PROJ-7'
+    ])
   })
 })

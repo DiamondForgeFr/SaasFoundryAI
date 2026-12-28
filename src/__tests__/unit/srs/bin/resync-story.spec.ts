@@ -11,6 +11,7 @@ import { parseArgs, ResyncIO, ResyncOptions, runResyncStory } from '../../../../
 import { parseEpicPage, parseFrPage } from '../../../../srs/spawn/page-content'
 import { ExistingSrsTicket } from '../../../../srs/spawn/reconciliation'
 import { storySpecFromPages } from '../../../../srs/spawn/story-spec'
+import { TextNotHeld } from '../../../../srs/held-text'
 import { appendStoryMarker, freshStory, markerOf, parseStoryBody } from '../../../../srs/story-body'
 import { TicketRecord } from '../../../../srs/story-resync'
 import { NotionSrsAdapter } from '../../../../tools/notion/srs.adapter'
@@ -952,7 +953,10 @@ describe('sf srs resync-story', () => {
       const { code } = await resync(
         {},
         {
-          checkEdit: (number, change) => void said.push(['check', number, Object.keys(change), change.revision]),
+          checkEdit: (number, change) => {
+            said.push(['check', number, Object.keys(change), change.revision])
+            return undefined
+          },
           comment: () => void said.push(['comment']),
           editTicket: (number, change) => void said.push(['edit', number, Object.keys(change), change.revision])
         }
@@ -969,7 +973,7 @@ describe('sf srs resync-story', () => {
     ])('posts no comment and writes nothing when the tool %s', async (_name, status, expected, says) => {
       await spawnInto({ revision: '10-20' })
       await amendRouting()
-      const checkEdit = (): void => {
+      const checkEdit = (): never => {
         throw refusal(status)
       }
 
@@ -1012,6 +1016,47 @@ describe('sf srs resync-story', () => {
       expect(second.json.stories[0].comment.status).toBe('present')
     })
 
+    it('tells a Story whose description has marks of Markdown typed in it, in words, and rewrites nothing', async () => {
+      await spawnInto({ revision: '10-20', bodyLocked: ['markdown'] })
+      await amendRouting()
+
+      expect((await resync()).code).toBe(0)
+
+      expect(lastComment()).toContain('marks of Markdown were typed in its description (a line of three backticks, a "1.")')
+      expect(board.writes.map(({ kind }) => kind)).toEqual(['comment'])
+    })
+
+    it('writes nothing that would take away what a person added, and says it in one comment, the plan first', async () => {
+      const { body } = await spawnInto({ revision: '10-20' })
+      await amend({ description: 'Routes by the cost of delivering a ticket.', complexity: 'low' })
+      const checkEdit = (): string[] => ['alignment', 'link']
+
+      const dry = await resync({ dryRun: true }, { checkEdit })
+      const first = await resync({}, { checkEdit })
+      const second = await resync({}, { checkEdit })
+
+      expect(dry.json.stories[0]).toMatchObject({ mode: 'comment-only', body: { status: 'unchanged' }, comment: { status: 'would-post' } })
+      expect([first.code, first.json.stories[0].mode, second.json.stories[0].comment.status]).toEqual([0, 'comment-only', 'present'])
+      expect(lastComment()).toContain('a rewrite would take away what somebody gave its text in the ticket tool, and Markdown cannot say (alignment, link)')
+      expect(lastComment()).not.toMatch(/re-synced|your own/)
+      expect(board.writes.map(({ kind }) => kind)).toEqual(['comment'])
+      expect(board.get('1017').body).toBe(body)
+    })
+
+    it('says of a rewrite that the text of the other sections was kept, and to GitHub what it always said', async () => {
+      await spawnInto({ revision: '10-20' })
+      await amendRouting()
+      await resync()
+      expect(lastComment()).toContain('The text of Dependencies and of every section of your own was kept.')
+
+      writeManifest()
+      board.get('1017').comments = []
+      delete board.get('1017').revision
+      await amend({ description: 'Routes by something else.' })
+      await resync()
+      expect(lastComment()).toContain('Dependencies and every section of your own were left as they were.')
+    })
+
     it('shortens the comment until the tool takes it, so that a rerun finds its marker', async () => {
       await spawnInto({ boardStatus: 'In progress' })
       await amend({ description: 'word '.repeat(1500) })
@@ -1030,7 +1075,28 @@ describe('sf srs resync-story', () => {
       expect(lastComment()).toMatch(/^<!-- sf-srs-story-sync: FR-AEX-014 /)
     })
 
-    it('says that the text of the FR cannot be held, and reads no ticket', async () => {
+    it.each([
+      ['Backlog', 2, []],
+      ['In progress', 0, ['comment']]
+    ])('a text the tool cannot hold, for a Story in %s', async (boardStatus, expected, writes) => {
+      await spawnInto({ revision: '10-20', boardStatus })
+      await amendRouting()
+      // The Story whole, or its Objective, is too long. A comment is shorter
+      const heldText = (text: string): string => {
+        if (text.startsWith('## Objective')) throw new TextNotHeld('the text is 40000 characters long')
+        return text
+      }
+
+      for (const dryRun of [true, false]) {
+        const { code, stderr } = await resync({ dryRun }, { heldText })
+        expect(code).toBe(expected)
+        if (expected === 2) expect(stderr).toContain('cannot hold the text of FR-AEX-014 — the text is 40000 characters long')
+      }
+      expect(board.writes.map(({ kind }) => kind)).toEqual(writes)
+      if (writes.length > 0) expect((await resync({}, { heldText })).json.stories[0].comment.status).toBe('present')
+    })
+
+    it('says that an adapter gave no answer for the text of the FR, and reads no ticket', async () => {
       await spawnInto()
 
       const { code, stderr } = await resync(

@@ -12,6 +12,7 @@ import {
   markerOf,
   parseMarker,
   parseStoryBody,
+  plainTitle,
   renderStoryBody,
   StoryMarker,
   syncStoryBody
@@ -126,6 +127,43 @@ describe('parseStoryBody and renderStoryBody', () => {
     const fenced = parseStoryBody(`## Notes\n\n\`\`\`\n${marker}\n\`\`\``)
     expect(fenced.marker).toBeUndefined()
     expect(fenced.sections[0].text).toContain('sf-srs-story')
+  })
+})
+
+// Text typed below the marker, in the last section (#1579)
+describe('what is typed below the marker', () => {
+  const marker = formatMarker({ frId: FR.id, hashes: {} })
+  const body = `## Notes\n\nAbove.\n\n${marker}\n\nTyped.\n\n\nMore.`
+
+  // The hash of a GitHub Story is the one it always had: the tool keeps every blank line it is sent, so it is the same at each run
+  it('keeps every blank line for a tool that keeps them', () => {
+    expect(parseStoryBody(body).sections[0].text).toBe('Above.\n\n\nTyped.\n\n\nMore.')
+    expect(hashOf(parseStoryBody(body).sections[0].text)).toBe(hashOf(parseStoryBody(renderStoryBody(parseStoryBody(body))).sections[0].text))
+  })
+
+  it.each([
+    ['below it', body, 'Above.\n\nTyped.\n\n\nMore.'],
+    ['on the next line', `## Notes\n\nAbove.\n\n${marker}\nTyped.`, 'Above.\n\nTyped.'],
+    ['in a section with nothing else', `## Notes\n\n${marker}\n\nTyped.`, 'Typed.']
+  ])('is joined by one blank line for a tool that gives texts back its own way: %s', (_name, text, joined) => {
+    expect(parseStoryBody(text, true).sections[0].text).toBe(joined)
+  })
+})
+
+describe('a title a tool gives back its own way', () => {
+  const raw = { ...freshStory(FR.id, storyOf()), title: `${FR.id}: a\tb\u200bc\u2028d` }
+  const spawned = (fresh: typeof raw): string => `## Notes\n\n${formatMarker(markerOf(fresh))}`
+
+  it('is compared in that form, on both sides', () => {
+    const fresh = { ...raw, heldTitle: plainTitle(raw.title) }
+    expect(fresh.heldTitle).toBe(`${FR.id}: a bc d`)
+    for (const title of [fresh.heldTitle, raw.title]) expect(syncStoryBody({ title, body: spawned(fresh) }, fresh).fields[0].outcome).toBe('unchanged')
+    expect(syncStoryBody({ title: fresh.heldTitle, body: spawned(fresh) }, { ...fresh, title: 'x', heldTitle: 'x' })).toMatchObject({ title: 'x', titleChanged: true })
+  })
+
+  it('and as it is written everywhere else, its hash included', () => {
+    expect(markerOf(raw).hashes.title).toBe(hashOf(raw.title))
+    expect(syncStoryBody({ title: plainTitle(raw.title), body: spawned(raw) }, raw).fields[0].outcome).toBe('held')
   })
 })
 
