@@ -83,7 +83,7 @@ export function heldFresh(fresh: FreshStory, held: HeldText, body = fresh.sectio
   const given = appendStoryMarker(body, markerOf(fresh))
   const back = held(given)
   if (back === given && heldTitle === undefined) return fresh
-  const { sections, marker } = parseStoryBody(back)
+  const { sections, marker } = parseStoryBody(back, true)
   const text = (heading: string): string | undefined => sections.find((section) => section.heading === heading)?.text
   const swallowed = fresh.sections.findIndex((section) => text(section.heading) === undefined)
   if (swallowed !== -1 || !marker) {
@@ -100,7 +100,7 @@ export function heldFresh(fresh: FreshStory, held: HeldText, body = fresh.sectio
 export function heldApart(fresh: FreshStory, held: HeldText): FreshStory {
   const alone = (heading: string, content: string): string => {
     try {
-      return parseStoryBody(held(`## ${heading}\n\n${content}`)).sections[0]?.text ?? content
+      return parseStoryBody(held(`## ${heading}\n\n${content}`), true).sections[0]?.text ?? content
     } catch (error) {
       if (!(error instanceof TextNotHeld)) throw error
       return content

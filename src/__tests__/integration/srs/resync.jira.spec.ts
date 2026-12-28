@@ -309,6 +309,7 @@ it('a Story in progress is told once, and is not rewritten', async () => {
 describe('what somebody typed in Jira and a rewrite cannot say (review of #1622)', () => {
   const t = (text: string, ...marks: unknown[]): Node => ({ type: 'text', text, ...(marks.length > 0 ? { marks } : {}) })
   const p = (...content: Node[]): Node => ({ type: 'paragraph', content })
+  const list = (text: string): Node => ({ type: 'bulletList', content: [{ type: 'listItem', content: [p(t(text))] }] })
   const toIssue = { type: 'link', attrs: { href: `https://${CLASSIC.ATLASSIAN_SITE}/browse/PROJ-7` } }
   /** The paragraph of the marker, the last one of the description. */
   const marker = (): Node => blocks()[blocks().length - 1]
@@ -345,6 +346,45 @@ describe('what somebody typed in Jira and a rewrite cannot say (review of #1622)
     expect(syncComments()).toHaveLength(1)
   })
 
+  it('says once where the words typed below the marker went, and leaves that section as it is from then on', async () => {
+    blocks().push(p(t('Then go on.')))
+    setCell('Description', 'Creates it for a team.')
+    await resync()
+    expect(JSON.stringify(syncComments())).toContain('What was typed below the sync marker is now the end of \\"Design References\\", and every later re-sync leaves that section as it is.')
+
+    setCell('Description', 'Creates it for two teams.')
+    const next = await resync()
+
+    expect([next.code, next.writes, outcomes(next)['Design References']]).toEqual([0, [COMMENT, PUT], 'held'])
+    expect(JSON.stringify(syncComments()[1])).not.toContain('typed below')
+    expect(blocks().filter((block) => wordsOf(block).includes('Then go on.'))).toHaveLength(1)
+  })
+
+  // The closing line of such a block was taken for an opening one: the sections below read as missing, and a rewrite left two markers
+  it('a block of code in a list of their own section hides none of the sections, and the marker stays alone', async () => {
+    const code = { type: 'codeBlock', attrs: { language: 'bash' }, content: [t('## not a section')] }
+    const typed = [
+      { type: 'heading', attrs: { level: 2 }, content: [t('Notes')] },
+      {
+        type: 'orderedList',
+        attrs: { order: 1 },
+        content: [
+          { type: 'listItem', content: [code] },
+          { type: 'listItem', content: [p(t('Go on.'))] }
+        ]
+      }
+    ]
+    blocks().splice(0, 0, ...typed)
+    setCell('Description', 'Creates it for a team.')
+
+    const done = await resync()
+
+    expect([done.code, done.writes, outcomes(done)]).toEqual([0, [COMMENT, PUT], { Objective: 'rewritten' }])
+    expect(blocks().slice(0, 2)).toEqual(typed)
+    expect(blocks().filter((block) => wordsOf(block).includes('sf-srs-story:'))).toHaveLength(1)
+    expect(await resync()).toMatchObject({ code: 0, writes: [] })
+  })
+
   it('italics in the paragraph of the marker: only a comment', async () => {
     marker().content!.push({ type: 'hardBreak' }, t('Wait for it', { type: 'em' }))
 
@@ -359,11 +399,12 @@ describe('what somebody typed in Jira and a rewrite cannot say (review of #1622)
 
   it.each<[string, Node[]]>([
     ['a line of three backticks', [p(t('```')), p(t('Below it.'))]],
-    ['paragraphs numbered by hand', [p(t('1. first')), p(t('2. second'))]]
+    ['paragraphs numbered by hand', [p(t('1. first')), p(t('2. second'))]],
+    ['two lists that follow each other', [list('one'), list('two')]]
   ])('%s in a section of their own: only a comment', async (_name, typed) => {
     blocks().splice(-1, 0, { type: 'heading', attrs: { level: 2 }, content: [t('Notes')] }, ...typed)
 
-    await toldOnce('marks of Markdown were typed in its description')
+    await toldOnce('and two lists that follow each other would become one')
   })
 })
 
@@ -407,6 +448,20 @@ describe('an FR that is not written as Jira gives it back', () => {
     expect([refused.code, refused.writes]).toEqual([2, []])
     expect(refused.text).toContain('that it never closes')
   })
+
+  it.each(['1. ```bash\n   let a = 1\n   ```\n2. then', '- ```\n  let a = 1\n  ```', '> - ```\n>   let a = 1\n>   ```'])(
+    'a block of code in a list is spawned, and has nothing to change after: %j',
+    async (description) => {
+      setCell('Description', description)
+
+      expect((await respawn()).code).toBe(0)
+
+      expect(await resync()).toMatchObject({ code: 0, writes: [] })
+      setCell('Description', 'Creates it for a team.')
+      expect(await resync()).toMatchObject({ code: 0, writes: [COMMENT, PUT] })
+      expect(blocks().filter((block) => wordsOf(block).includes('sf-srs-story:'))).toHaveLength(1)
+    }
+  )
 
   it.each([
     ['is too long for Jira', 'long '.repeat(9000)],

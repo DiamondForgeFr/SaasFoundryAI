@@ -118,7 +118,7 @@ function lockedModeOf(ticket: TicketRecord, byStatus: { mode: StoryMode; reason:
     kinds.length > 0
       ? `its description holds what a rewrite would destroy (${kinds.join(', ')})`
       : locked.length > 0
-        ? 'marks of Markdown were typed in its description (a line of three backticks, a "1."), which a rewrite would turn into code or into a list'
+        ? 'its description would not read the same once written again: marks of Markdown typed in it (a line of three backticks, a "1.") would become code or a list, and two lists that follow each other would become one'
         : lost.length > 0
           ? `a rewrite would take away what somebody gave its text in the ticket tool, and Markdown cannot say (${lost.join(', ')})`
           : undefined
@@ -174,7 +174,7 @@ export function planStory(
   lost: string[] = []
 ): StoryPlan {
   const { mode, reason } = lockedModeOf(ticket, modeOf(ticket.boardStatus, statuses), lost)
-  const marker = parseStoryBody(ticket.body).marker
+  const marker = parseStoryBody(ticket.body, ticket.revision !== undefined).marker
   const complexity = planComplexity(complexityOf(ticket.labels), fresh, mode, marker)
   const sync = syncStoryBody({ title: ticket.title, body: ticket.body }, fresh, {
     readOnly: mode === 'comment-only' ? `the Story is ${reason.replace(/, and the manifest.*$/, '')}: its body is left to you` : undefined,
@@ -218,13 +218,16 @@ function fenced(text: string, cap: number): string {
 
 function renderBody(plan: StoryPlan, fresh: FreshStory, frPageUrl: string, cap: number): string {
   const { ticket, sync, complexity } = plan
-  // A tool with a revision joins what is typed under the marker to the section above it: the text is kept, its place is not
+  // A tool with a revision joins what is typed under the marker to the section above it: the text is kept, its place is not, and that section
+  // no longer reads as the SRS wrote it
   const kept = ticket.revision === undefined ? 'Dependencies and every section of your own were left as they were.' : 'The text of Dependencies and of every section of your own was kept.'
+  const { belowMarker } = parseStoryBody(ticket.body, ticket.revision !== undefined)
+  const moved = belowMarker === undefined ? '' : ` What was typed below the sync marker is now the end of "${belowMarker}", and every later re-sync leaves that section as it is.`
   const lines: string[] = [`<!-- sf-srs-story-sync: ${fresh.frId} ${plan.tokens.join(' ')} -->`, `## SRS re-sync of ${fresh.frId}`, '']
   lines.push(`The FR page [${fresh.title}](${frPageUrl}) says something this Story does not.`)
   lines.push(
     plan.mode === 'rewrite'
-      ? `This Story is ${plan.modeReason}; its body was re-synced from the FR page. ${kept}`
+      ? `This Story is ${plan.modeReason}; its body was re-synced from the FR page. ${kept}${moved}`
       : `This Story is ${plan.modeReason}; its body is not rewritten. What the FR page says now is below, for you to take where it applies.`
   )
   const rewritten = sync.fields.filter((field) => field.outcome === 'rewrite')
@@ -314,7 +317,7 @@ export function selectStories(frId: string, frPageUrl: string, candidates: Exist
     if (!linksFrPage(ticket.body, frPageUrl)) return { code: 2, error: `${showTicket(only)} does not link the page of ${frId} (${frPageUrl}): it is not the Story spawned from it.` }
     if (/^<!--\s*sf-srs-amendment:/.test(ticket.body.trimStart()))
       return { code: 2, error: `${showTicket(only)} is the Story of an SRS amendment, not the Story spawned from ${frId}: it is not re-synced.` }
-    const marker = parseStoryBody(ticket.body).marker
+    const marker = parseStoryBody(ticket.body, ticket.revision !== undefined).marker
     if (marker && !sameText(marker.frId, frId)) return { code: 2, error: `${showTicket(only)} carries the sync marker of ${marker.frId}, not of ${frId}.` }
     return { refs: [{ number: ticket.number, state: ticket.state, boardStatus: ticket.boardStatus }] }
   }

@@ -508,6 +508,28 @@ describe('texts drawn at random from the marks of Markdown', () => {
     120_000
   )
 
+  // The re-sync of a Story reads its sections in that text: what is code there and what is a section have to be what they are for Jira (#1622, review).
+  // A line of dashes or a "## " in a block of code, behind a list marker or a quote too, starts no section, and hides none that follows
+  it('holds the sections that a re-sync finds in it', () => {
+    const next = random(5)
+    const marks = ['- ', '- ', '1. ', '10. ', '> ', '  ', '   ', '    ', '```', '```bash', '````', '~~~', '\n', '\n', '\n', '\n\n', '## b', 'c', 'let d', '`e`', '7. ', '* ']
+    const texts = Array.from({ length: 4000 }, () => `## One\n\n${Array.from({ length: 1 + next(14) }, () => marks[next(marks.length)]).join('')}\n\n## Two\n\nx`)
+    const read = jq<{ normal: string; headings: string[] }[]>(
+      'map(to_adf | {normal: to_markdown, headings: [.content[] | select(.type == "heading" and .attrs.level == 2) | [.content[]?.text] | join("")]})',
+      JSON.stringify(texts)
+    )
+    const plain = (names: string[]): string => names.join('|').replace(/`/g, '')
+    let hidden = 0
+    read.forEach(({ normal, headings }) => {
+      const found = (ownForm: boolean): string[] => parseStoryBody(normal, ownForm).sections.map(({ heading }) => heading)
+      const wanted = headings.filter((heading) => heading !== '')
+      if (plain(found(true)) !== plain(wanted)) throw new Error(`Other sections: ${JSON.stringify({ normal, wanted, found: found(true) })}`)
+      if (plain(found(false)) !== plain(wanted)) hidden++
+    })
+    // The texts are such that the way a body of GitHub is read does not find them all
+    expect(hidden).toBeGreaterThan(100)
+  })
+
   // An edit (#1579): a text written over another one says exactly what it says alone, and nothing the converter writes ever locks a description
   it('a text over another one reads as the new one, and locks nothing', () => {
     const texts = draw(4, 1500, 25)
@@ -557,6 +579,10 @@ describe('a description that is written over', () => {
   // What no Markdown says of a block that goes: whatever to_adf does not write, whose name is said (#1622, review)
   const link = (href: string) => ({ type: 'link', attrs: { href } })
   const of = (site: string, key: string): string => `https://${site}.atlassian.net/browse/${key}`
+  const linksOf = (...links: [string, string][]): Node => ({
+    type: 'paragraph',
+    content: links.flatMap(([text, href], index) => [...(index > 0 ? [{ type: 'text', text: ' and ' }] : []), { type: 'text', text, marks: [link(href)] }])
+  })
   it.each<[string, Node, string, string[]]>([
     ['italics', p('Gone', { type: 'em' }), 'New', ['em']],
     ['a strike', p('Gone', { type: 'strike' }), 'New', ['strike']],
@@ -572,6 +598,43 @@ describe('a description that is written over', () => {
     ['an address typed in the editor, which makes a link of it', p('https://example.com/a', link('https://example.com/a')), 'See https://example.com/a', ['link']],
     ['the key of an issue that was a link', p('PROJ-7', link(of('your-domain', 'PROJ-7'))), 'See PROJ-7', ['link']],
     ['a link to the issue of another site', p('it', link(of('your-domain', 'DEMO-7'))), 'See [it](DEMO-7)', ['link']],
+    [
+      'one of two links to an issue, whose name was its key',
+      linksOf(['PROJ-7', of('your-domain', 'PROJ-7')], ['the export', of('your-domain', 'PROJ-7')]),
+      'Read PROJ-7 and [the export](https://your-domain.atlassian.net/browse/PROJ-7)',
+      ['link']
+    ],
+    [
+      'one of two links to a page, whose name was its address',
+      linksOf(['https://e.com/a', 'https://e.com/a'], ['the page', 'https://e.com/a']),
+      'Read https://e.com/a and [the page](https://e.com/a)',
+      ['link']
+    ],
+    ['one of two links to a page, which the new text does not name any more', linksOf(['this', 'https://e.com/a'], ['the page', 'https://e.com/a']), 'Read [the page](https://e.com/a)', []],
+    [
+      'one link of two texts, and an address the new text also says',
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'the ', marks: [link('https://e.com/a')] },
+          { type: 'text', text: 'page', marks: [link('https://e.com/a'), { type: 'strong' }] }
+        ]
+      },
+      'Read [the page](https://e.com/a) at https://e.com/a',
+      []
+    ],
+    [
+      'one link of two texts, bold and not',
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'the ', marks: [link('https://e.com/a')] },
+          { type: 'text', text: 'page', marks: [link('https://e.com/a'), { type: 'strong' }] }
+        ]
+      },
+      'Read [the **page**](https://e.com/a)',
+      []
+    ],
     ['a link that the new text does not name', p('PROJ-7', link(of('your-domain', 'PROJ-7'))), 'See PROJ-70 and MORE', []]
   ])('says what the replaced text had and the new one cannot have: %s', (_name, held, text, lost) => {
     expect(over(docOf(held), text).lost).toEqual(lost)
