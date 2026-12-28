@@ -469,7 +469,7 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
               expand: '',
               id,
               key,
-              fields: only(fieldsOf(site, key, issue), asked.fields),
+              ...fieldsAnswer(only(fieldsOf(site, key, issue), asked.fields)),
               ...(asked.properties ? { properties: only(issue.properties, asked.properties) } : {})
             }
       ),
@@ -488,6 +488,9 @@ function transitionsOf(site: Site, issue: SiteIssue): (SiteTransition & { id: st
 }
 const NO_SCREEN = { hasScreen: false, isGlobal: true, isInitial: false, isAvailable: true, isConditional: false, isLooped: false, fields: {} }
 
+/** `fields` as a real site gives it: not there at all when none of the fields asked for has a value. */
+const fieldsAnswer = (fields: Record<string, unknown>): { fields?: Record<string, unknown> } => (Object.keys(fields).length === 0 ? {} : { fields })
+
 /** One issue as `GET /issue/{key or id}` gives it: the fields asked for, one that fails left out, and no `parent` when there is none. */
 function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAnswer {
   const named = /^\d+$/.test(asked) ? Object.keys(site.issues).find((held) => idOf(site, held) === asked) : undefined
@@ -504,9 +507,11 @@ function issueAnswer(site: Site, asked: string, query: URLSearchParams): SiteAns
       ...PERSONAL,
       id: idOf(site, key),
       key,
-      fields: only(
-        fieldsOf(site, key, issue),
-        names.filter((name) => !failing.includes(name))
+      ...fieldsAnswer(
+        only(
+          fieldsOf(site, key, issue),
+          names.filter((name) => !failing.includes(name))
+        )
       ),
       ...(properties === null ? {} : { properties: only(issue.properties, properties.split(',')) }),
       ...(expand.includes('transitions')
@@ -593,17 +598,21 @@ export function allowMoves(site: Site, key = 'PROJ-12'): Site {
 }
 
 /**
- * The change of a parent, on one ticket, and nothing else: a body that holds anything more throws, which fails the run. What Jira refuses gets its 400: a
- * ticket of level 0 goes under an Epic only, and a sub-task keeps its parent. The two forms are the ones live check L5 of #1579 asks a real site for.
+ * The change of a parent, on one ticket, and nothing else: a body that holds anything more throws, which fails the run. It answers as a real site did (live
+ * check L5 of #1579): `fields.parent: null` takes the parent away, the `update` forms answer 204 and change nothing, and a company-managed project moves a
+ * sub-task under an Epic. What Jira refuses gets its 400: another ticket than an Epic as the parent of a ticket of level 0, for example.
  */
 export function allowLinks(site: Site, key: string): Site {
   site.writes[`PUT /rest/api/3/issue/${key}`] = (body, current) => {
-    const { fields, update } = body as { fields?: { parent: { key: string } }; update?: unknown }
-    const parent = fields?.parent.key
-    if (JSON.stringify(body) !== JSON.stringify(parent === undefined ? { update: { parent: [{ set: { none: true } }] } } : { fields: { parent: { key: parent } } }))
+    const { fields, update } = body as { fields?: { parent: { key: string } | null }; update?: { parent: Record<string, unknown>[] } }
+    const [verb, ...more] = Object.keys(update?.parent?.[0] ?? {})
+    if (keysOf(body) === 'update' && update?.parent?.length === 1 && more.length === 0 && ['set', 'remove'].includes(verb)) return 204
+    const parent = fields?.parent?.key
+    if (JSON.stringify(body) !== JSON.stringify({ fields: { parent: parent === undefined ? null : { key: parent } } }))
       throw new Error(`only the parent of a ticket is written: ${keysOf(update ?? fields)}`)
     const level = (issue?: SiteIssue): number | undefined => current.types.find(({ id }) => id === issue?.type)?.level
-    if (level(current.issues[key]) !== 0 || (parent !== undefined && level(current.issues[parent]) !== 1)) return { status: 400, body: { ...PERSONAL, errors: { parent: 'Message localise' } } }
+    const moves = level(current.issues[key]) === 0 || (level(current.issues[key]) === -1 && site.kind === 'company-managed' && parent !== undefined)
+    if (!moves || (parent !== undefined && level(current.issues[parent]) !== 1)) return { status: 400, body: { ...PERSONAL, errors: { parent: 'Message localise' } } }
     if (parent === undefined) delete current.issues[key].parent
     else current.issues[key].parent = parent
     return 204

@@ -678,6 +678,49 @@ describe('the parent of a ticket (AC-5)', () => {
     expect(run.stderr).toContain('PROJ-12 is under PROJ-4')
   })
 
+  /** The router up to its commands, followed by these lines. */
+  const probe = (site: Site, ...lines: string[]): Promise<Run> => {
+    const cli = path.join(path.dirname(sandbox.cli), 'probe.sh')
+    writeFileSync(cli, [readFileSync(sandbox.cli, 'utf8').split('\nCOMMAND=')[0], ...lines, ''].join('\n'))
+    return runOnSite({ ...sandbox, cli }, site, manifestOf('solo'), [], CLASSIC)
+  }
+
+  // A real site answers 204 to each of these and keeps the parent (live check L5): the read back is what tells
+  it.each(['{"set":{"none":true}}', '{"set":null}', '{"remove":{"key":"PROJ-4"}}'])('the form of a body that changes nothing is caught: %s', async (change) => {
+    for (const kind of ['team-managed', 'company-managed'] as const) {
+      const site = allowLinks(siteWith({ 'PROJ-12': issue(TASK, { parent: 'PROJ-4' }) }, kind), 'PROJ-12')
+
+      const run = await probe(site, `jira_parent_body() { printf '%s' '{"update":{"parent":[${change}]}}'; }`, 'COMMAND=unlink-subtask', 'jira_link_command PROJ-4 PROJ-12')
+
+      expect([run.code, run.stdout, run.requests]).toEqual([1, '', [READ('PROJ-12'), PUT, READ('PROJ-12')]])
+      expect(run.stderr).toContain('PROJ-12 was not unlinked from PROJ-4')
+      expect(site.issues['PROJ-12'].parent).toBe('PROJ-4')
+    }
+  })
+
+  it('a ticket with no parent is read with its project: asked for the parent alone, Jira gives no `fields` at all', async () => {
+    const alone = await probe(siteWith(), 'jira_resolve_credentials', `jira_fact '{given: has("fields")}' GET '/rest/api/3/issue/PROJ-12?fields=parent'`, `printf '%s' "$JIRA_FACT" | jq -c .data`)
+    expect([alone.code, alone.stdout]).toEqual([0, '{"given":false}\n'])
+
+    const read = await jira(siteWith(), ['get-parent', 'PROJ-12'])
+    expect(read).toMatchObject({ code: 1, stdout: '', stderr: 'PROJ-12 has no parent.\n', requests: ['GET /rest/api/3/issue/PROJ-12?fields=parent,project&failFast=true'] })
+  })
+
+  it.each<Kind>(['team-managed', 'company-managed'])('a sub-task is not put under an Epic, which a company-managed project would do: %s', async (kind) => {
+    for (const [child, parent] of [
+      ['PROJ-6', 'PROJ-5'],
+      ['PROJ-10', undefined]
+    ] as const) {
+      const site = allowLinks(siteWith({ 'PROJ-10': issue(SUBTASK) }, kind), child)
+
+      const run = await link(site, 'PROJ-4', child)
+
+      expect([run.code, run.stdout, run.requests]).toEqual([2, '', [READ(child)]])
+      expect(run.stderr).toContain('Nothing was changed.')
+      expect(site.issues[child].parent).toBe(parent)
+    }
+  })
+
   it('a ticket that left the project meanwhile is exit 1: exit 2 would say that nothing was sent', async () => {
     const site = allowLinks(siteWith(), 'PROJ-12')
     site.before = (call) => {

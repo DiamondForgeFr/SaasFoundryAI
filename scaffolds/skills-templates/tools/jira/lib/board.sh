@@ -89,7 +89,8 @@ jira_issue() {
   fi
   # A caller that has something graver to say, a move just sent for example, keeps its own words
   [[ -n "$note" ]] || JIRA_DIE_NOTE="$1 was not read. This is a failure, not an empty answer."
-  # Without failFast, Jira answers 200 without the value of a field that failed to load
+  # Without failFast, Jira answers 200 without the value of a field that failed to load. Asked for `parent` alone, it leaves out the whole `fields` of a ticket
+  # that has none: `project`, which every ticket has, is always asked for with it, so an answer without `fields` is a broken one
   jira_fact "$JIRA_ISSUE_JQ . as \$raw | issue(\"$1\"; \"$JIRA_KEY\"; \"$2\") | if .other then \"other \" + .other else \"=\" + (. + (\$raw | $transitions) | $4 | shape(\"string\")) end" \
     GET "/rest/api/3/issue/$1?fields=${2:+$2,}project${3:+&properties=$3}$expand&failFast=true"
   if [[ "$JIRA_STATUS" == 404 ]]; then
