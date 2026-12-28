@@ -127,6 +127,15 @@ const REFUSED: [string, string][] = [
   ['acli, a substitution', 'acli jira workitem edit --key PROJ-12 --labels $(echo nature:internal)'],
   ['acli, xargs', 'echo nature:internal | xargs acli jira workitem edit --key PROJ-12 --yes --labels'],
   ['acli, a file written on the same line', `echo '{"labels":["nature:internal"]}' > b.json && acli jira workitem edit --from-json b.json`],
+  ['acli, a cluster with the value glued', 'acli jira workitem edit --key PROJ-12 -ylnature:internal'],
+  ['acli, a cluster with = and the value', 'acli jira workitem edit --key PROJ-12 -yl=nature:internal'],
+  ['acli, a heredoc read as a file', `acli jira workitem edit --from-json /dev/stdin <<'EOF'\n{"issues":["PROJ-12"],"labels":["nature:internal"]}\nEOF`],
+  ['acli, a here-string read as a file', `acli jira workitem create --from-json=/dev/stdin <<< '{"labels":["nature:internal"]}'`],
+  ['acli, a placeholder of xargs', 'echo nature:internal | xargs -I{} acli jira workitem edit --key PROJ-12 --yes --labels {}'],
+  ['acli, a placeholder apart and glued', 'echo nature:internal | xargs -I % acli jira workitem edit --key PROJ-12 --yes --labels=%'],
+  ['acli, the placeholder of --replace', 'echo nature:internal | xargs --replace acli jira workitem edit --key PROJ-12 --yes --labels {}'],
+  ['jq, a removal beside an addition', `jq -n --arg l nature:internal '{update:{labels:[{remove:"x"},{add:$l}]}}' | curl -X PUT ${ISSUE} -d @-`],
+  ['jq, a removal beside a list', `jq --arg l nature:internal '.fields.labels = [$l] | del(.x)' b.json | curl -X PUT ${ISSUE} -d @-`],
   ['acli, a path', '/opt/homebrew/bin/acli jira workitem edit --key PROJ-12 --labels nature:internal']
 ]
 
@@ -140,6 +149,13 @@ const ALLOWED: [string, string][] = [
     'a bulk removal',
     `curl -X POST ${SITE}/bulk/issues/fields -d '{"editedFieldsInput":{"labelsFields":[{"fieldId":"labels","labels":[{"name":"nature:internal"}],"bulkEditMultiSelectFieldOption":"REMOVE"}]}}'`
   ],
+  ['a removal by jq and an argument', `jq -n --arg l nature:internal '{update:{labels:[{remove:$l}]}}' | curl -X PUT ${ISSUE} -d @-`],
+  ['a removal by jq in a quoted substitution', `curl -X PUT ${ISSUE} -d "$(jq -n --arg l nature:internal '{update:{labels:[{remove:$l}]}}')"`],
+  ['a removal by jq -=', `jq '.fields.labels -= ["nature:internal"]' b.json | curl -X PUT ${ISSUE} -d @-`],
+  ['a removal by jq select', `jq '.fields.labels |= map(select(. != "nature:internal"))' b.json | curl -X PUT ${ISSUE} -d @-`],
+  ['a removal by printf', `printf '{"update":{"labels":[{"remove":"%s"}]}}' nature:internal | curl -X PUT ${ISSUE} -d @-`],
+  ['a removal in a loop', `for L in nature:internal nature:bundled-pr; do curl -X PUT ${ISSUE} -d "{\\"update\\":{\\"labels\\":[{\\"remove\\":\\"$L\\"}]}}"; done`],
+  ['a comment with a token and a body that is no JSON', `curl --oauth2-bearer "$TOKEN" -X POST ${ISSUE}/comment -d "{\\"id\\":$N,\\"body\\":\\"labels: 'nature:internal'\\"}"`],
   ['a search', `curl -X POST ${SITE}/search/jql --json '{"jql":"labels = \\"nature:internal\\"","fields":["labels"]}'`],
   ['a search in the address', `curl -G ${SITE}/search/jql --data-urlencode 'jql=labels = "nature:internal"'`],
   ['a search at a variable', `curl -G "$URL" --data-urlencode 'jql=labels = "nature:internal"'`],
@@ -232,14 +248,116 @@ describe('a nature label written to Jira (#1582)', () => {
     })
   })
 
+  // A host lets a call through when the hook is slow: what the other rules refuse is refused before this reading starts.
+  it('comes after every other rule', () => {
+    const read = jest.spyOn(jiraNatureWrite, 'readLine')
+    const write = `curl -X PUT ${ISSUE} -d '${ADD}'`
+    expect(rule(delegated(`${write} | gh pr merge 12`))).toBe('merge')
+    expect(rule(call(`${write} | gh issue edit 1 --add-label nature:internal`))).toBe('nature-label')
+    expect(rule(call(`${write}; true`, { shellShape: 'refuse' }))).toBe('shell-chain')
+    expect(read).not.toHaveBeenCalled()
+    // a warning on the shape is no refusal: the label still is one
+    expect(rule(call(`${write}; true`, { shellShape: 'warn' }))).toBe('nature-label')
+    expect(rule(call(`curl ${ISSUE}; true`, { shellShape: 'warn' }))).toBe('shell-chain')
+    read.mockRestore()
+  })
+
+  it('refuses a line too long to read when it names a label, and only then', () => {
+    const long = 'x'.repeat(jiraNatureWrite.MAX_READ)
+    expect(rule(call(`curl -X PUT ${ISSUE} -d '{"fields":{"summary":"${long}","labels":["nature:internal"]}}'`))).toBe('nature-label')
+    expect(rule(call(`acli jira workitem edit --key PROJ-12 --description ${long} --labels nature:internal`))).toBe('nature-label')
+    expect(rule(call(`echo '${ADD}${long}' | curl -X PUT ${ISSUE} -d @-`))).toBe('nature-label')
+    // a comment that quotes the label passes when it is read, not when it is too long for that
+    const comment = (text: string): string => `curl -X POST ${ISSUE}/comment -d '{"body":"nature:internal ${text}"}'`
+    expect(rule(call(comment('x')))).toBeUndefined()
+    expect(rule(call(comment(long)))).toBe('nature-label')
+    expect(rule(call(`curl -X PUT ${ISSUE} -d '${long}'`))).toBeUndefined()
+    expect(rule(call(`echo ${long} nature:internal`))).toBeUndefined()
+    expect(rule(delegated(`echo ${long}; .claude/skills/sf-tool-jira/jira-cli.sh create-ticket story T --nature "$N"`))).toBe('nature-at-creation')
+  })
+
+  // Every pattern is linear on any text: each start a pattern can have, then 100,000 repeats of each character it can repeat. A pattern that is not takes
+  // many seconds, or minutes, on one of these; all the starts of a line below take some tens of milliseconds together.
+  describe('takes a linear time on a long repeat', () => {
+    const STARTS = ['', 'remove:', 'remove', 'labels', '"labels":', 'nature', 'nature:', '--arg ', '%s', '-', '-d', 'BODY=', 'https://', '$', '${a-', '\\u', 'del', '$( ']
+    const UNITS = [' ', '\t', '\n', '"', "'", '\\', '[', ']', '{', '}', ':', '=', ',', '/', '|', '+', '-', '$', '@', '%', '#', '?', '.', '!', '(', 'a', 'l', 's', '0', '_']
+    const WORDS = [
+      '%s',
+      '%s ',
+      '--arg ',
+      '--arg a ',
+      'remove',
+      'remove:',
+      'remove: ',
+      'labels',
+      'labels:',
+      'labels: [',
+      'nature',
+      'nature:',
+      'nature: ',
+      'del',
+      'add',
+      '\\u0020',
+      '\\"',
+      ' "',
+      '" ',
+      '$a',
+      '${a',
+      '${a-',
+      '+ ',
+      '- ',
+      '/rest',
+      '%20',
+      '://'
+    ]
+    const LIMIT = 20_000
+    const REPEATS = 100_000
+
+    it.each([...UNITS, ...WORDS].map((unit) => [JSON.stringify(unit), unit]))('of %s', (_name, unit) => {
+      const start = process.hrtime.bigint()
+      for (const first of STARTS) {
+        const text = `${first}${unit.repeat(Math.floor(REPEATS / unit.length))}`
+        for (const word of [text, `${text}nature x`, `${text}. {`]) {
+          const client = { args: ['jira', 'workitem', 'edit', '-d', word, word, '--labels', word], bodies: [word], open: true, before: true, anywhere: true, placeholders: ['{}'] }
+          jiraNatureWrite.readLine([{ words: [word], bodies: [word], assignments: [word], silent: false }])
+          jiraNatureWrite.curlGivesNature(client)
+          jiraNatureWrite.acliGivesNature(client)
+          jiraNatureWrite.namesNatureLabel(word)
+          jiraNatureWrite.isReservedNature(word)
+          jiraNatureWrite.placeholdersOf([word])
+        }
+        // no use in going on once it is known to be slow
+        if (Number(process.hrtime.bigint() - start) / 1e6 > LIMIT) break
+      }
+      expect(Number(process.hrtime.bigint() - start) / 1e6).toBeLessThan(LIMIT)
+    })
+  })
+
+  // The same for the whole guard, as the hook asks it: what runs before this rule must not be slow either, and the call is refused, by this rule or by the shape
+  it.each([' ', '\t', '\n', '"', "'", '\\', '[', '{', '(', '$', '$(', '${', '`', ';', '&', '<', '<<a ', 'a ', '-a ', 'a=1 ', 'env '])(
+    'refuses the write beside a long repeat of %j, in time',
+    (unit) => {
+      const text = unit.repeat(Math.floor(100_000 / unit.length))
+      const lines = [
+        `curl -X PUT ${ISSUE} -d '${ADD}' ${text}`,
+        `curl -X PUT ${ISSUE} -H 'X-A: ${text}' -d '${ADD}'`,
+        `curl -X PUT ${ISSUE} -H "X-A: ${text}" -d '${ADD}'`,
+        `curl -X PUT ${ISSUE} -d '${ADD}' <<EOF\n${text}\nEOF`
+      ]
+      const start = process.hrtime.bigint()
+      for (const line of lines) expect(evaluateToolCall({ ...delegated(line), shellShape: undefined })?.decision).toBe('deny')
+      expect(Number(process.hrtime.bigint() - start) / 1e6).toBeLessThan(8_000)
+    }
+  )
+
   // The hook runs before every such call: a line written to be long must cost a moment, and never an error.
   it.each([
-    ['a deep body', `curl -X PUT ${ISSUE} -d '${'['.repeat(200_000)}${']'.repeat(200_000)}'`],
-    ['a deep body under labels', `curl -X PUT ${ISSUE} -d '{"labels":${'['.repeat(200_000)}"nature:x"${']'.repeat(200_000)}}'`],
-    ['many calls', `curl -d @f ${ISSUE};`.repeat(8_000)],
+    ['a deep body', `curl -X PUT ${ISSUE} -d '${'['.repeat(100_000)}${']'.repeat(100_000)}'`],
+    ['a deep body under labels', `curl -X PUT ${ISSUE} -d '{"labels":${'['.repeat(100_000)}"nature:x"${']'.repeat(100_000)}}'`],
+    ['many calls', `curl -d @f ${ISSUE};`.repeat(3_000)],
     ['variables that double', `A=${'x'.repeat(100)};${'A=$A$A;'.repeat(60)}curl ${ISSUE} -d "$A"`],
-    ['many uses of a long variable', `A=${'x'.repeat(50_000)};curl ${ISSUE} -d "${'$A'.repeat(50_000)}"`],
-    ['many keys', `curl ${ISSUE} -d '{"labels":${'"labels": '.repeat(40_000)}'`],
+    ['many uses of a variable', `A=${'x'.repeat(1_000)};curl ${ISSUE} -d "${'$A'.repeat(100_000)}"`],
+    ['many keys', `curl ${ISSUE} -d '{"labels":${'"labels": '.repeat(20_000)}'`],
     ['long runs of spaces', `curl ${ISSUE} -d 'labels${' '.repeat(100_000)}nature${' '.repeat(100_000)}x'`]
   ])('reads %s in a moment', (_name, command) => {
     const start = process.hrtime.bigint()

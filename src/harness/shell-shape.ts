@@ -976,8 +976,8 @@ class Lexer {
 /** Whitespace squashed for a message: a newline becomes `<newline>`, long text is cut. */
 export function squash(text: string, max = 140): string {
   const flat = text
-    .replace(/\s*\n\s*/g, ' <newline> ')
-    .replace(/[ \t]+/g, ' ')
+    // one pass over each run: `\s*\n\s*` starts again at every space of a run with no newline, and a long one would outlast the time a host gives the hook (#1582)
+    .replace(/\s+/g, (run) => (run.includes('\n') ? ' <newline> ' : run.replace(/[ \t]+/g, ' ')))
     .trim()
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
