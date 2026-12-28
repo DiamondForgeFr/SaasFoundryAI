@@ -151,11 +151,11 @@ jira_provision_plan() {
   done < <(printf '%s\n' "$rows")
   jira_provision_call 'POST /rest/api/3/workflows/update' "puts these statuses in the workflow: it starts at {status:$first}, and each one can be reached from any other"
   last="$_jira_step"
-  jira_provision_call 'DELETE /rest/api/3/statuses?id={statuses of the template}' 'deletes the statuses renamed in step 2'
+  jira_provision_call 'DELETE /rest/api/3/statuses?id={statuses of the template}' 'deletes the statuses renamed in step 2, one call each'
   jira_provision_call "PUT /rest/api/3/project/{project}/features/$JIRA_RELEASES_FEATURE" 'turns Releases on'
   jira_provision_call 'PUT /rest/api/3/project/{project}' 'takes the mark out of the description'
 
-  printf '\nIf a step from 2 to %s failed, this call would come next, and nothing after it:\n' "$last"
+  printf '\nIf a step from 2 to %s failed, or if the workflow read back was not the one sent, this call would come next, and nothing after it:\n' "$last"
   printf '     DELETE /rest/api/3/project/{project}?enableUndo=true\n       moves the project to the trash of Jira for 60 days, once it is proved to be the one just created\n\n'
   printf 'Not checked: Jira cannot judge these calls before the project exists, nor tell whether a scoped token has manage:jira-project and manage:jira-configuration.\n'
 }

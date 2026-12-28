@@ -144,7 +144,8 @@ describe('the removal of a project whose workflow cannot be built (AC-4)', () =>
     const site = failing()
     const result = await run(site)
     expect(result.code).toBe(1)
-    expect(result.after.slice(-3)).toEqual([SEARCH, READ, `${REMOVE}?enableUndo=true`])
+    // Then once more, to see that it left
+    expect(result.after.slice(-4)).toEqual([SEARCH, READ, `${REMOVE}?enableUndo=true`, READ])
     expect(writesOf(site)).toEqual(['POST project', TRASH])
     expect(mine(site).trashed).toBe(true)
     expect(result.report).toMatchObject({ outcome: 'removed', project: { id: NEW_ID, key: 'PROJ' }, removed: 'PROJ', left: null })
@@ -244,6 +245,20 @@ describe('the removal of a project whose workflow cannot be built (AC-4)', () =>
     expect(result.report.outcome).toBe('left')
     expect(result.stderr).toContain(says)
     expect(mine(site).trashed).toBe(false)
+  })
+
+  // Seen on a real site: a write answered 204 and nothing changed
+  it('is not said when Jira accepts it and the project stays, read four times', async () => {
+    const result = await run(at(failing(), REMOVE, () => ({ gives: 204 })))
+    expect(result.after.slice(-5)).toEqual([`${REMOVE}?enableUndo=true`, READ, READ, READ, READ])
+    expect(result.report).toMatchObject({ outcome: 'unknown', removed: null, left: 'PROJ' })
+    expect(result.stderr).toContain('Jira accepted the removal, and it was not seen')
+  })
+
+  it('is said when the project leaves a moment after Jira accepted it', async () => {
+    const site = at(failing(), REMOVE, () => ({ gives: 204 }))
+    at(site, READ, () => void (mine(site).trashed = true), 4)
+    expect((await run(site)).report.outcome).toBe('removed')
   })
 
   it('is taken as made when somebody else made it a moment before', async () => {

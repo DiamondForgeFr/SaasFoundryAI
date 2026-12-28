@@ -303,7 +303,8 @@ It needs more access than `whoami`:
 
 ### Preparing the creation of a project
 
-SaaSFoundry cannot create the Jira project of a workflow yet. This command checks that it could, and prints the calls it would send. It only reads: it writes nothing in Jira or on your machine.
+No command of SaaSFoundry creates the Jira project of a workflow for you yet. This one checks that it could, and prints the calls it would send. It only reads: it writes nothing in Jira or on your
+machine. Without `--dry-run` it is refused.
 
 ```bash
 sf tools add atlassian my-admin     # an account with administration rights, for the setup only
