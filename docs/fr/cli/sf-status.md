@@ -26,14 +26,15 @@ sf status [--json] [--agent-friendly | --claude-friendly] [--check-gh] [--no-net
 
 Ce que déclare le manifest et la présence des outils nécessaires autour de lui.
 
-| Nom         | Vérification                                                                                                                                                                                                                      |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `manifest`  | `.saasfoundry.json` existe à la racine du projet                                                                                                                                                                                  |
-| `workflow`  | `workflow.tool` est défini et différent de `none`, et son adaptateur déclare un contrat (voir ci-dessous)                                                                                                                         |
-| `jira-site` | avec `workflow.tool: jira` seulement : aucune URL dans `workflow.projectUrl`, ni de ligne `Project URL` dans la section workflow des instructions (racine et applications). L'avertissement dit où il y en a une, jamais laquelle |
-| `srs`       | `tools.srs.enabled` est actif avec un `rootPage` configuré ; ignoré si le module SRS n'est pas installé                                                                                                                           |
-| `git`       | Le projet est un dépôt Git et son arbre de travail est propre                                                                                                                                                                     |
-| `gh`        | Le CLI GitHub est présent dans `$PATH` ; contrôlé uniquement avec `--check-gh`                                                                                                                                                    |
+| Nom                | Vérification                                                                                                                                                                                                                      |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `manifest`         | `.saasfoundry.json` existe à la racine du projet                                                                                                                                                                                  |
+| `workflow`         | `workflow.tool` est défini et différent de `none`, et son adaptateur déclare un contrat (voir ci-dessous)                                                                                                                         |
+| `jira-site`        | avec `workflow.tool: jira` seulement : aucune URL dans `workflow.projectUrl`, ni de ligne `Project URL` dans la section workflow des instructions (racine et applications). L'avertissement dit où il y en a une, jamais laquelle |
+| `jira-credentials` | avec `workflow.tool: jira` seulement : quelle source porte les identifiants Jira et, avec le réseau, si Jira les accepte (voir ci-dessous)                                                                                        |
+| `srs`              | `tools.srs.enabled` est actif avec un `rootPage` configuré ; ignoré si le module SRS n'est pas installé                                                                                                                           |
+| `git`              | Le projet est un dépôt Git et son arbre de travail est propre                                                                                                                                                                     |
+| `gh`               | Le CLI GitHub est présent dans `$PATH` ; contrôlé uniquement avec `--check-gh`                                                                                                                                                    |
 
 La précondition `workflow` lit l'adaptateur de l'outil de workflow comme du texte, et ne l'exécute jamais (le rapport est produit à chaque ouverture de session). Elle est en `fail` quand l'adaptateur
 de l'outil, dans le projet comme dans ce CLI, n'a pas de commande `capabilities`, ce qui est aujourd'hui le cas de `notion` et `linear` : les scripts du workflow refusent toute commande de ticket d'un
@@ -45,6 +46,21 @@ et le rapport aussi. Elle est aussi en `warn`, en nommant la commande, quand l'a
 garde la lit sont refusées et les autres fonctionnent. Elle est en `fail` quand la commande manquante est une de celles que tout passage de ticket lit (`update-status`, `status`, `get-labels`),
 puisqu'aucun ticket ne peut bouger, sans attendre qu'un board soit rattaché pour le dire. Quand le texte d'un adaptateur ne dit pas ce qu'il déclare (une réponse construite à l'exécution), le rapport
 reste `ok` et précise que la déclaration n'est connue qu'une fois l'adaptateur exécuté. Voir [le contrat d'adaptateur](/fr/workflow/github-integration#le-contrat-d-adaptateur).
+
+La précondition `jira-credentials` n'existe que sur un projet Jira. Elle interroge l'adaptateur livré avec ce CLI, jamais un script du projet, et dit quelle
+[source](/fr/skills/tool-skills#se-connecter) porte les identifiants : l'environnement, le trousseau du système, l'entrée de `sf tools add atlassian` ou le `.env`. Elle ne nomme jamais le compte, le
+site, l'e-mail ni le jeton, en texte comme en JSON.
+
+| Ce qu'elle trouve                                              | `--no-network` (début de session)                                                    | Avec le réseau (`sf status` seul)                      |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| Des identifiants utilisables                                   | `ok`, avec la source. On demande au trousseau s'il a l'élément, sans lire son secret | `whoami`, puis `verify` : `ok` si les deux réussissent |
+| Une entrée dont le mode n'est pas 0600                         | `fail`                                                                               | `fail`, et rien n'est envoyé                           |
+| Des identifiants inutilisables, un e-mail manquant par exemple | `fail`                                                                               | `fail`, et rien n'est envoyé                           |
+| Aucun identifiant, ou un adaptateur sans réponse claire        | `warn`                                                                               | `fail`, et rien n'est envoyé                           |
+| `whoami` ou `verify` ne réussit pas                            | pas essayé                                                                           | `fail`, avec le message ou les contrôles à corriger    |
+| Aucune réponse de Jira en 30 secondes pour les deux            | pas essayé                                                                           | `fail`                                                 |
+
+Sur un projet Jira, `sf status` seul appelle donc Jira à chaque fois, prend quelques secondes et sort avec `1` quand Jira est en panne. `--no-network` n'envoie rien.
 
 ### Instructions des agents
 

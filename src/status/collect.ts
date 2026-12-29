@@ -33,6 +33,7 @@ import { type DependencyScanDeclaration, type ScanChoiceRecord, harnessScanDecla
 import type { HarnessAgent, SaaSFoundryManifest } from '../types'
 import { readManifest } from '../utils'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
+import { collectJiraCredentials, type JiraProbe, type StatusJiraCredentials } from './jira-credentials'
 import { findJiraSiteLines, findJiraSiteManifests, type JiraSiteLine } from './jira-site'
 import { collectInstructionDiagnostics, type InstructionDiagnostics } from './instruction-diagnostics'
 import { collectStatusLines, type CollectLinesOptions, type StatusLines } from './lines'
@@ -83,6 +84,8 @@ export interface StatusReport {
   jiraSiteLines?: JiraSiteLine[]
   /** The manifests of the apps that still hold the URL of a site (#1577); absent unless the workflow tool is jira. */
   jiraSiteManifests?: string[]
+  /** Which source holds the Jira credentials, and with the network whether Jira takes them (#1582); absent unless the workflow tool is jira. */
+  jiraCredentials?: StatusJiraCredentials
   /** The developer's consent to delegate ticket delivery (#1026); absent on a project without a harness block. */
   delegation?: StatusDelegation
   /** The automatic routing of this clone (#1035); absent on a project without a harness block. */
@@ -375,6 +378,8 @@ export interface CollectOptions {
   harnessCurrentVersion?: number
   /** What the public npm registry says about the package (#1401), asked only when the network may be used; defaults to reading it. Injectable for a spec that reaches no registry. */
   distTagsProbe?: DistTagsProbe
+  /** What the Jira adapter answers (#1582), asked on a Jira project only; defaults to running the one this CLI ships. Injectable for a spec that starts nothing. */
+  jiraProbe?: JiraProbe
   /** The home directory whose `.claude/skills` holds the personal skills; defaults to the current user's (`$HOME`). Injectable for a spec. */
   userHome?: string
   /** The clock the capture error window is counted from; defaults to now. Injectable for a spec. */
@@ -735,6 +740,8 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
   const cli = collectCli(projectRoot, options)
   // Asked here and awaited at the end: the registry answers while the rest of the report is read
   const release = collectCliRelease(cli, options)
+  // Bounded by itself, and it never rejects
+  const jiraAnswer = collectJiraCredentials(projectRoot, manifest, { network: options.checkNetwork === true, probe: options.jiraProbe })
   // Read from the branches of the repository and, with the network, the milestones and the open pull requests; `--no-network` asks neither
   const lines = manifest && git.available ? await collectStatusLines(projectRoot, manifest, { ...options.lines, network: options.checkNetwork === true }) : undefined
 
@@ -747,6 +754,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
     database = { port, reachable: await canConnect(port) }
   }
   const cliRelease = await release
+  const jiraCredentials = await jiraAnswer
 
   return {
     projectRoot,
@@ -761,6 +769,7 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
     instructions,
     ...(jiraSiteLines ? { jiraSiteLines } : {}),
     ...(jiraSiteManifests ? { jiraSiteManifests } : {}),
+    ...(jiraCredentials ? { jiraCredentials } : {}),
     ...(delegation ? { delegation } : {}),
     ...(routing ? { routing } : {}),
     ...(localCi ? { localCi } : {}),

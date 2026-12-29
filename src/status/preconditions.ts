@@ -11,6 +11,7 @@ import { boardAdapterStanding, supportedBoardTools } from '../utils/board-adapte
 import { boardRemediation, JIRA_PROJECT_KEY_STEP, missingBoardDetail, missingJiraSetup } from '../utils/workflow-board'
 import { holdsJiraSite, legacyJiraUrl } from '../workflow/jira-url'
 import { appPaths, type StatusReport } from './collect'
+import { checkJiraCredentials } from './jira-credentials'
 import { CODEX_INSTRUCTION_LIMIT, compareCliVersions, compareVersions, MIN_CLAUDE_CODE_VERSION } from './instruction-diagnostics'
 import { checkPersonalSkills } from './personal-skills'
 import { releaseAdvice, releaseChannelOf } from './release-channel'
@@ -720,10 +721,12 @@ export function evaluatePreconditions(report: StatusReport): Precondition[] {
   const cliBuild = checkCliBuild(report)
   const personalSkills = checkPersonalSkills(report)
   const jiraSite = checkJiraSite(report)
+  const jiraCredentials = checkJiraCredentials(report)
   return [
     checkManifest(report),
     checkWorkflow(report),
     ...(jiraSite ? [jiraSite] : []),
+    ...(jiraCredentials ? [jiraCredentials] : []),
     checkSrs(report),
     checkGit(report),
     ...(ghRepository ? [ghRepository] : []),

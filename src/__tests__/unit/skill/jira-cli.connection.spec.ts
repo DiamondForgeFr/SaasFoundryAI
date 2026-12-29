@@ -886,7 +886,7 @@ const DECLARED = {
   }
 }
 /** Answered, and no command of a board: the connection, the check of the project, its creation, and the help. */
-const APART = ['capabilities', 'whoami', 'verify', 'describe', 'provision', 'help']
+const APART = ['capabilities', 'whoami', 'credentials', 'verify', 'describe', 'provision', 'help']
 
 describe('the contract of the adapter (#1503, #1578)', () => {
   it('declares what it implements, and Jira can be selected', async () => {
