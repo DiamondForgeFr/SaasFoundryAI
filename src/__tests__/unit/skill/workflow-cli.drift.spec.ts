@@ -10,10 +10,14 @@ import { KEY_ADAPTER, keyed } from '../../helpers/ticket-styles'
 // `status --json` (`drift`); workflow-cli.sh tells a person and refuses a sync. The adapter here is a double that answers what the scenario gives it:
 // the shape of the answers is the one of the Jira adapter. Run in both ticket styles: `#42` and `PROJ-42`.
 
-/** Logs each call with the markers it received, answers `status` with STATUS_JSON (or STATUS_JSON_<ticket>), and fails the command FAIL names with FAIL_CODE. */
+/**
+ * Logs each call with the markers it received, answers `status` with STATUS_JSON (or STATUS_JSON_<ticket>), and fails the command FAIL names with FAIL_CODE.
+ * STATUS_THEN is one answer on a line for each read, the last one for every read after: the ticket changes meanwhile.
+ */
 const adapter = (contract: BoardContract): string => `#!/bin/bash
 ${stubDeclares(contract)}printf 'tool %s%s%s\\n' "$*" "\${SF_WORKFLOW_ROUTED:+ routed=$SF_WORKFLOW_ROUTED}" "\${SF_WORKFLOW_SYNC_MOVE:+ sync=$SF_WORKFLOW_SYNC_MOVE}" >> "$SF_CALLS"
 own="STATUS_JSON_$(printf '%s' "\${2:-}" | tr -c 'A-Za-z0-9_' '_')"
+[ -z "\${STATUS_THEN:-}" ] || STATUS_JSON=$(printf '%s\\n' "$STATUS_THEN" | head -n "$(grep -c '^tool status' "$SF_CALLS")" | tail -n 1)
 if [ "$1" = "\${FAIL:-}" ]; then
   echo "Error: the mapping of the project does not hold" >&2
   [ "$1" != status ] || printf '%s\\n' "$STATUS_JSON"
@@ -24,7 +28,7 @@ case "$1" in
   get-labels) printf '%s\\n' "$LABELS" ;;
   get-issue-type) type="TYPE_$(printf '%s' "$2" | tr -c 'A-Za-z0-9_' '_')"; printf '{"name":"%s"}\\n' "\${!type:-sf-story}" ;;
   get-parent) [ -n "\${PARENT:-}" ] || exit 1; printf '%s\\n' "$PARENT" ;;
-  list-incomplete-children) echo '[]' ;;
+  list-incomplete-children) printf '%s\\n' "\${CHILDREN:-[]}" ;;
   get-ticket) echo '{"title":"Delivery","state":"OPEN","boardStatus":"In progress","comments":[]}' ;; # no decision on it (#1531)
   update-status) echo "✓ Ticket $2 → $3" ;;
   *) echo "ok: $*" ;;
@@ -91,7 +95,7 @@ describe.each([
         ...scenario,
         workflow: { tool: 'jira', ...scenario.workflow },
         files: { [KEY_ADAPTER]: adapter(contract) },
-        env: { STATUS_JSON: statusJson, ...env }
+        env: { STATUS_JSON: statusJson, SF_WORKFLOW_SYNC_WAITS: '0 0 0', ...env }
       })
     )
     return { code: /\nexit (\S+)\n/.exec(text)?.[1] ?? '', text, tool: text.split('\n').filter((line) => line.startsWith('tool ')) }
@@ -289,6 +293,124 @@ describe.each([
       expect(result.code).toBe('2')
       expect(result.text).toContain(`${ref}: not synchronized — Error: ${ref} was moved outside the workflow`)
       expect(moves(result)).toHaveLength(1)
+    })
+
+    // The session and the listener move the ticket at the same second (#1582): its status is there before its record
+    describe('a move under way', () => {
+      const reads = (result: Run): number => result.tool.filter((line) => line.startsWith('tool status')).length
+      const then = (sync: string, ...answers: string[]): Promise<Run> => run(event(sync), answers[0], { LABELS: 'complexity: low', STATUS_THEN: answers.join('\n') })
+      const WAITING = 'another run may be moving it, so it is read again.'
+      const cases = [
+        ['review', 'In review', 'AI testing'],
+        ['merge', 'Done', 'In review']
+      ] as const
+      const event = (sync: string): Scenario => (sync === 'review' ? ready() : mergedOne())
+
+      it.each(cases)('%s: is there once its record follows, at the second read or at the last', async (sync, target, from) => {
+        for (const early of [1, 3]) {
+          const result = await then(sync, ...Array<string>(early).fill(dragged(target, from)), guarded(target))
+
+          expect(result.code).toBe('0')
+          expect(result.text).toContain(`Ticket ${ref} is at '${target}' and its record is not: ${WAITING}`)
+          expect(result.text).toContain(`Ticket ${ref} is already ${target}; nothing to synchronize.`)
+          expect(result.text).not.toContain('outside the workflow')
+          expect(reads(result)).toBe(early + 1)
+          expect(moves(result)).toEqual([])
+        }
+      })
+
+      it.each(cases)('%s: is refused as an automation when its record never follows, after three more reads', async (sync, target, from) => {
+        const result = await run(event(sync), dragged(target, from), { LABELS: 'complexity: low' })
+
+        expect(result.code).toBe('2')
+        expect(result.text).toContain(`Error: ${ref} was moved outside the workflow`)
+        expect(advised(result.text)).toEqual([target])
+        expect(reads(result)).toBe(4)
+        expect(moves(result)).toEqual([])
+      })
+
+      it.each([
+        ['review', 'at another status than the target', dragged('Done', 'AI testing')],
+        ['review', 'recorded at a status the sync does not act on', dragged('In review', 'In progress')],
+        ['review', 'with no record', unrecorded('In review')],
+        ['merge', 'at another status than the target', dragged('In progress', 'In review')],
+        ['merge', 'recorded at a status the sync does not act on', dragged('Done', 'AI testing')],
+        ['merge', 'with no record', unrecorded('Done')],
+        ['merge', 'at a status that is not mapped', UNMAPPED]
+      ])('%s: any other drift is refused at the first read: %s', async (sync, _name, json) => {
+        const result = await run(event(sync), json, { LABELS: 'complexity: low' })
+
+        expect(result.code).toBe('2')
+        expect(result.text).not.toContain(WAITING)
+        expect(reads(result)).toBe(1)
+      })
+
+      it('is not waited for when the labels keep the ticket out of the review', async () => {
+        for (const LABELS of ['srs:drafting', 'complexity: low\nnature:bundled-pr']) {
+          const result = await run(ready(), dragged('In review', 'AI testing'), { LABELS })
+          expect([result.code, reads(result)]).toEqual(['2', 1])
+        }
+      })
+
+      it('stops waiting when the ticket goes somewhere else, and judges it from there', async () => {
+        const result = await then('merge', dragged('Done', 'In review'), dragged('Backlog', 'In review'))
+
+        expect(result.code).toBe('2')
+        expect(result.text).toContain("Jira holds 'Backlog'")
+        expect(reads(result)).toBe(2)
+      })
+
+      it('takes a read that fails meanwhile for no answer, and refuses when none follows', async () => {
+        const followed = await then('merge', dragged('Done', 'In review'), UNREAD, guarded('Done'))
+        expect([followed.code, reads(followed)]).toEqual(['0', 3])
+
+        const lost = await then('merge', dragged('Done', 'In review'), UNREAD)
+        expect(lost.code).toBe('2')
+        expect(lost.text).toContain(`Error: the status of ${ref} could not be read from Jira`)
+      })
+
+      it('waits 1, 2 and 4 seconds, in the sync and in the adapter', () => {
+        const templates = path.resolve(__dirname, '../../../../scaffolds/skills-templates')
+        for (const script of ['workflow/workflow-cli.sh', 'tools/jira/lib/move.sh']) expect(readFileSync(path.join(templates, script), 'utf8')).toContain('${SF_WORKFLOW_SYNC_WAITS:-1 2 4}')
+      })
+    })
+
+    // The log of a public repository is public, and a Jira project may not be (#1582)
+    describe('the children that keep a parent open', () => {
+      const CHILDREN = JSON.stringify([{ number: id.replace('42', '43'), title: 'Private words', status: 'In progress' }])
+      const child = ref.replace('42', '43')
+
+      it('are named without their title in a sync, and in any run of GitHub Actions', async () => {
+        const synced = await run(mergedOne(), guarded('In review'), { LABELS: 'complexity: low', CHILDREN })
+        const inActions = await run({ argv: ['update-status', '42', 'Done'] }, guarded('In review'), { LABELS: 'complexity: low', CHILDREN, GITHUB_ACTIONS: 'true' })
+
+        for (const result of [synced, inActions]) {
+          expect(result.code).toBe('2')
+          expect(result.text).toContain(`  ${child}: In progress\n`)
+          expect(result.text).not.toContain('Private words')
+          expect(moves(result)).toEqual([])
+        }
+      })
+
+      it('are named with it for a person', async () => {
+        const result = await run({ argv: ['update-status', '42', 'Done'] }, guarded('In review'), { LABELS: 'complexity: low', CHILDREN })
+
+        expect(result.text).toContain(`  ${child} Private words: In progress\n`)
+      })
+
+      it('are named with it on GitHub Projects, in a sync too', async () => {
+        const result = await world.run({ ...mergedOne(), env: { STATUS: 'In review', GITHUB_ACTIONS: 'true', CHILDREN: '[{"number":43,"title":"Public words","status":"In progress"}]' } })
+
+        expect(result).toContain('  #43 Public words: In progress\n')
+      })
+    })
+
+    it('keeps the warning of a merge that moves nothing as one line of the summary of several tickets', async () => {
+      const result = await run(mergeSync('several', { body: 'Resolves #42\nResolves #43' }), guarded('AI testing'), { LABELS: 'complexity: low' })
+
+      expect(result.code).toBe('0')
+      expect(result.text).toContain(`\n::warning::Ticket ${ref} is AI testing, not In Review`)
+      expect(result.text).toContain(`\n  ${ref}: Ticket ${ref} is AI testing, not In Review`)
     })
   })
 

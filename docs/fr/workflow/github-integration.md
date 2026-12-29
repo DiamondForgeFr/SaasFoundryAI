@@ -155,6 +155,14 @@ ouvertes de ce ticket (voir « Plusieurs pull requests ouvertes pour un même ti
 toute autre cible. Quand il ne peut pas faire avancer l'un d'eux, il fait quand même avancer les autres et termine par une ligne par ticket qui en donne la cause ; la vérification échoue alors. Le
 même ticket sur deux lignes `Resolves` est refusé.
 
+Une fusion ne saute jamais la revue. Quand le ticket d'une pull request fusionnée n'est pas In review, rien ne bouge et la vérification reste verte, avec un avertissement sur l'exécution qui donne le
+statut du ticket et la commande à lancer.
+
+Sur un board qui garde une trace des passages contrôlés, comme Jira, la synchronisation refuse un ticket que quelqu'un d'autre a déplacé. Quand le ticket est déjà là où elle le mène et que seule sa
+trace manque, une autre exécution du workflow est peut-être en train de le déplacer : la synchronisation le relit pendant environ 7 secondes avant de refuser. Dans le journal d'une vérification de
+pull request, que tout le monde peut lire dans un dépôt public, les enfants qui gardent un parent ouvert sont nommés par leur clé et leur statut, sans leur titre, sauf si le board est GitHub Projects.
+Les clés et les noms des statuts y restent.
+
 ### Une pull request empilée sur une autre branche
 
 La pull request propre d'un ticket se retrouve par sa branche de tête (`feature/{N}-…` ou `fix/{N}-…`), **quelle que soit la branche qu'elle vise**. Une pull request empilée sur la branche d'un autre

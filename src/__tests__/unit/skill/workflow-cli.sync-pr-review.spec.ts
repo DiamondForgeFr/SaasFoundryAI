@@ -326,10 +326,19 @@ esac
       expect(calls()).not.toContain('tool comment')
     })
 
-    it('does not let a merge skip review', async () => {
-      const result = await merge({ STATUS: 'AI testing' })
+    // From AI testing the nature guard refuses Done, and In review needs an open pull request
+    it.each([
+      ['AI testing', 'AI testing', 'update-status 42 "In progress", then .claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Done"'],
+      ['In progress', 'In progress', 'run: .claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Done"'],
+      ['', 'without a status', 'run: .claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Done"']
+    ])('does not let a merge skip review: from %j it warns with the command to run, and stays green (#1582)', async (status, told, command) => {
+      const result = await merge({ STATUS: status })
       expect(result.code).toBe(0)
-      expect(result.stdout).toContain('a merge does not skip review')
+      const [line, ...rest] = result.stdout.trimEnd().split('\n')
+      expect(rest).toEqual([])
+      expect(line).toMatch(/^::warning::Ticket #42 is /)
+      expect(line).toContain(`${told}, not In Review: a merge does not skip review`)
+      expect(line).toContain(command)
       expect(changedTicket()).toBe(false)
     })
 

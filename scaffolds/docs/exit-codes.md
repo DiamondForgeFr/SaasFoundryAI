@@ -150,6 +150,10 @@ Two variables go to the adapter, set by `workflow-cli.sh` for that call. The gua
 - `SF_WORKFLOW_SYNC_MOVE=1`, with `update-status`: a sync makes the move and nobody watches it. The adapter refuses on a drift instead of warning, since the ticket may have moved after the check of
   the sync.
 
+A move and its record are two calls, and the session often moves the ticket a sync moves (#1582). A `moved` ticket whose status is the target of the sync, and whose record is a status the sync acts
+on, is therefore read again after 1, 2 and 4 seconds, by the sync and by the Jira adapter under `SF_WORKFLOW_SYNC_MOVE`: once its record has followed, there is no drift. If it never follows, or for
+any other drift, the refusal stands. `SF_WORKFLOW_SYNC_WAITS` holds those seconds, for the specs.
+
 ### Growing the list, or bumping the version
 
 The invariant is that **no guard is ever skipped because a command is missing**: a guard that cannot read stops the command, naming the command. The core (`WF_CORE_COMMANDS` in `workflow-cli.sh`) is
