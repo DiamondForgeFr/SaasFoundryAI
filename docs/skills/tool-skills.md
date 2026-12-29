@@ -257,6 +257,8 @@ sf tools use jira my-account        # records skillsAccounts.jira
 ```
 
 `whoami` prints the token kind, where the credentials came from, and whether the project of `workflow.ticketKey.projectKey` can be read. It prints no site, email, account id or name.
+`jira-cli.sh credentials` only says which source holds them and whether it can be used: it calls nothing and does not open the keychain. [`sf status`](/cli/sf-status#configuration) reports the same,
+and with the network runs `whoami` then `verify`.
 
 The site, the email and the token stay outside the repository. The first of these that holds a token gives the whole set:
 

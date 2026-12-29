@@ -34,19 +34,38 @@ jira_parse_pairs() {
   done < <(printf '%s\n' "$1")
 }
 
+# jira_stop_search <state> <message> [detail]: what stops the search. `credentials` (_jira_look) gives the state instead, and a detail that names no account.
+jira_stop_search() {
+  [[ -z "${_jira_look:-}" ]] || jira_tell_credentials "$1" "${3:-}"
+  jira_die "$2"
+}
+
 jira_is_account_label() {
   [[ "$1" =~ ^[A-Za-z0-9_-]+$ && "$1" != *[Aa][Tt][Aa][Tt][Tt]* ]]
 }
 
 # skillsAccounts.jira: a label, never an email (it names a keychain item and a file).
 jira_account_label() {
-  local manifest="${JIRA_MANIFEST:-.saasfoundry.json}"
+  local manifest="${JIRA_MANIFEST:-.saasfoundry.json}" message
   _jira_account=''
   [[ -f "$manifest" ]] || return 0
   _jira_account="$(jq -r '.skillsAccounts.jira? // empty | tostring' "$manifest" 2>/dev/null)" || jira_die "cannot read .saasfoundry.json"
   # The label is repeated in messages and in arguments: a token pasted there is refused first
   if [[ -n "$_jira_account" ]] && ! jira_is_account_label "$_jira_account"; then
-    jira_die "skillsAccounts.jira of .saasfoundry.json must be a label of letters, digits, - and _ (an email is refused), and not a token"
+    message='skillsAccounts.jira of .saasfoundry.json must be a label of letters, digits, - and _ (an email is refused), and not a token'
+    jira_stop_search invalid "$message" "$message"
+  fi
+}
+
+# Whether the keychain has the item, for `credentials`: the secret is not asked for, so no window asks for a password. secret-tool has no such question: its
+# `search` unlocks nothing, and what it prints goes to grep and no further.
+jira_keychain_has() {
+  if command -v security >/dev/null 2>&1; then
+    security find-generic-password -s saasfoundry-jira -a "$1" >/dev/null 2>&1
+  elif command -v secret-tool >/dev/null 2>&1; then
+    secret-tool search service saasfoundry-jira account "$1" 2>/dev/null | grep -q '^\['
+  else
+    return 1
   fi
 }
 
@@ -92,21 +111,28 @@ jira_in_git_repository() {
 }
 
 jira_no_credentials() {
-  local account="${_jira_account:-<account>}" message
+  local account="${_jira_account:-<account>}" message env_file='' looked='skillsAccounts.jira of .saasfoundry.json names no account.'
+  [[ -z "$_jira_account" ]] || looked='The account of skillsAccounts.jira is not in the keychain and has no entry.'
   message="no Jira credentials found. Run: sf tools add atlassian $account"
   message+=", then: sf tools use jira $account"
   message+=". In CI, set ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN (and ATLASSIAN_CLOUD_ID for a scoped token)."
   case "$1" in
-    not-ignored) message+=" The .env at the project root was not read: Git does not ignore it (add .env to .gitignore)." ;;
-    no-repository) message+=" The .env at the project root was not read: this folder is not a Git repository, so nothing shows that the file is kept out of one." ;;
+    not-ignored) env_file=" The .env at the project root was not read: Git does not ignore it (add .env to .gitignore)." ;;
+    no-repository) env_file=" The .env at the project root was not read: this folder is not a Git repository, so nothing shows that the file is kept out of one." ;;
   esac
-  jira_die "$message"
+  jira_stop_search missing "$message$env_file" "$looked$env_file"
 }
 
 # jira_find_stored <account>: its values from the keychain, else from its 0600 entry. Returns 1 when neither holds it.
 jira_find_stored() {
-  local account="$1" secret entry content
-  secret="$(jira_keychain_secret "$account")" || secret=''
+  local account="$1" secret='' entry content
+  if [[ -n "${_jira_look:-}" ]]; then
+    _jira_source='keychain'
+    ! jira_keychain_has "$account" || jira_tell_credentials not-opened
+    _jira_source=''
+  else
+    secret="$(jira_keychain_secret "$account")" || secret=''
+  fi
   if [[ -n "$secret" ]]; then
     _jira_source='keychain'
     jira_parse_secret "$secret"
@@ -115,11 +141,11 @@ jira_find_stored() {
 
   entry="${HOME:-}/.claude/credentials/atlassian/$account.env"
   [[ -f "$entry" ]] || return 1
-  if [[ "$(jira_file_mode "$entry")" != 600 ]]; then
-    jira_die "the credentials entry of account '$account' is not mode 0600, so it was not used. Run: chmod 600 ~/.claude/credentials/atlassian/$account.env"
-  fi
-  content="$(<"$entry")" || jira_die "cannot read the credentials entry of account '$account'"
   _jira_source='credentials entry'
+  if [[ "$(jira_file_mode "$entry")" != 600 ]]; then
+    jira_stop_search unsafe-mode "the credentials entry of account '$account' is not mode 0600, so it was not used. Run: chmod 600 ~/.claude/credentials/atlassian/$account.env"
+  fi
+  content="$(<"$entry")" || jira_stop_search invalid "cannot read the credentials entry of account '$account'" 'the credentials entry cannot be read'
   jira_parse_pairs "$content"
 }
 
@@ -204,6 +230,38 @@ jira_resolve_credentials() {
   jira_need_tools
   jira_find_credentials
   jira_check_values
+}
+
+# `credentials [--json]` (#1582): which source the other commands would take, and whether they could use it. It calls nothing and does not open the keychain.
+# `usable` and `not-opened` (the keychain) exit 0; `unsafe-mode`, `invalid` and `missing` exit 2. It never names the account, the site or the email.
+jira_show_credentials() {
+  local detail _jira_look=yes
+  [[ $# -eq 0 || ($# -eq 1 && "$1" == --json) ]] || jira_die "credentials takes --json only"
+  _jira_look_json="${1:-}"
+  jira_need_tools
+  jira_find_credentials
+  detail="$(ERR_RED='' ERR_NC='' && jira_check_values 2>&1)" || jira_tell_credentials invalid "${detail#Error: }"
+  # Again, for the kind it sets: the first one ran in a subshell
+  jira_check_values
+  jira_tell_credentials usable
+}
+
+# jira_tell_credentials <state> [detail]: the answer of `credentials`, and its end.
+jira_tell_credentials() {
+  local kind=''
+  [[ "$1" != usable ]] || kind="$_jira_kind"
+  if [[ -n "$_jira_look_json" ]]; then
+    # shellcheck disable=SC2016
+    jq -n --arg state "$1" --arg source "$_jira_source" --arg kind "$kind" --arg detail "${2:-}" \
+      'def told: if . == "" then null else . end; {credentialsVersion: 1, state: $state, source: ($source | told), kind: ($kind | told), detail: ($detail | told)}' \
+      || jira_die "credentials could not write its answer (jq failed)"
+  else
+    printf 'Credentials: %s\nState: %s\n' "${_jira_source:-none}" "$1"
+    [[ -z "$kind" ]] || printf 'Token kind: %s\n' "$kind"
+    [[ -z "${2:-}" ]] || printf '%s\n' "$2"
+  fi
+  case "$1" in usable | not-opened) exit 0 ;; esac
+  exit 2
 }
 
 # The account of this label and no other (#1581), for the setup of a project: a daily token in the environment or in a .env never stands in for it.

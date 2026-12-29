@@ -264,6 +264,8 @@ sf tools use jira my-account        # enregistre skillsAccounts.jira
 ```
 
 `whoami` affiche le type de jeton, la provenance des identifiants et si le projet de `workflow.ticketKey.projectKey` est lisible. Il n'affiche ni site, ni e-mail, ni identifiant de compte, ni nom.
+`jira-cli.sh credentials` dit seulement quelle source les porte et si elle est utilisable : il n'appelle rien et n'ouvre pas le trousseau. [`sf status`](/fr/cli/sf-status#configuration) indique la
+même chose et, avec le réseau, lance `whoami` puis `verify`.
 
 Le site, l'e-mail et le jeton restent hors du dépôt. La première de ces sources qui porte un jeton fournit l'ensemble :
 

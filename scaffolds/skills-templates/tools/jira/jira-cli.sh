@@ -92,6 +92,7 @@ Usage: jira-cli.sh <command>
 
 Commands:
   whoami   Token kind, and whether the Jira project can be read
+  credentials [--json]   which source below holds them and whether it can be used. Calls nothing, does not open the keychain. Exits 2 when none can be
   verify   Whether the Jira project can carry the workflow of .saasfoundry.json. Writes nothing in Jira
              --json              the report as JSON
              --manifest <file>   read this manifest instead of .saasfoundry.json
@@ -245,6 +246,7 @@ case "$COMMAND" in
     [[ $# -eq 0 ]] || jira_die "whoami takes no argument"
     cmd_whoami
     ;;
+  credentials) jira_show_credentials "$@" ;;
   verify)
     jira_read_options "$@"
     jira_verify "$_json"
@@ -288,7 +290,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: capabilities, whoami, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, set-complexity, help"
+    echo "Available commands: capabilities, whoami, credentials, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, set-complexity, help"
     exit 1
     ;;
 esac
