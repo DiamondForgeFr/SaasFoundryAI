@@ -232,7 +232,8 @@ jira_resolve_credentials() {
   jira_check_values
 }
 
-# `credentials [--json]` (#1582): which source the other commands would take, and whether they could use it. It calls nothing and does not open the keychain.
+# `credentials [--json]` (#1582): which source the other commands would take, and whether they could use it. It calls nothing and does not open the keychain:
+# when that one then refuses its secret, or gives an empty one, the other commands go on with the next source.
 # `usable` and `not-opened` (the keychain) exit 0; `unsafe-mode`, `invalid` and `missing` exit 2. It never names the account, the site or the email.
 jira_show_credentials() {
   local detail _jira_look=yes
