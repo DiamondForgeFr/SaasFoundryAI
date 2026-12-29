@@ -1,6 +1,6 @@
 import inquirer from 'inquirer'
 import chalk from 'chalk'
-import fs, { constants } from 'fs/promises'
+import fs from 'fs/promises'
 import { readFileSync } from 'fs'
 import path from 'path'
 import os from 'os'
@@ -385,7 +385,6 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     }
   /** Every refusal of the write below that can be known before a Jira project is created (#1581). */
   const rehearse = async (key: TicketKeyStyle): Promise<void> => {
-    await fs.access(process.cwd(), constants.W_OK)
     await applyTicketKey(process.cwd(), key, { also: applyTemplateWith(undefined), dryRun: true })
   }
   const jiraSetup = appliedTemplate.tool === 'jira' ? await setUpJira({ root: process.cwd(), manifest, templateName, options: options.jira, workflowWith, rehearse }) : undefined
