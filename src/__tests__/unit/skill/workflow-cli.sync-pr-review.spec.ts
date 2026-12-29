@@ -6,6 +6,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { declaredContract, stubDeclares } from '../../helpers/board-contract'
+import { WAITS } from '../../helpers/sync-waits'
 
 const exec = promisify(execFile)
 // SF_WORKFLOW_CLI_UNDER_TEST runs the spec against another copy of the script (an older one, to see it fail)
@@ -326,19 +327,34 @@ esac
       expect(calls()).not.toContain('tool comment')
     })
 
-    // From AI testing the nature guard refuses Done, and In review needs an open pull request
+    // With the pull request merged, the moves to Done from these statuses skip the testing, the mockup and the review: none is advised
     it.each([
-      ['AI testing', 'AI testing', 'update-status 42 "In progress", then .claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Done"'],
-      ['In progress', 'In progress', 'run: .claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Done"'],
-      ['', 'without a status', 'run: .claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Done"']
-    ])('does not let a merge skip review: from %j it warns with the command to run, and stays green (#1582)', async (status, told, command) => {
+      ['Backlog', 'Backlog'],
+      ['Ready', 'Ready'],
+      ['In progress', 'In progress'],
+      ['AI testing', 'AI testing'],
+      ['Human testing', 'Human testing'],
+      ['', 'without a status']
+    ])('does not let a merge skip the review: from %j it warns, stays green, and names no command (#1582)', async (status, told) => {
       const result = await merge({ STATUS: status })
       expect(result.code).toBe(0)
-      const [line, ...rest] = result.stdout.trimEnd().split('\n')
-      expect(rest).toEqual([])
-      expect(line).toMatch(/^::warning::Ticket #42 is /)
-      expect(line).toContain(`${told}, not In Review: a merge does not skip review`)
-      expect(line).toContain(command)
+      expect(result.stdout).toBe(`::warning::Ticket #42 is ${told}, not In Review: a merge does not skip the review, so no ticket changed. The developer decides what comes next.\n`)
+      expect(result.stdout + result.stderr).not.toMatch(/update-status|workflow-cli/)
+      expect(changedTicket()).toBe(false)
+    })
+
+    it.each(WAITS)('waits for a record as asked within three waits of 10 seconds, else as by default: %j (#1582)', async (asked, waited) => {
+      const toolPath = path.join(dir, '.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
+      const moved = JSON.stringify({ status: 'Done', drift: 'moved', record: { status: 'In review', at: '2026-12-26T10:00:00Z', by: 'workflow-cli' } })
+      writeFileSync(
+        toolPath,
+        readFileSync(toolPath, 'utf8').replace(/^ {2}status\) .*$/m, () => `  status) echo '${moved}';;`)
+      )
+      writeFileSync(path.join(dir, 'bin/sleep'), '#!/bin/bash\necho "sleep $1" >> "$CALLS"\n')
+      chmodSync(path.join(dir, 'bin/sleep'), 0o755)
+      const result = await merge({ SF_WORKFLOW_SYNC_WAITS: asked })
+      expect(result.code).toBe(2)
+      expect([...calls().matchAll(/^sleep (\S+)$/gm)].map((match) => match[1]).join(' ')).toBe(waited)
       expect(changedTicket()).toBe(false)
     })
 
@@ -1003,7 +1019,7 @@ esac
       it('does not move a ticket that was not In review: a merge does not skip review, on a line either', async () => {
         const result = await merged('milestone/1.7.0', {}, { MILESTONE: 'v1.7.0', STATUS: 'AI testing' })
         expect(result.code).toBe(0)
-        expect(result.stdout).toContain('a merge does not skip review')
+        expect(result.stdout).toContain('a merge does not skip the review')
         expect(changedTicket()).toBe(false)
       })
 

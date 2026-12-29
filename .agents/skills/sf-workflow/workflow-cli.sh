@@ -5935,9 +5935,11 @@ refuse_line_resolved_ticket() {
 # wait_for_move_under_way <ticket> <target> <slug>...: when what read_ticket_status set is that exact shape (the board holds the target of this
 # sync, the record still a status the sync acts on), reads the ticket again until the record has followed. Any other drift is judged at once.
 # It decides nothing: the caller judges what the last read set, and an automation, whose record never follows, is refused as before.
-# The seconds are the record seen 0.5 to 0.7 s late on a real site, with a margin; the specs set them to 0. The Jira adapter reads the same variable.
+# The seconds are the record seen 0.5 to 0.7 s late on a real site, with a margin; the specs set them to 0. One to three waits of 10 s at most, or
+# these: a job of the listener has 5 minutes for everything. The Jira adapter reads the same variable by the same rule.
 SYNC_WAITS=${SF_WORKFLOW_SYNC_WAITS:-1 2 4}
-[[ "$SYNC_WAITS" != *[!0-9\ ]* ]] || SYNC_WAITS="1 2 4"
+SYNC_WAITS_SHAPE='^ *(10|[0-9])( +(10|[0-9])){0,2} *$'
+[[ "$SYNC_WAITS" =~ $SYNC_WAITS_SHAPE ]] || SYNC_WAITS="1 2 4"
 wait_for_move_under_way() {
   local ticket=$1 target=$2 pause
   shift 2
@@ -5976,7 +5978,7 @@ sync_ticket_merge() {
   read_ticket_status "$ticket" || true
   wait_for_move_under_way "$ticket" "Done" in-review
   # The nature guard refuses `Done` to a ticket held at AI testing, and to one with no record: it is not the advice there
-  local acts_on=in-review way="${TICKET_MOVE_COMMAND} ${ticket} \"Done\""
+  local acts_on=in-review
   if adopts_past_testing "Done" || [[ "$(status_slug "$TICKET_STATUS")" == ai-testing ]]; then acts_on=none; fi
   refuse_drifted_sync "$ticket" "Done" "$acts_on" && return 2
   status=$TICKET_STATUS
@@ -5984,10 +5986,9 @@ sync_ticket_merge() {
     done) echo "Ticket ${TICKET_REF}${ticket} is already Done; nothing to synchronize."; return 0 ;;
     in-review) ;;
     *)
-      # The pull request is closed, so nobody comes back to this run: a warning, not a line of its log (#1582). From AI testing, the
-      # nature guard refuses Done and In review needs an open pull request: In progress is the status a merge leads on from
-      if [[ "$(status_slug "$status")" == ai-testing ]]; then way="$(adoption_command "$ticket" "Done"), then ${way}"; fi
-      echo "::warning::Ticket ${TICKET_REF}${ticket} is ${status:-without a status}, not In Review: a merge does not skip review, so no ticket changed. Once its work is tested and reviewed, run: ${way}"
+      # The pull request is closed, so nobody comes back to this run: a warning, not a line of its log (#1582). It names no command: with the
+      # pull request merged, a move from here to Done would pass without the testing, the mockup and the review the ticket did not have
+      echo "::warning::Ticket ${TICKET_REF}${ticket} is ${status:-without a status}, not In Review: a merge does not skip the review, so no ticket changed. The developer decides what comes next."
       return 0
       ;;
   esac
