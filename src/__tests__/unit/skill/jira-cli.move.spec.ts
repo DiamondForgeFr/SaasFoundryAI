@@ -1,4 +1,4 @@
-import { chmodSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import path from 'path'
 
 import {
@@ -22,6 +22,7 @@ import {
   siteOf,
   type SiteTransition
 } from '../../helpers/jira-site-stub'
+import { WAITS } from '../../helpers/sync-waits'
 
 jest.setTimeout(300_000)
 
@@ -328,6 +329,47 @@ describe('jira-cli.sh update-status', () => {
       const site = siteWith({ status: '10004' })
       site.before = before({ [read]: recorded })
       expect(await move(site, { env: SYNC })).toMatchObject({ code: 0, stdout: MOVED, stderr: '', requests: [READ, ...Array<string>(read - 1).fill(FOLLOW)] })
+    })
+
+    it('goes on to the next read when one fails during the wait, and is refused when none tells more', async () => {
+      const site = siteWith({ status: '10004' })
+      site.before = before({ 2: { gives: 500 }, 3: { gives: 403 }, 4: recorded })
+      expect(await move(site, { env: SYNC })).toMatchObject({ code: 0, stdout: MOVED, stderr: '', requests: [READ, FOLLOW, FOLLOW, FOLLOW] })
+
+      const silent = siteWith({ status: '10004' })
+      silent.before = before({ 2: { gives: 500 }, 3: { gives: 500 }, 4: { gives: 500 } })
+      const result = await move(silent, { env: SYNC })
+      expect(result).toMatchObject({ code: 2, stdout: '', requests: [READ, FOLLOW, FOLLOW, FOLLOW] })
+      expect(result.stderr).toContain("Jira holds 'AI Testing', the last guarded move was to 'In Progress'")
+    })
+
+    it.each<[string, string, string, string]>([
+      ['by hand', '10003', 'In Progress', "'In Progress'"],
+      ['by the workflow', '10006', 'In Review', "'In Review'"],
+      ['to a status that is not mapped', '10042', 'In Progress', 'a status the workflow does not map (10042)']
+    ])('names the status it has now when it goes elsewhere during the wait, %s, and no move to the target', async (_name, status, record, held) => {
+      const site = siteWith({ status: '10004' })
+      site.statuses.push({ id: '10042', name: 'Statut factice', category: 'IN_PROGRESS' })
+      site.before = before({ 2: (now) => Object.assign(now.issues['PROJ-12'], { status, properties: { 'sf.workflow': recordOf(record) } }) })
+      const result = await runOnSite(sandbox, site, manifestOf('solo'), ['update-status', 'PROJ-12', 'AI Testing'], { ...CLASSIC, SF_WORKFLOW_ROUTED: 'update-status', ...SYNC })
+      expect(result).toMatchObject({ code: 2, stdout: '', requests: [READ, FOLLOW] })
+      expect(result.stderr).toBe(
+        `Error: PROJ-12 was moved again while its record was waited for: Jira holds ${held} now. No ticket changed.\nCheck who moved the ticket, and follow the workflow from where it is.\n`
+      )
+    })
+
+    it.each(WAITS)('waits as asked within three waits of 10 seconds, else as by default: %j', async (asked, waited) => {
+      const log = path.join(sandbox.log, 'sleeps')
+      const sleep = path.join(sandbox.bin, 'sleep')
+      writeFileSync(log, '')
+      writeFileSync(sleep, `#!/bin/bash\necho "$1" >> "${log}"\n`)
+      chmodSync(sleep, 0o755)
+      try {
+        await move(siteWith({ status: '10004' }), { env: { ...SYNC, SF_WORKFLOW_SYNC_WAITS: asked } })
+        expect(readFileSync(log, 'utf8').trim().split('\n').join(' ')).toBe(waited)
+      } finally {
+        rmSync(sleep)
+      }
     })
 
     it('is refused in a sync when it is at the target and its record never follows', async () => {

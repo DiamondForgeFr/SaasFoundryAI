@@ -75,17 +75,31 @@ jira_held() {
 
 # jira_record_follows <key> <status id>: whether the record of a ticket that is at its target, with an earlier one, follows (#1582). The session may move the
 # ticket while the guards of a sync run, and its move and its record are two calls: it is read again after the waits of wait_for_move_under_way
-# (workflow-cli.sh). A record that never follows is an automation. Sets `drift` of the caller to none when it does.
+# (workflow-cli.sh), and a read that fails says nothing of the move. A record that never follows is an automation. Sets `drift` of the caller to none when it
+# does. Ends the script when the ticket goes somewhere else meanwhile: the target is no advice any more.
 jira_record_follows() {
-  local pause waits="${SF_WORKFLOW_SYNC_WAITS:-1 2 4}"
-  [[ "$waits" != *[!0-9\ ]* ]] || waits='1 2 4'
+  local pause answer now now_id now_drift waits="${SF_WORKFLOW_SYNC_WAITS:-1 2 4}" shape='^ *(10|[0-9])( +(10|[0-9])){0,2} *$'
+  [[ "$waits" =~ $shape ]] || waits='1 2 4'
   for pause in $waits; do
     sleep "$pause"
-    jira_issue "$1" status sf.workflow "$JIRA_MAPPING as \$mapping | $JIRA_DRIFT_JQ (.properties[\"sf.workflow\"] | record) as \$record | .status.id + \" \" + (drift(logical_status(.status.id); \$record) // \"none\")"
-    case "$JIRA_ANSWER" in
-      "$2 none") drift=none; return 0 ;;
+    # In a subshell, which a read that fails ends
+    answer="$(jira_issue "$1" status sf.workflow "$JIRA_MAPPING as \$mapping | $JIRA_DRIFT_JQ (.properties[\"sf.workflow\"] | record) as \$record | logical_status(.status.id) as \$held | [.status.id, (drift(\$held; \$record) // \"none\"), \$held] | join(\"\\n\")" >/dev/null 2>&1 && printf '%s' "$JIRA_ANSWER")" || continue
+    {
+      IFS= read -r now_id
+      IFS= read -r now_drift
+      IFS= read -r now
+    } < <(printf '%s\n' "$answer")
+    case "$now_id $now_drift" in
+      "$2 none")
+        drift=none
+        return 0
+        ;;
       "$2 moved") ;;
-      *) return 1 ;;
+      "$2 "*) return 1 ;;
+      *)
+        JIRA_DIE_AGAIN='' JIRA_DIE_NOTE="Check who moved the ticket, and follow the workflow from where it is."
+        jira_die "$1 was moved again while its record was waited for: Jira holds $(jira_held "$now" "$now_id") now. No ticket changed." 2
+        ;;
     esac
   done
   return 1

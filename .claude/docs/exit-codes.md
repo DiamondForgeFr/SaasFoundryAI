@@ -150,9 +150,10 @@ Two variables go to the adapter, set by `workflow-cli.sh` for that call. The gua
 - `SF_WORKFLOW_SYNC_MOVE=1`, with `update-status`: a sync makes the move and nobody watches it. The adapter refuses on a drift instead of warning, since the ticket may have moved after the check of
   the sync.
 
-A move and its record are two calls, and the session often moves the ticket a sync moves (#1582). A `moved` ticket whose status is the target of the sync, and whose record is a status the sync acts
-on, is therefore read again after 1, 2 and 4 seconds, by the sync and by the Jira adapter under `SF_WORKFLOW_SYNC_MOVE`: once its record has followed, there is no drift. If it never follows, or for
-any other drift, the refusal stands. `SF_WORKFLOW_SYNC_WAITS` holds those seconds, for the specs.
+A move and its record are two calls, and the session often moves the ticket a sync moves (#1582). A `moved` ticket at the target of the sync, whose record is late, is therefore read again after 1, 2
+and 4 seconds, by the sync and by the Jira adapter under `SF_WORKFLOW_SYNC_MOVE`. The sync waits only when the record holds a status it acts on. The adapter does not check which status the record
+holds, only that there is one: the sync has just judged it. Once the record has followed, there is no drift. If it never follows, or for any other drift, the refusal stands. `SF_WORKFLOW_SYNC_WAITS`
+holds those seconds, for the specs: one to three waits of 10 seconds at most, else the default.
 
 ### Growing the list, or bumping the version
 

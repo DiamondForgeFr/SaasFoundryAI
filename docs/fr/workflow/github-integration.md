@@ -156,12 +156,12 @@ toute autre cible. Quand il ne peut pas faire avancer l'un d'eux, il fait quand 
 même ticket sur deux lignes `Resolves` est refusé.
 
 Une fusion ne saute jamais la revue. Quand le ticket d'une pull request fusionnée n'est pas In review, rien ne bouge et la vérification reste verte, avec un avertissement sur l'exécution qui donne le
-statut du ticket et la commande à lancer.
+statut du ticket. Il ne donne aucune commande : la suite est la décision du développeur.
 
 Sur un board qui garde une trace des passages contrôlés, comme Jira, la synchronisation refuse un ticket que quelqu'un d'autre a déplacé. Quand le ticket est déjà là où elle le mène et que seule sa
-trace manque, une autre exécution du workflow est peut-être en train de le déplacer : la synchronisation le relit pendant environ 7 secondes avant de refuser. Dans le journal d'une vérification de
-pull request, que tout le monde peut lire dans un dépôt public, les enfants qui gardent un parent ouvert sont nommés par leur clé et leur statut, sans leur titre, sauf si le board est GitHub Projects.
-Les clés et les noms des statuts y restent.
+trace est en retard (elle porte encore le statut précédent), une autre exécution du workflow est peut-être en train de le déplacer : la synchronisation le relit pendant environ 7 secondes avant de
+refuser. Dans le journal d'une vérification de pull request, que tout le monde peut lire dans un dépôt public, les enfants qui gardent un parent ouvert sont nommés par leur clé et leur statut, sans
+leur titre, sauf si le board est GitHub Projects. Les clés et les noms des statuts y restent.
 
 ### Une pull request empilée sur une autre branche
 
