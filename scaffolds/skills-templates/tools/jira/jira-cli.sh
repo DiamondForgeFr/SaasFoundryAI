@@ -78,6 +78,8 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/srs.sh" || jira_die "lib/srs.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/find.sh
 . "$JIRA_LIB_DIR/find.sh" || jira_die "lib/find.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/ui.sh
+. "$JIRA_LIB_DIR/ui.sh" || jira_die "lib/ui.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/provision.sh
 . "$JIRA_LIB_DIR/provision.sh" || jira_die "lib/provision.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/provision-create.sh
@@ -134,8 +136,8 @@ Reads of several tickets. They write nothing, and exit 1 with nothing on stdout 
 Creations. Run them through workflow-cli.sh, which has the rules: refused (exit 2) otherwise. A ticket is sent once, and its key is printed as soon as
 Jira gives it. Exit 2: refused, and no ticket was sent. Exit 1, and the message says which: a wrong usage, a parent that is not found or a refusal of Jira
 (nothing was created); a lost answer (a ticket may exist, and no key is printed); a ticket that exists and is not whole (its key is printed):
-  create-ticket <story|task|issue> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--internal] [--drafting <new|update>] [--json]
-  create-subtask <parent> <title> [body] [--type <story|task|issue>] [--internal] [--drafting <new|update>] [--json]
+  create-ticket <story|task|issue> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--ui] [--internal] [--drafting <new|update>] [--json]
+  create-subtask <parent> <title> [body] [--type <story|task|issue>] [--ui] [--internal] [--drafting <new|update>] [--json]
              under an Epic, a ticket of that type; under any other ticket, a Jira sub-task; under a sub-task, refused
   create-epic <title> [body] [--json]
   add-to-project <ticket> [--json]   the status the ticket has: a Jira ticket is always in its project. Writes nothing
@@ -157,13 +159,21 @@ Writes on one ticket. They read it first, so running one again is safe. An error
   link-subtask <epic> <ticket>       put a ticket that has no parent under an Epic. Exits 2 when it has another parent: it is never moved
   unlink-subtask <epic> <ticket>     take it out of that Epic. Exits 2 when it is under another one, or is a sub-task, which Jira keeps under its parent
 
+The mockup of a ticket that changes the user interface. The guard of the review reads the record, which is a property of the ticket:
+  set-ui <ticket>                      put the label ui, unless one is there. UI and Ui are the same marker
+  clear-ui <ticket>                    remove it, however it is written
+  record-ui-validation <ticket> (--mockup <link-or-path> --approved-by <name> | --supplied "<what>") [--date <YYYY-MM-DD>]
+             record what the developer validated or supplied, then show it in a comment. Exits 2 with nothing sent where customers could read a comment
+  get-ui-validation <ticket>           the record as one line of JSON, and nothing when there is none. Exits 1 when it could not be read
+  ensure-label <name>                  already: Jira makes a label when a ticket takes it. Exits 2 for a label with a space or over 255 characters. Calls nothing
+
 Credentials, first source that holds a token (never a mix of two):
   1. environment: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN, ATLASSIAN_CLOUD_ID (scoped token)
   2. OS keychain: service saasfoundry-jira, account = skillsAccounts.jira of .saasfoundry.json
   3. the entry `sf tools add atlassian <account>` writes, mode 0600
   4. a .env at the project root, only when Git ignores it
 
-Not there yet: milestones, turning a ticket into a spike, the validation of a mockup. workflow-cli.sh refuses them, and sends nothing to Jira.
+Not there yet: milestones, turning a ticket into a spike. workflow-cli.sh refuses them, and sends nothing to Jira.
   `capabilities` prints what is there, as JSON: it reads no credentials and calls nothing.
 HELP
 }
@@ -190,7 +200,9 @@ cmd_capabilities() {
     "srs": ["inspect-srs-tickets"],
     "find-or-create": ["find-tickets", "close-duplicate"],
     "close": ["close-ticket"],
-    "complexity": ["set-complexity", "get-complexity"]
+    "complexity": ["set-complexity", "get-complexity"],
+    "ui": ["set-ui", "clear-ui", "record-ui-validation", "get-ui-validation"],
+    "label": ["ensure-label"]
   }
 }
 JSON
@@ -293,6 +305,11 @@ case "$COMMAND" in
   close-ticket) jira_close "$@" ;;
   close-duplicate) jira_close_duplicate "$@" ;;
   set-complexity) jira_set_complexity "$@" ;;
+  set-ui) jira_mark_ui "$@" ;;
+  clear-ui) jira_mark_ui "$@" ;;
+  record-ui-validation) jira_record_ui "$@" ;;
+  get-ui-validation) jira_show_ui "$@" ;;
+  ensure-label) jira_ensure_label "$@" ;;
   help | --help | -h)
     show_help
     ;;
@@ -306,7 +323,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: capabilities, whoami, credentials, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, find-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, close-ticket, close-duplicate, set-complexity, help"
+    echo "Available commands: capabilities, whoami, credentials, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, find-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, close-ticket, close-duplicate, set-complexity, set-ui, clear-ui, record-ui-validation, get-ui-validation, ensure-label, help"
     exit 1
     ;;
 esac

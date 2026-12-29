@@ -1402,7 +1402,7 @@ check_nature_guard() {
 #
 # A ticket that changes the user interface carries the label `ui` (create-ticket --ui, create-subtask --ui,
 # set-ui). The developer validates a mockup before the visual work is built, or supplies the visuals
-# themselves, and `record-ui-validation` writes that down as a ticket comment the guard reads back.
+# themselves, and `record-ui-validation` writes that down on the ticket, where the guard reads it back.
 #
 # The guard fires on the move that hands the ticket to the developer: In review under Solo, Human testing
 # (and In review, for a ticket that skips it) on a workflow that declares Human testing. A ticket without the
@@ -1447,7 +1447,7 @@ check_ui_mockup_guard() {
   local record
   if ! record=$(route_to_tool "$WORKFLOW_TOOL" get-ui-validation "$ticket" 2>/dev/null); then
     echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} carries the 'ui' marker and its mockup validation could not be read — no status transition was made.${ERR_NC}" >&2
-    echo "  Retry once the comments of the ticket can be read." >&2
+    echo "  Retry once the ticket can be read." >&2
     developer_hatch_line "UI mockup guard"
     return 1
   fi

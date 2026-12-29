@@ -93,6 +93,7 @@ describe('a ticket is created whole, in one write and one read', () => {
       '{"ticket":"PROJ-13","url":null}\n',
       { labels: ['complexity:low', 'nature:internal', 'internal'] }
     ],
+    ['a ticket marked ui', [...TASK, '--ui', '--complexity', 'low'], '✓ Ticket PROJ-13 created\n', { labels: ['ui', 'complexity:low'] }],
     ['a drafting ticket', ['create-ticket', 'story', 'Sample', '--drafting', 'new'], '✓ Ticket PROJ-13 created\n', { labels: ['srs:new'] }]
   ])('%s', async (_name, args, stdout, expected) => {
     const site = siteWith()
@@ -193,9 +194,8 @@ describe('what is refused before any call (AC-4)', () => {
   it.each<[string, string[], string]>([
     ['--milestone', [...TASK, '--milestone', 'v1.0.0'], 'no milestones yet'],
     ['--milestone=', ['create-subtask', 'PROJ-4', 'Sample', '--milestone=v1.0.0'], 'no milestones yet'],
-    ['--ui', [...TASK, '--ui'], 'no mockup validation yet'],
     // The rules read these as the text of an Epic
-    ['--ui on an Epic', ['create-epic', 'Sample', '--ui'], 'no mockup validation yet'],
+    ['--ui on an Epic', ['create-epic', 'Sample', '--ui'], 'an Epic takes no --ui'],
     ['--milestone on an Epic', ['create-epic', 'Sample', '--milestone', 'v1.0.0'], 'no milestones yet'],
     ['--milestone alone on an Epic', ['create-epic', 'Sample', '--milestone'], 'no milestones yet'],
     ['--milestone= on an Epic', ['create-epic', 'Sample', '--milestone=v1 beta'], 'no milestones yet'],
@@ -485,6 +485,7 @@ describe('every way a creation can end (AC-2, section 3.4)', () => {
     ['the record', (made) => delete made.properties['sf.workflow'], 'it has no record of its status', FINISH],
     ['the level', (made) => (made.labels = ['nature:internal', 'internal']), 'it lacks the label complexity:low', 'workflow-cli.sh retag PROJ-13 low'],
     ['the nature', (made) => (made.labels = ['complexity:low', 'internal']), 'it lacks the label nature:internal', 'Ask the developer to add the label nature:internal'],
+    ['the marker', (made) => (made.labels = ['complexity:low', 'nature:internal', 'internal']), 'it lacks the label ui', 'workflow-cli.sh set-ui PROJ-13'],
     ['a label', (made) => (made.labels = ['complexity:low', 'nature:internal']), 'it lacks the label internal', 'Add the label internal in Jira']
   ])('the ticket exists without %s: it is named, with what finishes it', async (name, change, message, next) => {
     const site = siteWith('team-managed', { change })
@@ -493,7 +494,7 @@ describe('every way a creation can end (AC-2, section 3.4)', () => {
         ? ['create-subtask', 'PROJ-5', 'Sample']
         : name === 'the parent'
           ? ['create-subtask', 'PROJ-4', 'Sample']
-          : [...TASK, '--complexity', 'low', '--nature', 'internal', '--internal']
+          : [...TASK, '--complexity', 'low', '--nature', 'internal', '--internal', ...(name === 'the marker' ? ['--ui'] : [])]
 
     const run = await create(site, args)
 

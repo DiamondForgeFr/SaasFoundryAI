@@ -38,12 +38,9 @@ jira_refuse_creation() {
   jira_die "$1. $JIRA_NOT_DONE" 2
 }
 
-# One function for each thing the adapter cannot put on a ticket yet, for #1580 to replace
+# What the adapter cannot put on a ticket yet, for #1580 to replace
 jira_refuse_milestone() {
   jira_refuse_creation "the Jira adapter has no milestones yet, so it takes no --milestone" "Create the ticket without it, then set its Fix version in Jira."
-}
-jira_refuse_ui() {
-  jira_refuse_creation "the Jira adapter keeps no mockup validation yet, so it takes no --ui" "A ticket marked ui could not go to review. Create it without --ui."
 }
 
 # ── The default texts ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -377,11 +374,11 @@ jira_read_creation() {
   case "$COMMAND" in
     create-ticket)
       alone='--json --ui --internal' next='--milestone --bypass-srs --drafting --body-file --complexity --nature' equal='--bypass-srs'
-      usage='create-ticket <story|task|issue|spike> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--internal] [--drafting <new|update>] [--json]'
+      usage='create-ticket <story|task|issue|spike> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--ui] [--internal] [--drafting <new|update>] [--json]'
       ;;
     create-subtask)
       alone='--json --ui --internal' next='--milestone --bypass-srs --drafting --type' equal='--milestone --bypass-srs --type'
-      usage='create-subtask <parent> <title> [body] [--type <story|task|issue>] [--internal] [--drafting <new|update>] [--json]'
+      usage='create-subtask <parent> <title> [body] [--type <story|task|issue>] [--ui] [--internal] [--drafting <new|update>] [--json]'
       _type=story
       ;;
     *)
@@ -400,9 +397,9 @@ jira_read_creation() {
       [[ -n "$value" ]] || jira_refuse_creation "$name takes a value"
       shift
     elif [[ "$name" != --* || "$name" == *[[:space:]]* || " $alone " != *" $name "* ]]; then
-      # The rules read these as a text where the command has no such option, and Jira has neither yet: said, never left in a ticket as a text
+      # The rules read these as a text where the command has no such option: said, never left in a ticket as a text
       case "$name" in
-        --ui) jira_refuse_ui ;;
+        --ui) jira_refuse_creation "an Epic takes no --ui, since it goes to no review" "Mark the tickets under it." ;;
         --milestone | --milestone=*) jira_refuse_milestone ;;
       esac
       words+=("$1")
@@ -413,7 +410,7 @@ jira_read_creation() {
     case "$name" in
       --json) _json=yes ;;
       --internal) _labels+=(internal) ;;
-      --ui) jira_refuse_ui ;;
+      --ui) _labels+=(ui) ;;
       --milestone) jira_refuse_milestone ;;
       --bypass-srs) _reason="$value" ;;
       --drafting) _drafting="srs:$value" _labels+=("srs:$value") ;;
@@ -705,6 +702,7 @@ jira_create_command() {
       status) wrong+=("its status is not '$first', the first one of the workflow") unheld=yes ;;
       record) wrong+=("it has no record of its status, so it reads as moved outside the workflow") unheld=yes ;;
       'label complexity:'*) wrong+=("it lacks the label ${word#label }") steps+="Run: $JIRA_WORKFLOW_CLI retag $_key ${word#label complexity:}"$'\n' ;;
+      'label ui') wrong+=("it lacks the label ui") steps+="Run: $JIRA_WORKFLOW_CLI set-ui $_key"$'\n' ;;
       # A nature decides which guards a ticket goes through
       'label nature:'*) wrong+=("it lacks the label ${word#label }") steps+="Ask the developer to add the label ${word#label } in Jira."$'\n' ;;
       'label '*) wrong+=("it lacks the label ${word#label }") steps+="Add the label ${word#label } in Jira."$'\n' ;;

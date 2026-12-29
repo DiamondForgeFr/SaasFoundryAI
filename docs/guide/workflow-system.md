@@ -142,13 +142,13 @@ they run on GitHub, on this computer or on a machine you lend (`ci.resources`). 
 ## The UI mockup gate
 
 A ticket that changes the user interface is validated on a mockup before its visual work reaches your review: you see the look first, not in the screenshots of a finished pull request. Three things
-carry the gate, with GitHub Projects as the workflow tool.
+carry the gate, with GitHub Projects or [Jira](/skills/tool-skills#the-mockup-of-a-ticket) as the workflow tool.
 
 - **The `ui` marker.** The session labels a ticket `ui` when it creates it (`create-ticket … --ui`, `create-subtask … --ui`) or later with `set-ui <ticket>`, and `clear-ui <ticket>` removes it. The
   label is not a nature label and is not reserved to you: the session sets it, `sf new` provisions it, and `set-ui` creates it when the repository lacks it.
 - **The validation record.** Once you have approved a mockup, the session records the mockup's link or path, the date and who approved it. When you supplied the visuals yourself (your own mockup, or
   an exact target screenshot), it records that and what you supplied instead, and no mockup is made. The record is a ticket comment, written by `record-ui-validation` and read back by
-  `get-ui-validation`.
+  `get-ui-validation`. On Jira it is a property of the ticket, and the comment only shows it.
 - **The guard.** `update-status` refuses a `ui` ticket that has no complete record on its way to your review: `→ In review` under the Solo preset, `→ Human testing` (and `→ In review` for a ticket
   that skips Human testing) under the Team preset. The refusal names the `record-ui-validation` command to run, and it comes before the guards of the pull request. A ticket without the marker passes
   exactly as before.
@@ -172,8 +172,8 @@ $WORKFLOW get-ui-validation 42
 fields (the mockup, the approver and the date; or what was supplied and the date), is not a record.
 
 The guard fails open when the ticket's labels cannot be read (an offline `gh`, an expired token), like the nature guard, so that infrastructure trouble does not wedge the workflow. It fails closed
-when the ticket carries the marker and its comments cannot be read: a read that failed is never taken for a ticket with no record. The other workflow tools (Jira, Linear, Notion) refuse the marker and
-record commands with exit code `2`. On Jira, a ticket labelled `ui` is refused on its way to the review, since nothing can say that a mockup was validated.
+when the ticket carries the marker and its record cannot be read: a read that failed is never taken for a ticket with no record. A workflow tool that has no marker and record commands (Linear, Notion)
+refuses them with exit code `2`.
 
 The refusal is lifted by `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1`, an [escape hatch](#escape-hatches) that is yours to apply, announced and recorded on the ticket like the others. The guard hook refuses
 an agent that sets it.
@@ -957,12 +957,12 @@ that finds a line that is done reports which one and lets the developer decide. 
 
 ## Tool support
 
-| Adapter         | v1 contract                                                                                                                                                                    |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| GitHub Projects | Complete: issues, native children, status fields, milestones, PR guards and merge evidence                                                                                     |
-| Jira            | In part: tickets are created and go through the statuses with their guards; [milestones and mockup validation are not there yet](/skills/tool-skills#what-works-on-jira-today) |
-| Linear          | Experimental: issue operations exist, full contract parity is not guaranteed                                                                                                   |
-| Notion          | SRS/documentation backend, not a complete v1 workflow tracker                                                                                                                  |
+| Adapter         | v1 contract                                                                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Projects | Complete: issues, native children, status fields, milestones, PR guards and merge evidence                                                               |
+| Jira            | In part: tickets are created and go through the statuses with their guards; [milestones are not there yet](/skills/tool-skills#what-works-on-jira-today) |
+| Linear          | Experimental: issue operations exist, full contract parity is not guaranteed                                                                             |
+| Notion          | SRS/documentation backend, not a complete v1 workflow tracker                                                                                            |
 
 Run `sf status --agent-friendly --no-network` to inspect declared configuration without claiming that credentials or network access work. Use an explicit connection check only when the task needs the
 external service.

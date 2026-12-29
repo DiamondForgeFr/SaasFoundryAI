@@ -884,7 +884,10 @@ const DECLARED = {
     srs: ['inspect-srs-tickets'],
     complexity: ['set-complexity', 'get-complexity'],
     'find-or-create': ['find-tickets', 'close-duplicate'],
-    close: ['close-ticket']
+    close: ['close-ticket'],
+    // Together or not at all: a marker with no record to read would hold a ticket for good
+    ui: ['set-ui', 'clear-ui', 'record-ui-validation', 'get-ui-validation'],
+    label: ['ensure-label']
   }
 }
 /** Answered, and no command of a board: the connection, the check of the project, its creation, and the help. */

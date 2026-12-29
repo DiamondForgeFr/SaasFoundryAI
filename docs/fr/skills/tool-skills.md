@@ -252,7 +252,8 @@ Un ticket suit tout le workflow, de sa création à Done, avec les mêmes garde-
 | Les spikes : `create-ticket spike`, `spike`, `decide`                                     | Marche, dès que le projet a un type pour eux. Voir [les spikes dans Jira](#les-spikes-dans-jira)                            |
 | Déposer un blocage de dépendances partagé (`sf security ticket`), et suivre son correctif | Marche. Voir [ce qui change avec Jira](/fr/cli/sf-security#avec-jira)                                                       |
 | Transformer un ticket en spike (`spike convert`)                                          | Pas encore : ouvrez un spike qui renvoie vers lui                                                                           |
-| La validation d'une maquette                                                              | Pas encore : un ticket qui porte le label `ui` est refusé à l'entrée en revue                                               |
+| Marquer un ticket `ui` et consigner la validation de sa maquette                          | Marche : `--ui`, `set-ui`, `clear-ui`, `record-ui-validation`. Voir [la maquette d'un ticket](#la-maquette-d-un-ticket)     |
+| Créer un label (`label ensure`)                                                           | Marche : Jira crée un label quand un ticket le reçoit, donc la réponse est `already`                                        |
 | Déplacer seul un ticket quand sa pull request sort du brouillon ou est fusionnée          | Pas encore : le job sur GitHub ne se connecte pas à Jira. Lancez `update-status` au début de la revue, puis après la fusion |
 
 `workflow-cli.sh` refuse avec le code `2` une commande qui n'existe pas encore, nomme ce qui manque et n'envoie rien à Jira.
@@ -469,7 +470,7 @@ clé dès que Jira la donne, puis relit le ticket.
 | Ce qui arrive                                                                                                       | Ce que fait la commande                                                                                                                  |
 | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Le titre est vide ou dépasse 255 caractères, le texte converti dépasse 32 767 caractères, un type n'est pas associé | Elle sort avec `2`. Rien n'a été envoyé                                                                                                  |
-| `--milestone` ou `--ui`                                                                                             | Elle sort avec `2` : ni l'un ni l'autre n'existe encore avec Jira. Créez le ticket sans cette option                                     |
+| `--milestone`, ou `--ui` pour un Epic                                                                               | Elle sort avec `2` : les jalons n'existent pas encore avec Jira, et un Epic ne passe pas en revue. Créez le ticket sans cette option     |
 | Le parent est introuvable, ou la commande est mal écrite                                                            | Elle sort avec `1`. Rien n'a été créé                                                                                                    |
 | Jira le refuse, pour un champ que le projet exige par exemple                                                       | Elle sort avec `1`, nomme les champs, et dit que rien n'a été créé                                                                       |
 | La réponse de Jira est perdue (réseau, délai dépassé, 409, 5xx)                                                     | Elle ne renvoie jamais le ticket. Elle le cherche par son nombre aléatoire pendant environ 30 secondes, et continue quand elle le trouve |
@@ -484,6 +485,29 @@ dans un autre clone, ou à la main dans Jira, n'est pas dans ce fichier : pendan
 pour un ticket de ce clone si l'horloge a été avancée de plus d'une heure après sa création : sa ligne paraît alors ancienne, et rien ne le signale.
 
 `add-to-project` ne change rien : un ticket Jira est toujours dans son projet. Elle affiche le statut du ticket.
+
+### La maquette d'un ticket
+
+[Le garde-fou de maquette UI](/fr/guide/workflow-system#le-garde-fou-de-maquette-ui) fonctionne comme avec GitHub : `create-ticket … --ui` ou `set-ui` pose le label `ui`, et `update-status` refuse
+l'entrée du ticket en revue tant que la validation de sa maquette n'est pas consignée.
+
+```bash
+.claude/skills/sf-workflow/workflow-cli.sh set-ui PROJ-12
+.claude/skills/sf-workflow/workflow-cli.sh record-ui-validation PROJ-12 --mockup docs/mockups/login.html --approved-by "Ada Lovelace"
+```
+
+- **Le marqueur.** Pour Jira, `ui`, `UI` et `Ui` sont trois labels. Chacun est le marqueur, et `clear-ui` les retire tous.
+- **L'enregistrement** est la propriété `sf.ui-validation` du ticket, que Jira n'affiche pas sur sa page. Un commentaire montre les mêmes informations aux personnes, et le garde-fou ne le lit jamais :
+  modifier ou supprimer ce commentaire ne change rien. Le dernier enregistrement remplace le précédent.
+- **En cas d'échec.** L'enregistrement est écrit et relu d'abord, puis le commentaire est envoyé. Sans enregistrement confirmé, la commande sort avec `1` et n'envoie aucun commentaire : relancez-la.
+  Avec un enregistrement mais sans commentaire confirmé, elle sort avec `0` et vous donne le texte à ajouter à la main.
+- **Un projet de centre de services** ne reçoit aucun enregistrement, avec le code `2`, car des clients pourraient lire le commentaire.
+- **Une propriété illisible**, ou à laquelle il manque un champ, garde le ticket hors de la revue. Consignez la validation une nouvelle fois.
+
+Toute personne qui peut modifier un ticket dans Jira peut aussi écrire cette propriété, de même que toute personne qui peut commenter une issue GitHub peut écrire le commentaire que le garde-fou y
+lit.
+
+`workflow-cli.sh label ensure <label>` ne crée rien : elle répond `already`, et sort avec `2` pour un label que Jira ne peut pas contenir, avec une espace ou plus de 255 caractères.
 
 ### Les Stories du SRS
 

@@ -245,7 +245,8 @@ A ticket goes through the whole workflow, from its creation to Done, with the sa
 | Spikes: `create-ticket spike`, `spike`, `decide`                            | Works, once the project has a type for them. See [spikes on Jira](#spikes-on-jira)                                   |
 | File a shared dependency blocker (`sf security ticket`), and follow its fix | Works. See [what differs on Jira](/cli/sf-security#on-jira)                                                          |
 | Turn a ticket into a spike (`spike convert`)                                | Not yet: open a spike that links to it                                                                               |
-| Validation of a mockup                                                      | Not yet: a ticket labelled `ui` is refused on its way to the review                                                  |
+| Mark a ticket `ui` and record the validation of its mockup                  | Works: `--ui`, `set-ui`, `clear-ui`, `record-ui-validation`. See [the mockup of a ticket](#the-mockup-of-a-ticket)   |
+| Make a label (`label ensure`)                                               | Works: Jira makes a label when a ticket first takes it, so the answer is `already`                                   |
 | Move a ticket by itself when its pull request leaves draft or is merged     | Not yet: the job on GitHub does not sign in to Jira. Run `update-status` once the review starts, and after the merge |
 
 `workflow-cli.sh` refuses a command that is not there yet with exit `2`, names what is missing, and sends nothing to Jira.
@@ -453,7 +454,7 @@ then reads the ticket back.
 | What happens                                                                                             | What the command does                                                                                                 |
 | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | The title is empty or passes 255 characters, the text passes 32,767 once converted, a type is not mapped | Exits `2`. Nothing was sent                                                                                           |
-| `--milestone` or `--ui`                                                                                  | Exits `2`: neither is there yet on Jira. Create the ticket without it                                                 |
+| `--milestone`, or `--ui` on an Epic                                                                      | Exits `2`: Jira has no milestones yet, and an Epic goes to no review. Create the ticket without it                    |
 | The parent is not found, or the command is not well written                                              | Exits `1`. Nothing was created                                                                                        |
 | Jira refuses it, for a field the project requires for example                                            | Exits `1`, names the fields, and says that nothing was created                                                        |
 | Jira's answer is lost (network, timeout, 409, 5xx)                                                       | Never sends the ticket again. It looks for it by its random number for about 30 seconds, and goes on when it finds it |
@@ -468,6 +469,28 @@ not in that file: for some minutes the search can miss it, so look in Jira befor
 after its creation: its line then reads as old, with no notice.
 
 `add-to-project` changes nothing: a Jira ticket is always in its project. It prints the status the ticket has.
+
+### The mockup of a ticket
+
+[The UI mockup gate](/guide/workflow-system#the-ui-mockup-gate) works as on GitHub: `create-ticket … --ui` or `set-ui` puts the label `ui`, and `update-status` refuses the ticket on its way to your
+review until the validation of its mockup is recorded.
+
+```bash
+.claude/skills/sf-workflow/workflow-cli.sh set-ui PROJ-12
+.claude/skills/sf-workflow/workflow-cli.sh record-ui-validation PROJ-12 --mockup docs/mockups/login.html --approved-by "Ada Lovelace"
+```
+
+- **The marker.** Jira keeps `ui`, `UI` and `Ui` as three labels. Each is the marker, and `clear-ui` removes them all.
+- **The record** is the property `sf.ui-validation` of the ticket, which Jira does not show on its page. A comment shows the same facts to people, and the guard never reads it: editing or deleting
+  that comment changes nothing. The latest record replaces the one before.
+- **When something fails.** The record is saved and read back first, then the comment is sent. With no confirmed record the command exits `1` and sends no comment: run it again. With a record and no
+  confirmed comment it exits `0`, and gives you the text to add by hand.
+- **A service desk project** gets no record, with exit `2`, since customers could read the comment.
+- **A property that cannot be read**, or that lacks a field, keeps the ticket out of the review. Record the validation again.
+
+Whoever may edit a ticket in Jira can write that property too, as whoever may comment on a GitHub issue can write the comment the guard reads there.
+
+`workflow-cli.sh label ensure <label>` creates nothing: it answers `already`, and exits `2` for a label Jira cannot hold, with a space or more than 255 characters.
 
 ### Stories from the SRS
 
