@@ -237,22 +237,23 @@ L'adaptateur Jira se connecte à un projet Jira Cloud. Jira peut être l'outil d
 
 Un ticket suit tout le workflow, de sa création à Done, avec les mêmes garde-fous que sur GitHub Projects. Le code reste sur GitHub.
 
-| Ce que vous faites                                                               | Avec Jira                                                                                                                   |
-| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Lire et lister les tickets, commenter, fixer la complexité                       | Marche : `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                         |
-| Déplacer un ticket, avec ses garde-fous, et faire suivre son parent              | Marche : `update-status`                                                                                                    |
-| Ouvrir la pull request d'un ticket et la sortir du brouillon                     | Marche : `create-pr`, `ready-pr`                                                                                            |
-| Voir qu'un ticket a été déplacé à la main dans Jira                              | Marche : `status` et `next` le disent                                                                                       |
-| Créer un ticket, une sous-tâche ou un Epic                                       | Marche : `create-ticket`, `create-subtask`, `create-epic`. Voir [créer un ticket](#creer-un-ticket)                         |
-| Créer l'Epic et les Stories d'une version du SRS (`sf srs spawn`)                | Marche, sans `--milestone`. Voir [les Stories du SRS](#les-stories-du-srs)                                                  |
-| Mettre un ticket sous un Epic, ou l'en retirer                                   | Marche : `link-subtask`, `unlink-subtask`. Voir [le parent d'un ticket](#le-parent-d-un-ticket)                             |
-| Modifier le titre ou la description d'un ticket                                  | Marche : `edit-ticket`. Voir [modifier un ticket](#modifier-un-ticket)                                                      |
-| Les jalons, et les lignes de version qui en attendent un                         | Pas encore : utilisez à la main les versions de correction de Jira                                                          |
-| Réécrire une Story après la modification de sa FR (`sf srs resync-story`)        | Marche. Une Story dont la description contient une image, une mention ou un panneau reçoit un commentaire à la place        |
-| Les spikes : `create-ticket spike`, `spike`, `decide`                            | Marche, dès que le projet a un type pour eux. Voir [les spikes dans Jira](#les-spikes-dans-jira)                            |
-| Transformer un ticket en spike (`spike convert`)                                 | Pas encore : ouvrez un spike qui renvoie vers lui                                                                           |
-| La validation d'une maquette                                                     | Pas encore : un ticket qui porte le label `ui` est refusé à l'entrée en revue                                               |
-| Déplacer seul un ticket quand sa pull request sort du brouillon ou est fusionnée | Pas encore : le job sur GitHub ne se connecte pas à Jira. Lancez `update-status` au début de la revue, puis après la fusion |
+| Ce que vous faites                                                                        | Avec Jira                                                                                                                   |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Lire et lister les tickets, commenter, fixer la complexité                                | Marche : `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                         |
+| Déplacer un ticket, avec ses garde-fous, et faire suivre son parent                       | Marche : `update-status`                                                                                                    |
+| Ouvrir la pull request d'un ticket et la sortir du brouillon                              | Marche : `create-pr`, `ready-pr`                                                                                            |
+| Voir qu'un ticket a été déplacé à la main dans Jira                                       | Marche : `status` et `next` le disent                                                                                       |
+| Créer un ticket, une sous-tâche ou un Epic                                                | Marche : `create-ticket`, `create-subtask`, `create-epic`. Voir [créer un ticket](#creer-un-ticket)                         |
+| Créer l'Epic et les Stories d'une version du SRS (`sf srs spawn`)                         | Marche, sans `--milestone`. Voir [les Stories du SRS](#les-stories-du-srs)                                                  |
+| Mettre un ticket sous un Epic, ou l'en retirer                                            | Marche : `link-subtask`, `unlink-subtask`. Voir [le parent d'un ticket](#le-parent-d-un-ticket)                             |
+| Modifier le titre ou la description d'un ticket                                           | Marche : `edit-ticket`. Voir [modifier un ticket](#modifier-un-ticket)                                                      |
+| Les jalons, et les lignes de version qui en attendent un                                  | Pas encore : utilisez à la main les versions de correction de Jira                                                          |
+| Réécrire une Story après la modification de sa FR (`sf srs resync-story`)                 | Marche. Une Story dont la description contient une image, une mention ou un panneau reçoit un commentaire à la place        |
+| Les spikes : `create-ticket spike`, `spike`, `decide`                                     | Marche, dès que le projet a un type pour eux. Voir [les spikes dans Jira](#les-spikes-dans-jira)                            |
+| Déposer un blocage de dépendances partagé (`sf security ticket`), et suivre son correctif | Marche. Voir [ce qui change avec Jira](/fr/cli/sf-security#avec-jira)                                                       |
+| Transformer un ticket en spike (`spike convert`)                                          | Pas encore : ouvrez un spike qui renvoie vers lui                                                                           |
+| La validation d'une maquette                                                              | Pas encore : un ticket qui porte le label `ui` est refusé à l'entrée en revue                                               |
+| Déplacer seul un ticket quand sa pull request sort du brouillon ou est fusionnée          | Pas encore : le job sur GitHub ne se connecte pas à Jira. Lancez `update-status` au début de la revue, puis après la fusion |
 
 `workflow-cli.sh` refuse avec le code `2` une commande qui n'existe pas encore, nomme ce qui manque et n'envoie rien à Jira.
 

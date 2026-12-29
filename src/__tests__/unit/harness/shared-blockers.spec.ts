@@ -36,6 +36,19 @@ describe('the tickets a pull request delivers', () => {
     expect(ticketsDeliveredBy(pullRequest, PATTERNS)).toEqual(expected)
   })
 
+  // #1579: where tickets are keys, a number is a pull request or an issue of GitHub, and is never read as a ticket
+  it.each<[{ headRef: string | null; body: string }, string[]]>([
+    [{ headRef: 'feature/PROJ-1524-delegate-fix', body: '' }, ['PROJ-1524']],
+    [{ headRef: 'worktree-agent-abc', body: 'Resolves PROJ-12, fixes: PROJ-4.' }, ['PROJ-12', 'PROJ-4']],
+    [{ headRef: 'feature/9-a', body: 'Resolves #12' }, []],
+    [{ headRef: 'main', body: 'Closes #PROJ-12' }, []],
+    [{ headRef: 'main', body: 'See PROJ-8. Part of PROJ-5. Closes OTHER-3, closes XPROJ-3, closes proj-7, closes PROJ-7-draft, closes PROJ-07' }, []],
+    [{ headRef: 'feature/XPROJ-1-a', body: '' }, []],
+    [{ headRef: 'feature/OTHER-1-a', body: '' }, []]
+  ])('reads the keys of the project alone from %j', (pullRequest, expected) => {
+    expect(ticketsDeliveredBy(pullRequest, PATTERNS, { style: 'key', projectKey: 'PROJ' })).toEqual(expected)
+  })
+
   it('takes a body however long, and reads only what a ticket number can be', () => {
     expect(ticketsDeliveredBy({ headRef: null, body: `Closes #${'9'.repeat(20)} ${'x'.repeat(500_000)}` }, PATTERNS)).toEqual([])
   })
@@ -108,7 +121,14 @@ describe('the claim of a delegate', () => {
 
   it.each([
     ['the delegation has no ticket', [record()], { ...claim, ticket: null }, 'no-delegation-ticket'],
-    ['the ticket of the delegation is named by a key, which no blocker is filed for', [record()], { ...claim, ticket: 'PROJ-1035' }, 'ticket-key-unsupported'],
+    [
+      'it was filed for the pull request of another ticket, named by a key',
+      [record({ ticket: 'PROJ-41', delivers: ['PROJ-7'] })],
+      { ...claim, blocker: 'PROJ-41', ticket: 'PROJ-1035' },
+      'other-delivery'
+    ],
+    ['the ticket has the number of the key, and is another one', [record({ ticket: 'PROJ-41', delivers: [1035] })], { ...claim, blocker: 'PROJ-41', ticket: 'PROJ-1035' }, 'other-delivery'],
+    ['the blocker claimed is the number of a key', [record({ ticket: 'PROJ-41', delivers: ['PROJ-1035'] })], { ...claim, ticket: 'PROJ-1035' }, 'not-filed'],
     ['the ticket named is the delegation itself: a fix cannot excuse its own failure', [record({ ticket: 1035 })], { ...claim, blocker: 1035 }, 'own-blocker'],
     ['no run filed that ticket', [record()], { ...claim, blocker: 42 }, 'not-filed'],
     ['nothing was filed', [], claim, 'not-filed'],
@@ -121,6 +141,10 @@ describe('the claim of a delegate', () => {
     ['a later run found that the pull request changed what is checked', [record(), record({ verdict: 'unverifiable', at: '2026-12-24T11:00:00.000Z' })], claim, 'no-longer-verifiable']
   ])('fails when %s', (_what, records, asked, fault) => {
     expect(blockerClaimFault(records, asked)).toBe(fault)
+  })
+
+  it('holds in the same way for tickets that are keys (#1579)', () => {
+    expect(blockerClaimFault([record({ ticket: 'PROJ-41', delivers: ['PROJ-1035'] })], { ...claim, blocker: 'PROJ-41', ticket: 'PROJ-1035' })).toBeUndefined()
   })
 
   it('holds again once a later filing says every advisory is shared', () => {

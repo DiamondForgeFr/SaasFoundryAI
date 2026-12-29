@@ -127,7 +127,8 @@ Reads of several tickets. They write nothing, and exit 1 with nothing on stdout 
   inspect-srs-tickets <parent|--no-parent> --fr <FR-ID>=<page-url> [--fr ...] [--with-parent]
              the children of the parent and every ticket that names one of the FRs, as JSON, for sf srs spawn. Exits 1 when a ticket could be missing
   find-tickets ((--contains <text> | --type <issue type>) [--since <UTC time>] [--state open|closed|all] | --ticket <ticket> [--with-edits])
-             the tickets whose description holds the text, or that have the type, as JSON, newest first. `complete` is false when one could be missing
+             the tickets whose description holds the text, or that have the type, as JSON, newest first. `complete` is false when one could be missing.
+             A ticket with `indexed` false is one this clone created or sent, which the search of Jira does not name yet
   list [status]                       KEY [status] title, one line each. Jira's search can be late by seconds to minutes
 
 Creations. Run them through workflow-cli.sh, which has the rules: refused (exit 2) otherwise. A ticket is sent once, and its key is printed as soon as
@@ -144,6 +145,9 @@ Writes on one ticket. They read it first, so running one again is safe. An error
   close-ticket <ticket> --reason <completed|not-planned>
              move it to Done and record the reason. Run by `workflow-cli.sh decide`: refused (exit 2) otherwise. A project whose workflow has no direct
              transition is crossed status by status
+  close-duplicate <ticket> --of <ticket> [--comment <text>]
+             comment on it, move it to Done and record that it is a duplicate. Run by `sf security ticket` on the ticket it created. Exits 2 with nothing sent
+             when somebody started the ticket, or when the other one is closed
   set-complexity <ticket> <level>    bug, low, medium or complex. The other labels are kept
   edit-ticket <ticket> [--title <title>] [--body-file <file|->] [--if-revision <revision>] [--check]
              rewrite the title, the description or both. Exits 2 with nothing changed when the ticket is not at that revision, and when the description holds
@@ -184,7 +188,7 @@ cmd_capabilities() {
     "text": ["normal-text"],
     "hierarchy": ["link-subtask", "unlink-subtask", "list-children"],
     "srs": ["inspect-srs-tickets"],
-    "find-or-create": ["find-tickets"],
+    "find-or-create": ["find-tickets", "close-duplicate"],
     "close": ["close-ticket"],
     "complexity": ["set-complexity", "get-complexity"]
   }
@@ -287,6 +291,7 @@ case "$COMMAND" in
   edit-ticket) jira_edit_command "$@" ;;
   update-status) jira_move "$@" ;;
   close-ticket) jira_close "$@" ;;
+  close-duplicate) jira_close_duplicate "$@" ;;
   set-complexity) jira_set_complexity "$@" ;;
   help | --help | -h)
     show_help
@@ -301,7 +306,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: capabilities, whoami, credentials, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, find-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, close-ticket, set-complexity, help"
+    echo "Available commands: capabilities, whoami, credentials, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, find-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, close-ticket, close-duplicate, set-complexity, help"
     exit 1
     ;;
 esac

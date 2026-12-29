@@ -6,9 +6,11 @@ const page = (file: string): string => readFileSync(path.join(__dirname, '../../
 
 describe('the pages on a Jira board (#1579)', () => {
   it.each([
-    ['cli/sf-security.md', 'Its adapter does not declare `close-duplicate` yet', 'cannot search tickets yet'],
-    ['fr/cli/sf-security.md', 'Son adaptateur ne déclare pas encore `close-duplicate`', 'ne sait pas encore chercher']
-  ])('%s: what sf security lacks is close-duplicate, not a search', (file, said, former) => {
+    ['cli/sf-security.md', 'The ticket of any Atlassian account counts', 'does not declare `close-duplicate` yet'],
+    ['fr/cli/sf-security.md', 'Le ticket de tout compte Atlassian compte', 'ne déclare pas encore `close-duplicate`'],
+    ['cli/sf-agents.md', 'blocker=PROJ-41', 'issue numbers only'],
+    ['fr/cli/sf-agents.md', 'blocker=PROJ-41', "que sous des numéros d'issue"]
+  ])('%s: a shared blocker is filed on Jira, under a key', (file, said, former) => {
     expect(page(file)).toContain(said)
     expect(page(file)).not.toContain(former)
   })

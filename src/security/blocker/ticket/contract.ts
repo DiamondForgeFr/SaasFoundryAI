@@ -30,7 +30,9 @@
  * reference, link or HTML of a report reaches the ticket.
  */
 
-/** The version of the answer. */
+import type { TicketId } from './found'
+
+/** The version of the answer. A ticket is a number, or a key as text in a project whose tickets are keys (`workflow.ticketKey`); a pull request is a number. */
 export const TICKET_VERSION = 1
 
 export const TICKET_OUTCOMES = ['created', 'reused', 'would-create', 'would-reuse', 'not-shared', 'unsupported', 'refused', 'failed'] as const
@@ -53,7 +55,17 @@ export const UNSUPPORTED_REASONS = ['no-ticket-tool', 'adapter-not-installed', '
 export type UnsupportedReason = (typeof UNSUPPORTED_REASONS)[number]
 
 /** Which rule of the command refused (`outcome: refused`). */
-export const REFUSED_REASONS = ['search-incomplete', 'invalid-advisory', 'too-many-advisories', 'ticket-full', 'ambiguous-block', 'untrusted-account', 'ticket-gate', 'milestone-unreadable'] as const
+export const REFUSED_REASONS = [
+  'search-incomplete',
+  'invalid-advisory',
+  'too-many-advisories',
+  'ticket-full',
+  'ambiguous-block',
+  'ticket-locked',
+  'untrusted-account',
+  'ticket-gate',
+  'milestone-unreadable'
+] as const
 export type RefusedReason = (typeof REFUSED_REASONS)[number]
 
 /** Which call failed (`outcome: failed`). */
@@ -108,7 +120,7 @@ export interface TicketAnswer {
   /** The verdict of `sf security classify`, run in process. */
   verdict: string
   /** The ticket to read and to fix, or `null` when there is none. */
-  ticket: number | null
+  ticket: TicketId | null
   /** The column of the board `ticket` is in, as the ticket tool says it (#1524): `null` when it is on no column, when it could not be read, and when there is no ticket to work on. */
   ticketStatus: string | null
   /**
@@ -122,13 +134,13 @@ export interface TicketAnswer {
   milestone: string | null
   added: TicketAdded
   /** The closed tickets of a maintainer that listed one of the advisories: the created ticket links them, and none is reopened. */
-  linked: number[]
+  linked: TicketId[]
   /** The ticket this run created and closed as a duplicate of `of`, the earlier one. */
-  duplicate: { closed: number; of: number } | null
+  duplicate: { closed: TicketId; of: TicketId } | null
   /** The other open tickets of a maintainer that list one of the advisories: not touched. */
-  others: number[]
+  others: TicketId[]
   /** The tickets that carry a marker of one of the advisories and whose author cannot write to the repository: used for nothing. */
-  ignored: Array<{ ticket: number; reason: 'author-not-maintainer' }>
+  ignored: Array<{ ticket: TicketId; reason: 'author-not-maintainer' }>
   /** The shared advisories (empty when the check is not a shared blocker). */
   advisories: TicketAdvisory[]
   /** The commands the ticket tool lacks, for `unsupported`. */
@@ -161,6 +173,8 @@ export const REASON_SENTENCES: Readonly<Record<UnsupportedReason | RefusedReason
   'ticket-full': 'The ticket already lists as many pull requests or advisories as a ticket body holds, so this run cannot add to it.',
   'ambiguous-block':
     'A ticket holds the marker of one of these advisories without one generated block that this command can read (it holds two, or the markers of a block are damaged), so this run cannot tell which text to rewrite, and it does not create a second ticket beside it: repair that ticket by hand.',
+  'ticket-locked':
+    'The ticket of this blocker holds what the ticket tool cannot write again (an image, a mention, a panel, or marks of Markdown typed by hand), and rewriting its description would destroy it: add what this run says to the ticket by hand, or take that content out of its description and run the command again.',
   'untrusted-account':
     'The account this command runs as cannot be relied on to find its own tickets again: the repository does not report it as someone who can write to it, or it could not be told (a token of an app has no account, or reading the account failed), so a ticket created now would not be found by the next run, and one more would follow for every pull request. Run it as an account that can write to the repository, and nothing is created until then.',
   'ticket-gate':

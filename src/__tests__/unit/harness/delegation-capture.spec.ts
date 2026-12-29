@@ -573,12 +573,19 @@ describe('capturing a host event (#1035)', () => {
         expect(run.evidenceRefs).toContain('shared-blocker-unverified:1541:no-delegation-ticket')
       })
 
-      // #1575: blockers are filed under issue numbers, so a claim made for a ticket named by a key cannot be checked, and one that cannot be checked does not hold
-      it('stays a failure for a ticket named by a key, which the run keeps', async () => {
-        await filed()
+      // #1579: a blocker is filed under the key of its ticket where tickets are keys
+      it('is censored too when the two tickets are keys', async () => {
+        await filed({ ticket: 'PROJ-1541', delivers: ['PROJ-1035'] })
+        const run = await stop('fail', 'blocker=PROJ-1541', { ticket: 'PROJ-1035' })
+        expect(run).toMatchObject({ ticket: 'PROJ-1035', outcome: 'outcome-unknown', censored: true })
+        expect(run.evidenceRefs).toContain('shared-blocker:PROJ-1541')
+      })
+
+      it('stays a failure when the claim names the number of a key', async () => {
+        await filed({ ticket: 'PROJ-1541', delivers: ['PROJ-1035'] })
         const run = await stop('fail', 'blocker=1541', { ticket: 'PROJ-1035' })
         expect(run).toMatchObject({ ticket: 'PROJ-1035', outcome: 'validation-failed', censored: false })
-        expect(run.evidenceRefs).toContain('shared-blocker-unverified:1541:ticket-key-unsupported')
+        expect(run.evidenceRefs).toContain('shared-blocker-unverified:1541:not-filed')
       })
 
       it('leaves a pass as it is, claim or not', async () => {

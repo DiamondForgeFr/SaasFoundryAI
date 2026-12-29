@@ -164,11 +164,23 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       expect(await box.board().capabilities()).toEqual({ ok: false, reason: 'missing-capability', missing: ['close-duplicate'] })
     })
 
-    // It creates tickets and searches them (#1579), and cannot fold a duplicate yet
-    it('is not ready with the Jira adapter, which cannot close a duplicate', async () => {
-      const real = execFileSync('/bin/bash', [path.join(REPO_ROOT, 'scaffolds/skills-templates/tools/jira/jira-cli.sh'), 'capabilities'], { encoding: 'utf8' })
-      box.installAdapter('jira', `#!/bin/bash\n${stubDeclares(JSON.parse(real) as ReturnType<typeof githubContract>)}exit 1\n`)
-      expect(await box.board('jira').capabilities()).toEqual({ ok: false, reason: 'missing-capability', missing: ['close-duplicate'] })
+    describe('with the Jira adapter (#1579)', () => {
+      const KEY = { style: 'key', projectKey: 'PROJ' } as const
+      const contract = (): ReturnType<typeof githubContract> =>
+        JSON.parse(execFileSync('/bin/bash', [path.join(REPO_ROOT, 'scaffolds/skills-templates/tools/jira/jira-cli.sh'), 'capabilities'], { encoding: 'utf8' }))
+      const board = (declares: ReturnType<typeof githubContract>) => {
+        box.installAdapter('jira', `#!/bin/bash\n${stubDeclares(declares)}exit 1\n`)
+        return scriptBoard({ projectRoot: box.dir, tool: 'jira', key: KEY })
+      }
+
+      it('is ready: the adapter declares every command the flow needs', async () => {
+        expect(await board(contract()).capabilities()).toEqual({ ok: true })
+      })
+
+      it('is not ready without the revision of a text, which its rewrite is conditioned on', async () => {
+        const without = JSON.parse(JSON.stringify(contract()).replace('"get-ticket",', '')) as ReturnType<typeof githubContract>
+        expect(await board(without).capabilities()).toEqual({ ok: false, reason: 'missing-capability', missing: ['get-ticket'] })
+      })
     })
 
     it.each(['linear', 'notion'])('says %s declares no contract: it ships no capabilities command, so nothing is created', async (tool) => {
@@ -403,14 +415,14 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
   describe('edit and close', () => {
     it('hands the body to the edit on its standard input, intact', async () => {
       const body = `${MARKER}\n| a | b |\n"quoted" $x \`y\` é\n\nlast line\n`
-      await box.board().edit(12, body)
+      await box.board().edit(12, body, 'what was read')
       expect(box.calls()).toContain('issue edit 12 --body-file -')
       expect(box.read('edit-stdin.md')).toBe(body)
     })
 
     it('fails when the edit is refused', async () => {
       box.setEnv({ EDIT_FAILS: '1' })
-      await expect(box.board().edit(12, MARKER)).rejects.toMatchObject({ kind: 'write' })
+      await expect(box.board().edit(12, MARKER, MARKER)).rejects.toMatchObject({ kind: 'write' })
     })
 
     it('closes a ticket as a duplicate of another, with its comment, and says it did', async () => {

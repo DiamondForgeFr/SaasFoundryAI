@@ -15,7 +15,8 @@ import { appendFile, lstat, mkdir, open } from 'fs/promises'
 import { join } from 'path'
 
 import type { NotClassifiedReason, NotScanReason, Verdict } from '../security/blocker/contract'
-import type { TicketRef } from '../workflow/ticket-key'
+import { keyLeftGuard } from '../lines/rewrite'
+import { isTicketRef, parseTicket, type TicketKeyStyle, type TicketRef } from '../workflow/ticket-key'
 
 export const SHARED_BLOCKERS_FILE = 'shared-blockers.jsonl'
 /** Only the end of a long file is read: a claim is about a filing of the last days. */
@@ -25,7 +26,7 @@ const MAX_DELIVERED = 20
 export interface SharedBlockerRecord {
   v: 1
   /** The ticket of the shared blocker; `null` on a line said of the pull request alone, whatever was filed for it. */
-  ticket: number | null
+  ticket: TicketRef | null
   /** The pull request the classification was made for. */
   pullRequest: number
   /**
@@ -34,7 +35,7 @@ export interface SharedBlockerRecord {
    */
   verdict: BlockerVerdict
   /** The tickets the pull request delivers: by its head branch, or by its closing keywords. Empty on a line that names no ticket. */
-  delivers: number[]
+  delivers: TicketRef[]
   /** When the run that wrote the line started reading the pull request. */
   at: string
 }
@@ -63,46 +64,45 @@ export function settledVerdict(verdict: Verdict, reason: NotClassifiedReason | N
 }
 
 /** Why a claim is not believed. It is kept as a fact of the run, so that a person can see what was claimed and why it did not hold. */
-export type ClaimFault =
-  | 'no-delegation-ticket'
-  | 'ticket-key-unsupported'
-  | 'own-blocker'
-  | 'not-filed'
-  | 'other-delivery'
-  | 'before-route'
-  | 'own-advisories'
-  | 'no-longer-blocked'
-  | 'no-longer-verifiable'
+export type ClaimFault = 'no-delegation-ticket' | 'own-blocker' | 'not-filed' | 'other-delivery' | 'before-route' | 'own-advisories' | 'no-longer-blocked' | 'no-longer-verifiable'
 
 /**
- * GitHub's closing keywords in a pull request body, with an issue of the same repository. `Part of` is none of them: it closes nothing, and the ticket a partial
- * delivery is part of is the one its branch names.
+ * GitHub's closing keywords in a pull request body, with an issue of the same repository, or a key of the project where tickets are keys: there `#12` is a pull
+ * request or an issue of GitHub, never a ticket. `Part of` is none of them: it closes nothing, and the ticket a partial delivery is part of is the one its
+ * branch names.
  */
-const CLOSING = /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b\s*:?[ \t]*#([1-9]\d{0,8})(?![\w-])/gi
+const closing = (key: TicketKeyStyle): RegExp => new RegExp(`\\b(?:${CLOSING_WORDS})\\b\\s*:?[ \\t]*${key.style === 'number' ? '#' : ''}(${ticketOf(key)})(?![\\w-])`, 'gi')
+const CLOSING_WORDS = 'close[sd]?|fix(?:es|ed)?|resolve[sd]?'
+const ticketOf = (key: TicketKeyStyle): string => (key.style === 'number' ? '[1-9]\\d{0,8}' : `${key.projectKey}-[1-9]\\d{0,8}`)
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** The number a branch carries where a delivery pattern (`feature/{N}-{description}`) has `{N}`. */
-function ticketOfBranch(branch: string, patterns: readonly string[]): number | undefined {
+/** The ticket a branch carries where a delivery pattern (`feature/{N}-{description}`) has `{N}`. */
+function ticketOfBranch(branch: string, patterns: readonly string[], key: TicketKeyStyle): TicketRef | undefined {
   for (const pattern of patterns) {
     const expression = pattern
       .split(/(\{[A-Za-z-]+\})/)
-      .map((part) => (part === '{N}' ? '([1-9]\\d{0,8})' : /^\{[A-Za-z-]+\}$/.test(part) ? '.+' : escapeRegExp(part)))
+      .map((part, index, parts) => {
+        if (part === '{N}') return `${key.style === 'key' ? keyLeftGuard(parts, index) : ''}(${ticketOf(key)})${key.style === 'key' ? '(?![0-9])' : ''}`
+        return /^\{[A-Za-z-]+\}$/.test(part) ? '.+' : escapeRegExp(part)
+      })
       .join('')
     const match = new RegExp(`^${expression}$`).exec(branch)
-    if (match) return Number(match[1])
+    if (match) return parseTicket(match[1], key)
   }
   return undefined
 }
 
-/** The tickets a pull request delivers: the one its head branch names, and those its body closes. The body is data: only the numbers of its keywords are kept. */
-export function ticketsDeliveredBy(pullRequest: { headRef: string | null; body: string }, patterns: readonly string[]): number[] {
-  const found = new Set<number>()
-  const ofBranch = pullRequest.headRef === null ? undefined : ticketOfBranch(pullRequest.headRef, patterns)
+/** The tickets a pull request delivers: the one its head branch names, and those its body closes. The body is data: only the tickets of its keywords are kept. */
+export function ticketsDeliveredBy(pullRequest: { headRef: string | null; body: string }, patterns: readonly string[], key: TicketKeyStyle = { style: 'number' }): TicketRef[] {
+  const found = new Set<TicketRef>()
+  const ofBranch = pullRequest.headRef === null ? undefined : ticketOfBranch(pullRequest.headRef, patterns, key)
   if (ofBranch !== undefined) found.add(ofBranch)
-  for (const match of pullRequest.body.matchAll(CLOSING)) {
+  for (const match of pullRequest.body.matchAll(closing(key))) {
     if (found.size >= MAX_DELIVERED) break
-    found.add(Number(match[1]))
+    // the words are read in any case, the key only in its own: `proj-7` is no ticket
+    const ticket = parseTicket(match[1], key)
+    if (ticket !== undefined) found.add(ticket)
   }
   return [...found]
 }
@@ -114,8 +114,8 @@ function parseRecord(line: string): SharedBlockerRecord | undefined {
   try {
     const value = JSON.parse(line) as Record<string, unknown>
     const { ticket, pullRequest, verdict, delivers, at } = value
-    if (value.v !== 1 || !(ticket === null || isNumber(ticket)) || !isNumber(pullRequest) || !VERDICTS.includes(verdict as BlockerVerdict)) return undefined
-    if (!Array.isArray(delivers) || delivers.length > MAX_DELIVERED || !delivers.every(isNumber) || typeof at !== 'string' || !ISO.test(at)) return undefined
+    if (value.v !== 1 || !(ticket === null || isTicketRef(ticket)) || !isNumber(pullRequest) || !VERDICTS.includes(verdict as BlockerVerdict)) return undefined
+    if (!Array.isArray(delivers) || delivers.length > MAX_DELIVERED || !delivers.every(isTicketRef) || typeof at !== 'string' || !ISO.test(at)) return undefined
     return { v: 1, ticket, pullRequest, verdict: verdict as BlockerVerdict, delivers, at }
   } catch {
     return undefined
@@ -166,11 +166,9 @@ const latestOf = (lines: readonly SharedBlockerRecord[]): SharedBlockerRecord =>
  * The claim names no pull request, so when the ticket has several, one that has advisories of its own or changes what is checked refuses it: the failure could
  * be that one's. One whose check passed leaves the others as they are.
  */
-export function blockerClaimFault(records: readonly SharedBlockerRecord[], claim: { blocker: number; ticket: TicketRef | null; since: string | null }): ClaimFault | undefined {
+export function blockerClaimFault(records: readonly SharedBlockerRecord[], claim: { blocker: TicketRef; ticket: TicketRef | null; since: string | null }): ClaimFault | undefined {
   const { blocker, ticket, since } = claim
   if (ticket === null) return 'no-delegation-ticket'
-  // Blockers are filed under issue numbers only, so nothing here can say whether one holds for a ticket named by a key (#1575, FR-BRD-005)
-  if (typeof ticket !== 'number') return 'ticket-key-unsupported'
   if (blocker === ticket) return 'own-blocker'
   const filed = records.filter((record) => record.ticket === blocker)
   if (filed.length === 0) return 'not-filed'

@@ -75,7 +75,9 @@ JIRA_FOUND_JQ='
   . as $in
   | ([.read[][] | select(.wanted)] | unique_by(.id) | sort_by(.ticket.createdAt, (.ticket.number | split("-") | .[1] | tonumber)) | reverse) as $all
   | def believed: $in.asked.needle == null or .ticket.authorAssociation == "MEMBER" or ($in.viewer != null and .creator == $in.viewer);
-  [$all[] | select(believed) | .ticket + (if $in.viewer != null and .creator == $in.viewer then {author: "self"} else {} end) + (if $in.edits then {edits: null} else {} end)] as $kept
+  # A ticket this clone knows of and the search did not name says nothing of what the search would name: `indexed` false tells a caller that waits for it
+  (if $in.found == null then null else [$in.found[][] | {key: ., value: true}] | from_entries end) as $named
+  | [$all[] | select(believed) | (if $named == null or $named[.id] then {} else {indexed: false} end) as $late | .ticket + $late + (if $in.viewer != null and .creator == $in.viewer then {author: "self"} else {} end) + (if $in.edits then {edits: null} else {} end)] as $kept
   | [$all[] | select(believed | not) | {number: .ticket.number, author: null}] as $ignored
   | {complete: ($in.complete and ($kept | length) <= $in.max), viewer: (if $in.viewer == null then null else "self" end),
       ignoredTotal: ($ignored | length), ignored: $ignored[:$in.maxIgnored], tickets: $kept[:$in.max]}'
@@ -133,7 +135,7 @@ jira_find_jql() {
 }
 
 jira_find_tickets() {
-  local needle='' type='' ticket='' since='' state='' edits=false asked='' what complete=true found='' read='' viewer=null _jql='' _partial='' _cut=''
+  local needle='' type='' ticket='' since='' state='' edits=false asked='' what complete=true found='' named=null read='' viewer=null _jql='' _partial='' _cut=''
   local _recent _recent_ids _recent_keys _recent_why _sent_ids _sent_why _refusable='' _token_checked=''
   local _read_fields="$JIRA_FIND_FIELDS" _read_properties='"sf","sf.workflow"' _read_filter
   jira_find_options "$@"
@@ -189,7 +191,7 @@ jira_find_tickets() {
       jira_search "$_jql" '"issuetype","project"' '' "$JIRA_MAPPING as \$mapping | $JIRA_DECLARED as \$declared | (.id | id) as \$found
         | {issuetype: (.fields.issuetype.id | id), properties: (.properties // {})} | ($JIRA_TYPE_JQ) | select(. != \"\" and (fromjson | .name | ascii_downcase) == ($what.type | ascii_downcase)) | \$found" '"sf"'
     fi
-    _partial=''
+    _partial='' named="$JIRA_FOUND"
     [[ -z "$_cut" ]] || complete=false
     found="$(printf '%s' "{\"first\":[${found#,}],\"found\":$JIRA_FOUND,\"max\":$JIRA_FIND_MAX}" | jq -r '
       . as $in | (reduce (.first[][], .found[][]) as $id ({seen: {}, ids: []}; if .seen[$id] then . else .seen[$id] = true | .ids += [$id] end)) as $all
@@ -199,7 +201,7 @@ jira_find_tickets() {
     jira_read_all_now "${found#*$'\n'}"
   fi
 
-  JIRA_ANSWER="$(printf '%s' "{\"asked\":$what,\"viewer\":$viewer,\"edits\":$edits,\"complete\":$complete,\"max\":$JIRA_FIND_MAX,\"maxIgnored\":$JIRA_FIND_IGNORED,\"read\":[${read#,}]}" | jq -c "$JIRA_FOUND_JQ" 2>/dev/null)" || JIRA_ANSWER=''
+  JIRA_ANSWER="$(printf '%s' "{\"asked\":$what,\"viewer\":$viewer,\"edits\":$edits,\"complete\":$complete,\"max\":$JIRA_FIND_MAX,\"maxIgnored\":$JIRA_FIND_IGNORED,\"found\":$named,\"read\":[${read#,}]}" | jq -c "$JIRA_FOUND_JQ" 2>/dev/null)" || JIRA_ANSWER=''
   [[ "$JIRA_ANSWER" == '{'*'}' ]] || jira_die "the tickets could not be put together (jq failed)"
   printf '%s\n' "$JIRA_ANSWER"
 }

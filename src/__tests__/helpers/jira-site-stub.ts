@@ -614,7 +614,7 @@ export function allowMoves(site: Site, key = 'PROJ-12'): Site {
   }
   site.writes[`PUT ${at}/properties/sf.workflow`] = (body, current) => {
     const { status, at: date, by, reason } = body as Record<string, string>
-    const closing = keysOf(body) === 'status,at,by,reason' && status === 'Done' && ['completed', 'not_planned'].includes(reason)
+    const closing = keysOf(body) === 'status,at,by,reason' && status === 'Done' && ['completed', 'not_planned', 'duplicate'].includes(reason)
     if ((keysOf(body) !== 'status,at,by' && !closing) || by !== 'workflow-cli' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(date))
       throw new Error('the record is {status, at, by}, with the reason of a closing')
     if (Math.abs(Date.now() - Date.parse(date)) > 120_000) throw new Error(`the record is dated ${date}`)

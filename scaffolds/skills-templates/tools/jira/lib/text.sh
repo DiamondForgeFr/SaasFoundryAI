@@ -258,13 +258,21 @@ jira_send_comment() {
 }
 
 jira_comment() {
-  local kind why code _body
+  local _body
   [[ $# -eq 2 ]] || jira_die "usage: jira-cli.sh comment <ticket> <file|->"
   jira_ticket_key "$1"
   jira_comment_body "$2"
   jira_resolve_credentials
   jira_own_links
+  jira_post_comment "$1"
+  # The comment is there: a closed stdout, a reader that left or a late signal does not make a failure of it, or it would be sent a second time
+  trap '' HUP INT TERM PIPE
+  printf '%b✓ Comment recorded on %s%b\n' "$GREEN" "$1" "$NC" 2>/dev/null || :
+}
 
+# jira_post_comment <key>: _body, on the ticket, once; the script ends when Jira does not say it is there. It leaves its trap and its messages set.
+jira_post_comment() {
+  local kind why code
   # The ticket is still in the project, and what is written there stays between its members
   JIRA_DIE_NOTE="$1 was not read, so the comment was not sent."
   jira_issue "$1" '' '' '.projectType | shape("string") | if IN("software", "business", "product_discovery", "service_desk") then . else "other" end'
@@ -292,7 +300,4 @@ jira_comment() {
     esac
   fi
   [[ "$code" -eq 0 ]] || jira_die "${why:-no answer}"
-  # The comment is there: a closed stdout, a reader that left or a late signal does not make a failure of it, or it would be sent a second time
-  trap '' HUP INT TERM PIPE
-  printf '%b✓ Comment recorded on %s%b\n' "$GREEN" "$1" "$NC" 2>/dev/null || :
 }

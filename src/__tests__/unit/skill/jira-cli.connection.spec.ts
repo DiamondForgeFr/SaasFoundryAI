@@ -883,7 +883,7 @@ const DECLARED = {
     hierarchy: ['link-subtask', 'unlink-subtask', 'list-children'],
     srs: ['inspect-srs-tickets'],
     complexity: ['set-complexity', 'get-complexity'],
-    'find-or-create': ['find-tickets'],
+    'find-or-create': ['find-tickets', 'close-duplicate'],
     close: ['close-ticket']
   }
 }

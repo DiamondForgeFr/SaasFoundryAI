@@ -17,6 +17,7 @@ import { fileBlocker } from '../security/blocker/ticket/run'
 import { clean } from '../security/blocker/text'
 import type { SaaSFoundryManifest } from '../types'
 import { fileExists } from '../utils'
+import { showTicket, ticketKeyOf, type TicketKeyStyle } from '../workflow/ticket-key'
 
 const MANIFEST_FILE = '.saasfoundry.json'
 
@@ -80,6 +81,7 @@ export async function securityTicketCommand(options: SecurityTicketOptions = {},
     if (check === '' || check.length > 500) throw new Error('--check takes the name of a check, as the pull request shows it, for example --check "Dependency security / Dependency security".')
     if (!(await fileExists(MANIFEST_FILE))) throw new Error(`No ${MANIFEST_FILE} found in the current directory: run this from the root of a SaaSFoundryAI project.`)
     const manifest = parseManifestText((await readManifestFileSafe(MANIFEST_FILE)).bytes.toString('utf8'))
+    const key = ticketKeyOf(manifest)
 
     const repository = await (deps.repository ?? (() => readPushRepository(process.cwd())))()
     const gh = deps.gh ?? ghApiIn(process.cwd())
@@ -98,7 +100,7 @@ export async function securityTicketCommand(options: SecurityTicketOptions = {},
     const answer = await fileBlocker(
       { classified, dryRun: options.dryRun === true },
       {
-        board: deps.board ?? scriptBoard({ projectRoot: process.cwd(), tool: manifest.workflow?.tool }),
+        board: deps.board ?? scriptBoard({ projectRoot: process.cwd(), tool: manifest.workflow?.tool, key }),
         milestone: deps.milestone ?? (() => workingMilestone(manifest)),
         sleep: deps.sleep ?? wait,
         now: deps.now ?? Date.now,
@@ -106,7 +108,7 @@ export async function securityTicketCommand(options: SecurityTicketOptions = {},
       }
     )
     const verdict = settledVerdict(classified.verdict, classified.reason, checkPassed)
-    await noteBlocker(answer, verdict, { gh, repository, manifest, ledgerDir: deps.ledgerDir ?? (() => resolveLedgerDir(process.cwd())), readAt })
+    await noteBlocker(answer, verdict, { gh, repository, manifest, key, ledgerDir: deps.ledgerDir ?? (() => resolveLedgerDir(process.cwd())), readAt })
     print(answer, options.json)
     process.exitCode = TICKET_EXIT_CODES[answer.outcome]
   } catch (error) {
@@ -123,7 +125,7 @@ export async function securityTicketCommand(options: SecurityTicketOptions = {},
 async function noteBlocker(
   answer: TicketAnswer,
   verdict: BlockerVerdict | undefined,
-  context: { gh: GhApi; repository: GithubRepository | null; manifest: SaaSFoundryManifest; ledgerDir: () => Promise<string | undefined>; readAt: string }
+  context: { gh: GhApi; repository: GithubRepository | null; manifest: SaaSFoundryManifest; key: TicketKeyStyle; ledgerDir: () => Promise<string | undefined>; readAt: string }
 ): Promise<void> {
   if (answer.dryRun || verdict === undefined || context.repository === null) return
   const filed = (answer.outcome === 'created' || answer.outcome === 'reused') && (verdict === 'shared' || verdict === 'split') ? answer.ticket : null
@@ -135,12 +137,12 @@ async function noteBlocker(
     if (verdict !== 'shared') await recordSharedBlocker(dir, { ...line, ticket: null, delivers: [] })
     if (filed === null) return
     const pullRequest = await readPullRequest(context.gh, context.repository, answer.pullRequest)
-    await recordSharedBlocker(dir, { ...line, ticket: filed, delivers: ticketsDeliveredBy(pullRequest, deliveryPatterns(context.manifest)) })
+    await recordSharedBlocker(dir, { ...line, ticket: filed, delivers: ticketsDeliveredBy(pullRequest, deliveryPatterns(context.manifest), context.key) })
   } catch {
     answer.warnings.push(
       filed === null
         ? `What this clone writes down for pull request #${answer.pullRequest} could not be brought up to date, so a delegation it blocked may still be excused.`
-        : `This blocker could not be written down in this clone, so a delegation that names #${filed} as what stopped it is judged as any other.`
+        : `This blocker could not be written down in this clone, so a delegation that names ${showTicket(filed)} as what stopped it is judged as any other.`
     )
   }
 }

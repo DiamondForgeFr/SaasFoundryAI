@@ -17,12 +17,13 @@ import { UNBLOCK_EXIT_CODES, UNBLOCK_VERSION, type UnblockAnswer, type UnblockFa
 import { describeUnblockAnswer } from '../security/blocker/unblock/render'
 import { listUnblock, verifyUnblock, type GateResult, type UnblockDeps } from '../security/blocker/unblock/run'
 import { fileExists } from '../utils'
+import { parseTicket, ticketKeyOf, type TicketKeyStyle, type TicketRef } from '../workflow/ticket-key'
 
 const MANIFEST_FILE = '.saasfoundry.json'
 const GATE_TIMEOUT_MS = 180_000
 
 export interface SecurityUnblockOptions {
-  /** The ticket of the shared blocker, as the text of its number. */
+  /** The ticket of the shared blocker, as the text of its number or of its key. */
   ticket?: string
   /** The pull request that fixes it, as the text of its number. */
   fix?: string
@@ -61,24 +62,40 @@ export function scriptGate(projectRoot: string, env: NodeJS.ProcessEnv = process
   }
 }
 
-function numberOf(value: string | undefined, option: string, what: string): number {
-  if (value === undefined || !/^[1-9]\d{0,8}$/.test(value.trim())) throw new Error(`${option} takes the number of ${what}, for example ${option} 123.`)
+const NUMBER = /^[1-9]\d{0,8}$/
+
+function pullRequestOf(value: string | undefined): number {
+  if (value === undefined || !NUMBER.test(value.trim())) throw new Error('--fix takes the number of the pull request that fixes it, for example --fix 123.')
   return Number(value.trim())
+}
+
+/** The ticket in the style of the project: where tickets are keys, a number names a pull request and is refused. */
+function ticketOf(value: string | undefined, key: TicketKeyStyle): TicketRef {
+  const text = value?.trim() ?? ''
+  if (key.style === 'number') {
+    if (!NUMBER.test(text)) throw new Error('--ticket takes the number of the ticket of the shared blocker, for example --ticket 123.')
+    return Number(text)
+  }
+  const ticket = /-\d{1,9}$/.test(text) ? parseTicket(text, key) : undefined
+  if (ticket === undefined) throw new Error(`--ticket takes the key of the ticket of the shared blocker, for example --ticket ${key.projectKey}-123.`)
+  return ticket
 }
 
 async function unblock(step: 'list' | 'verify', options: SecurityUnblockOptions, deps: SecurityUnblockDeps): Promise<void> {
   try {
-    const ticket = numberOf(options.ticket, '--ticket', 'the ticket of the shared blocker')
-    const fix = numberOf(options.fix, '--fix', 'the pull request that fixes it')
+    const fix = pullRequestOf(options.fix)
     if (!(await fileExists(MANIFEST_FILE))) throw new Error(`No ${MANIFEST_FILE} found in the current directory: run this from the root of a SaaSFoundryAI project.`)
     const manifest = parseManifestText((await readManifestFileSafe(MANIFEST_FILE)).bytes.toString('utf8'))
+    const key = ticketKeyOf(manifest)
+    const ticket = ticketOf(options.ticket, key)
 
     const run: UnblockDeps = {
       gh: deps.gh ?? ghApiIn(process.cwd()),
       repository: await (deps.repository ?? (() => readPushRepository(process.cwd())))(),
-      board: deps.board ?? scriptBoard({ projectRoot: process.cwd(), tool: manifest.workflow?.tool }),
+      board: deps.board ?? scriptBoard({ projectRoot: process.cwd(), tool: manifest.workflow?.tool, key }),
       scan: manifest.security?.scan,
       patterns: deliveryPatterns(manifest),
+      key,
       gate: deps.gate ?? scriptGate(process.cwd()),
       sleep: deps.sleep ?? wait
     }

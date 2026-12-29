@@ -1,5 +1,7 @@
 import { clean } from '../text'
+import { showTicket } from '../../../workflow/ticket-key'
 import type { TicketAdvisory } from './contract'
+import type { TicketId } from './found'
 
 /**
  * The body of the ticket of a shared blocker (#1523, AC-1): what `sf security ticket` writes, reads back and merges. A pure module: no call to the
@@ -18,7 +20,7 @@ import type { TicketAdvisory } from './contract'
  * ### Blocked pull requests
  * - #12
  * ### Earlier tickets
- * - #7 (closed)
+ * - #7 (closed)                                  a ticket, as the project writes it: `PROJ-7` where tickets are keys
  * <!-- sf-security-blocker:end -->
  * ```
  *
@@ -58,7 +60,8 @@ export const ADVISORY_ID = /^(?!.*--)[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
 const MARKER_LINE = /^<!-- sf-security-advisory: ([^ ]{1,64}) -->$/
 const ROW_LINE = /^\| `([A-Za-z0-9][A-Za-z0-9._:-]{0,63})` \|.*\|$/
 const PULL_REQUEST_ITEM = /^- #(\d{1,9})$/
-const EARLIER_ITEM = /^- #(\d{1,9}) \(closed\)$/
+/** A ticket, in either style: the number of an issue, or a key. A blocked pull request is always a number, on GitHub, whatever holds the tickets. */
+const EARLIER_ITEM = /^- (?:#(\d{1,9})|([A-Z][A-Z0-9_]+-[1-9]\d{0,8})) \(closed\)$/
 
 /** The most advisories, rows, pull requests and earlier tickets one ticket holds: a body is at most 65536 characters on GitHub. */
 export const MAX_ADVISORIES = 200
@@ -120,7 +123,7 @@ export interface ParsedBody {
   /** The rows of the table of the block, by the id they start with. Read from the first block; a body with several is refused by a merge. */
   rows: Array<{ id: string; text: string }>
   pullRequests: number[]
-  earlier: number[]
+  earlier: TicketId[]
   /** Every valid block of the body, in order: an `end` marker and the nearest `begin` before it, outside a code fence. */
   blocks: BodyBlock[]
   /** The first valid block, `null` when there is none. */
@@ -204,7 +207,7 @@ export function parseBody(body: string): ParsedBody {
 
   const rows: ParsedBody['rows'] = []
   const pullRequests: number[] = []
-  const earlier: number[] = []
+  const earlier: TicketId[] = []
   const first = blocks[0]
   if (first !== undefined) {
     let section: 'table' | 'pull-requests' | 'earlier' = 'table'
@@ -221,7 +224,8 @@ export function parseBody(body: string): ParsedBody {
         if (item !== null && !pullRequests.includes(Number(item[1]))) pullRequests.push(Number(item[1]))
       } else {
         const item = EARLIER_ITEM.exec(line)
-        if (item !== null && !earlier.includes(Number(item[1]))) earlier.push(Number(item[1]))
+        const ticket = item === null ? null : (item[2] ?? Number(item[1]))
+        if (ticket !== null && !earlier.includes(ticket)) earlier.push(ticket)
       }
     }
   }
@@ -248,22 +252,22 @@ export function holdsDamagedListing(body: string, wanted: ReadonlySet<string>): 
 export interface BodyAddition {
   advisories: TicketAdvisory[]
   pullRequests: number[]
-  earlier: number[]
+  earlier: TicketId[]
 }
 
 export interface BodyAdded {
   advisories: string[]
   pullRequests: number[]
-  earlier: number[]
+  earlier: TicketId[]
 }
 
 export type MergeResult = { ok: true; body: string; changed: boolean; added: BodyAdded } | { ok: false; reason: 'too-many-advisories' | 'too-large' | 'ambiguous-block' }
 
-function renderBlock(ids: string[], rowsOf: (id: string) => string[], pullRequests: number[], earlier: number[]): string[] {
+function renderBlock(ids: string[], rowsOf: (id: string) => string[], pullRequests: number[], earlier: TicketId[]): string[] {
   const lines = [BLOCK_BEGIN, '## Shared dependency blocker', '', INTRO, '', TABLE_HEADER, TABLE_SEPARATOR]
   for (const id of ids) lines.push(...rowsOf(id))
   lines.push('', ...ids.map(markerLine), '', PULL_REQUESTS_HEADING, '', ...pullRequests.map((number) => `- #${number}`))
-  if (earlier.length > 0) lines.push('', EARLIER_HEADING, '', ...earlier.map((number) => `- #${number} (closed)`))
+  if (earlier.length > 0) lines.push('', EARLIER_HEADING, '', ...earlier.map((ticket) => `- ${showTicket(ticket)} (closed)`))
   lines.push(BLOCK_END)
   return lines
 }

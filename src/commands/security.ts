@@ -455,7 +455,7 @@ export function registerSecurityCommands(security: Command): void {
     )
   const unblockOptions = (command: Command): Command =>
     command
-      .requiredOption('--ticket <number>', 'The ticket of the shared blocker, as sf security ticket wrote it')
+      .requiredOption('--ticket <ticket>', 'The ticket of the shared blocker, as sf security ticket wrote it (its number, or its key on Jira)')
       .requiredOption('--fix <number>', 'The pull request that fixes it')
       .option('--json', 'Output the versioned answer as JSON (securityUnblockVersion)')
   unblockOptions(unblock.command('list'))

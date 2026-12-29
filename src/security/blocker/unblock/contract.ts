@@ -9,6 +9,8 @@
  * Neither step merges, pushes, re-runs or closes anything. `list` writes nothing; `verify` writes one record in the ticket of the blocker, and nothing else.
  */
 
+import type { TicketId } from '../ticket/found'
+
 export const UNBLOCK_VERSION = 1
 
 export type UnblockStep = 'list' | 'verify'
@@ -40,6 +42,7 @@ export const UNBLOCK_REFUSED_REASONS = [
   'not-a-blocker-ticket',
   'ticket-not-believed',
   'ambiguous-block',
+  'ticket-locked',
   'not-the-fix',
   'fix-from-fork',
   'record-too-large'
@@ -72,7 +75,7 @@ export interface UnblockEntry {
   /** The head the state was read at; `null` when the pull request could not be read. */
   head: string | null
   /** The tickets it delivers, by its branch and its closing keywords: whose branch it is. */
-  delivers: number[]
+  delivers: TicketId[]
   /** The run of the scan the state rests on; `null` when it rests on none. */
   run: number | null
   /** The advisories that still block it. */
@@ -87,7 +90,7 @@ export interface UnblockAnswer {
   securityUnblockVersion: typeof UNBLOCK_VERSION
   step: UnblockStep
   /** The ticket of the shared blocker. */
-  ticket: number
+  ticket: TicketId
   /** The pull request that fixes it. */
   fix: number
   dryRun: boolean
@@ -144,6 +147,7 @@ export const UNBLOCK_REASON_SENTENCES: Record<UnblockReason, string> = {
   'not-a-blocker-ticket': 'The ticket holds no block of a shared blocker (sf security ticket writes it).',
   'ticket-not-believed': 'The author of the ticket cannot write to the repository: what it lists is not used.',
   'ambiguous-block': 'The ticket holds two generated blocks of the same kind: which one is its own cannot be told.',
+  'ticket-locked': 'The ticket holds what the ticket tool cannot write again (an image, a mention, a panel): the record would destroy it, so it was not written.',
   'not-the-fix': 'The pull request named as the fix delivers another ticket (neither its branch nor a closing keyword names this one).',
   'fix-from-fork': 'The pull request named as the fix comes from a fork.',
   'record-too-large': 'The record does not fit in the body of the ticket.',
