@@ -229,7 +229,7 @@ describe('jira-cli.sh update-status', () => {
     it('is sent when its screen came without its fields, and the field Jira then asks for is named', async () => {
       const site = through({ '3': NEEDS, '31': screen() })
       const result = await move(site)
-      expect(result).toMatchObject({ code: 1, requests: [READ, SEND, BACK] })
+      expect(result).toMatchObject({ code: 1, requests: [READ, SEND, FOLLOW] })
       expect(result.bodies).toEqual([String.raw`"{\"transition\":{\"id\":\"31\"}}"`])
       expect(result.stderr).toContain('Jira refused the request (HTTP 400), fields: resolution')
       expect(result.stderr).toMatch(/^Error: PROJ-12 was not moved to 'AI Testing', and nothing was recorded\.\nCause: /)
@@ -403,16 +403,16 @@ describe('jira-cli.sh update-status', () => {
         return { gives }
       }
       const result = await move(site, { env })
-      expect(result).toMatchObject({ code: 0, stdout: MOVED, requests: [READ, SEND, BACK, BACK, RECORD] })
+      expect(result).toMatchObject({ code: 0, stdout: MOVED, requests: [READ, SEND, FOLLOW, BACK, RECORD] })
       expect(result.stderr).toMatch(/^Notice: Jira did not confirm the move \(.+\)\. PROJ-12 is read again\.\n$/)
       expect(ticketOf(site)).toEqual({ status: '10004', record: 'AI Testing' })
     })
 
     it('keeps the words of the refusal when the ticket cannot be read again', async () => {
       const site = siteWith()
-      site.before = (_call, _site, request) => (request === SEND ? { gives: 403 } : request === BACK ? { gives: 500 } : undefined)
+      site.before = (_call, _site, request) => (request === SEND ? { gives: 403 } : request === FOLLOW ? { gives: 500 } : undefined)
       const result = await move(site)
-      expect(result).toMatchObject({ code: 1, requests: [READ, SEND, BACK] })
+      expect(result).toMatchObject({ code: 1, requests: [READ, SEND, FOLLOW] })
       expect(result.stderr).toMatch(/^Error: PROJ-12 was not moved to 'AI Testing', and nothing was recorded\.\nCause: permission denied \(HTTP 403\)/)
       expect(result.stderr).not.toContain('500')
     })
@@ -431,7 +431,7 @@ describe('jira-cli.sh update-status', () => {
       site.before = (_call, _site, request) => (request === SEND ? { gives } : undefined)
       const result = await runOnSite(sandbox, site, manifestOf('solo'), ['update-status', 'PROJ-12', 'AI Testing'], { ...CLASSIC, SF_WORKFLOW_ROUTED: 'update-status' })
       // A 429 is sent again since Jira did not process it: the first send, and three more
-      const after = gives === 429 ? [SEND, SEND, SEND] : gives === 401 ? [] : [BACK]
+      const after = gives === 429 ? [SEND, SEND, SEND] : gives === 401 ? [] : [FOLLOW]
       expect(result).toMatchObject({ code: 1, stdout: '', requests: [READ, SEND, ...after] })
       expect(result.stderr).toContain(says)
       expect(result.stderr).toMatch(/^Error: PROJ-12 was not moved to 'AI Testing', and nothing was recorded\.\nCause: /)
@@ -681,7 +681,7 @@ describe('jira-cli.sh update-status', () => {
     it('the other one lands before this move, from a status that has no such transition: Jira refuses, and nothing is recorded', async () => {
       const site = siteWith({}, 'company-managed')
       site.before = before({ 2: (now) => ((now.issues['PROJ-12'].status = '10007'), otherRecord(now)) })
-      expect(await move(site)).toMatchObject({ code: 1, requests: [READ, SEND, BACK] })
+      expect(await move(site)).toMatchObject({ code: 1, requests: [READ, SEND, FOLLOW] })
       expect(ticketOf(site)).toEqual({ status: '10007', record: 'In Review' })
     })
 

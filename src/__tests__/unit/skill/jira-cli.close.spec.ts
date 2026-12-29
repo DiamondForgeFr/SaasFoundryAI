@@ -178,3 +178,89 @@ describe('jira-cli.sh update-status, status by status', () => {
     expect([refused.code, writes(refused)]).toEqual([1, []])
   })
 })
+
+// The second reads of #1582, made for the sync of a pull request, in the moves of a spike: another run takes the ticket somewhere while Jira refuses a move
+describe('a move of a spike that Jira refuses', () => {
+  const STEPS = { SF_WORKFLOW_MOVE_BY_STEPS: 'yes' }
+  const REVIVE = ['update-status', 'PROJ-12', 'In progress']
+  /** Refuses the nth move, while another run puts the ticket at `to`, with that record. */
+  const refuse = (site: Site, nth: number, to?: string, record?: unknown): Site => {
+    let moves = 0
+    site.before = (_call, current, request) => {
+      if (!request.endsWith('/transitions') || ++moves !== nth) return undefined
+      if (to) current.issues['PROJ-12'].status = IDS[to]
+      if (record) current.issues['PROJ-12'].properties['sf.workflow'] = record
+      return { gives: 400 }
+    }
+    return site
+  }
+  const byStep = (): Site => siteAt('Backlog', recordOf('Backlog'), 'company-managed')
+  const closedOne = (): Site => siteAt('Done', recordOf('Done', 'not_planned'), 'company-managed')
+  const MOVE = 'transitions'
+  const NOTE = 'properties/sf.workflow'
+
+  it('takes a refused step whose status the ticket has for that step only: the last move is still made', async () => {
+    const site = refuse(byStep(), 1, 'In Progress')
+    const closed = await close(site)
+    expect([closed.code, writes(closed), held(site)]).toEqual([0, [MOVE, NOTE, MOVE, NOTE], ['Done', 'Done', 'completed']])
+
+    const revived = refuse(closedOne(), 1, 'Backlog')
+    const moved = await run(revived, REVIVE, STEPS)
+    expect([moved.code, writes(moved), held(revived)]).toEqual([0, [MOVE, NOTE, MOVE, NOTE], ['In Progress', 'In Progress', undefined]])
+  })
+
+  it.each([
+    ['where it was', undefined],
+    ['elsewhere', 'In Review'],
+    ['at the end of the way already', 'Done']
+  ])('stops at a refused step when the ticket is %s: nothing is recorded, and nothing more is sent', async (_name, to) => {
+    const site = refuse(byStep(), 1, to)
+    const refused = await close(site)
+    expect([refused.code, refused.stdout, writes(refused), held(site)]).toEqual([1, '', [MOVE], [to ?? 'Backlog', 'Backlog', undefined]])
+    expect(refused.stderr).toContain("Error: PROJ-12 was not moved to 'In Progress', and nothing was recorded.")
+  })
+
+  it('stops at a refused last move, once the step is recorded', async () => {
+    const site = refuse(byStep(), 2)
+    const refused = await close(site)
+    expect([refused.code, refused.stdout, writes(refused), held(site)]).toEqual([1, '', [MOVE, NOTE, MOVE], ['In Progress', 'In Progress', undefined]])
+    expect(refused.stderr).toContain("Error: PROJ-12 was not moved to 'Done': it is at 'In Progress' now, and this last move was not recorded.")
+
+    const back = refuse(closedOne(), 2)
+    const stopped = await run(back, REVIVE, STEPS)
+    expect([stopped.code, stopped.stdout, writes(stopped), held(back)]).toEqual([1, '', [MOVE, NOTE, MOVE], ['Backlog', 'Backlog', undefined]])
+  })
+
+  it('records the refused last move of a revival when the ticket is there', async () => {
+    const site = refuse(closedOne(), 2, 'In Progress')
+    const moved = await run(site, REVIVE, STEPS)
+    expect([moved.code, writes(moved), held(site)]).toEqual([0, [MOVE, NOTE, MOVE, NOTE], ['In Progress', 'In Progress', undefined]])
+  })
+
+  it.each([
+    ['with another reason', recordOf('Done', 'not_planned'), 'not_planned', 1],
+    ['with that reason', recordOf('Done', 'completed'), 'completed', 0],
+    ['with no reason on record', undefined, 'completed', 0]
+  ])('gives no reason to a ticket another run took to Done meanwhile, %s: the same command, run again, tells', async (_name, record, reason, code) => {
+    const site = refuse(siteAt('In Progress', recordOf('In Progress')), 1, 'Done', record)
+    const refused = await close(site)
+    expect([refused.code, refused.stdout, writes(refused)]).toEqual([1, '', [MOVE]])
+    expect(refused.stderr).toContain('run the same command of workflow-cli.sh again')
+    expect([(await close(site)).code, held(site)]).toEqual([code, ['Done', 'Done', reason]])
+  })
+
+  it('keeps the reason of a closing made while Jira refuses a plain move to Done', async () => {
+    const site = refuse(siteAt('In Progress', recordOf('In Progress')), 1, 'Done', recordOf('Done', 'not_planned'))
+    const refused = await run(site, ['update-status', 'PROJ-12', 'Done'])
+    expect([refused.code, writes(refused), held(site)]).toEqual([1, [MOVE], ['Done', 'Done', 'not_planned']])
+  })
+
+  it.each<[string, string[], Record<string, string>]>([
+    ['the end of a spike', ['close-ticket', 'PROJ-12', '--reason', 'completed'], {}],
+    ['a move by steps', ['update-status', 'PROJ-12', 'Done'], STEPS]
+  ])('does not wait for a late record in %s, even with the marker of a sync', async (_name, args, env) => {
+    const site = siteAt('Done', recordOf('In Review'))
+    const refused = await run(site, args, { ...env, SF_WORKFLOW_SYNC_MOVE: '1', SF_WORKFLOW_SYNC_WAITS: '0 0 0' })
+    expect([refused.code, refused.stdout, refused.requests.length, writes(refused)]).toEqual([2, '', 1, []])
+  })
+})
