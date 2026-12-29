@@ -106,6 +106,39 @@ describe('sf status with the network', () => {
     expect(jiraLine(stdout)).toMatchObject({ status: 'fail', details: expect.stringMatching(/cannot carry the workflow: permissions$/) })
   })
 
+  it('says that Jira could not be read when it answers 500, and not that the project cannot carry the workflow', async () => {
+    site.answers['GET /rest/api/3/mypermissions?projectKey=PROJ'] = 500
+    const { code, stdout } = await status(['--json'], CLASSIC)
+    expect(code).toBe(1)
+    expect(jiraLine(stdout)).toMatchObject({ status: 'fail', details: expect.stringMatching(/Jira could not be read, so this is not known: permissions$/) })
+    expect(stdout).not.toContain('cannot carry')
+  })
+
+  it.each([
+    ['refuses its secret', 'exit 51'],
+    ['gives an empty one', 'exit 0']
+  ])('names the entry that was used when the keychain %s', async (_name, gives) => {
+    await addAccount(s, ACCOUNT, CLASSIC)
+    // It has the item, and only a command that asks for the secret (-w, lookup) meets the refusal
+    for (const name of ['security', 'secret-tool']) {
+      writeFileSync(path.join(s.bin, name), `#!/bin/bash\ncase " $* " in *" -w "*|*" lookup "*) ${gives} ;; esac\necho "[1]"\n`)
+      chmodSync(path.join(s.bin, name), 0o755)
+    }
+    const used = await status(['--json'])
+    expect(jiraLine(used.stdout)).toMatchObject({
+      status: 'ok',
+      details: expect.stringMatching(/^credentials from the entry of .* \(the OS keychain has some too, but its secret could not be used\)/)
+    })
+
+    await clearAccounts(s)
+    const none = await status(['--json'])
+    expect(jiraLine(none.stdout)).toMatchObject({
+      status: 'fail',
+      details: expect.stringMatching(/^the OS keychain has the credentials, but its secret could not be used; `whoami` did not pass: no Jira credentials found/)
+    })
+    expect(none.requests).toEqual([])
+  })
+
   it('sends nothing when the entry is not 0600', async () => {
     await addAccount(s, ACCOUNT, CLASSIC)
     chmodSync(path.join(s.dir, 'home/.claude/credentials/atlassian', `${ACCOUNT}.env`), 0o640)

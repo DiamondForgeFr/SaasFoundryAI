@@ -19,15 +19,22 @@ const SOURCES = {
 } as const
 const STATES = ['usable', 'not-opened', 'unsafe-mode', 'invalid', 'missing'] as const
 
+type Source = keyof typeof SOURCES
+
 export interface JiraCredentialsAnswer {
   state: (typeof STATES)[number]
-  source: keyof typeof SOURCES | null
+  source: Source | null
   detail: string | null
 }
 
 export interface StatusJiraCredentials {
   /** What `credentials` answered, or why there is no answer to go by. */
   credentials: JiraCredentialsAnswer | { unanswered: string }
+  /**
+   * Only for a keychain that has the item, once `whoami` asked for its secret: the source `whoami` went on with when that secret was refused or empty (`null`
+   * when it found none it could use), or `unknown` when it did not end in time.
+   */
+  insteadOfKeychain?: Source | null | 'unknown'
   /** What came of `whoami`, then `verify`. Absent when neither ran: `--no-network`, or credentials that cannot be used. */
   access?: { step: 'whoami' | 'verify'; failure: string } | { toLookAt: string[] }
 }
@@ -58,18 +65,39 @@ export async function collectJiraCredentials(projectRoot: string, manifest: SaaS
 
   const end = Date.now() + JIRA_LIMIT_MS
   const signedIn = await ask(['whoami'], JIRA_LIMIT_MS)
-  if (signedIn.code !== 0) return { credentials, access: { step: 'whoami', failure: reasonOf(signedIn, JIRA_LIMIT_MS) } }
-  if (!WHOAMI_PASSED.test(signedIn.stdout)) return { credentials, access: { step: 'whoami', failure: UNKNOWN } }
+  const from = sourceNamed(/^Credentials: (.*)$/m.exec(signedIn.stdout)?.[1])
+  const answer = credentials.source === 'keychain' ? { credentials, ...insteadOfKeychain(signedIn, from) } : { credentials }
+  if (signedIn.code !== 0) return { ...answer, access: { step: 'whoami', failure: reasonOf(signedIn, JIRA_LIMIT_MS) } }
+  if (!from || !WHOAMI_PASSED.test(signedIn.stdout)) return { ...answer, access: { step: 'whoami', failure: UNKNOWN } }
 
   const verified = await ask(['verify', '--json'], Math.max(1, end - Date.now()))
-  if (verified.code === 1) return { credentials, access: { step: 'verify', failure: reasonOf(verified, JIRA_LIMIT_MS) } }
+  if (verified.code === 1) return { ...answer, access: { step: 'verify', failure: reasonOf(verified, JIRA_LIMIT_MS) } }
   const checks = checksIn(verified)
-  if (!checks) return { credentials, access: { step: 'verify', failure: UNKNOWN } }
+  if (!checks) return { ...answer, access: { step: 'verify', failure: UNKNOWN } }
   // A check that waits for another one is not what has to be fixed
   const failed = checks.filter(({ status, reason }) => status === 'fail' && reason !== 'blocked')
-  if (verified.code === 2) return { credentials, access: { step: 'verify', failure: `the Jira project cannot carry the workflow: ${named(failed)}` } }
-  return { credentials, access: { toLookAt: checks.filter(({ status }) => status === 'warn').map(({ name }) => name) } }
+  if (verified.code === 2) return { ...answer, access: { step: 'verify', failure: verdictOn(failed) } }
+  return { ...answer, access: { toLookAt: checks.filter(({ status }) => status === 'warn').map(({ name }) => name) } }
 }
+
+/** A fact Jira did not give says nothing of the project: it is told apart from what the project lacks. */
+function verdictOn(failed: Check[]): string {
+  const unread = failed.filter(({ reason }) => reason === 'unreadable')
+  const lacking = failed.filter((check) => !unread.includes(check))
+  return [
+    ...(lacking.length > 0 ? [`the Jira project cannot carry the workflow: ${named(lacking)}`] : []),
+    ...(unread.length > 0 ? [`Jira could not be read, so this is not known: ${named(unread)}`] : [])
+  ].join('; ')
+}
+
+/** `whoami` names its source before the first request. When it stopped earlier, only a sentence about another source says that the keychain gave nothing. */
+function insteadOfKeychain(run: JiraAdapterRun, from: Source | null): Pick<StatusJiraCredentials, 'insteadOfKeychain'> {
+  if (run.timedOut) return { insteadOfKeychain: 'unknown' }
+  if (from) return from === 'keychain' ? {} : { insteadOfKeychain: from }
+  return /^Error: .*(no Jira credentials found|credentials entry|the \.env)/m.test(run.message) ? { insteadOfKeychain: null } : {}
+}
+
+const sourceNamed = (name: unknown): Source | null => (Object.keys(SOURCES) as Source[]).find((source) => source === name) ?? null
 
 const UNKNOWN = 'the Jira adapter gave an answer this CLI does not know'
 /** The project was read, or there is no key to read one by: `verify` then names the missing key. */
@@ -106,7 +134,7 @@ function credentialsIn(run: JiraAdapterRun): JiraCredentialsAnswer | undefined {
   if (credentialsVersion !== 1 || !known) return undefined
   const good = known === 'usable' || known === 'not-opened'
   if (good !== (run.code === 0)) return undefined
-  const from = (Object.keys(SOURCES) as (keyof typeof SOURCES)[]).find((name) => name === source) ?? null
+  const from = sourceNamed(source)
   // Only credentials that are nowhere, or an account that is no label, come from no source
   if (from === null && (good || known === 'unsafe-mode' || source !== null)) return undefined
   return { state: known, source: from, detail: typeof detail === 'string' ? detail : null }
@@ -131,6 +159,24 @@ const named = (checks: Check[]): string => checks.map(({ name }) => name).join('
 const ADAPTER = '.claude/skills/sf-tool-jira/jira-cli.sh'
 const ADD_ACCOUNT = 'Run `sf tools add atlassian <account>`, then `sf tools use jira <account>`: `<account>` is a label, never an email.'
 
+const VALUES = '`ATLASSIAN_EMAIL`, `ATLASSIAN_API_TOKEN` and `ATLASSIAN_SITE` (`ATLASSIAN_CLOUD_ID` for a scoped token)'
+
+/** What makes credentials usable again where they are. `sf tools add` changes nothing of an entry that exists. */
+function correctionOf(source: Source | null): string {
+  if (source === 'environment') return `Set ${VALUES} in the environment.`
+  if (source === '.env') return `Set ${VALUES} in the .env at the project root.`
+  if (source === null) return ADD_ACCOUNT
+  return 'Delete `~/.claude/credentials/atlassian/<account>.env`, then run `sf tools add atlassian <account>`: `<account>` is the label `skillsAccounts.jira` of `.saasfoundry.json` holds.'
+}
+
+/** Where the credentials come from. When the keychain has the item and `whoami` could not use it, both are said. */
+function heldIn({ credentials, insteadOfKeychain: other }: { credentials: JiraCredentialsAnswer; insteadOfKeychain?: Source | null | 'unknown' }): string {
+  if (other === 'unknown') return 'credentials from the OS keychain, if it gave its secret'
+  if (other === null) return 'the OS keychain has the credentials, but its secret could not be used'
+  if (other) return `credentials from ${SOURCES[other]} (the OS keychain has some too, but its secret could not be used)`
+  return credentials.source ? `credentials from ${SOURCES[credentials.source]}` : 'no credentials read'
+}
+
 /** One line of the report, on a Jira project only. `fail` says that Jira cannot be used; without the network, credentials nobody found are a `warn`. */
 export function checkJiraCredentials(report: { checkedNetwork: boolean; jiraCredentials?: StatusJiraCredentials }): Precondition | undefined {
   const found = report.jiraCredentials
@@ -149,7 +195,7 @@ export function checkJiraCredentials(report: { checkedNetwork: boolean; jiraCred
   }
   const { state, source, detail } = credentials
   if (state === 'missing') return { ...check, status: unproven, details: `no credentials found${detail ? `. ${detail}` : ''}`, remediation: ADD_ACCOUNT }
-  const held = source ? `credentials from ${SOURCES[source]}` : 'no credentials read'
+  const held = heldIn({ credentials, insteadOfKeychain: found.insteadOfKeychain })
   if (state === 'unsafe-mode') {
     return {
       ...check,
@@ -159,8 +205,7 @@ export function checkJiraCredentials(report: { checkedNetwork: boolean; jiraCred
       remediation: 'Run `chmod 600 ~/.claude/credentials/atlassian/*.env`.'
     }
   }
-  if (state === 'invalid')
-    return { ...check, status: 'fail', details: `${held}, which cannot be used${detail ? `: ${detail}` : ''}`, remediation: `Correct it where it is, or add the account again. ${ADD_ACCOUNT}` }
+  if (state === 'invalid') return { ...check, status: 'fail', details: `${held}, which cannot be used${detail ? `: ${detail}` : ''}`, remediation: correctionOf(source) }
 
   if (!access) {
     if (report.checkedNetwork) return { ...check, status: 'fail', details: `${held}, not tried`, remediation: `Run \`${ADAPTER} whoami\`.` }
@@ -174,7 +219,7 @@ export function checkJiraCredentials(report: { checkedNetwork: boolean; jiraCred
       remediation:
         access.step === 'whoami'
           ? `Run \`${ADAPTER} whoami\` once it is fixed. A new token is the developer's to make; when Jira is down or slow, try again later.`
-          : `Run \`${ADAPTER} verify\`: it says what to change in Jira or in the mapping. When Jira is down or slow, try again later.`
+          : `Run \`${ADAPTER} verify\`: it says what to change in Jira or in the mapping, or which right is missing. When Jira is down, slow or could not be read, try again first.`
     }
   }
   const toLookAt = access.toLookAt.length > 0 ? ` (to look at with \`${ADAPTER} verify\`: ${access.toLookAt.join(', ')})` : ''

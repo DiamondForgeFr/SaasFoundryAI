@@ -144,6 +144,77 @@ describe('sf status with the network on a Jira project', () => {
   })
 })
 
+describe('what to do about credentials that cannot be used', () => {
+  it.each<[string | null, RegExp]>([
+    // `sf tools add` leaves an entry that exists as it is
+    ['credentials entry', /^Delete `~\/\.claude\/credentials\/atlassian\/<account>\.env`, then run `sf tools add atlassian <account>`/],
+    ['environment', /^Set `ATLASSIAN_EMAIL`.* in the environment\.$/],
+    ['.env', /^Set `ATLASSIAN_EMAIL`.* in the \.env at the project root\.$/],
+    [null, /^Run `sf tools add atlassian <account>`, then `sf tools use jira <account>`/]
+  ])('from %s', async (source, steps) => {
+    for (const network of [false, true]) {
+      const { check } = await line(network, { credentials: credentials('invalid', source, 'ATLASSIAN_EMAIL is missing') })
+      expect(check).toMatchObject({ status: 'fail', remediation: expect.stringMatching(steps) })
+    }
+  })
+})
+
+describe('a check of verify that Jira gave no fact for', () => {
+  const told = async (...checks: [string, string, string?][]) => (await line(true, { credentials: ENTRY, whoami: SIGNED_IN, verify: said(2, report(...checks)) })).check
+
+  it('is a fail that says nothing against the project, and asks to try again', async () => {
+    const check = await told(['permissions', 'fail', 'unreadable'], ['types', 'fail', 'blocked'])
+    expect(check).toMatchObject({ status: 'fail', remediation: expect.stringContaining('could not be read, try again first') })
+    expect(check?.details).toMatch(/Jira could not be read, so this is not known: permissions$/)
+    expect(check?.details).not.toContain('cannot carry')
+  })
+
+  it('is told apart from what the project lacks', async () => {
+    const check = await told(['permissions', 'fail', 'unreadable'], ['types', 'fail', 'missing'])
+    expect(check?.details).toMatch(/cannot carry the workflow: types; Jira could not be read, so this is not known: permissions$/)
+  })
+})
+
+describe('a keychain that has the item and does not give its secret', () => {
+  const KEYCHAIN = credentials('not-opened', 'keychain')
+  const signedInFrom = (source: string): JiraAdapterRun => ({ ...SIGNED_IN, stdout: SIGNED_IN.stdout.replace('credentials entry', source) })
+  const details = async (whoami: JiraAdapterRun, verify = VERIFIED): Promise<string> => (await line(true, { credentials: KEYCHAIN, whoami, verify })).check?.details ?? ''
+  const UNUSED = '(the OS keychain has some too, but its secret could not be used)'
+
+  it.each([
+    ['credentials entry', 'the entry of `sf tools add atlassian`'],
+    ['.env', 'the .env at the project root']
+  ])('names %s, which whoami used, whatever comes after', async (source, told) => {
+    const start = `credentials from ${told} ${UNUSED}; `
+    const whoami = signedInFrom(source)
+    expect(await details(whoami)).toBe(`${start}Jira answers, and the project can carry the workflow`)
+    expect(await details(whoami, said(2, report(['types', 'fail', 'missing'])))).toContain(start)
+    expect(await details(whoami, died('Error: could not reach Jira (curl exit 6)'))).toContain(start)
+    expect(await details(whoami, said(0, ''))).toContain(start)
+    expect(await details({ ...died('Error: not found (HTTP 404)'), stdout: `Token kind: classic\nCredentials: ${source}\n` })).toContain(start)
+  })
+
+  it.each([
+    'no Jira credentials found. Run: sf tools add atlassian acme-label',
+    "the credentials entry of account 'acme-label' is not mode 0600, so it was not used.",
+    'ATLASSIAN_EMAIL is missing from the .env'
+  ])('says so when no other source could be used: %s', async (message) => {
+    const text = await details(died(`Error: ${message}`))
+    expect(text).toMatch(/^the OS keychain has the credentials, but its secret could not be used; `whoami` did not pass: /)
+    expect(text).not.toContain(ACCOUNT)
+  })
+
+  it('names the keychain alone when whoami used it, and does not claim it when whoami did not end', async () => {
+    expect(await details(signedInFrom('keychain'))).toMatch(/^credentials from the OS keychain; /)
+    expect(await details(died('Error: ATLASSIAN_EMAIL is missing from the keychain'))).toMatch(/^credentials from the OS keychain; /)
+    expect(await details(SLOW)).toMatch(/^credentials from the OS keychain, if it gave its secret; /)
+  })
+
+  it('a source it does not know is no pass', async () => {
+    expect(await details(signedInFrom('vault'))).toContain('an answer this CLI does not know')
+  })
+})
+
 describe('an answer sf status does not know is said, never read as good', () => {
   const good = { credentialsVersion: 1, state: 'usable', source: 'environment', kind: 'classic', detail: null }
   it.each<[string, JiraAdapterRun]>([
