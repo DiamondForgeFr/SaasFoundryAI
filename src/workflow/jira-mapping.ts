@@ -67,8 +67,20 @@ export function isJiraLabel(value: unknown): value is string {
   return !/[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/.test(value) && !PRIVATE_TEXT.test(value)
 }
 
-/** A text of the manifest in a message. A run of more than 32 characters with no space reads like a secret, whoever issued it. */
-const shown = (name: string): string => (isJiraLabel(name) && !/[^ ]{33}/u.test(name) ? `"${name}"` : HIDDEN)
+/** A run of more than 32 characters with no space reads like a secret, whoever issued it. */
+const isShown = (text: string): boolean => isJiraLabel(text) && !/[^ ]{33}/u.test(text)
+/** A text of the manifest in a message. */
+const shown = (name: string): string => (isShown(name) ? `"${name}"` : HIDDEN)
+
+const PURPOSE_MAX_LENGTH = 100
+/** A description of the manifest as a question shows it: on one line, cut between two words, and undefined when a name with that text would not be shown. */
+export function shownPurpose(description: unknown): string | undefined {
+  if (typeof description !== 'string') return undefined
+  const line = description.replace(/\s+/g, ' ').trim()
+  // Cut between words only: a part of a site or of a token could pass where the whole does not
+  const text = line.length <= PURPOSE_MAX_LENGTH ? line : `${line.slice(0, line.lastIndexOf(' ', PURPOSE_MAX_LENGTH - 1))}…`
+  return isShown(text) ? text : undefined
+}
 /** A key the manifest does not know may be anything, so only a plain word is repeated. */
 const shownKey = (key: string): string => (/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(key) ? shown(key) : HIDDEN)
 /** In the order of the code points, as jq sorts: an object gives its keys made of digits first, and jq does not. */

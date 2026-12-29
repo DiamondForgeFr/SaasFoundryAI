@@ -135,7 +135,7 @@ function answering(picks: Record<string, string>, confirms: Record<string, boole
   mockedPrompt.mockImplementation(async ([question]: Question[]) => {
     questions.push(question)
     if (question.name !== 'id') return { [question.name]: confirms[question.name] ?? true }
-    const name = /(?:for|of the) (.+?)(?: \(proposed: the selected one\))?:$/.exec(question.message)![1]
+    const name = /(?:for|of the) (.+?)(?: \(proposed: the selected one\))?(?: - .+)?:$/.exec(question.message)![1]
     if (!(name in picks)) throw new Error(`no answer for ${name}`)
     expect(question.choices!.map(({ value }) => value)).toContain(picks[name])
     return { id: picks[name] }

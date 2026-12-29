@@ -166,8 +166,9 @@ On a workflow whose tool is Jira, `sf workflow use <template>` also maps the wor
 
 1. **The project key** (`PROJ` for the tickets `PROJ-1`, `PROJ-2`). It is asked when the manifest has none.
 2. **The mapping**: which Jira issue type stands for each type of the workflow, which one is for the sub-tasks, and which Jira status stands for each status. Each question lists only what the project
-   holds and the workflow can use. The level, the category, the start status or an equal name can settle a proposal, which is only the entry selected in the list. Where several entries fit, none is
-   selected. When the manifest already has a mapping of this project, you can keep it and choose only the rest.
+   holds and the workflow can use. The level, the category, the start status or an equal name can settle a proposal, which is only the entry selected in the list. For a type, the name can also be the
+   one Jira gives in French ("Tâche" for `sf-task`). Where several entries fit, none is selected. The question on a type shows its description from the workflow. When the manifest already has a
+   mapping of this project, you can keep it and choose only the rest.
 3. **The check**: once you confirmed the whole mapping, `jira-cli.sh verify` reads the project and says whether it can carry the workflow (see
    [Checking the project](/skills/tool-skills#checking-the-project)).
 4. **The write**, only when no check fails: the mapping, the project key, commitlint and the instructions, in the same files as [`set-ticket-key`](#ticket-keys). In every other case, Ctrl-C included,
@@ -231,7 +232,8 @@ the same token. See [What a creation needs](/skills/tool-skills#what-a-creation-
 - a type for spikes, if you want one. Add it in Jira, then run `sf workflow use <template> --project-key <KEY>` and choose it for `sf-spike`;
 - who can see the project: a new one is open to everybody on the Jira site.
 
-The types are found by their level and their English name. When Jira gives them in another language, the command asks which one stands for the others, for example for `sf-task`.
+The types are found by their level and their English name. When Jira gives them in another language, the command asks which one stands for the others, for example for `sf-task`. In French, it proposes
+the type in the question, and you confirm it.
 
 **When it does not end well**, the message says what is in Jira:
 

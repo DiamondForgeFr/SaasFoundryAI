@@ -32,6 +32,7 @@ jest.setTimeout(120_000)
 const ARGS = ['solo', '--create-project', '--project-key', 'PROJ', '--project-name', NAME, '--account', 'admin']
 const MAP = 'sf workflow use solo --project-key PROJ'
 const CREATED = 'was created, with its statuses and its workflow'
+const NOTHING_IN_FOLDER = 'Nothing was written in the folder on this computer (.saasfoundry.json and the skills).'
 const mockedPrompt = inquirer.prompt as unknown as jest.Mock
 
 interface Question {
@@ -222,11 +223,24 @@ describe('a person who says yes', () => {
     expect(questions[1].message).toContain('sf-task')
 
     projectWith()
-    const english = newSite()
-    const live = english.live!
-    english.live = (request) => JSON.parse(JSON.stringify(live(request)).replaceAll('Tâche factice', 'Task')) as SiteAnswer
-    expect(await use(english)).toBe(0)
+    expect(await use(siteWithTask('Task'))).toBe(0)
     expect(questions.map(({ name }) => name)).toEqual(['create'])
+    expect(saved().workflow?.jira?.types['sf-task']).toEqual({ id: '10112' })
+  })
+
+  /** The new project as Jira gives it, with this name for its type of tasks. */
+  const siteWithTask = (name: string): NewSite => {
+    const site = newSite()
+    const live = site.live!
+    site.live = (request) => JSON.parse(JSON.stringify(live(request)).replaceAll('Tâche factice', name)) as SiteAnswer
+    return site
+  }
+
+  // #1632 — the selected entry, and still a question: a French name is not taken in silence
+  it('confirms the type a French name proposes, and reads what it is for', async () => {
+    expect(await use(siteWithTask('Tâche'))).toBe(0)
+    expect(questions.map(({ name }) => name)).toEqual(['create', 'id'])
+    expect(questions[1]).toMatchObject({ default: '10112', message: 'Jira issue type for sf-task (proposed: the selected one) - Delivers a technical action (refactor, infra, tooling):' })
     expect(saved().workflow?.jira?.types['sf-task']).toEqual({ id: '10112' })
   })
 
@@ -392,6 +406,7 @@ describe('a creation that does not end well says what is in Jira', () => {
   it('in the trash', async () => {
     expect(await run(at(newSite(), UPDATE, () => ({ gives: 400 })))).toBe(1)
     expect(said()).toContain('is in the trash of Jira')
+    expect(said()).toContain(NOTHING_IN_FOLDER)
     expect(said()).not.toContain('Nothing was created')
   })
 
@@ -403,12 +418,13 @@ describe('a creation that does not end well says what is in Jira', () => {
     expect(said()).toContain(says)
     expect(said()).toContain(MAP)
     expect(said()).toContain('Do not create another project before.')
+    expect(said()).toContain(NOTHING_IN_FOLDER)
     expect(said()).not.toMatch(/Nothing was created|another key\./)
   })
 
   it('none, when Jira refused it', async () => {
     expect(await run(at(newSite(), CREATE, () => ({ gives: 400 })))).toBe(1)
-    expect(said()).toContain('Nothing was created in Jira')
+    expect(said()).toContain(`Nothing was created in Jira. ${NOTHING_IN_FOLDER}`)
   })
 
   it('whole, and its types cannot be read', async () => {
@@ -418,6 +434,7 @@ describe('a creation that does not end well says what is in Jira', () => {
     at(site, 'GET /rest/api/3/project/PROJ', () => (created ? { gives: 403 } : undefined))
     expect(await run(site)).not.toBe(0)
     expect(said()).toContain(CREATED)
+    expect(said()).toContain(NOTHING_IN_FOLDER)
     expect(said()).toContain(`does not name it yet. Once what stopped the command is settled, map it: ${MAP}`)
   })
 })
@@ -428,6 +445,7 @@ describe('a project that was created and not recorded', () => {
     const site = at(newSite(), 'PUT /rest/api/3/project/', () => projectWith({ requireCodeReview: true }, { skillsAccounts: { jira: 'ACME2' } }))
     expect(await use(site)).toBe(2)
     expect(said()).toContain('changed while the Jira project was being created')
+    expect(said()).toContain(NOTHING_IN_FOLDER)
     expect(said()).toContain('Do not create another one.')
     expect(said()).toContain(MAP)
     expect(saved().workflow).not.toHaveProperty('jira')
@@ -561,6 +579,7 @@ describe('Ctrl-C on a real terminal', () => {
     expect(output).toContain('Interrupted. Waiting for what Jira is answering')
     expect(output).toContain('The Jira project PROJ is in Jira, and the command could not finish it.')
     expect(output).toContain('Do not create another project before.')
+    expect(output).toContain(NOTHING_IN_FOLDER)
     expect(output.trimEnd().split('\n').pop()).toBe('exit 1')
     expect(writesOf(site)).toEqual(['POST project'])
     expect(site.world.projects[0].trashed).toBe(false)

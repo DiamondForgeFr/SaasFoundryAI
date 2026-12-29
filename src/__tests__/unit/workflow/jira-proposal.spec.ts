@@ -35,11 +35,11 @@ const picking =
     picks[logical]
 
 describe('walkMapping', () => {
-  it('proposes by level, start status and category on a project in another language, and nothing where several fit', async () => {
+  it('proposes by level, French name, start status and category on a project in French, and nothing where several fit', async () => {
     expect(proposals(await walk())).toEqual({
       'sf-epic': '10',
-      'sf-story': undefined,
-      'sf-task': undefined,
+      'sf-story': '11',
+      'sf-task': '12',
       'sf-issue': undefined,
       'sf-spike': undefined,
       subtaskType: '14',
@@ -70,6 +70,50 @@ describe('walkMapping', () => {
 
     project.types.push({ id: '16', level: 0, translatedName: 'story' })
     expect(proposals(await walk({ project }))['sf-story']).toBeUndefined()
+  })
+
+  // #1632 — the types of a site in French, among others of the same level
+  const typesNamed = (...names: [level: number, name: string][]): JiraProject =>
+    projectOf({ types: names.map(([level, translatedName], index) => ({ id: String(20 + index), level, translatedName })), workflows: [] })
+  const asked = async (project: JiraProject, logical: string) => (await walk({ project })).find((answer) => answer.logical === logical)
+
+  it.each<[string, number, string]>([
+    ['sf-epic', 1, 'Épopée'],
+    ['sf-story', 0, 'Récit'],
+    ['sf-task', 0, 'Tâche'],
+    ['sf-task', 0, 'TÂCHE'],
+    ['sf-issue', 0, 'Bogue'],
+    ['subtaskType', -1, 'Sous-tâche']
+  ])('proposes for %s, at level %i, the type %s, whichever way its accents are written', async (logical, level, name) => {
+    for (const written of [name.normalize('NFC'), name.normalize('NFD')]) {
+      expect(await asked(typesNamed([level, 'Autre'], [level, written]), logical)).toMatchObject({ proposed: '21', byFrenchName: true, held: false })
+    }
+  })
+
+  it.each<[string, number, string, string]>([
+    ['sf-story', 0, 'Story', 'Récit'],
+    ['sf-task', 0, 'Task', 'Tâche'],
+    ['sf-task', 0, 'Tâche', 'tâche'.normalize('NFD')],
+    ['sf-issue', 0, 'Bug', 'Bogue'],
+    ['subtaskType', -1, 'Subtask', 'Sous-tâche']
+  ])('proposes nothing for %s, at level %i, when the project holds both %s and %s', async (logical, level, one, other) => {
+    expect((await asked(typesNamed([level, one], [level, other], [level, 'Autre']), logical))?.proposed).toBeUndefined()
+  })
+
+  it('says that a French name gave the proposal only when nothing else did', async () => {
+    const live = typesNamed([1, 'Epic'], [-1, 'Subtask'], [0, 'Tâche'], [0, 'Story'], [0, 'Feature'], [0, 'Bug'])
+    const answers = await walk({ project: live })
+    expect(proposals(answers)).toMatchObject({ 'sf-epic': '20', subtaskType: '21', 'sf-task': '22', 'sf-story': '23', 'sf-issue': '25', 'sf-spike': undefined })
+    expect(answers.filter(({ byFrenchName }) => byFrenchName).map(({ logical }) => logical)).toEqual(['sf-task'])
+    // The level alone, then the manifest
+    expect(await asked(typesNamed([1, 'Épopée']), 'sf-epic')).toMatchObject({ proposed: '20', byFrenchName: false })
+    const held = await walk({ project: live, current: { types: { 'sf-task': { id: '22' } } } })
+    expect(held.find(({ logical }) => logical === 'sf-task')).toMatchObject({ proposed: '22', held: true, byFrenchName: false })
+  })
+
+  it('gives each question on a type what the type is for, and none to a status', async () => {
+    const answers = await walk({ purposeOf: (type) => (type === 'sf-task' ? 'Technical work' : undefined) })
+    expect(answers.filter(({ purpose }) => purpose !== undefined)).toEqual([expect.objectContaining({ part: 'type', logical: 'sf-task', purpose: 'Technical work' })])
   })
 
   it('lists for a type its level only, and the statuses that every mapped type has', async () => {

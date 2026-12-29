@@ -40,12 +40,12 @@ export async function setTicketKeyCommand(projectRoot: string, args: string[]): 
   }
 }
 
-/** Prints a refusal and sets exit code 2. False for any other error, which the caller reports. */
-export function reportTicketKeyRefusal(error: unknown): boolean {
+/** Prints a refusal, then what it left, and sets exit code 2. False for any other error, which the caller reports. */
+export function reportTicketKeyRefusal(error: unknown, left = 'Nothing was written.'): boolean {
   if (!(error instanceof TicketKeyRefusal)) return false
   console.error(chalk.red(`\n❌ ${error.issue}`))
   console.error(chalk.gray(`   ${error.remediation}`))
-  console.error(chalk.gray('   Nothing was written.\n'))
+  console.error(chalk.gray(`   ${left}\n`))
   process.exitCode = 2
   return true
 }

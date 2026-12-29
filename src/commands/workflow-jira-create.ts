@@ -29,6 +29,7 @@ import {
   mapJiraProject,
   namesOf,
   neededFor,
+  NOTHING_IN_FOLDER,
   NOTHING_WRITTEN,
   plain,
   refuseInApp,
@@ -164,7 +165,7 @@ async function createAndMap(input: SetUpInput): Promise<JiraSetup | undefined> {
         }
       }
     } catch (error) {
-      if (error instanceof SetupStop) reportStop(new SetupStop(error.exitCode, error.lines, 'Nothing was written in this project.'))
+      if (error instanceof SetupStop) reportStop(new SetupStop(error.exitCode, error.lines, NOTHING_IN_FOLDER))
       sayLeft(false)
       if (error instanceof SetupStop) return undefined
       throw error
@@ -320,25 +321,21 @@ function notCreated({ outcome, code, message }: JiraCreation, key: string, mapIt
   ]
   switch (outcome) {
     case 'nothing':
-      return new SetupStop(code, [`The Jira project ${key} was not created.`, ...why], `Nothing was created in Jira, and nothing was written in this project.`)
+      return new SetupStop(code, [`The Jira project ${key} was not created.`, ...why], `Nothing was created in Jira. ${NOTHING_IN_FOLDER}`)
     case 'exists':
       return new SetupStop(code, [`The Jira project ${key} is there already, so none was created.`, ...why])
     case 'removed':
-      return new SetupStop(1, [`The Jira project ${key} could not be set up, and is in the trash of Jira.`, ...why], 'Nothing was written in this project.')
+      return new SetupStop(1, [`The Jira project ${key} could not be set up, and is in the trash of Jira.`, ...why], NOTHING_IN_FOLDER)
     case 'left':
-      return new SetupStop(1, [`The Jira project ${key} is in Jira, and the command could not finish it.`, ...why, '', 'Look at it in Jira first.', ...goOn], 'Nothing was written in this project.')
+      return new SetupStop(1, [`The Jira project ${key} is in Jira, and the command could not finish it.`, ...why, '', 'Look at it in Jira first.', ...goOn], NOTHING_IN_FOLDER)
     default:
-      return new SetupStop(
-        1,
-        [`A Jira project ${key} may be there: Jira did not say.`, ...why, '', `Look for ${key} in Jira first, in the spaces and in the trash.`, ...goOn],
-        'Nothing was written in this project.'
-      )
+      return new SetupStop(1, [`A Jira project ${key} may be there: Jira did not say.`, ...why, '', `Look for ${key} in Jira first, in the spaces and in the trash.`, ...goOn], NOTHING_IN_FOLDER)
   }
 }
 
 /**
  * The mapping of the project that was just created. Its statuses are the ones the creation gave, by id. The types come from the template of Jira: what one of
- * them must be, or its name in English, settles it; a name in another language is asked, since nothing in Jira tells what it stands for.
+ * them must be, or its name in English, settles it; a name in another language is asked, since nothing in Jira tells what it stands for. A French one is proposed.
  */
 async function mapNewProject({ root, workflowWith }: SetUpInput, candidateWith: (jira: JiraMappingBlock | undefined) => JiraCandidate, creation: JiraCreation, key: string): Promise<JiraMappingBlock> {
   const project = await describe(root, candidateWith(undefined), key, heldElsewhere)
@@ -349,7 +346,7 @@ async function mapNewProject({ root, workflowWith }: SetUpInput, candidateWith: 
     current,
     answer: (question) => {
       if (question.part === 'status' && !question.held) throw new SetupStop(1, [`Jira does not show the ${subjectOf(question)} it has just created.`])
-      if (question.proposed !== undefined) return question.proposed
+      if (question.proposed !== undefined && !question.byFrenchName) return question.proposed
       // The template has no type for spikes, and one it has must not be taken for them
       if (question.logical.toLowerCase() === 'sf-spike' || (question.optional && question.choices.length === 0)) return undefined
       if (question.choices.length === 0) throw new SetupStop(2, [`Jira has nothing to give to ${subjectOf(question)}.`, neededFor(question)])

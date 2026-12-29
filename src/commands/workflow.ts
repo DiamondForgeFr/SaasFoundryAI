@@ -54,7 +54,7 @@ import { definitionsStatus } from '../ci/generate'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { localPlatformOf, readRepositoryFacts } from '../ci/repo-context'
-import type { JiraSetup, JiraUseOptions } from './workflow-jira'
+import { NOTHING_IN_FOLDER, type JiraSetup, type JiraUseOptions } from './workflow-jira'
 import { setUpJira } from './workflow-jira-create'
 import { workflowLine } from './workflow-line'
 import { reportTicketKeyChange, reportTicketKeyRefusal, setTicketKeyCommand } from './workflow-ticket-key'
@@ -426,7 +426,7 @@ async function writeTemplate({ manifest, appliedTemplate, templateName, jiraSetu
       reportTicketKeyChange(change)
       appliedManifest = change.manifest
     } catch (error) {
-      if (reportTicketKeyRefusal(error)) return false
+      if (reportTicketKeyRefusal(error, jiraSetup?.created && NOTHING_IN_FOLDER)) return false
       throw error
     }
   } else appliedManifest = await mutateProjectManifestSafe(process.cwd(), applyTemplate)

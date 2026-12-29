@@ -8,8 +8,9 @@ import { workflowStatusNames } from '../status/render'
 import type { SaaSFoundryManifest, WorkflowConfig } from '../types'
 import { runJiraAdapter, type JiraAdapterRun, type JiraCandidate } from '../utils/jira-adapter-run'
 import { isAppBesideRoot, TicketKeyRefusal } from '../workflow/apply-ticket-key'
-import { isJiraLabel, readJiraMapping } from '../workflow/jira-mapping'
-import { mappingOf, unanswered, walkMapping, type JiraAnswer, type JiraMappingBlock, type JiraProject, type JiraQuestion } from '../workflow/jira-proposal'
+import { declaredIssueType } from '../workflow/issue-types'
+import { isJiraLabel, readJiraMapping, shownPurpose } from '../workflow/jira-mapping'
+import { mappingOf, unanswered, walkMapping, type JiraAnswer, type JiraMappingBlock, type JiraProject, type JiraQuestion, type WalkInput } from '../workflow/jira-proposal'
 import { jiraKeyFromUrl } from '../workflow/jira-url'
 import { readTicketKey, type TicketKeyStyle } from '../workflow/ticket-key'
 import { askInterruptible } from './update.issue-types'
@@ -72,6 +73,8 @@ export class SetupStop extends Error {
 }
 
 export const NOTHING_WRITTEN = 'Nothing was written.'
+/** For an end that has just spoken of a project in Jira: "nothing" alone could be read as nothing in Jira. */
+export const NOTHING_IN_FOLDER = 'Nothing was written in the folder on this computer (.saasfoundry.json and the skills).'
 export const interruptible = <T>(ask: () => Promise<T>): Promise<T> => askInterruptible(ask, sayInterrupted)
 const sayInterrupted = (): void => console.error(chalk.yellow(`\n⚠️  Interrupted. ${NOTHING_WRITTEN}`))
 
@@ -128,12 +131,12 @@ export async function mapJiraProject({ root, manifest, templateName, options, wo
     // The ids of another project say nothing of this one
     const sameProject = declared.ok && declared.key.style === 'key' && declared.key.projectKey === projectKey
     const current = sameProject ? manifest.workflow?.jira : undefined
-    const { statuses, issueTypes } = namesOf(workflowWith(undefined), current)
-    const carried = carriedMapping(current, statuses)
+    const names = namesOf(workflowWith(undefined), current)
+    const carried = carriedMapping(current, names.statuses)
     if (!onTerminal && carried !== undefined && readJiraMapping(candidateWith(carried)).ok) return carried
 
     const project = await describe(root, candidateWith(undefined), projectKey)
-    const walk = { project, statuses, issueTypes, current }
+    const walk = { project, ...names, current }
     return onTerminal ? askMapping(walk) : refuseWithProposal(await walkMapping({ ...walk, answer: ({ proposed }) => proposed }), project, again)
   }
 }
@@ -179,11 +182,18 @@ export const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(valu
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** The names to map: the statuses, the declared types, and the types mapped today that the workflow does not declare, which must not vanish in silence. */
-export function namesOf(workflow: WorkflowConfig, current: unknown): { statuses: string[]; issueTypes: string[] } {
+/**
+ * The names to map: the statuses, the declared types, and the types mapped today that the workflow does not declare, which must not vanish in silence. With
+ * them, what each type is for, as the workflow describes it.
+ */
+export function namesOf(workflow: WorkflowConfig, current: unknown): Required<Pick<WalkInput, 'statuses' | 'issueTypes' | 'purposeOf'>> {
   const declared = workflowStatusNames({ statuses: workflow.issueTypes } as WorkflowConfig)
   const mapped = isRecord(current) && isRecord(current.types) ? Object.keys(current.types) : []
-  return { statuses: workflowStatusNames(workflow), issueTypes: [...declared, ...mapped.filter((name) => !declared.some((other) => other.toLowerCase() === name.toLowerCase()))] }
+  return {
+    statuses: workflowStatusNames(workflow),
+    issueTypes: [...declared, ...mapped.filter((name) => !declared.some((other) => other.toLowerCase() === name.toLowerCase()))],
+    purposeOf: (type) => shownPurpose(declaredIssueType({ workflow }, type)?.description)
+  }
 }
 
 /** The current mapping without the statuses the new workflow no longer has. */
@@ -205,7 +215,7 @@ export async function describe(root: string, candidate: JiraCandidate, projectKe
 }
 
 /** One question at a time, then the whole mapping to confirm. */
-async function askMapping(walk: { project: JiraProject; statuses: string[]; issueTypes: string[]; current?: unknown }): Promise<JiraMappingBlock> {
+async function askMapping(walk: Omit<WalkInput, 'answer'>): Promise<JiraMappingBlock> {
   const keep = walk.current !== undefined && (await interruptible(promptKeepMapping))
   const answers = await walkMapping({
     ...walk,
