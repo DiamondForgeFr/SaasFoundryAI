@@ -3,7 +3,7 @@
  * gives an agent a terminal, so the guard hook refuses two things to every agent, the main session included:
  *
  * - `workflow use … --create-project` without `--dry-run`, however the CLI is started;
- * - any `workflow use` on a line that makes a pseudo-terminal, since on a terminal the command offers to create a project by itself.
+ * - any `workflow use` on a line that makes a pseudo-terminal, or in a call that asks the host for one (`"tty": true` of Codex), since on a terminal the command offers to create a project by itself.
  *
  * A plain `sf workflow use` has no terminal, creates nothing, and stays allowed. As for the other rules, a script file that does this is not seen.
  *
@@ -24,7 +24,11 @@ const TERMINAL_ON_DEMAND = new Set(['ssh', 'docker', 'podman'])
 const ASKS_TERMINAL = /^(?:-[A-Za-z]*t[A-Za-z]*|--tty(?:=true)?)$/
 /** An interpreter makes one through a module: `pty` and `pexpect` in Python, `node-pty`, `IO::Pty` and `Expect` in Perl, `PTY` in Ruby. */
 const INTERPRETER = /^(?:python|pypy|node|bun|deno|tsx|ts-node|perl|ruby|php|lua|tclsh|wish)[0-9.]*$/i
-const TERMINAL_MODULE = /(?:^|[^A-Za-z])(?:pty|openpty|forkpty|ptyprocess|pexpect|expect)(?![A-Za-z])/i
+const TERMINAL_MODULE = /(?:^|[^A-Za-z])(?:pty|openpty|forkpty|ptyprocess|pexpect)(?![A-Za-z])/i
+/** `Expect` of Perl and Tcl counts only where it is loaded: `expect` alone is also an option, a test name or an assertion. */
+const EXPECT_MODULE = /(?:^-[A-Za-z]*M|(?:^|[^A-Za-z])(?:use|require)\s)\s*Expect(?![A-Za-z])/
+/** They print their words and run none. */
+const PRINTERS = new Set(['echo', 'printf'])
 
 const basename = (word: string): string => word.slice(word.lastIndexOf('/') + 1)
 
@@ -63,13 +67,15 @@ function makesTerminal({ words, bodies }: ReadCommand, wrappers: ReadonlySet<str
   if (TERMINAL_MAKERS.has(program)) return true
   if (TERMINAL_ON_DEMAND.has(program)) return words.some((word) => ASKS_TERMINAL.test(word))
   if (wrappers.has(program) && words.some((word) => TERMINAL_MAKERS.has(basename(word)))) return true
-  return INTERPRETER.test(program) && [...words, ...bodies].some((text) => TERMINAL_MODULE.test(text))
+  return INTERPRETER.test(program) && [...words, ...bodies].some((text) => TERMINAL_MODULE.test(text) || EXPECT_MODULE.test(text))
 }
 
-/** Which of the two the line does, or undefined. */
-export function jiraProjectCreation(commands: readonly ReadCommand[], wrappers: ReadonlySet<string>): 'creation' | 'terminal' | undefined {
+/** Which of the two the line does, or undefined. `onTerminal`: the host runs the whole line on a pseudo-terminal, because the call asks for one. */
+export function jiraProjectCreation(commands: readonly ReadCommand[], wrappers: ReadonlySet<string>, onTerminal = false): 'creation' | 'terminal' | undefined {
+  // Text that is printed creates nothing, as long as nothing else on the line can run it
+  if (commands.length === 1 && PRINTERS.has(basename(commands[0].words[0] ?? ''))) return undefined
   if (commands.some(createsProject)) return 'creation'
-  return commands.some(namesUse) && commands.some((command) => makesTerminal(command, wrappers)) ? 'terminal' : undefined
+  return commands.some(namesUse) && (onTerminal || commands.some((command) => makesTerminal(command, wrappers))) ? 'terminal' : undefined
 }
 
 export function jiraProjectReason(found: 'creation' | 'terminal'): string {

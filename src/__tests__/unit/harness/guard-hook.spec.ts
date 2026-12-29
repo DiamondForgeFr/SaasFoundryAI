@@ -31,7 +31,7 @@ import { ALLOWED_PUSHES, LINE_MANIFEST, OWN_BRANCH, REFUSED_PUSHES } from '../..
 // #1478 — the filter of the hook line is a function that matches a text against the patterns, called on the payload and on a copy of it without
 // its quotes and backslashes: `FILTER_FUNCTION` opens it, `FILTER_CALLS` closes it and makes the two calls.
 const FILTER_FUNCTION = 'm() { case "$1" in '
-const FILTER_CALLS = `) return 0;; esac; return 1; }; m "$p" || m "$(printf %s "$p" | LC_ALL=C tr -d '\\047\\042\\134')" || exit 0`
+const FILTER_CALLS = `) return 0;; esac; return 1; }; [ \${#p} -gt 8000 ] || m "$p" || m "$(printf %s "$p" | LC_ALL=C tr -d '\\047\\042\\134')" || exit 0`
 
 /** The pattern of ANSI-C quoting (`$'`), which the filter learned in #1478: the `$` and the `'` are escaped, the other patterns are single-quoted. */
 const ANSI_C_PATTERN = "*\\$\\'*"
@@ -937,6 +937,35 @@ describe('the filter of the hook line lets through every call the guard refuses 
     /** The patterns on the JSON of the payload itself, not on the text of a command (`&"` before the closing quote, `":"(`, `","-`): other specs write those. */
     const inTheJson = (glob: string): boolean => glob.includes('"')
     const wordPatterns = (): string[] => patterns().filter((glob) => !inTheJson(glob))
+
+    // #1581 — past the 10 s timeout of the hook, the call goes through unchecked by every rule
+    describe('a text that repeats what a pattern looks for', () => {
+      const shells = ['sh', 'bash', 'dash'].filter((shell) => spawnSync(shell, ['-c', 'exit 0']).status === 0)
+      const texts = [...new Set(['use_workflow_', 'use', ...patterns().flatMap((glob) => piecesOf(glob))])]
+      const run = (shell: string, text: string, size: number) => {
+        const input = payload(`ls ${text.repeat(Math.ceil(size / text.length))}`)
+        const start = Date.now()
+        const { status, stdout } = spawnSync(shell, ['-c', `${filter}; echo reached`], { encoding: 'utf8', input })
+        return { status, reached: stdout === 'reached\n', ms: Date.now() - start }
+      }
+
+      // The first size is the longest text the patterns are matched against
+      it.each(shells.flatMap((shell) => [7500, 250_000].map((size): [string, number] => [shell, size])))('is filtered in under 2 s: %s, %i characters', (shell, size) => {
+        for (const text of texts) {
+          const { status, reached, ms } = run(shell, text, size)
+          expect({ text, status, slow: ms >= 2000 }).toEqual({ text, status: 0, slow: false })
+          if (size > 8000) expect({ text, reached }).toEqual({ text, reached: true })
+        }
+      })
+
+      it('is then read by the guard in under 5 s', () => {
+        for (const text of texts) {
+          const start = Date.now()
+          guard(`ls ${text.repeat(Math.ceil(250_000 / text.length))}`)
+          expect({ text, slow: Date.now() - start >= 5000 }).toEqual({ text, slow: false })
+        }
+      })
+    })
 
     it('reads the patterns of the line, the same as the line holds them', () => {
       expect(patterns().length).toBeGreaterThan(40)

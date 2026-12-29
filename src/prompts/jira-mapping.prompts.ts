@@ -87,15 +87,43 @@ export async function promptSetupAccount(daily: string): Promise<string> {
   return account as string
 }
 
-/** The person types the key of the project: a key pressed by habit creates nothing, and there is no option that answers. */
+/** What Inquirer keeps of an open question. Its types hide it. */
+interface OpenPrompt {
+  rl: { once(event: 'close', listener: () => void): unknown; listenerCount(event: 'SIGINT'): number }
+  onForceClose: () => void
+}
+
+/**
+ * The answers, or undefined when the input ends first (Ctrl-D, a terminal that goes away): Inquirer then never answers. It closes the input itself after
+ * an answer or a Ctrl-C, and takes its SIGINT listener off first: with the listener still there, the input ended by itself.
+ */
+function untilEndOfInput<T>(asked: Promise<T>): Promise<T | undefined> {
+  const { ui } = asked as { ui?: OpenPrompt }
+  if (!ui) return asked
+  const ended = new Promise<undefined>((resolve) => {
+    ui.rl.once('close', () => {
+      if (ui.rl.listenerCount('SIGINT') === 0) return
+      // Inquirer turns the exit of a process with an open question into a SIGINT. Its own `close` throws on an input that ended, from Node 24 on.
+      process.removeListener('exit', ui.onForceClose)
+      resolve(undefined)
+    })
+  })
+  return Promise.race([asked, ended])
+}
+
+/** The person types the key of the project: a key pressed by habit creates nothing, and there is no option that answers. The end of input is a No. */
 export async function promptCreateProject(key: string): Promise<boolean> {
-  const { create } = await inquirer.prompt([{ type: 'input', name: 'create', message: `Create this project in Jira? Type its key, ${key}, to agree. Anything else cancels:` }])
-  return (create as string).trim() === key
+  const answers = await untilEndOfInput(
+    inquirer.prompt<{ create: string }>([{ type: 'input', name: 'create', message: `Create this project in Jira? Type its key, ${key}, to agree. Anything else cancels:` }])
+  )
+  return answers?.create.trim() === key
 }
 
 export async function promptMapExisting(project: string): Promise<boolean> {
-  const { mapExisting } = await inquirer.prompt([{ type: 'confirm', name: 'mapExisting', message: `Is ${project} the project of this workflow, to be mapped instead?`, default: false }])
-  return mapExisting as boolean
+  const answers = await untilEndOfInput(
+    inquirer.prompt<{ mapExisting: boolean }>([{ type: 'confirm', name: 'mapExisting', message: `Is ${project} the project of this workflow, to be mapped instead?`, default: false }])
+  )
+  return answers?.mapExisting ?? false
 }
 
 /** Whether to keep what the manifest already maps, and ask only for the rest. */

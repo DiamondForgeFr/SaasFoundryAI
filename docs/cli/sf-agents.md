@@ -1122,14 +1122,14 @@ The same calls from the primary checkout are allowed: the session and the develo
 every agent, the main session included:
 
 - `sf workflow use … --create-project` without `--dry-run`, whichever way the CLI is spelled;
-- any `sf workflow use` on a line that makes a pseudo-terminal (`script`, `expect`, `unbuffer`, `tmux`, `ssh -t`, the `pty` module of an interpreter…), since on a terminal the command offers to create
-  a project by itself.
+- any `sf workflow use` on a line that makes a pseudo-terminal (`script`, `expect`, `unbuffer`, `tmux`, `ssh -t`, the `pty` module of an interpreter…), or in a call that asks its host for a terminal
+  (`"tty": true` of the Codex `exec_command`), since on a terminal the command offers to create a project by itself.
 
 A plain `sf workflow use` stays allowed: an agent's shell has no terminal, so nothing is asked and nothing is created. The CLI alone sets the marker `SF_WORKFLOW_ROUTED` for the creation.
 
 **What still holds without the hook.** The hook closes the ordinary path, not every path: a script file that opens a pseudo-terminal and types the key is not seen, and neither is a host that gives its
-agent a real terminal. On a host with no guard hook (Kimi Code), the only barrier is the question itself. The setup account is the real limit: do not keep its token on a machine where an agent runs
-unattended.
+agent a real terminal without saying so in the call. On a host with no guard hook (Kimi Code), the only barrier is the question itself. The setup account is the real limit: do not keep its token on a
+machine where an agent runs unattended.
 
 ### A full test run outside the queue
 
@@ -1370,21 +1370,22 @@ in the JSON: no agent command needs one, and the copy of the payload without its
 [the line rewrite rule](#a-line-rewritten-by-hand) (#1473), `git` (in any case: `[Gg][Ii][Tt]`, since a file system that ignores case runs `GIT push`) followed by `push`. The words between the two
 pieces of a pair are not matched, so an option, a `-C <dir>`, a `-c <key>=<value>`, a `--`, a path (`/usr/bin/git`, `/usr/lib/git-core/git-push`) or a wrapper (`xcrun git`, `xargs git`) between them
 cannot slip past. The filter reads the whole payload, not the command, so it cannot tell a push from a call that only mentions the two words: `git log --grep push`, a description or a commit message
-starts Node too, and the guard allows them. The filter is a deliberate superset: a plain command, a pipe and a redirection pay for no process, a payload that passes it only costs one fast Node start,
-and no keyword is matched (`for`, `if`), because the description of a call is prose. A shell drops the quotes and the backslashes of a word, so `pol''icy`, `li\ne`, `"line"` and `'ci' 'policy'` run
-what `policy`, `line` and `ci policy` run, and no pattern written as a literal would see them: the filter matches the payload, then a copy of it with every quote and backslash taken off (one `tr`, a
-few milliseconds, only when the payload does not already match; plain POSIX `sh`). The characters that only the raw JSON holds (`\n`, a `&` before the closing quote) are matched on the payload. An
-ANSI-C string (`$'\x6c'ine`, `$'\154'ine`, `$'\u006c'ine`) holds no word at all in either text, so the two characters `$'` also let a payload through, and the guard decodes the escapes (`\xHH`,
-`\nnn`, `\uHHHH`, `\UHHHHHHHH`, `\cX`, `\n`…) before it reads the words: a `$'` that is not ANSI-C quoting (`grep 'x$'`) costs one Node start too. What the full test run and push patterns cost an
-ordinary command: `npm run build`, `npm install`, `npm run lint`, `npm run type-check`, `molten ci status`, `sf ci queue status` and every plain `git` call but a push (`git status`, `git log`,
-`git diff`, `git commit`, `git fetch`) and every plain `gh` call still leave before Node starts, while `npm run test:unit`, `npm run test:staged`, `npm install some-test-lib`, `npm test --help` and a
-`git push` that rewrites nothing pay for one Node start and the guard allows them: about 60 to 90 ms measured on a laptop, where a bare Node start is about 45 ms. The guard reads the lines of the
-project from the settings of its manifest and the branch checked out from a file, and loads none of the git engine of `sf workflow line`. Then it runs the CLI the project resolves:
-`node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js` when `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js` answers `agents guard --host <claude-code|codex>` through
-a dedicated entry that loads only the guard (no commander, no other command, not the ledger), so a refused call costs a Node start, tens of milliseconds, where the whole CLI takes about half a second
-to a second; any other form (`--help`, an unknown host) is the full CLI. With no CLI, or one that lacks `agents guard`, the call goes through; a CLI that lacks it exits non-zero, and the hook writes
-one line on stderr and an entry of stage `cli` in the capture error log, which `sf status` counts. A project updated to this release but reaching an older CLI is not checked for the shape of a line,
-and each call that reaches that CLI costs the full CLI: upgrade it (`sf status` says so).
+starts Node too, and the guard allows them. A payload of more than 8000 characters goes to the guard unfiltered: a shell matches a pair in a time that grows with the square of the text, and past the
+timeout of the hook the call would go through unchecked. The filter is a deliberate superset: a plain command, a pipe and a redirection pay for no process, a payload that passes it only costs one fast
+Node start, and no keyword is matched (`for`, `if`), because the description of a call is prose. A shell drops the quotes and the backslashes of a word, so `pol''icy`, `li\ne`, `"line"` and
+`'ci' 'policy'` run what `policy`, `line` and `ci policy` run, and no pattern written as a literal would see them: the filter matches the payload, then a copy of it with every quote and backslash
+taken off (one `tr`, a few milliseconds, only when the payload does not already match; plain POSIX `sh`). The characters that only the raw JSON holds (`\n`, a `&` before the closing quote) are matched
+on the payload. An ANSI-C string (`$'\x6c'ine`, `$'\154'ine`, `$'\u006c'ine`) holds no word at all in either text, so the two characters `$'` also let a payload through, and the guard decodes the
+escapes (`\xHH`, `\nnn`, `\uHHHH`, `\UHHHHHHHH`, `\cX`, `\n`…) before it reads the words: a `$'` that is not ANSI-C quoting (`grep 'x$'`) costs one Node start too. What the full test run and push
+patterns cost an ordinary command: `npm run build`, `npm install`, `npm run lint`, `npm run type-check`, `molten ci status`, `sf ci queue status` and every plain `git` call but a push (`git status`,
+`git log`, `git diff`, `git commit`, `git fetch`) and every plain `gh` call still leave before Node starts, while `npm run test:unit`, `npm run test:staged`, `npm install some-test-lib`,
+`npm test --help` and a `git push` that rewrites nothing pay for one Node start and the guard allows them: about 60 to 90 ms measured on a laptop, where a bare Node start is about 45 ms. The guard
+reads the lines of the project from the settings of its manifest and the branch checked out from a file, and loads none of the git engine of `sf workflow line`. Then it runs the CLI the project
+resolves: `node_modules/.bin/saasfoundryai`, then this repository's own `bin/sf.js` when `dist/` is built, then `saasfoundryai` on the PATH. `bin/sf.js` answers
+`agents guard --host <claude-code|codex>` through a dedicated entry that loads only the guard (no commander, no other command, not the ledger), so a refused call costs a Node start, tens of
+milliseconds, where the whole CLI takes about half a second to a second; any other form (`--help`, an unknown host) is the full CLI. With no CLI, or one that lacks `agents guard`, the call goes
+through; a CLI that lacks it exits non-zero, and the hook writes one line on stderr and an entry of stage `cli` in the capture error log, which `sf status` counts. A project updated to this release
+but reaching an older CLI is not checked for the shape of a line, and each call that reaches that CLI costs the full CLI: upgrade it (`sf status` says so).
 
 **Limits, stated plainly.** The hook is a guardrail against the ordinary path the refusals used to teach, not a security boundary.
 
