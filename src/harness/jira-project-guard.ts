@@ -21,7 +21,7 @@ export interface ReadCommand {
 const TERMINAL_MAKERS = new Set(['script', 'expect', 'autoexpect', 'unbuffer', 'socat', 'tmux', 'screen', 'zellij', 'dtach', 'abduco', 'ttyd', 'faketty', 'winpty', 'zpty'])
 /** These make one when they are asked to: `ssh -tt`, `docker exec -it`, `podman run --tty`. */
 const TERMINAL_ON_DEMAND = new Set(['ssh', 'docker', 'podman'])
-const ASKS_TERMINAL = /^(?:-[A-Za-z]*t[A-Za-z]*|--tty(?:=true)?)$/
+const asksTerminal = (word: string): boolean => word === '--tty' || word === '--tty=true' || (/^-[A-Za-z]+$/.test(word) && word.includes('t'))
 /** An interpreter makes one through a module: `pty` and `pexpect` in Python, `node-pty`, `IO::Pty` and `Expect` in Perl, `PTY` in Ruby. */
 const INTERPRETER = /^(?:python|pypy|node|bun|deno|tsx|ts-node|perl|ruby|php|lua|tclsh|wish)[0-9.]*$/i
 const TERMINAL_MODULE = /(?:^|[^A-Za-z])(?:pty|openpty|forkpty|ptyprocess|pexpect)(?![A-Za-z])/i
@@ -65,7 +65,7 @@ function namesUse({ words, bodies }: ReadCommand): boolean {
 function makesTerminal({ words, bodies }: ReadCommand, wrappers: ReadonlySet<string>): boolean {
   const program = basename(words[0] ?? '')
   if (TERMINAL_MAKERS.has(program)) return true
-  if (TERMINAL_ON_DEMAND.has(program)) return words.some((word) => ASKS_TERMINAL.test(word))
+  if (TERMINAL_ON_DEMAND.has(program)) return words.some(asksTerminal)
   if (wrappers.has(program) && words.some((word) => TERMINAL_MAKERS.has(basename(word)))) return true
   return INTERPRETER.test(program) && [...words, ...bodies].some((text) => TERMINAL_MODULE.test(text) || EXPECT_MODULE.test(text))
 }
