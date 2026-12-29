@@ -164,11 +164,11 @@ describe('the ticket tool of a project, through its scripts (#1523)', () => {
       expect(await box.board().capabilities()).toEqual({ ok: false, reason: 'missing-capability', missing: ['close-duplicate'] })
     })
 
-    // It creates tickets (#1579), and cannot tell yet whether one exists for the same advisories
-    it('is not ready with the Jira adapter, which lacks the search', async () => {
+    // It creates tickets and searches them (#1579), and cannot fold a duplicate yet
+    it('is not ready with the Jira adapter, which cannot close a duplicate', async () => {
       const real = execFileSync('/bin/bash', [path.join(REPO_ROOT, 'scaffolds/skills-templates/tools/jira/jira-cli.sh'), 'capabilities'], { encoding: 'utf8' })
       box.installAdapter('jira', `#!/bin/bash\n${stubDeclares(JSON.parse(real) as ReturnType<typeof githubContract>)}exit 1\n`)
-      expect(await box.board('jira').capabilities()).toEqual({ ok: false, reason: 'missing-capability', missing: ['find-tickets', 'close-duplicate'] })
+      expect(await box.board('jira').capabilities()).toEqual({ ok: false, reason: 'missing-capability', missing: ['close-duplicate'] })
     })
 
     it.each(['linear', 'notion'])('says %s declares no contract: it ships no capabilities command, so nothing is created', async (tool) => {
