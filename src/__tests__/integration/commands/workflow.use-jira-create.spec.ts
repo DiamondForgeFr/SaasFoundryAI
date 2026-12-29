@@ -296,7 +296,7 @@ describe('nobody else creates a project', () => {
 
 describe('what can be refused is refused before the first write in Jira', () => {
   it.each<[string, () => void, string, number]>([
-    ['a project with no daily account', () => projectWith({}, { skillsAccounts: {} }), 'sf tools use jira', 2],
+    ['a project with no daily account', () => projectWith({}, { skillsAccounts: {} }), 'names no Jira account for the daily work', 2],
     ['a commit pattern the key cannot go in', () => projectWith({ commitFormat: { pattern: 4 } }), 'commitFormat.pattern is not a text', 2],
     ['an app whose manifest is broken', () => brokenApp(), 'is not valid JSON', 2],
     ['a folder that cannot be written', () => chmodSync(s.project, 0o555), 'could not record a new Jira project', 1]
