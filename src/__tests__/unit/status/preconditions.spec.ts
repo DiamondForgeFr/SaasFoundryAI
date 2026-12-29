@@ -445,7 +445,8 @@ describe('runtime preconditions (#587)', () => {
       const p = find({ manifest: generated('multirepo') }, 'database')
 
       expect(p?.status).toBe('skip')
-      expect(p?.details).toContain('Not checked')
+      // An option that exists: the database is asked unless --no-network is given
+      expect(p?.details).toBe('Not checked (run `sf status` without --no-network)')
     })
 
     it('fails on the port the project actually chose, not on 5435 by assumption', () => {

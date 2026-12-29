@@ -300,7 +300,7 @@ function checkDatabase(report: StatusReport): Precondition {
   // Unreached is not unreachable. Under --no-network the honest answer is that nobody asked,
   // which is the distinction recap.sh already draws for the SRS and the board.
   if (!report.database) {
-    return { name: 'database', description, status: 'skip', details: 'Not checked (use --check-network)' }
+    return { name: 'database', description, status: 'skip', details: 'Not checked (run `sf status` without --no-network)' }
   }
 
   if (report.database.reachable) {
