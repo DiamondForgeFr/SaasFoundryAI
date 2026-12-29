@@ -174,7 +174,7 @@ export const REASON_SENTENCES: Readonly<Record<UnsupportedReason | RefusedReason
   'ambiguous-block':
     'A ticket holds the marker of one of these advisories without one generated block that this command can read (it holds two, or the markers of a block are damaged), so this run cannot tell which text to rewrite, and it does not create a second ticket beside it: repair that ticket by hand.',
   'ticket-locked':
-    'The ticket of this blocker holds what the ticket tool cannot write again (an image, a mention, a panel, or marks of Markdown typed by hand), and rewriting its description would destroy it: add what this run says to the ticket by hand, or take that content out of its description and run the command again.',
+    'The description of this ticket holds what the ticket tool cannot write again, and rewriting it would destroy that: add what this run says to the ticket by hand, or take that content out of its description and run the command again.',
   'untrusted-account':
     'The account this command runs as cannot be relied on to find its own tickets again: the repository does not report it as someone who can write to it, or it could not be told (a token of an app has no account, or reading the account failed), so a ticket created now would not be found by the next run, and one more would follow for every pull request. Run it as an account that can write to the repository, and nothing is created until then.',
   'ticket-gate':
@@ -184,6 +184,34 @@ export const REASON_SENTENCES: Readonly<Record<UnsupportedReason | RefusedReason
     'The ticket tool could not be searched or read, or could not say whether the author of a ticket this run was about to write to is allowed to write to the repository: run the command again.',
   'create-failed': 'The ticket could not be created: run the command again.',
   'write-failed': 'A ticket could not be updated or closed, or did not hold what was written, or was closed while this run was writing to it: run the command again.'
+}
+
+/** `search-incomplete` on a tool whose search is late (`TicketBoard.late`): there it is not the number of tickets that stops a run. */
+export const LATE_SEARCH_SENTENCE =
+  'The ticket tool could not say that its search gave every open ticket, most often because an earlier creation got no answer and its search may not name that ticket yet: a ticket for these advisories could be missing from the answer. Wait some minutes, then run the command again.'
+
+/** What the adapter of a key tool calls the content it cannot write again (`bodyLocked`), in words. Another name it may give is not repeated. */
+const LOCKED_KINDS: Readonly<Record<string, string>> = {
+  media: 'an image or a file',
+  card: 'a smart link',
+  table: 'a table',
+  date: 'a date',
+  status: 'a status',
+  mention: 'a mention',
+  panel: 'a panel',
+  emoji: 'an emoji of the site',
+  tasks: 'a task list',
+  decisions: 'a decision list',
+  expand: 'an expand',
+  layout: 'columns',
+  extension: 'a macro',
+  markdown: 'marks of Markdown typed by hand'
+}
+
+/** The sentence that names what locks a ticket. */
+export function lockedSentence(kinds: readonly string[]): string {
+  const words = [...new Set(kinds.map((kind) => (Object.keys(LOCKED_KINDS).includes(kind) ? LOCKED_KINDS[kind] : 'something the tool does not know')))]
+  return words.length === 0 ? '' : ` It holds: ${words.join(', ')}.`
 }
 
 /** What a creation says when its call was cut before it said whether the ticket exists, and the search did not return it: the ticket may exist. */

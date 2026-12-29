@@ -44,9 +44,9 @@ jira_now() {
   [[ "$_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
 }
 
-# Nine lines: the status Jira holds ("" when the workflow does not map it), its id, the drift, what the drift is told with, what to do ("held", the id of
+# Ten lines: the status Jira holds ("" when the workflow does not map it), its id, the drift, what the drift is told with, what to do ("held", the id of
 # the transition to send, "by <id of a status>", "asks" or "none"), what each transition asks for, the name of the target as JSON, whether the ticket is OPEN
-# or CLOSED, and the reason a closed one has.
+# or CLOSED, the reason a closed one has, and the date of its last change when it was asked for.
 # A transition is chosen by the id of the status it leads to: names are translated, and none is printed. The lowest id, so that two runs do the same.
 # `$steps` are the ids of the statuses the ticket may go through when nothing leads to the target from where it is (jira_steps).
 # shellcheck disable=SC2016
@@ -66,7 +66,8 @@ JIRA_MOVE_JQ="$JIRA_DRIFT_JQ"'
       ([$ways[] | select(.asks != null) | "\(.id) (\(.asks | join(", ")))"] | join(", ")),
       (logical_status($target) | tojson),
       .status.state,
-      (closed_as(.status.state; $held; $record) // "") ]
+      (closed_as(.status.state; $held; $record) // ""),
+      (if .updated then .updated + "/" + ($record.at // "-") else "" end) ]
   | join("\n")'
 
 # jira_held <status> <id>: the status Jira holds, for a message
@@ -117,12 +118,14 @@ jira_move_to() {
   if [[ -n "${_went:-}" ]]; then
     unsent="Nothing more was sent." unrecorded="Only its move to '$_went' was recorded." also="this last move was not recorded." first=" after its move to '$_went', which is recorded"
   fi
-  local key="$1" target="$2" name="$3" held held_id drift was way asks json state closed why code _at at step again needs
+  local key="$1" target="$2" name="$3" held held_id drift was way asks json state closed updated why code _at at step again needs
   jira_now || jira_die "the date cannot be read, so the move could not be recorded. $unsent"
   at="$_at" again="$JIRA_DIE_AGAIN" needs="$JIRA_DIE_NEEDS"
   _held_reason=''
 
-  jira_issue "$key" status sf.workflow "$JIRA_MAPPING as \$mapping | \"$target\" as \$target | $_steps as \$steps | $JIRA_MOVE_JQ" transitions
+  # A duplicate (_of) is judged again before each move, on the last reads: the other ticket, then this one
+  [[ -z "${_of:-}" ]] || jira_other_open
+  jira_issue "$key" "status${_of:+,updated}" sf.workflow "$JIRA_MAPPING as \$mapping | \"$target\" as \$target | $_steps as \$steps | $JIRA_MOVE_JQ" transitions
   {
     IFS= read -r held
     IFS= read -r held_id
@@ -133,9 +136,19 @@ jira_move_to() {
     IFS= read -r json
     IFS= read -r state
     IFS= read -r closed
+    IFS= read -r updated
   } < <(printf '%s\n' "$JIRA_ANSWER")
 
-  if [[ "$drift" != none ]]; then
+  if [[ -n "${_of:-}" ]]; then
+    if [[ "$held_id" != "$_expected" ]]; then
+      JIRA_DIE_OUTCOME='' JIRA_DIE_AGAIN='' JIRA_DIE_NOTE="The comment that names $_of is on $key: take it out in Jira if $key goes on."
+      jira_die "$key is at $(jira_held "$held" "$held_id") now: somebody moved it while it was being closed, so it is not closed. $unsent"
+    fi
+    [[ -z "$_ours" ]] || jira_closing_keep "$held_id" "$updated"
+  fi
+
+  # Where this command put the ticket itself (_ours) is no move of somebody else
+  if [[ "$drift" != none && -z "${_ours:-}" ]]; then
     if [[ "$drift" == moved ]]; then
       why="$key was moved outside the workflow: Jira holds $(jira_held "$held" "$held_id")$was. No guard saw it."
     else
@@ -157,7 +170,7 @@ jira_move_to() {
         || jira_die "the way of $key to '$name' could not be read (jq failed). $unsent"
       printf "Notice: Jira offers no transition from %s to '%s': %s goes by '%s'.\n" "$(jira_held "$held" "$held_id")" "$name" "$key" "$way" >&2
       jira_move_by "$step" "$way"
-      _went="$way"
+      _went="$way" _expected="$step" _ours=yes
       JIRA_DIE_OUTCOME="$key was not moved to '$name': it is at '$way' now, and that move is recorded." JIRA_DIE_NOTE='' JIRA_DIE_AGAIN="$again" JIRA_DIE_NEEDS="$needs"
       jira_move_to "$key" "$target" "$name"
       return
@@ -186,8 +199,8 @@ jira_move_to() {
       fi
       [[ "$code" -eq 0 ]] || printf 'Notice: Jira did not confirm the move (%s). %s is read again.\n' "${why:-no answer}" "$key" >&2
 
-      jira_issue "$key" status '' "$JIRA_MAPPING as \$mapping | $JIRA_DRIFT_JQ logical_status(.status.id) + \"\\n\" + .status.id"
-      held="${JIRA_ANSWER%%$'\n'*}" held_id="${JIRA_ANSWER#*$'\n'}"
+      jira_issue "$key" "status${_of:+,updated}" "${_of:+sf.workflow}" "$JIRA_MAPPING as \$mapping | $JIRA_DRIFT_JQ logical_status(.status.id) + \"\\n\" + .status.id + \"\\n\" + (if .updated then .updated + \"/\" + ((.properties[\"sf.workflow\"] | record).at // \"-\") else \"\" end)"
+      { IFS= read -r held; IFS= read -r held_id; IFS= read -r updated; } < <(printf '%s\n' "$JIRA_ANSWER")
       if [[ "$held_id" != "$target" ]]; then
         JIRA_DIE_OUTCOME=''
         [[ "$code" -eq 0 ]] || jira_die "it is not known whether $key was moved to '$name': Jira holds $(jira_held "$held" "$held_id") now. $unrecorded"
@@ -195,6 +208,8 @@ jira_move_to() {
         [[ -n "$_reason" ]] || JIRA_DIE_AGAIN="run, for the status it should have: $JIRA_WORKFLOW_CLI update-status $key \"<status>\""
         jira_die "$key was sent to '$name' and Jira holds $(jira_held "$held" "$held_id"): another move, or an automation. $unrecorded"
       fi
+      # Before the record, which may fail: a run after this one then knows whose move it was
+      [[ -z "${_of:-}" ]] || jira_closing_keep "$held_id" "$updated"
       ;;
   esac
 
@@ -293,21 +308,73 @@ jira_close_as() {
   esac
 }
 
-# Two lines, of the ticket to close: whether it may be ("new", "duplicate" for one closed that way already, "closed", or "moved"), and its status for a message
+# What this clone did of a closing as a duplicate (_ticket, of _of) that may be cut: one line, "<other ticket> <status id> <date>", in a file for the ticket. The
+# status is the one Jira was read back at after the move, and the date the last change of the ticket at that moment, with the one of its record. All the same
+# later: nobody changed the ticket since, so its status is the work of the run that was cut. One change is enough to make it somebody else's. Nothing on the
+# ticket itself could tell: the token is the one of a person, who moves tickets too.
+# Sets _closing to that file, or returns 1.
+jira_closing_file() {
+  local _recent
+  jira_recent_file && _closing="${_recent%/*}/jira-closing/$_ticket"
+}
+
+# jira_closing_keep <status id> <date>. A clone that cannot be written keeps nothing: the run after a cut then refuses, which loses nothing
+jira_closing_keep() {
+  local _closing
+  [[ -n "$2" ]] && jira_closing_file && mkdir -p "${_closing%/*}" 2>/dev/null || return 0
+  (umask 077; printf '%s %s %s\n' "$_of" "$1" "$2" >"$_closing") 2>/dev/null || rm -f "$_closing" 2>/dev/null || :
+}
+
+# jira_closing_ours <status id> <date>: whether the run that was cut left the ticket there
+jira_closing_ours() {
+  local _closing
+  [[ -n "$2" ]] && jira_closing_file && [[ -f "$_closing" ]] && [[ "$(cat "$_closing" 2>/dev/null)" == "$_of $1 $2" ]]
+}
+
+jira_closing_forget() {
+  local _closing
+  ! jira_closing_file || rm -f "$_closing" 2>/dev/null || :
+}
+
+# The other ticket is read, and the script ends when it is closed: _ticket is then the only open one. Its words say what was sent before.
+jira_other_open() {
+  local note="$JIRA_DIE_NOTE" sent="Nothing was sent."
+  [[ -z "$_commented" ]] || sent="Nothing more was sent."
+  jira_issue "$_of" status '' '.status.state'
+  JIRA_DIE_NOTE="$note"
+  [[ "$JIRA_ANSWER" != OPEN ]] || return 0
+  [[ "$JIRA_ANSWER" == CLOSED ]] || jira_die "the answer about $_of could not be used. $sent"
+  JIRA_DIE_OUTCOME='' JIRA_DIE_AGAIN='' JIRA_DIE_NOTE=''
+  [[ -z "$_commented" ]] || JIRA_DIE_NOTE="The comment that names $_of is on $_ticket: take it out in Jira."
+  if [[ "$_expected" == "$_target" ]]; then
+    JIRA_DIE_NOTE="Reopen one of the two in Jira."
+    jira_die "$_of is closed, and so is $_ticket, which an earlier run closed as its duplicate. $sent" "$JIRA_LEFT_CODE"
+  fi
+  [[ -z "$_ours" ]] || JIRA_DIE_NOTE+="${JIRA_DIE_NOTE:+ }Move $_ticket back to '$_first' in Jira: this command had moved it."
+  jira_die "$_of is closed, so $_ticket is the only open one and stays open. $sent" "$JIRA_LEFT_CODE"
+}
+
+# Four lines, of the ticket to close: whether it may be ("new", "duplicate" for one closed that way already, "closed", or "moved"), its status for a message, the
+# id of that status, and the date of its last change, with the one of its record
 # shellcheck disable=SC2016
 JIRA_DUPLICATE_JQ="$JIRA_DRIFT_JQ"'
   logical_status(.status.id) as $held
   | (.properties["sf.workflow"] | record) as $record
   | (if .status.state == "CLOSED" then (if closed_as(.status.state; $held; $record) == "duplicate" then "duplicate" else "closed" end)
       elif .status.id == $mapping.statuses[0].id then "new" else "moved" end)
-    + "\n" + (if $held == "" then "a status the workflow does not map (\(.status.id))" else "\u0027\($held)\u0027" end)'
+    + "\n" + (if $held == "" then "a status the workflow does not map (\(.status.id))" else "\u0027\($held)\u0027" end)
+    + "\n" + .status.id + "\n" + .updated + "/" + ($record.at // "-")'
 
 # `close-duplicate`: what `sf security ticket` does of the ticket it created, when another run created one first. No guard runs for it, so it only closes a
-# ticket nobody started, in the first status of the workflow, and only while the other one is open: of two tickets, one is left.
-# The comment goes first: a ticket that is closed names the other one. Run again after a stop, it is not posted twice.
+# ticket nobody started, in the first status of the workflow, and only while the other one is open: of two tickets, one is left. Both are read again just before
+# each move, and what somebody does between those reads and the move is not seen: Jira has no move on a condition.
+# The comment goes first: a ticket that is closed names the other one. Run again after a stop, it is not posted twice, and a closing this clone left halfway is
+# finished (jira_closing_ours).
 jira_close_duplicate() {
   local usage='usage: jira-cli.sh close-duplicate <ticket> --of <ticket> [--comment <text>]'
-  local ticket="${1:-}" of='' comment='' has_comment='' held said='a duplicate' _body='' _target='' _name='' _reason=duplicate _steps='[]' _held_reason=''
+  local ticket="${1:-}" of='' comment='' has_comment='' found held held_id updated said='a duplicate' _body='' _target='' _name='' _reason=duplicate _steps='[]' _held_reason=''
+  # _expected is the status the ticket must still have when it is moved, and _ours says that this command put it there, in this run or in one that was cut
+  local _ticket _of='' _expected='' _ours='' _commented='' _first
   [[ $# -gt 0 ]] && shift
   while [[ $# -gt 0 ]]; do
     [[ $# -ge 2 ]] || jira_die "$usage"
@@ -333,24 +400,37 @@ jira_close_duplicate() {
   jira_own_links
 
   JIRA_LEFT_CODE=2
-  jira_issue "$ticket" status sf.workflow "$JIRA_MAPPING as \$mapping | $JIRA_DUPLICATE_JQ"
-  held="${JIRA_ANSWER#*$'\n'}"
-  case "${JIRA_ANSWER%%$'\n'*}" in
+  _ticket="$ticket" _of="$of" _first="$(printf '%s' "$JIRA_MAPPING" | jq -r '.statuses[0].logical' 2>/dev/null)"
+  jira_issue "$ticket" status,updated sf.workflow "$JIRA_MAPPING as \$mapping | $JIRA_DUPLICATE_JQ"
+  {
+    IFS= read -r found
+    IFS= read -r held
+    IFS= read -r held_id
+    IFS= read -r updated
+  } < <(printf '%s\n' "$JIRA_ANSWER")
+  _expected="$held_id"
+  case "$found" in
     new) ;;
     duplicate)
+      jira_closing_forget
       printf '%b✓ %s is already closed as a duplicate%b\n' "$GREEN" "$ticket" "$NC"
       return 0
       ;;
-    closed) jira_die "$ticket is already closed, and not as a duplicate. Nothing was sent." 2 ;;
-    moved) jira_die "$ticket is at $held: somebody works on it, or did. Only a ticket nobody started is closed as a duplicate. Nothing was sent." 2 ;;
+    closed | moved)
+      if jira_closing_ours "$held_id" "$updated"; then
+        _ours=yes
+        printf 'Notice: an earlier run was stopped after it moved %s to %s. The closing is finished now.\n' "$ticket" "$held" >&2
+      elif [[ "$found" == closed ]]; then
+        JIRA_DIE_NOTE="If it was closed as the duplicate of $of by a run that was stopped, move it back to '$_first' in Jira, then run the same command again. Otherwise leave it."
+        jira_die "$ticket is already closed, and not as a duplicate. Nothing was sent." 2
+      else
+        JIRA_DIE_NOTE="If nobody works on it (a run that was stopped can leave it there), move it back to '$_first' in Jira, then run the same command again. Otherwise leave it open, and see with that person."
+        jira_die "$ticket is at $held: somebody works on it, or did. Only a ticket nobody started is closed as a duplicate. Nothing was sent." 2
+      fi
+      ;;
     *) jira_die "the answer about $ticket could not be used. Nothing was sent." ;;
   esac
-  jira_issue "$of" status '' '.status.state'
-  case "$JIRA_ANSWER" in
-    OPEN) ;;
-    CLOSED) jira_die "$of is closed, so $ticket is the only open one and stays open. Nothing was sent." 2 ;;
-    *) jira_die "the answer about $of could not be used. Nothing was sent." ;;
-  esac
+  jira_other_open
   JIRA_LEFT_CODE=1
 
   JIRA_DIE_AGAIN="run the same command again: the comment is not posted twice."
@@ -367,8 +447,9 @@ jira_close_duplicate() {
       ;;
     *) jira_die "the comments of $ticket could not be compared (jq failed). Nothing was sent." ;;
   esac
-  JIRA_DIE_OUTCOME='' JIRA_DIE_NOTE="The comment that names $of is on $ticket."
+  JIRA_DIE_OUTCOME='' JIRA_DIE_NOTE="The comment that names $of is on $ticket." _commented=yes
   jira_close_as "$ticket"
+  jira_closing_forget
   printf '%b✓ %s closed as a duplicate of %s%b\n' "$GREEN" "$ticket" "$of" "$NC"
 }
 

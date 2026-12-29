@@ -33,8 +33,8 @@ export interface TicketWrite<Added> {
   saved?(): void
   /** Nobody can say whether a body was saved. */
   uncertain?(): void
-  /** What to throw when the tool cannot hold the merged body, or cannot write this ticket without destroying what a person put in it. Nothing was sent. */
-  refuse(reason: 'too-large' | 'locked'): Error
+  /** What to throw when the tool cannot hold the merged body, or cannot write this ticket without destroying what a person put in it (`kinds`). Nothing was sent. */
+  refuse(reason: 'too-large' | 'locked', kinds?: string[]): Error
 }
 
 export interface WriteContext {
@@ -57,22 +57,31 @@ export async function writeTicket<Added>(write: TicketWrite<Added>, context: Wri
   const { number } = write
   let first: { added: Added } | null = null
   let wrote = false
+  let unsure = false
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
     const current = write.accept(await board.read(number))
     const merged = write.merge(current.body)
     first ??= { added: merged.added }
-    if (!merged.changed) return { ticket: current, added: first.added, wrote }
+    if (!merged.changed) {
+      // the write that got no answer was made
+      if (unsure && !wrote) write.saved?.()
+      return { ticket: current, added: first.added, wrote: wrote || unsure }
+    }
     if ((await board.held(merged.body)) === null) throw write.refuse('too-large')
 
     try {
       await board.edit(number, merged.body, current.body)
     } catch (error) {
       if (!(error instanceof BoardError)) throw error
-      if (error.detail.locked === true) throw write.refuse('locked')
+      if (error.detail.locked !== undefined) throw write.refuse('locked', error.detail.locked)
       // somebody saved the ticket since it was read, and nothing was sent: what they wrote is read, and merged into
       if (error.detail.changed === true) continue
-      if (error.detail.uncertain === true) write.uncertain?.()
-      throw error
+      if (error.detail.uncertain !== true) throw error
+      // the ticket says whether the text is there. One that arrives after that read changes the ticket, and the next write is then refused as `changed`
+      unsure = true
+      write.uncertain?.()
+      await context.sleep(SETTLE_MS)
+      continue
     }
     wrote = true
     write.saved?.()

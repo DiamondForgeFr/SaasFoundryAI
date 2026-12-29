@@ -456,25 +456,25 @@ output, have `<`, `>`, `|`, a backslash and a backtick replaced, and are written
 | `refused`      | `2`  | A rule of the command says no: nothing was created, and the message says when a ticket was written before the rule applied |
 | `failed`       | `1`  | A call to the ticket tool failed: the message says which ticket was created or written before it                           |
 
-| `reason`                | Outcome       | Why                                                                                                                                                            |
-| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no-ticket-tool`        | `unsupported` | The project has no ticket tool (`workflow.tool`), or `none`                                                                                                    |
-| `adapter-not-installed` | `unsupported` | The adapter of the ticket tool, or the workflow script that applies the rules of ticket creation, is not installed: run `sf update`                            |
-| `no-contract`           | `unsupported` | The adapter declares no contract: it has no `capabilities` command                                                                                             |
-| `adapter-unreadable`    | `unsupported` | The adapter declares a contract this command cannot read                                                                                                       |
-| `missing-capability`    | `unsupported` | The adapter does not declare `find-or-create`, or a ticket command the flow sends                                                                              |
-| `search-incomplete`     | `refused`     | The ticket tool lists more open issues than the command reads (forty pages of a hundred): the ticket looked for could be in the rest                           |
-| `invalid-advisory`      | `refused`     | An advisory of the report has an id that is not an advisory id                                                                                                 |
-| `too-many-advisories`   | `refused`     | More advisories than one ticket holds (200), or a body that would be too large for the ticket tool                                                             |
-| `ticket-full`           | `refused`     | The ticket to reuse cannot hold what this run would add                                                                                                        |
-| `ambiguous-block`       | `refused`     | A ticket holds the marker of an advisory and no one generated block the command can read (two, or damaged): no ticket is created beside it                     |
-| `ticket-locked`         | `refused`     | Jira only: the description of the ticket holds what cannot be written again (an image, a mention, a panel). Nothing is written, and no other ticket is created |
-| `untrusted-account`     | `refused`     | The account of the command cannot be told, or a ticket it created for these advisories exists and the repository does not believe its author                   |
-| `ticket-gate`           | `refused`     | The rules of ticket creation refused the bug (the SRS ticket gate): the developer decides, and running it again changes nothing                                |
-| `milestone-unreadable`  | `refused`     | The milestone being prepared could not be read: it is not a project that has none, so no ticket is created                                                     |
-| `search-failed`         | `failed`      | The ticket tool could not be searched, a ticket could not be read, or the permission of the author of a ticket to write to is unknown                          |
-| `create-failed`         | `failed`      | The ticket could not be created, or its creation did not answer and the search does not return it: it may exist (the message says)                             |
-| `write-failed`          | `failed`      | A ticket could not be updated or closed, did not hold what was written after three tries, or was closed while this run wrote to it                             |
+| `reason`                | Outcome       | Why                                                                                                                                                                                                                                                                                                      |
+| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-ticket-tool`        | `unsupported` | The project has no ticket tool (`workflow.tool`), or `none`                                                                                                                                                                                                                                              |
+| `adapter-not-installed` | `unsupported` | The adapter of the ticket tool, or the workflow script that applies the rules of ticket creation, is not installed: run `sf update`                                                                                                                                                                      |
+| `no-contract`           | `unsupported` | The adapter declares no contract: it has no `capabilities` command                                                                                                                                                                                                                                       |
+| `adapter-unreadable`    | `unsupported` | The adapter declares a contract this command cannot read                                                                                                                                                                                                                                                 |
+| `missing-capability`    | `unsupported` | The adapter does not declare `find-or-create`, or a ticket command the flow sends                                                                                                                                                                                                                        |
+| `search-incomplete`     | `refused`     | The ticket looked for could be missing from the answer of the ticket tool. On GitHub: it lists more open issues than the command reads (forty pages of a hundred). On Jira: most often, an earlier creation got no answer and the search may not name that ticket yet; wait some minutes, then run again |
+| `invalid-advisory`      | `refused`     | An advisory of the report has an id that is not an advisory id                                                                                                                                                                                                                                           |
+| `too-many-advisories`   | `refused`     | More advisories than one ticket holds (200), or a body that would be too large for the ticket tool                                                                                                                                                                                                       |
+| `ticket-full`           | `refused`     | The ticket to reuse cannot hold what this run would add                                                                                                                                                                                                                                                  |
+| `ambiguous-block`       | `refused`     | A ticket holds the marker of an advisory and no one generated block the command can read (two, or damaged): no ticket is created beside it                                                                                                                                                               |
+| `ticket-locked`         | `refused`     | Jira only: the description of the ticket holds what cannot be written again, and the message names it (see [on Jira](#on-jira)). Nothing is written, and no other ticket is created                                                                                                                      |
+| `untrusted-account`     | `refused`     | The account of the command cannot be told, or a ticket it created for these advisories exists and the repository does not believe its author                                                                                                                                                             |
+| `ticket-gate`           | `refused`     | The rules of ticket creation refused the bug (the SRS ticket gate): the developer decides, and running it again changes nothing                                                                                                                                                                          |
+| `milestone-unreadable`  | `refused`     | The milestone being prepared could not be read: it is not a project that has none, so no ticket is created                                                                                                                                                                                               |
+| `search-failed`         | `failed`      | The ticket tool could not be searched, a ticket could not be read, or the permission of the author of a ticket to write to is unknown                                                                                                                                                                    |
+| `create-failed`         | `failed`      | The ticket could not be created, or its creation did not answer and the search does not return it: it may exist (the message says)                                                                                                                                                                       |
+| `write-failed`          | `failed`      | A ticket could not be updated or closed, did not hold what was written after three tries, or was closed while this run wrote to it                                                                                                                                                                       |
 
 For `not-shared`, `reason` is the one of `sf security classify`, or `own`.
 
@@ -502,13 +502,19 @@ The tickets are in Jira and the pull requests stay on GitHub: a ticket is a key 
 `Resolves PROJ-41` does. The decisions are the ones above, with these differences:
 
 - **Whose tickets count.** Jira gives no right to write for each author. The ticket of any Atlassian account counts, and the one of a customer of a service desk does not.
-- **The search can be late.** Jira's search names a new ticket after some seconds, sometimes later. The tickets this clone created in the last hour are always found. A ticket that a colleague's run
-  created a moment before can be missed: the command then waits for its own ticket to be in the search, looks again, and keeps the earlier of the two. When the search is not up to date after 30
-  seconds, a warning says that it could not check. Two tickets can then stay open: the next run uses the earlier one and names the other in `others`.
-- **What a person writes is not overwritten.** The command reads the ticket again just before it writes, and starts over when somebody changed it. A description with an image, a mention or a panel is
-  not rewritten (`ticket-locked`): add what the message says by hand, or move that content to a comment and run the command again.
+- **The search can be late.** Jira's search names a new ticket after some seconds, sometimes later. The tickets this clone created in the last hour are always found. After a creation, the command
+  waits until the search names its own ticket, asks once more 5 seconds later, and keeps the earlier ticket when another run created one. This makes a double unlikely, not impossible: the search can
+  name your ticket before the one a colleague's run created just before, and nothing tells the command then. When the search does not name its own ticket within 30 seconds, a warning says that it
+  could not check. Two tickets can then stay open: the next run uses the earlier one and names the other in `others`.
+- **What a person writes around the block is kept.** The command reads the ticket again just before it writes, and starts over when somebody changed it. Two texts can still be lost: one typed
+  **between the two markers**, which the next write removes without a warning, and one saved in the instant between that last read and the write.
+- **Some content locks a description.** The command does not rewrite a description that holds an image or a file, a smart link (Jira's editor makes one of an address you paste), a table, a date, a
+  status, a mention, a panel, an emoji of the site, a task or decision list, an expand, columns or a macro (`ticket-locked`, and the message names what it found): add what the message says by hand, or
+  move that content to a comment and run the command again.
 - **A duplicate** gets a comment and moves to Done, through the statuses in between when the workflow has no direct transition. The reason is in the record of that move, and the Jira resolution is not
-  written. A ticket somebody already started is never closed.
+  written. The command closes only a ticket that nobody started, while the other one is open. It reads both again just before each move; somebody who starts the ticket, or closes the other one, in the
+  instant between that read and the move is not seen. When it stops there, it says what it sent and what to undo. `jira-cli.sh close-duplicate`, run again in the same clone, finishes a closing that
+  was cut, unless the ticket changed since: it then says what to do by hand.
 - **No milestone** is set: `milestone` is `null`, and a warning says so.
 
 ### The answer
@@ -696,42 +702,42 @@ Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write 
 | `unsupported` | `2`  | both     | The forge or the ticket tool cannot do it                   |
 | `failed`      | `1`  | both     | A call failed                                               |
 
-| `reason`                | Outcome       | Why                                                                                                        |
-| ----------------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
-| `fix-closed`            | `not-ready`   | The fix is closed without a merge                                                                          |
-| `fix-draft`             | `not-ready`   | The fix is still a draft: `ready-pr` comes first                                                           |
-| `fix-conflicting`       | `not-ready`   | The fix conflicts with its base                                                                            |
-| `mergeability-unknown`  | `not-ready`   | GitHub has not computed yet whether it can be merged: run the command again                                |
-| `scan-not-run`          | `not-ready`   | A declared scan check has no verdict on its head                                                           |
-| `scan-pending`          | `not-ready`   | The scan is still running on its head                                                                      |
-| `scan-red`              | `not-ready`   | The scan fails on its head                                                                                 |
-| `gate-red`              | `not-ready`   | The check `ready-pr` applies is not green: `workflow-cli.sh local-ci-gate` says why                        |
-| `gate-unavailable`      | `not-ready`   | That check cannot run here (a delegated worktree, no workflow script)                                      |
-| `head-moved`            | `not-ready`   | The fix was pushed while it was read                                                                       |
-| `base-changed`          | `not-ready`   | The fix was retargeted to another base while it was read                                                   |
-| `no-scan-declared`      | `refused`     | The project declares no dependency scan                                                                    |
-| `declaration-invalid`   | `refused`     | The declaration of the scan is not usable                                                                  |
-| `no-report-declared`    | `refused`     | It names no report, so nothing can say what blocks a pull request                                          |
-| `not-a-blocker-ticket`  | `refused`     | The ticket holds no block of a shared blocker                                                              |
-| `ticket-not-believed`   | `refused`     | Its author cannot write to the repository                                                                  |
-| `ambiguous-block`       | `refused`     | It holds two generated blocks of the same kind                                                             |
-| `ticket-locked`         | `refused`     | Jira only: the description of the ticket holds what cannot be written again (an image, a mention, a panel) |
-| `not-the-fix`           | `refused`     | Neither the branch of `--fix` nor a closing keyword of it names the ticket                                 |
-| `fix-from-fork`         | `refused`     | `--fix` comes from a fork                                                                                  |
-| `record-too-large`      | `refused`     | The record does not fit in the body of the ticket                                                          |
-| `unsupported-forge`     | `unsupported` | The `origin` remote names no GitHub repository                                                             |
-| `no-ticket-tool`        | `unsupported` | The project has no ticket tool                                                                             |
-| `adapter-not-installed` | `unsupported` | The adapter of the ticket tool is not installed: run `sf update`                                           |
-| `no-contract`           | `unsupported` | The adapter declares no contract (Linear and Notion today)                                                 |
-| `adapter-unreadable`    | `unsupported` | The adapter declares a contract this command cannot read                                                   |
-| `missing-capability`    | `unsupported` | The adapter lacks a command the flow sends, the same ones as `sf security ticket`                          |
-| `gh-missing`            | `failed`      | The GitHub CLI (`gh`) is not installed                                                                     |
-| `no-access`             | `failed`      | GitHub refused a read, or the pull request is not there                                                    |
-| `rate-limited`          | `failed`      | GitHub rate limit reached                                                                                  |
-| `no-network`            | `failed`      | GitHub could not be reached                                                                                |
-| `forge-error`           | `failed`      | GitHub answered something that could not be read                                                           |
-| `ticket-read-failed`    | `failed`      | The ticket could not be read                                                                               |
-| `ticket-write-failed`   | `failed`      | The record could not be written; the answer still holds what was read                                      |
+| `reason`                | Outcome       | Why                                                                                                                                                                                 |
+| ----------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fix-closed`            | `not-ready`   | The fix is closed without a merge                                                                                                                                                   |
+| `fix-draft`             | `not-ready`   | The fix is still a draft: `ready-pr` comes first                                                                                                                                    |
+| `fix-conflicting`       | `not-ready`   | The fix conflicts with its base                                                                                                                                                     |
+| `mergeability-unknown`  | `not-ready`   | GitHub has not computed yet whether it can be merged: run the command again                                                                                                         |
+| `scan-not-run`          | `not-ready`   | A declared scan check has no verdict on its head                                                                                                                                    |
+| `scan-pending`          | `not-ready`   | The scan is still running on its head                                                                                                                                               |
+| `scan-red`              | `not-ready`   | The scan fails on its head                                                                                                                                                          |
+| `gate-red`              | `not-ready`   | The check `ready-pr` applies is not green: `workflow-cli.sh local-ci-gate` says why                                                                                                 |
+| `gate-unavailable`      | `not-ready`   | That check cannot run here (a delegated worktree, no workflow script)                                                                                                               |
+| `head-moved`            | `not-ready`   | The fix was pushed while it was read                                                                                                                                                |
+| `base-changed`          | `not-ready`   | The fix was retargeted to another base while it was read                                                                                                                            |
+| `no-scan-declared`      | `refused`     | The project declares no dependency scan                                                                                                                                             |
+| `declaration-invalid`   | `refused`     | The declaration of the scan is not usable                                                                                                                                           |
+| `no-report-declared`    | `refused`     | It names no report, so nothing can say what blocks a pull request                                                                                                                   |
+| `not-a-blocker-ticket`  | `refused`     | The ticket holds no block of a shared blocker                                                                                                                                       |
+| `ticket-not-believed`   | `refused`     | Its author cannot write to the repository                                                                                                                                           |
+| `ambiguous-block`       | `refused`     | It holds two generated blocks of the same kind                                                                                                                                      |
+| `ticket-locked`         | `refused`     | Jira only: the description of the ticket holds what cannot be written again, and the message names it (see [on Jira](#on-jira)). Nothing is written, and no other ticket is created |
+| `not-the-fix`           | `refused`     | Neither the branch of `--fix` nor a closing keyword of it names the ticket                                                                                                          |
+| `fix-from-fork`         | `refused`     | `--fix` comes from a fork                                                                                                                                                           |
+| `record-too-large`      | `refused`     | The record does not fit in the body of the ticket                                                                                                                                   |
+| `unsupported-forge`     | `unsupported` | The `origin` remote names no GitHub repository                                                                                                                                      |
+| `no-ticket-tool`        | `unsupported` | The project has no ticket tool                                                                                                                                                      |
+| `adapter-not-installed` | `unsupported` | The adapter of the ticket tool is not installed: run `sf update`                                                                                                                    |
+| `no-contract`           | `unsupported` | The adapter declares no contract (Linear and Notion today)                                                                                                                          |
+| `adapter-unreadable`    | `unsupported` | The adapter declares a contract this command cannot read                                                                                                                            |
+| `missing-capability`    | `unsupported` | The adapter lacks a command the flow sends, the same ones as `sf security ticket`                                                                                                   |
+| `gh-missing`            | `failed`      | The GitHub CLI (`gh`) is not installed                                                                                                                                              |
+| `no-access`             | `failed`      | GitHub refused a read, or the pull request is not there                                                                                                                             |
+| `rate-limited`          | `failed`      | GitHub rate limit reached                                                                                                                                                           |
+| `no-network`            | `failed`      | GitHub could not be reached                                                                                                                                                         |
+| `forge-error`           | `failed`      | GitHub answered something that could not be read                                                                                                                                    |
+| `ticket-read-failed`    | `failed`      | The ticket could not be read                                                                                                                                                        |
+| `ticket-write-failed`   | `failed`      | The record could not be written; the answer still holds what was read                                                                                                               |
 
 A pull request that cannot be read does not stop the step: it is `unknown`, with the same reason.
 

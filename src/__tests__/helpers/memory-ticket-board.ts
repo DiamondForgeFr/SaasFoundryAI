@@ -92,8 +92,8 @@ export interface MemoryOptions {
   maxHeld?: number
   /** A ticket whose body holds what the tool cannot write again. */
   locked?: TicketId
-  /** The answer to an edit is lost after the body was saved. */
-  editCut?: boolean
+  /** The answer to an edit is lost: after the body was saved, or with nothing saved. */
+  editCut?: 'saved' | 'unsaved'
 }
 
 /** What a tool that keeps another format gives back, as Jira does: empty lines beside a marker, no space left at the end of a line, one empty line between two parts, none at the ends. */
@@ -174,6 +174,7 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
   }
 
   const board: MemoryBoard = {
+    ...(keyed ? { late: true } : {}),
     tickets,
     calls,
     creations,
@@ -262,9 +263,9 @@ export function memoryBoard(options: MemoryOptions = {}): MemoryBoard {
       calls.push(`edit ${number}`)
       if (options.fail?.edit) throw new BoardError('write')
       if (!tickets.has(number)) throw new BoardError('write')
-      if (options.locked === number) throw new BoardError('write', { locked: true })
+      if (options.locked === number) throw new BoardError('write', { locked: ['media', 'card'] })
       if (keyed && tickets.get(number)?.body !== read) throw new BoardError('write', { changed: true })
-      save(number, body, viewer)
+      if (options.editCut !== 'unsaved') save(number, body, viewer)
       if (options.editCut) throw new BoardError('write', { uncertain: true })
       const ticket = tickets.get(number)
       edits += 1

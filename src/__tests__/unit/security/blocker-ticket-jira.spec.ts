@@ -206,6 +206,7 @@ describe('sf security ticket on Jira', () => {
     const { answer, writes: sent } = await file(site, [LODASH, RUBY])
 
     expect(answer).toMatchObject({ outcome: 'refused', reason: 'ticket-locked', ticket: 'PROJ-1' })
+    expect(answer.message).toContain('It holds: an image or a file.')
     expect(answer.message).toContain('PROJ-1')
     expect([sent, JSON.stringify(site.issues['PROJ-1'].description)]).toEqual([[], before])
   })

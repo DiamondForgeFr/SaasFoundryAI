@@ -138,7 +138,7 @@ describe('sf security unblock, the commands (#1525)', () => {
     it.each([
       ['cannot be written without destroying what a person put there', { locked: 'PROJ-41' }, 'refused', 'ticket-locked'],
       ['holds as much as the tool takes', { maxHeld: 10 }, 'refused', 'record-too-large'],
-      ['may have been written or not', { editCut: true }, 'failed', 'ticket-write-failed']
+      ['may have been written or not', { editCut: 'unsaved' as const }, 'failed', 'ticket-write-failed']
     ])('says why the record is not known to be in a ticket that %s', async (_what, board, outcome, reason) => {
       await keyed()
       const world = state({

@@ -8,6 +8,7 @@ import { ForgeFailure, readPullRequest, type GhApi, type PullRequestFacts } from
 import { clean } from '../text'
 import { BoardError, type TicketBoard } from '../ticket/board'
 import { listsFinding, parseBody } from '../ticket/body'
+import { lockedSentence } from '../ticket/contract'
 import { canWriteTicket, isMaintainerTicket, type FoundTicket, type TicketId } from '../ticket/found'
 import { writeTicket } from '../ticket/write'
 import {
@@ -394,7 +395,10 @@ function verifyMessage(input: UnblockInput, entries: UnblockEntry[]): string {
 
 /** A merge of the record the body does not allow. */
 class Refusal extends Error {
-  constructor(readonly reason: 'ambiguous-block' | 'record-too-large' | 'ticket-locked') {
+  constructor(
+    readonly reason: 'ambiguous-block' | 'record-too-large' | 'ticket-locked',
+    readonly kinds: string[] = []
+  ) {
     super(reason)
   }
 }
@@ -414,7 +418,7 @@ async function writeRecord(input: UnblockInput, record: UnblockRecord, deps: Unb
         if (!merged.ok) throw new Refusal(merged.reason)
         return { body: merged.body, changed: merged.changed, added: null }
       },
-      refuse: (reason) => new Refusal(reason === 'locked' ? 'ticket-locked' : 'record-too-large'),
+      refuse: (reason, kinds) => new Refusal(reason === 'locked' ? 'ticket-locked' : 'record-too-large', kinds),
       holds(body) {
         const merged = mergeRecord(body, record)
         return merged.ok && !merged.changed
@@ -461,7 +465,12 @@ export async function verifyUnblock(input: UnblockInput & { dryRun: boolean }, d
     } catch (error) {
       const reason = error instanceof Refusal ? error.reason : error instanceof BoardError ? 'ticket-write-failed' : null
       if (reason === null) throw error
-      return { ...answer, outcome: error instanceof Refusal ? 'refused' : 'failed', reason, message: `${UNBLOCK_REASON_SENTENCES[reason]} ${answer.message}` }
+      return {
+        ...answer,
+        outcome: error instanceof Refusal ? 'refused' : 'failed',
+        reason,
+        message: `${UNBLOCK_REASON_SENTENCES[reason]}${error instanceof Refusal ? lockedSentence(error.kinds) : ''} ${answer.message}`
+      }
     }
     return answer
   } catch (error) {

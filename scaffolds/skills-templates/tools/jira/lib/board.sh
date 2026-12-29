@@ -54,6 +54,8 @@ JIRA_ISSUE_JQ='
     if $name == "parent" then .parent | if . == null then null else {key: (.key | ticket), title: (.fields.summary | text)} end
     elif has($name) | not then error("missing")
     elif $name == "summary" then .summary | text
+    # Compared with itself, never read as a date
+    elif $name == "updated" then .updated | shape("string") | if test("\\A[0-9T:.+Z-]{16,40}\\z") then . else error("shape") end
     elif $name == "status" then .status | {id: (.id | id), state: (if (.statusCategory.key | shape("string")) == "done" then "CLOSED" else "OPEN" end)}
     elif $name == "labels" then reduce (.labels | shape("array")[] | text | logical_label | select(length > 0)) as $label ([]; if index($label) then . else . + [$label] end)
     elif $name == "issuetype" then .issuetype.id | id

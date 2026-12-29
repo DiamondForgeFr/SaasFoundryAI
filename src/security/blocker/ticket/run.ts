@@ -6,6 +6,8 @@ import { BoardError, type CloseMode, type TicketBoard } from './board'
 import { holdsAddition, holdsDamagedListing, MARKER_NEEDLE, MAX_ADVISORIES, MAX_EARLIER, MAX_ROWS, mergeBody, parseBody, validAdvisoryId, type BodyAddition, type BodyAdded } from './body'
 import {
   CREATE_UNCERTAIN_SENTENCE,
+  LATE_SEARCH_SENTENCE,
+  lockedSentence,
   REASON_SENTENCES,
   TICKET_VERSION,
   type FailedReason,
@@ -55,6 +57,8 @@ import { sameBody, SETTLE_MS, WRITE_ATTEMPTS, writeTicket, type Written } from '
 /** How long a run waits for the ticket it created to appear in the search, and how often it asks. */
 export const SEEN_TIMEOUT_MS = 30_000
 export const SEEN_POLL_MS = 2_000
+/** How long after a late search named the ticket of this run it is asked again for the ticket of a concurrent one. */
+export const SEARCH_AGAIN_MS = 5_000
 /** The delay of the second reading and the number of writes, which `write.ts` applies to every write of the ticket. */
 export { SETTLE_MS, WRITE_ATTEMPTS }
 /** How many times the search is made when the ticket chosen is gone by the time it is written to. */
@@ -131,7 +135,9 @@ class Gone extends Error {
 class Refusal extends Error {
   constructor(
     readonly reason: RefusedReason,
-    readonly ticket: TicketId
+    readonly ticket: TicketId,
+    /** What the ticket holds that cannot be written again, for `ticket-locked`. */
+    readonly kinds: string[] = []
   ) {
     super(reason)
   }
@@ -259,7 +265,9 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
   /** A refusal about a ticket names it: the reader is sent to a ticket, not to a search. */
   const named = (reason: string): string =>
     (reason === 'ambiguous-block' || reason === 'untrusted-account' || reason === 'ticket-locked') && state.ticket !== null ? ` Ticket ${showTicket(state.ticket)} is the one.` : ''
-  const stop = (reason: UnsupportedReason | RefusedReason | FailedReason): TicketAnswer => answer(reasonOutcome(reason), reason, `${REASON_SENTENCES[reason]}${named(reason)}${ledger()}`)
+  const sentenceOf = (reason: UnsupportedReason | RefusedReason | FailedReason): string => (reason === 'search-incomplete' && board.late === true ? LATE_SEARCH_SENTENCE : REASON_SENTENCES[reason])
+  const stop = (reason: UnsupportedReason | RefusedReason | FailedReason, kinds: string[] = []): TicketAnswer =>
+    answer(reasonOutcome(reason), reason, `${sentenceOf(reason)}${lockedSentence(kinds)}${named(reason)}${ledger()}`)
 
   if (shared.length === 0) return answer('not-shared', classified.reason ?? classified.verdict, classified.message)
 
@@ -295,7 +303,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     if (error instanceof BoardError) return stop(error.kind === 'search' ? 'search-failed' : error.kind === 'create' ? 'create-failed' : 'write-failed')
     if (error instanceof Refusal) {
       state.ticket = error.ticket
-      return stop(error.reason)
+      return stop(error.reason, error.kinds)
     }
     if (error instanceof Gone || error instanceof Unstable) {
       state.ticket = error.ticket
@@ -429,7 +437,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
         uncertain() {
           state.uncertain = number
         },
-        refuse: (reason) => new Refusal(reason === 'locked' ? 'ticket-locked' : 'ticket-full', number)
+        refuse: (reason, kinds) => new Refusal(reason === 'locked' ? 'ticket-locked' : 'ticket-full', number, kinds)
       },
       { board, sleep: deps.sleep, warnings: state.warnings }
     )
@@ -466,8 +474,10 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       )
       return { added: written.added, wrote: written.wrote, mode }
     } catch (error) {
-      if (error instanceof BoardError) return { added: written.added, wrote: written.wrote, mode: null }
-      throw error
+      if (!(error instanceof BoardError)) throw error
+      // a key tool refuses when one of the two was closed or moved meanwhile: then it is not `mine` that is left to close
+      if (board.late === true) for (const number of [target, mine]) if ((await board.read(number).catch(() => null))?.open === false) throw new Gone(number)
+      return { added: written.added, wrote: written.wrote, mode: null }
     }
   }
 
@@ -496,7 +506,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     }
     if (error instanceof Refusal) {
       if (error.reason === 'ticket-locked') {
-        return `Ticket ${showTicket(target)} holds what cannot be written again (an image, a mention), so what ${showTicket(mine)} lists was not added to it: ${showTicket(mine)} was kept open.`
+        return `Ticket ${showTicket(target)} holds what cannot be written again, so what ${showTicket(mine)} lists was not added to it: ${showTicket(mine)} was kept open.${lockedSentence(error.kinds)}`
       }
       return error.reason === 'ambiguous-block'
         ? `Ticket ${showTicket(target)} holds more than one generated block, so what ${showTicket(mine)} lists was not added to it: ${showTicket(mine)} was kept open.`
@@ -627,6 +637,12 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
         `Ticket ${showTicket(mine)} was not returned by the search within ${SEEN_TIMEOUT_MS / 1000} s, so a ticket of a concurrent run was not looked for: check the open tickets that list these advisories.`
       )
       return answer('created', null, `Created ${showTicket(mine)}, but could not check that no concurrent run created another.`)
+    }
+    if (board.late === true) {
+      // that such a search names this ticket does not say that it names one created a moment before: it is asked once more, a little later
+      await deps.sleep(SEARCH_AGAIN_MS)
+      const again = await board.find({ contains: MARKER_NEEDLE, since, state: 'all' }).catch(() => null)
+      if (again !== null && again.complete && again.tickets.some((ticket) => ticket.number === mine)) seen = again
     }
     const own = seen.tickets.find((ticket) => ticket.number === mine)
     if (own === undefined || !isMaintainerTicket(own)) {

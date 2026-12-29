@@ -995,7 +995,7 @@ const lines = (file: string): string[] => (existsSync(file) ? readFileSync(file,
 const filesOf = (s: Sandbox): string[] =>
   ['project', 'home', 'tmp']
     .flatMap((folder) => (readdirSync(path.join(s.dir, folder), { recursive: true }) as string[]).map((file) => `${folder}/${file}`))
-    .filter((file) => !/^project\/\.git\/saasfoundry(?:\/jira-created|\/jira-sent(?:\/[0-9a-f]{32})?)?$/.test(file))
+    .filter((file) => !/^project\/\.git\/saasfoundry(?:\/jira-created|\/jira-closing(?:\/PROJ-\d+)?|\/jira-sent(?:\/[0-9a-f]{32})?)?$/.test(file))
     .sort()
 
 /**
