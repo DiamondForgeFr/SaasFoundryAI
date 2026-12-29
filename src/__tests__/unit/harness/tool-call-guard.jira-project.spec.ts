@@ -116,7 +116,11 @@ describe('sf workflow use on a pseudo-terminal (#1581)', () => {
     ['one long word', (size: number) => `script -q /dev/null sf ${'workflow'.repeat(size / 8)}`],
     ['many words', (size: number) => `script -q /dev/null sf ${'workflow '.repeat(size / 9)}`],
     ['many spaces in a word', (size: number) => `script -q /dev/null 'workflow${' '.repeat(size)}'`],
-    ['a body', (size: number) => `python3 <<'EOF'\npty workflow ${'pt '.repeat(size / 3)}\nEOF`]
+    ['a body', (size: number) => `python3 <<'EOF'\npty workflow ${'pt '.repeat(size / 3)}\nEOF`],
+    ['the short options of docker', (size: number) => `docker -${'t'.repeat(size)}1 sf workflow use solo`],
+    ['the short options of perl', (size: number) => `perl -${'M'.repeat(size)}1 sf workflow use solo`],
+    ['the spaces after use', (size: number) => `perl -e 'use${' '.repeat(size)}x' sf workflow use solo`],
+    ['the version of an interpreter', (size: number) => `python${'3'.repeat(size)}x sf workflow use solo`]
   ])('reads %s in a time that follows its length', (_name, line) => {
     const time = (size: number): number => {
       const start = process.hrtime.bigint()
@@ -124,6 +128,6 @@ describe('sf workflow use on a pseudo-terminal (#1581)', () => {
       return Number(process.hrtime.bigint() - start) / 1e6
     }
     time(20_000)
-    expect(time(400_000)).toBeLessThan(3000)
+    for (const size of [100_000, 250_000, 400_000]) expect(time(size)).toBeLessThan(3000)
   })
 })
