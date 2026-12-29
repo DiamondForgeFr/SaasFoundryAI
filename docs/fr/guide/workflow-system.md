@@ -727,6 +727,8 @@ Un projet sans lignes ne voit aucune différence : chaque ticket répond la cibl
 - Un stream, ou une ligne de milestone, dont la branche n’est pas sur origin (ou n’est que dans ce clone) arrête la commande, avec le code de sortie 2 et sans pull request : il n’y a rien d’où partir,
   et une pull request vers la cible des PR livrerait le travail de la ligne au mauvais endroit. Créez ou poussez la branche, puis recommencez.
 - Un ticket qui correspond à plusieurs streams l’arrête aussi : gardez-en un seul sur le ticket.
+- Un outil de tickets qui refuse de dire la milestone du ticket (code de sortie 2 de `milestone of`, par exemple pour un ticket dans deux releases) l’arrête également, avec le code de sortie 2 et la
+  raison de l’outil : corrigez le ticket, puis recommencez.
 - Quand les lignes ne peuvent pas être confirmées (aucune CLI trouvée, `sf workflow line list` en échec, milestones non lues, ou un outil de tickets plus ancien que la CLI du workflow, qui ne sait pas
   répondre à `milestone of`), la cible des PR est utilisée et un avertissement sur stderr dit pourquoi. Si la milestone a une ligne, partez-en à la main et ouvrez la pull request vers elle.
 

@@ -571,7 +571,9 @@ and the guards let a failed read through so that being offline never blocks a mo
   (`The 'jira' adapter does not implement milestones yet`);
 - a command the adapter declares and that fails, because you are offline or the API answered an error, behaves as before: the interactive guards let it through, the privileged paths refuse;
 - a command the adapter declares and that it **refuses to answer** (exit `2`: the project is not set up as it needs, a mapping that does not hold for example) stops the move, or the pull request
-  command, and gives the reason. It would refuse every time, so letting it through would switch the guard off;
+  command, and gives the reason. It would refuse every time, so letting it through would switch the guard off. The same goes for the milestone of a ticket (`milestone of`): `base-branch`, `create-pr`,
+  `ticket-facts` and the move to Done of a ticket merged into a line stop. Only `create-subtask` goes on when the milestone of the parent is refused: the child is created without one, and a notice
+  says so;
 - a ticket labelled `ui` is refused on its way to the review when the adapter keeps no mockup validation, since nothing can say that a mockup was validated;
 - `workflow.tool: none` has no adapter and nothing to declare, so the git-only commands keep answering.
 

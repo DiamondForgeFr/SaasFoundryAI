@@ -259,17 +259,26 @@ describe('creation with --json (#1575)', () => {
 })
 
 describe('the parent a child takes its milestone from (#1575)', () => {
+  const WORKFLOW_SKILL = path.join(REPO_ROOT, '.claude/skills/sf-workflow')
+  /** The reader the rules call, taken from workflow-cli.sh as it is (#1580): that script runs a command when it is sourced. */
+  const reader = (): string => {
+    const text = /^read_ticket_milestone\(\) \{\n[\s\S]*?^\}$/m.exec(readFileSync(path.join(WORKFLOW_SKILL, 'workflow-cli.sh'), 'utf8'))?.[0]
+    if (text === undefined) throw new Error('workflow-cli.sh has no read_ticket_milestone')
+    return text
+  }
+
   /** What the rules ask of the adapter, `inherit_parent_milestone` run alone: the entry point belongs to another script. */
   const asked = (parent: string, style: string): string =>
     spawnSync(
       BASH,
       [
         '-c',
-        'WORKFLOW_TOOL=stub; adapter_declares() { return 0; }; route_to_tool() { printf "%s|" "$@"; }; source "$1"; TICKET_KEY_STYLE=$3; inherit_parent_milestone "$2"; printf "%s" "$TICKET_INHERITED_MILESTONE"',
+        'WORKFLOW_TOOL=stub; adapter_declares() { return 0; }; route_to_tool() { printf "%s|" "$@"; }; eval "$4"; source "$1"; TICKET_KEY_STYLE=$3; inherit_parent_milestone "$2"; printf "%s" "$TICKET_INHERITED_MILESTONE"',
         'rules',
-        path.join(REPO_ROOT, '.claude/skills/sf-workflow/ticket-rules.sh'),
+        path.join(WORKFLOW_SKILL, 'ticket-rules.sh'),
         parent,
-        style
+        style,
+        reader()
       ],
       { encoding: 'utf8', cwd: REPO_ROOT }
     ).stdout
