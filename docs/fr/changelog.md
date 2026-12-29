@@ -6,11 +6,6 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
-### Ajouts
-
-- Les spikes fonctionnent sur un tableau Jira, de leur création à leur décision, leur recherche et leur reprise. Transformer un ticket existant en spike n'est pas encore possible
-  ([#1579](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1579)).
-
 ## [1.5.0] - 2026-12-08
 
 Chaque projet reçoit désormais un scan de sécurité des dépendances : il les vérifie contre une politique qui appartient au projet, tourne en CI et écrit un rapport que les outils et les pipelines
