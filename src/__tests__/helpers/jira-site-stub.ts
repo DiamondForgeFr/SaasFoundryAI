@@ -661,6 +661,35 @@ export function allowLinks(site: Site, key: string): Site {
   return site
 }
 
+/**
+ * The marker `ui` and the record of its validation, on one ticket, and nothing else: a body that holds anything more throws, which fails the run. As in Jira,
+ * labels are a set, one is removed in its own spelling only, with no error when it is not there, and one with a space gets a 400.
+ */
+export function allowUi(site: Site, key = 'PROJ-12'): Site {
+  const at = `/rest/api/3/issue/${key}`
+  site.writes[`PUT ${at}`] = (body, { issues }) => {
+    const { update } = body as { update: { labels: Record<string, string>[] } }
+    if (keysOf(body) !== 'update' || keysOf(update) !== 'labels' || update.labels.length === 0) throw new Error('only the labels of a ticket are written')
+    const labels = new Set(issues[key].labels)
+    for (const change of update.labels) {
+      const [[verb, label], more] = Object.entries(change)
+      if (more || !['add', 'remove'].includes(verb) || label.toLowerCase() !== 'ui') throw new Error(`the label ui is added or removed, nothing else: ${JSON.stringify(change)}`)
+      if (verb === 'add') labels.add(label)
+      else labels.delete(label)
+    }
+    issues[key].labels = [...labels]
+    return 204
+  }
+  site.writes[`PUT ${at}/properties/sf.ui-validation`] = (body, { issues }) => {
+    if (!['kind,mockup,approvedBy,date', 'kind,supplied,date'].includes(keysOf(body))) throw new Error(`the record is a mockup or what was supplied: ${keysOf(body)}`)
+    if (JSON.stringify(body).length > 32768) return { status: 400, body: PERSONAL }
+    const known = 'sf.ui-validation' in issues[key].properties
+    issues[key].properties['sf.ui-validation'] = body
+    return known ? 200 : 201
+  }
+  return site
+}
+
 /** The node types of ADF a description may hold, among the ones the adapter could send. A node Jira does not know is a 400. */
 const NODES = ['doc', 'paragraph', 'heading', 'rule', 'blockquote', 'bulletList', 'orderedList', 'listItem', 'codeBlock', 'hardBreak', 'text']
 /** `also`: what a person put there with the editor, which a rewrite may leave where it is. */

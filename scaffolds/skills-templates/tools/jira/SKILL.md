@@ -22,8 +22,8 @@ The tickets of a Jira Cloud project, by their key (`PROJ-12`). **Go through `wor
 
 **A shared dependency blocker** goes through `sf security ticket`, which finds or creates its one ticket. Never run `close-duplicate` yourself.
 
-**Not there yet**: milestones, `spike convert`, the validation of a mockup (a ticket labelled `ui` cannot go to review). `workflow-cli.sh` refuses each with exit `2`
-and sends nothing to Jira. Never work around that with `curl` or another client: ask the developer to do it in Jira.
+**Not there yet**: `jira-cli.sh help` names it. `workflow-cli.sh` refuses it with exit `2` and sends nothing to Jira. Never work around that with `curl` or another client: ask the developer to do it
+in Jira.
 
 A pull request event moves no Jira ticket by itself: run `update-status` yourself after the review starts and after the merge.
 

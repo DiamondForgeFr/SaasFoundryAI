@@ -9,6 +9,7 @@ import {
   allowCreations,
   allowEdits,
   allowMoves,
+  allowUi,
   buildSandbox,
   CLASSIC,
   manifestOf,
@@ -43,6 +44,8 @@ interface Ticket {
   comments?: string[]
   /** Its children, numbered from 21. */
   children?: Partial<Ticket>[]
+  /** The validation of its mockup: a comment in GitHub, a property in Jira. */
+  validation?: Record<string, string>
 }
 const TICKET: Ticket = { title: 'Sample ticket', status: 'In Progress', labels: ['complexity: medium', 'nature:internal', 'ui'], type: 'sf-story', parent: 'Sample epic' }
 /** Ticket 12 as both tools hold it, or no such ticket, or a tool that answers nothing. */
@@ -73,6 +76,8 @@ case "$*" in
   "issue view 12 --json labels"*) file=labels ;;
   "issue view 12 --json title,body" | "issue view 12 --json number,title,body,state,"*) file=ticket ;;
   "issue comment 12 --body-file "*) [ -f "${github}/labels" ] && grep -q '[^[:space:]]' "$5"; exit ;;
+  "label create "*) exit 0 ;;
+  *"/issues/12/comments?per_page=100") file=validation ;;
   "project view 42"*) file=project ;;
   "project field-list 42"*) file=fields ;;
   "issue view 12 --json state"*) file=state ;;
@@ -99,6 +104,15 @@ interface Output {
   stdout: string
 }
 
+/** The comment github-projects-cli.sh writes for a validation. */
+const commentOf = ({ kind, mockup, approvedBy, supplied, date }: Record<string, string>): string =>
+  [
+    '<!-- sf-ui-validation:v1 -->',
+    ...(kind === 'mockup'
+      ? ['- Kind: mockup', `- Mockup: ${mockup}`, `- Approved by: ${approvedBy}`, `- Approved on: ${date}`]
+      : ['- Kind: supplied by the developer', `- Supplied: ${supplied}`, `- Recorded on: ${date}`])
+  ].join('\n')
+
 async function onGithub(world: World, args: string[]): Promise<Output> {
   const put = (file: string, body: unknown): void => {
     rmSync(path.join(github, file), { force: true })
@@ -121,6 +135,7 @@ async function onGithub(world: World, args: string[]): Promise<Output> {
   const items = (ticket ? [{ number: 12, ticket }, ...children] : []).map(({ number, ticket: { title, status, column } }) => ({ status: column ?? status ?? undefined, content: { number, title } }))
   put('items', world === 'down' ? null : { totalCount: items.length, items })
   put('labels', ticket ? { labels: ticket.labels.map((name) => ({ name })) } : null)
+  put('validation', ticket ? [ticket.validation ? [{ body: commentOf(ticket.validation) }] : []] : null)
   put('parent', ticket?.parent ? { number: 4, title: ticket.parent } : null)
   put(
     'ticket',
@@ -167,7 +182,7 @@ async function onJira(world: World, args: string[]): Promise<Output> {
       labels: ticket.typed ?? ticket.labels.map((label) => label.replace(': ', ':')),
       description: ticket.body === undefined ? null : adf(ticket.body),
       comments: (ticket.comments ?? []).map((body, index) => ({ id: String(30001 + index), body: adf(body) })),
-      properties: { 'sf.workflow': { status: ticket.status, at: '2026-12-26T10:00:00Z', by: 'workflow-cli' } }
+      properties: { 'sf.workflow': { status: ticket.status, at: '2026-12-26T10:00:00Z', by: 'workflow-cli' }, ...(ticket.validation && { 'sf.ui-validation': ticket.validation }) }
     })
     const ticket = { ...TICKET, ...world }
     const issue = issueOf(ticket)
@@ -181,7 +196,10 @@ async function onJira(world: World, args: string[]): Promise<Output> {
     if (args[0] === 'link-subtask') site.issues['PROJ-7'] = { ...issue, type: '10010', parent: undefined }
   }
   // The marker workflow-cli.sh sets for a move, which the GitHub adapter ignores, and for a creation, which both ask for
-  return runOnSite(sandbox, allowEdits(allowCreations(allowMoves(allowComments(site))), 'PROJ-12'), manifest, args, { ...CLASSIC, SF_WORKFLOW_ROUTED: args[0] })
+  allowEdits(allowCreations(allowMoves(allowComments(site))), 'PROJ-12')
+  // The two write the same address, each with its own check of the body
+  if (/^(set|clear|record)-ui/.test(args[0])) allowUi(site)
+  return runOnSite(sandbox, site, manifest, args, { ...CLASSIC, SF_WORKFLOW_ROUTED: args[0] })
 }
 
 const typeOf = (value: unknown): string => (value === null ? 'null' : Array.isArray(value) ? 'list' : typeof value)
@@ -342,6 +360,30 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     ['set-complexity PROJ-12 high', 'a level that does not exist', {}, []],
     ['set-complexity PROJ-12 low', 'no such ticket', 'absent', []],
     ['set-complexity PROJ-12 low', 'a failed read', 'down', []],
+    ['set-ui PROJ-12', 'a ticket that has it', {}, []],
+    ['set-ui PROJ-12', 'a ticket with no label', NO_LABELS, []],
+    ['set-ui PROJ-12', 'no such ticket', 'absent', []],
+    ['set-ui PROJ-12', 'a failed read', 'down', []],
+    ['clear-ui PROJ-12', 'a ticket', {}, []],
+    ['clear-ui PROJ-12', 'labels typed in another case', IN_CASE, []],
+    ['clear-ui PROJ-12', 'a ticket with no label', NO_LABELS, []],
+    ['clear-ui PROJ-12', 'no such ticket', 'absent', []],
+    ['clear-ui PROJ-12', 'a failed read', 'down', []],
+    ['record-ui-validation PROJ-12 --mockup m.html --approved-by Ada --date 2026-12-01', 'a ticket', {}, []],
+    ['record-ui-validation PROJ-12 --supplied visuals', 'a ticket with no marker', NO_LABELS, []],
+    ['record-ui-validation PROJ-12 --mockup m.html', 'no approver', {}, []],
+    ['record-ui-validation PROJ-12 --supplied visuals --date 2026-13-01', 'a date that does not exist', {}, []],
+    ['record-ui-validation PROJ-12 --supplied visuals', 'no such ticket', 'absent', []],
+    ['record-ui-validation PROJ-12 --supplied visuals', 'a failed read', 'down', []],
+    ['get-ui-validation PROJ-12', 'a mockup', { validation: { kind: 'mockup', mockup: 'm.html', approvedBy: 'Ada', date: '2026-12-01' } }, []],
+    ['get-ui-validation PROJ-12', 'supplied visuals', { validation: { kind: 'supplied', supplied: 'visuals', date: '2026-12-01' } }, []],
+    ['get-ui-validation PROJ-12', 'a record with no approver', { validation: { kind: 'mockup', mockup: 'm.html', approvedBy: '', date: '2026-12-01' } }, []],
+    ['get-ui-validation PROJ-12', 'no record', {}, []],
+    ['get-ui-validation PROJ-12', 'no such ticket', 'absent', []],
+    ['get-ui-validation PROJ-12', 'a failed read', 'down', []],
+    // Jira makes a label when a ticket first takes it, so there is nothing to create
+    ['ensure-label stream:sky --description Sky', 'a new label', {}, ['"created\\n" is "already\\n"']],
+    ['ensure-label', 'no name', {}, []],
     // Without --json GitHub prints its progress and an address beside the line `✓ Ticket … created`, which workflow-cli.sh reads on both
     ['create-ticket task Other --json', 'a new ticket', {}, CREATED],
     ['create-ticket task Other --json', 'a tool that answers nothing', 'down', []],
@@ -361,7 +403,7 @@ describe('jira-cli.sh prints what github-projects-cli.sh prints', () => {
     const args = command.split(' ').map((arg) => arg.replace('_', ' '))
     const before = await onGithub(world, args)
     // A stub of GitHub that broke would agree with a Jira that fails
-    const refused = /(missing|blank|long)\.md$|^comment PROJ-12$|^edit-ticket PROJ-12$|^update-status .*Parked$|high$|link-subtask PROJ-7/.test(command)
+    const refused = /(missing|blank|long)\.md$|^comment PROJ-12$|^edit-ticket PROJ-12$|^update-status .*Parked$|high$|link-subtask PROJ-7|--mockup m\.html$|2026-13-01$|^ensure-label$/.test(command)
     if (typeof world !== 'string' && (args[0] !== 'get-parent' || world.parent !== null) && !refused) expect(before).toMatchObject({ code: 0 })
     expect(differences(before, await onJira(world, args)).sort()).toEqual([...expected].sort())
   })

@@ -54,12 +54,16 @@ a manifest that names one as `fail`, and an installed adapter that is not the Gi
 an adapter that lacks a core command every move of a ticket reads (`update-status`, `status`, `get-labels`: `WF_EVERY_MOVE_COMMANDS` in `workflow-cli.sh`), since no ticket can move; the others it
 lacks are a `warn`.
 
-The Jira adapter (#1578, #1579) declares the core, the creations, `add-to-project`, `get-ticket`, `edit-ticket`, `comment`, `list`, `set-complexity`, `get-complexity`, `link-subtask`,
-`unlink-subtask`, `list-children`, `inspect-srs-tickets`, `find-tickets`, `close-ticket` and `normal-text` (the capability `text`: a tool that declares none gives a text back as it is). So these exit
-`2` on a Jira project, with nothing sent to Jira: `milestone`, `ticket-facts`, `label ensure`, the four commands of the `ui` marker, `spike convert` and `decide park --until-milestone`. `close-ticket`
-exits `2` without the marker `workflow-cli.sh` sets, and `1` when the ticket is not read back as closed for that reason. `find-tickets` exits `0` with `complete: false` when a ticket could be missing.
-`jira-cli.sh whoami`, `credentials`, `verify`, `describe`, `provision` and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than
-that has one with no `capabilities`: it is refused whole until `sf update` refreshes it.
+The Jira adapter (#1578, #1579, #1580) declares the core, the creations, `add-to-project`, `get-ticket`, `edit-ticket`, `comment`, `list`, `set-complexity`, `get-complexity`, `link-subtask`,
+`unlink-subtask`, `list-children`, `inspect-srs-tickets`, `find-tickets`, `close-ticket`, `ensure-label`, the four commands of the `ui` marker, and `normal-text` (the capability `text`: a tool that
+declares none gives a text back as it is). So these exit `2` on a Jira project, with nothing sent to Jira: `milestone`, `ticket-facts`, `spike convert` and `decide park --until-milestone`.
+`close-ticket` exits `2` without the marker `workflow-cli.sh` sets, and `1` when the ticket is not read back as closed for that reason. `find-tickets` exits `0` with `complete: false` when a ticket
+could be missing. `jira-cli.sh whoami`, `credentials`, `verify`, `describe`, `provision` and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira
+adapter is older than that has one with no `capabilities`: it is refused whole until `sf update` refreshes it.
+
+On Jira, `label ensure` exits `2` for a label Jira cannot hold (a space, more than 255 characters). `get-ui-validation` exits `0` with nothing on stdout when there is no whole record, and `1` when it
+could not be read, which the mockup guard refuses. `record-ui-validation` exits `0` once the record is read back, even when its comment could not be confirmed, and `2` where customers could read a
+comment.
 
 A creation on Jira exits `0` when the ticket was read back as it was asked, and `2` when it was refused before the ticket was sent. Exit `1` is one of three things, which its message names: nothing
 was created (a wrong usage, a parent that is not found, a refusal of Jira), a ticket may exist (the answer was lost and the ticket was not found by its random number: no key is printed, so look in

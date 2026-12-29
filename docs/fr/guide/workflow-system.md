@@ -147,13 +147,13 @@ tourne chaque sorte et pourquoi, et `sf ci policy set fixed <resource>` le chang
 ## Le garde-fou de maquette UI
 
 Un ticket qui modifie l'interface utilisateur est validé sur une maquette avant que son travail visuel n'arrive à votre revue : vous voyez d'abord le rendu, pas dans les captures d'une pull request
-terminée. Trois éléments portent ce garde-fou, avec GitHub Projects comme outil de workflow.
+terminée. Trois éléments portent ce garde-fou, avec GitHub Projects ou [Jira](/fr/skills/tool-skills#la-maquette-d-un-ticket) comme outil de workflow.
 
 - **Le marqueur `ui`.** La session pose le label `ui` sur un ticket à sa création (`create-ticket … --ui`, `create-subtask … --ui`) ou plus tard avec `set-ui <ticket>`, et `clear-ui <ticket>` le
   retire. Ce label n'est pas un label de nature et ne vous est pas réservé : la session le pose, `sf new` le provisionne, et `set-ui` le crée quand le dépôt ne l'a pas.
 - **L'enregistrement de validation.** Une fois la maquette approuvée par vous, la session consigne le lien ou le chemin de la maquette, la date et la personne qui l'a approuvée. Quand vous avez fourni
   vous-même les visuels (votre propre maquette, ou une capture exacte de la cible), elle consigne cela et ce que vous avez fourni, et aucune maquette n'est produite. L'enregistrement est un
-  commentaire du ticket, écrit par `record-ui-validation` et relu par `get-ui-validation`.
+  commentaire du ticket, écrit par `record-ui-validation` et relu par `get-ui-validation`. Avec Jira, c'est une propriété du ticket, et le commentaire ne fait que la montrer.
 - **Le garde-fou.** `update-status` refuse un ticket `ui` sans enregistrement complet sur le chemin de votre revue : `→ In review` avec le preset Solo, `→ Human testing` (et `→ In review` pour un
   ticket qui saute Human testing) avec le preset Équipe. Le refus nomme la commande `record-ui-validation` à lancer, et il vient avant les garde-fous de la pull request. Un ticket sans le marqueur
   passe exactement comme avant.
@@ -177,9 +177,8 @@ $WORKFLOW get-ui-validation 42
 citer le marqueur, ou auquel manque un champ (la maquette, l'approbateur et la date ; ou ce qui a été fourni et la date), n'est pas un enregistrement.
 
 Le garde-fou laisse passer quand les labels du ticket sont illisibles (un `gh` hors ligne, un jeton expiré), comme le garde-fou de nature, pour qu'un incident d'infrastructure ne bloque pas le
-workflow. Il refuse quand le ticket porte le marqueur et que ses commentaires sont illisibles : une lecture en échec n'est jamais prise pour un ticket sans enregistrement. Les autres outils de
-workflow (Jira, Linear, Notion) refusent les commandes du marqueur et de l'enregistrement avec le code de sortie `2`. Avec Jira, un ticket qui porte le label `ui` est refusé à l'entrée en revue, car
-rien ne peut dire qu'une maquette a été validée.
+workflow. Il refuse quand le ticket porte le marqueur et que son enregistrement est illisible : une lecture en échec n'est jamais prise pour un ticket sans enregistrement. Un outil de workflow qui n'a
+pas les commandes du marqueur et de l'enregistrement (Linear, Notion) les refuse avec le code de sortie `2`.
 
 Le refus est levé par `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1`, une [échappatoire](#echappatoires) qui vous revient, annoncée et consignée sur le ticket comme les autres. Le hook de garde refuse l'agent
 qui l'active.
@@ -990,12 +989,12 @@ travail.
 
 ## Prise en charge des outils
 
-| Adaptateur      | Contrat v1                                                                                                                                                                                                      |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Projects | Complet : issues, enfants natifs, champs de statut, milestones, garde-fous de PR et preuves de fusion                                                                                                           |
-| Jira            | En partie : les tickets sont créés et suivent les statuts avec leurs garde-fous ; [les jalons et la validation des maquettes n'existent pas encore](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
-| Linear          | Expérimental : des opérations sur les issues existent, sans garantie de parité complète                                                                                                                         |
-| Notion          | Backend SRS et documentaire, pas un tracker de workflow v1 complet                                                                                                                                              |
+| Adaptateur      | Contrat v1                                                                                                                                                                       |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Projects | Complet : issues, enfants natifs, champs de statut, milestones, garde-fous de PR et preuves de fusion                                                                            |
+| Jira            | En partie : les tickets sont créés et suivent les statuts avec leurs garde-fous ; [les jalons n'existent pas encore](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
+| Linear          | Expérimental : des opérations sur les issues existent, sans garantie de parité complète                                                                                          |
+| Notion          | Backend SRS et documentaire, pas un tracker de workflow v1 complet                                                                                                               |
 
 Exécutez `sf status --agent-friendly --no-network` pour inspecter la configuration déclarée sans prétendre que les identifiants ou l’accès réseau fonctionnent. Ne vérifiez la connexion que lorsque la
 tâche a réellement besoin du service externe.

@@ -6,6 +6,7 @@ import {
   allowCreations,
   allowEdits,
   allowMoves,
+  allowUi,
   buildSandbox,
   CLASSIC,
   expectNoPrivate,
@@ -85,11 +86,6 @@ describe('what Jira has no command for yet is refused by name, and nothing is se
     ['milestone', ['milestone', 'create', 'v1.0.0']],
     ['milestone', ['milestone', 'assign', '42', 'v1.0.0']],
     ['milestone', ['milestone', 'of', '42']],
-    ['ensure-label', ['label', 'ensure', 'area:docs']],
-    ['set-ui', ['set-ui', '42']],
-    ['clear-ui', ['clear-ui', '42']],
-    ['record-ui-validation', ['record-ui-validation', '42', 'record.md']],
-    ['get-ui-validation', ['get-ui-validation', '42']],
     // Its other ways are followed to their ends in workflow-cli.jira-spike.spec.ts
     ['milestone', ['decide', '42', 'park', '--reason', 'Sample', '--until-milestone', 'v1.0.0', '--from', '1']],
     ['milestone', ['ticket-facts', '42']]
@@ -102,15 +98,81 @@ describe('what Jira has no command for yet is refused by name, and nothing is se
     expect(refused.text).toContain(`'${missing}'`)
     expect([refused.code, refused.requests]).toEqual([2, []])
   })
+})
 
-  // The guard of the review reads the validation of the mockup, which the adapter does not hold (#1580)
-  it('a ticket labelled ui, on its way to the review', async () => {
-    const site = siteAt('AI Testing', 'AI Testing', { labels: ['complexity:low', 'ui'] })
+// AC-5 (#1580): the guard of the review itself, on what the adapter reads from the property of the ticket
+describe('a ticket that changes the user interface, on its way to the review', () => {
+  const HELD = { kind: 'mockup', mockup: 'docs/mockups/login.html', approvedBy: 'Ada Lovelace', date: '2026-12-01' }
+  const PROPERTY = 'sf.ui-validation'
+  const waiting = (held?: unknown, label = 'ui'): Site => {
+    const site = siteAt('AI Testing', 'AI Testing', { labels: ['complexity:low', label] })
+    if (held !== undefined) site.issues[TICKET].properties[PROPERTY] = held
+    return allowUi(site, TICKET)
+  }
+  const toReview = (site: Site): Promise<Run> => run(site, { argv: ['update-status', '42', 'In review'], prs: [{ number: 100, headRefName: 'feature/42-work' }] })
 
-    const refused = await cli(site, 'update-status', '42', 'In review')
+  it('is refused with no record, and passes once the validation is recorded through workflow-cli.sh', async () => {
+    const site = waiting()
 
-    expect(refused.text).toContain("the 'jira' adapter keeps no mockup validation record yet")
+    const refused = await toReview(site)
+    expect([refused.code, refused.writes, now(site)[1]]).toEqual([2, [], 'AI Testing'])
+    expect(refused.text).toContain('has no mockup validation record')
+
+    const recorded = await cli(site, 'record-ui-validation', '42', '--mockup', HELD.mockup, '--approved-by', HELD.approvedBy, '--date', HELD.date)
+    expect([recorded.code, site.issues[TICKET].properties[PROPERTY]]).toEqual([0, HELD])
+    expect((await cli(site, 'get-ui-validation', '42')).text).toContain(JSON.stringify(HELD))
+
+    expect((await toReview(site)).code).toBe(0)
+    expect(now(site)).toEqual([STATUS_IDS['In Review'], 'In Review'])
+  })
+
+  it('passes with what the developer supplied, and reads a label UI as the marker', async () => {
+    const supplied = { kind: 'supplied', supplied: 'an exact target screenshot', date: '2026-12-02' }
+
+    expect((await toReview(waiting(supplied, 'UI'))).code).toBe(0)
+    expect((await toReview(waiting(undefined, 'UI'))).code).toBe(2)
+  })
+
+  it.each<[string, unknown]>([
+    ['with no approver', { ...HELD, approvedBy: '' }],
+    ['of an unknown kind', { ...HELD, kind: 'verbal' }],
+    ['that is a text', 'approved']
+  ])('is refused with a record %s', async (_name, held) => {
+    const refused = await toReview(waiting(held))
+
     expect([refused.code, refused.writes]).toEqual([2, []])
+    expect(refused.text).toContain('has no mockup validation record')
+  })
+
+  it.each([401, 503])('is refused when the record cannot be read (%i), whole as it is', async (status) => {
+    const site = waiting(HELD)
+    site.before = (_call, _site, request) => (request.includes(`properties=${PROPERTY}`) ? { gives: status } : undefined)
+
+    const refused = await toReview(site)
+
+    expect([refused.code, refused.writes]).toEqual([2, []])
+    expect(refused.text).toContain('its mockup validation could not be read')
+    expect(refused.text).toContain('Retry once the ticket can be read.')
+  })
+
+  it('takes the marker away, and puts it back', async () => {
+    const site = waiting(undefined, 'UI')
+
+    expect((await cli(site, 'clear-ui', '42')).code).toBe(0)
+    expect(site.issues[TICKET].labels).toEqual(['complexity:low'])
+    expect((await cli(site, 'set-ui', '42')).code).toBe(0)
+    expect(site.issues[TICKET].labels).toEqual(['complexity:low', 'ui'])
+  })
+
+  // `sf workflow line create` reads the word, the exit code and the first line of the error (src/lines/stream-declare.ts)
+  it('a label is there already, and one Jira cannot hold is exit 2', async () => {
+    const made = await cli(waiting(), 'label', 'ensure', 'stream:sky', '--description', 'Tickets of the sky stream')
+    expect([made.code, made.requests]).toEqual([0, []])
+    expect(made.text).toMatch(/^already$/m)
+
+    const refused = await cli(waiting(), 'label', 'ensure', 'Sky lode')
+    expect([refused.code, refused.requests]).toEqual([2, []])
+    expect(refused.text).toContain('Jira takes no label with a space')
   })
 })
 
@@ -304,7 +366,7 @@ describe('a ticket created through workflow-cli.sh', () => {
     /** What became of the option: read, or a text of the ticket, or a refusal that created nothing. With the type and the labels of the ticket. */
     const outcome = (created: boolean, body: string, option: string, type: string | undefined, labels: string[]): string => {
       if (!created) return 'refused'
-      return [body.includes(option) ? 'a text' : 'an option', type, ...labels.filter((label) => /^((srs|complexity|nature):.*|internal)$/.test(label)).sort()].join(', ')
+      return [body.includes(option) ? 'a text' : 'an option', type, ...labels.filter((label) => /^((srs|complexity|nature):.*|internal|ui)$/.test(label)).sort()].join(', ')
     }
     const onGithub = async (argv: string[], option: string): Promise<string> => {
       const text = await world.run({ name: 'github', argv, board: 'real', rules: BOARD_RULES, workflow: { issueTypes: WORKFLOW.issueTypes } })
@@ -331,12 +393,11 @@ describe('a ticket created through workflow-cli.sh', () => {
 
     it.each<[string, string[], Record<string, string>]>([
       // Not there yet on Jira, so refused, never left out in silence
-      ['create-ticket', ['create-ticket', 'task', 'Sample'], { '--ui': 'an option, sf-task is refused', '--milestone v1.0.0': 'an option, sf-task is refused' }],
+      ['create-ticket', ['create-ticket', 'task', 'Sample'], { '--milestone v1.0.0': 'an option, sf-task is refused' }],
       [
         'create-subtask',
         ['create-subtask', '42', 'Sample', '--type', 'task'],
         {
-          '--ui': 'an option, sf-task is refused',
           '--milestone v1.0.0': 'an option, sf-task is refused',
           '--milestone=v1.0.0': 'an option, sf-task is refused',
           // One text too many: GitHub leaves it out, Jira refuses
