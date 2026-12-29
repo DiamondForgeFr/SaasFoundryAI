@@ -34,8 +34,8 @@ export interface BoardErrorDetail {
   rules?: boolean
   /** `write`: the ticket is no longer the one that was read, and nothing was sent. */
   changed?: boolean
-  /** `write`: the body holds what the tool cannot write again (an image, a mention), so a rewrite would destroy it. Nothing was sent. */
-  locked?: boolean
+  /** `write`: what the body holds that the tool cannot write again, so that a rewrite would destroy it, in the adapter's words (`media`, `table`). Nothing was sent. */
+  locked?: string[]
   /** `write`: nobody can say whether the body was written. */
   uncertain?: boolean
 }
@@ -58,6 +58,8 @@ export type SearchState = 'open' | 'closed' | 'all'
 export type CloseMode = 'duplicate' | 'not-planned'
 
 export interface TicketBoard {
+  /** The search of the tool names a ticket some time after its creation, and says nothing of one it does not name yet (Jira). */
+  readonly late?: boolean
   /** Can the ticket tool do everything the flow needs? Local: it asks no ticket. */
   capabilities(): Promise<BoardCapabilities>
   /** The tickets whose body holds `contains`, updated since `since` when given, in the `state` given (all by default). Throws `BoardError('search')`. */
@@ -169,7 +171,7 @@ export function parseStatus(text: string, ticket: TicketId): string | undefined 
 }
 
 /** What `get-ticket --json` says of a body just before it is rewritten. `revision` is what `edit-ticket --if-revision` takes. */
-function parseHeld(text: string, ticket: TicketId): { body: string; revision: string; locked: boolean } | undefined {
+function parseHeld(text: string, ticket: TicketId): { body: string; revision: string; locked: string[] | null } | undefined {
   let answer: unknown
   try {
     answer = JSON.parse(text)
@@ -178,7 +180,9 @@ function parseHeld(text: string, ticket: TicketId): { body: string; revision: st
   }
   if (!isRecord(answer) || answer.number !== ticket || typeof answer.body !== 'string') return undefined
   if (typeof answer.revision !== 'string' || !/^[0-9]+-[0-9]+$/.test(answer.revision)) return undefined
-  return { body: answer.body, revision: answer.revision, locked: answer.bodyLocked !== undefined }
+  const { bodyLocked } = answer
+  const locked = bodyLocked === undefined ? null : Array.isArray(bodyLocked) ? bodyLocked.filter((kind): kind is string => typeof kind === 'string') : []
+  return { body: answer.body, revision: answer.revision, locked }
 }
 
 /** The ticket tool of a project, through its scripts. */
@@ -199,6 +203,8 @@ export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
   }
 
   return {
+    ...(key.style === 'key' ? { late: true } : {}),
+
     async capabilities() {
       if (tool === undefined || adapter === undefined) return { ok: false, reason: 'no-ticket-tool', missing: ALL_REQUIRED }
       if (!existsSync(adapter)) return { ok: false, reason: 'adapter-not-installed', missing: ALL_REQUIRED }
@@ -291,7 +297,7 @@ export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
       if (failedOutcome(now) || now.kind !== 'exit') throw new BoardError('search')
       const held = parseHeld(now.stdout, ticket)
       if (held === undefined) throw new BoardError('search')
-      if (held.locked) throw new BoardError('write', { locked: true })
+      if (held.locked !== null) throw new BoardError('write', { locked: held.locked })
       if (held.body !== read) throw new BoardError('write', { changed: true })
       const outcome = await withFile(body, (file) => run(workflow, ['edit-ticket', String(ticket), '--body-file', file, '--if-revision', held.revision], WRITE_TIMEOUT_MS))
       if (!failedOutcome(outcome)) return

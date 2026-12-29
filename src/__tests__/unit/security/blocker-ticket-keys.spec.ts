@@ -1,6 +1,6 @@
 import { mergeBody, parseBody } from '../../../security/blocker/ticket/body'
 import { parseFound } from '../../../security/blocker/ticket/found'
-import { fileBlocker, SEEN_POLL_MS } from '../../../security/blocker/ticket/run'
+import { fileBlocker, SEARCH_AGAIN_MS, SEEN_POLL_MS } from '../../../security/blocker/ticket/run'
 import { classifiedAdvisory, classifiedAnswer, memoryBoard, type MemoryBoard, type MemoryOptions, runDeps } from '../../helpers/memory-ticket-board'
 
 // #1579 — the decisions of `sf security ticket` on a tool whose tickets are keys: what such a tool cannot say (no history, no permission), what it says
@@ -63,6 +63,7 @@ describe('a ticket the tool cannot write', () => {
     const { answer } = await run(board)
 
     expect(answer).toMatchObject({ outcome: 'refused', reason, ticket: 'PROJ-7' })
+    expect(answer.message.includes('It holds: an image or a file, a smart link.')).toBe(reason === 'ticket-locked')
     expect(board.creations).toEqual([])
     expect(parseBody(board.tickets.get('PROJ-7')?.body ?? '').pullRequests).toEqual([3])
   })
@@ -74,8 +75,17 @@ describe('a ticket the tool cannot write', () => {
     expect(board.creations).toEqual([])
   })
 
-  it('is said to be perhaps written when the answer to the write was lost', async () => {
-    const board = keyed({ editCut: true })
+  it('is read again when the answer to the write was lost: the text is there, and is not sent twice', async () => {
+    const board = keyed({ editCut: 'saved' })
+    board.seed({ number: 'PROJ-7', body: bodyOf() })
+
+    expect((await run(board)).answer).toMatchObject({ outcome: 'reused', ticket: 'PROJ-7', added: { pullRequest: true } })
+    expect(edits(board)).toHaveLength(1)
+    expect(parseBody(board.tickets.get('PROJ-7')?.body ?? '').pullRequests).toEqual([3, 12])
+  })
+
+  it('is said to be perhaps written when no answer ever came and the text is not there', async () => {
+    const board = keyed({ editCut: 'unsaved' })
     board.seed({ number: 'PROJ-7', body: bodyOf() })
 
     const { answer } = await run(board)
@@ -92,7 +102,7 @@ describe('two runs at once', () => {
 
     const { answer, slept } = await run(board)
 
-    expect([answer.outcome, answer.ticket, slept]).toEqual(['created', 'PROJ-1', 2 * SEEN_POLL_MS])
+    expect([answer.outcome, answer.ticket, slept]).toEqual(['created', 'PROJ-1', 2 * SEEN_POLL_MS + SEARCH_AGAIN_MS])
   })
 
   it('closes its own ticket, which nobody touched, though the tool gives back another text than the one it sent', async () => {
@@ -108,6 +118,35 @@ describe('two runs at once', () => {
     expect(board.tickets.get('PROJ-2')).toMatchObject({ open: false, comments: [expect.stringContaining('PROJ-1')] })
   })
 
+  it('asks the search once more: that it names its own ticket does not say that it names the other one', async () => {
+    const board = keyed({
+      next: 2,
+      // the search names the ticket of the other run only after it named this one
+      afterFind: (memory, finds) => finds === 3 && memory.seed({ number: 'PROJ-1', body: bodyOf(), createdAt: memory.clock.time - 1000 })
+    })
+
+    expect((await run(board)).answer).toMatchObject({ outcome: 'reused', ticket: 'PROJ-1', duplicate: { closed: 'PROJ-2', of: 'PROJ-1' } })
+  })
+
+  it('says which of the two was closed when the tool refuses to close its own', async () => {
+    const board = keyed({
+      next: 2,
+      fail: { close: true },
+      afterCreate: (ticket, memory) => ticket.number === 'PROJ-2' && memory.seed({ number: 'PROJ-1', body: bodyOf(), createdAt: ticket.createdAt - 1000 })
+    })
+    const close = board.closeDuplicate
+    board.closeDuplicate = async (...args) => {
+      const other = board.tickets.get('PROJ-1')
+      if (other !== undefined) other.open = false
+      return close(...args)
+    }
+
+    const { answer } = await run(board)
+
+    expect(answer).toMatchObject({ outcome: 'created', ticket: 'PROJ-2', duplicate: null })
+    expect(answer.warnings.join()).toContain('PROJ-1 was closed while this run was using it: PROJ-2 was kept open')
+  })
+
   it('and keeps it when somebody wrote in it', async () => {
     const board = keyed({
       next: 2,
@@ -120,6 +159,18 @@ describe('two runs at once', () => {
 
     expect((await run(board)).answer).toMatchObject({ outcome: 'created', ticket: 'PROJ-2', duplicate: null, others: ['PROJ-1'] })
     expect(board.tickets.get('PROJ-2')?.open).toBe(true)
+  })
+})
+
+describe('a search that could miss a ticket', () => {
+  it('creates nothing, and says why on such a tool: not the number of tickets', async () => {
+    const board = keyed({ incomplete: true })
+
+    const { answer } = await run(board)
+
+    expect([answer.outcome, answer.reason, board.creations]).toEqual(['refused', 'search-incomplete', []])
+    expect(answer.message).toContain('Wait some minutes, then run the command again')
+    expect(answer.message).not.toContain('more open issues than this command reads')
   })
 })
 

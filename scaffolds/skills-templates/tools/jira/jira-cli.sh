@@ -147,7 +147,7 @@ Writes on one ticket. They read it first, so running one again is safe. An error
              transition is crossed status by status
   close-duplicate <ticket> --of <ticket> [--comment <text>]
              comment on it, move it to Done and record that it is a duplicate. Run by `sf security ticket` on the ticket it created. Exits 2 with nothing sent
-             when somebody started the ticket, or when the other one is closed
+             when somebody started the ticket, or when the other one is closed. Run again, it finishes a closing this clone left halfway
   set-complexity <ticket> <level>    bug, low, medium or complex. The other labels are kept
   edit-ticket <ticket> [--title <title>] [--body-file <file|->] [--if-revision <revision>] [--check]
              rewrite the title, the description or both. Exits 2 with nothing changed when the ticket is not at that revision, and when the description holds

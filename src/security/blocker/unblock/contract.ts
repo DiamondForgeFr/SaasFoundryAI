@@ -147,7 +147,7 @@ export const UNBLOCK_REASON_SENTENCES: Record<UnblockReason, string> = {
   'not-a-blocker-ticket': 'The ticket holds no block of a shared blocker (sf security ticket writes it).',
   'ticket-not-believed': 'The author of the ticket cannot write to the repository: what it lists is not used.',
   'ambiguous-block': 'The ticket holds two generated blocks of the same kind: which one is its own cannot be told.',
-  'ticket-locked': 'The ticket holds what the ticket tool cannot write again (an image, a mention, a panel): the record would destroy it, so it was not written.',
+  'ticket-locked': 'The ticket holds what the ticket tool cannot write again: the record would destroy it, so it was not written.',
   'not-the-fix': 'The pull request named as the fix delivers another ticket (neither its branch nor a closing keyword names this one).',
   'fix-from-fork': 'The pull request named as the fix comes from a fork.',
   'record-too-large': 'The record does not fit in the body of the ticket.',
