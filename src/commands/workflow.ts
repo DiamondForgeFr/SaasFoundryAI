@@ -1,6 +1,6 @@
 import inquirer from 'inquirer'
 import chalk from 'chalk'
-import fs from 'fs/promises'
+import fs, { constants } from 'fs/promises'
 import { readFileSync } from 'fs'
 import path from 'path'
 import os from 'os'
@@ -54,7 +54,8 @@ import { definitionsStatus } from '../ci/generate'
 import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { localPlatformOf, readRepositoryFacts } from '../ci/repo-context'
-import { setUpJira, type JiraUseOptions } from './workflow-jira'
+import type { JiraSetup, JiraUseOptions } from './workflow-jira'
+import { setUpJira } from './workflow-jira-create'
 import { workflowLine } from './workflow-line'
 import { reportTicketKeyChange, reportTicketKeyRefusal, setTicketKeyCommand } from './workflow-ticket-key'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
@@ -157,6 +158,8 @@ function showUsage() {
   console.log('  use <template>              Apply a global template to current project')
   console.log('      [--project-url <url> | --create-board]  Attach an existing board, or create a GitHub Projects one')
   console.log('      [--project-key <KEY>] [--mapping <file>]  Jira: the project, and which status and issue type stand for each one (exit 0, 2 refused, 1 not checked)')
+  console.log('      --create-project [--project-key <KEY>] [--project-name <name>] [--account <setup account>]  Jira: create the project, then map it; asks, on a terminal only')
+  console.log('      --create-project … --dry-run  Show what a creation would send, and create nothing')
   console.log('  set-working-branch <branch> Change the working branch')
   console.log('  set-pr-target-branch <branch> Change the branch pull requests target')
   console.log('  set-local-ci <context...>   Record the commit statuses that must be green before review (local CI gate)')
@@ -253,15 +256,21 @@ interface UseOptions {
   jira: JiraUseOptions
 }
 
-const USE_USAGE = 'Usage: sf workflow use <template-name> [--project-url <url> | --create-board]\n       sf workflow use <template-name> [--project-key <KEY>] [--mapping <file>]   (Jira)\n'
+const USE_USAGE = [
+  'Usage: sf workflow use <template-name> [--project-url <url> | --create-board]',
+  '       sf workflow use <template-name> [--project-key <KEY>] [--mapping <file>]   (Jira)',
+  '       sf workflow use <template-name> --create-project [--project-key <KEY>] [--project-name <name>] [--account <setup account>] [--dry-run]   (Jira)\n'
+].join('\n')
 
-/** `use <template> [--project-url <url> | --create-board]`, or `[--project-key <KEY>] [--mapping <file>]` for Jira; any other flag is refused rather than ignored. */
+/** The options of `USE_USAGE`; any other flag is refused rather than ignored. */
 export function parseUseArgs(args: string[]): UseOptions {
   const options: UseOptions = { createBoard: false, jira: {} }
   const withValue = new Map<string, { needs: string; set: (value: string) => void }>([
     ['--project-url', { needs: 'the board URL', set: (value) => void (options.projectUrl = value) }],
     ['--project-key', { needs: 'the key of the Jira project', set: (value) => void (options.jira.projectKey = value) }],
-    ['--mapping', { needs: 'a file that holds the Jira mapping', set: (value) => void (options.jira.mapping = value) }]
+    ['--mapping', { needs: 'a file that holds the Jira mapping', set: (value) => void (options.jira.mapping = value) }],
+    ['--project-name', { needs: 'the name of the Jira project to create', set: (value) => void (options.jira.projectName = value) }],
+    ['--account', { needs: 'the label of the account that administers Jira', set: (value) => void (options.jira.account = value) }]
   ])
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
@@ -273,6 +282,10 @@ export function parseUseArgs(args: string[]): UseOptions {
       option.set(value)
     } else if (arg === '--create-board') {
       options.createBoard = true
+    } else if (arg === '--create-project') {
+      options.jira.create = true
+    } else if (arg === '--dry-run') {
+      options.jira.dryRun = true
     } else if (arg.startsWith('-')) {
       // Without its value: it could be a token, which no option takes
       throw new Error(`Unknown option for \`sf workflow use\`: ${flag}`)
@@ -283,6 +296,9 @@ export function parseUseArgs(args: string[]): UseOptions {
     }
   }
   if (options.projectUrl && options.createBoard) throw new Error('--project-url and --create-board are exclusive: attach an existing board, or create one.')
+  const { create, mapping, projectName, account, dryRun } = options.jira
+  if (create && mapping !== undefined) throw new Error('--mapping and --create-project are exclusive: map a Jira project that exists, or create one.')
+  if (!create && (projectName !== undefined || account !== undefined || dryRun)) throw new Error('--project-name, --account and --dry-run go with --create-project.')
   return options
 }
 
@@ -348,6 +364,10 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     process.exit(1)
   }
 
+  if (template.tool !== 'jira' && options.jira.create) {
+    console.error(chalk.red(`\n❌ --create-project creates a Jira project, and this workflow uses ${template.tool}.\n`))
+    process.exit(1)
+  }
   if (template.tool !== 'jira' && (options.jira.projectKey !== undefined || options.jira.mapping !== undefined)) {
     console.error(chalk.red(`\n❌ --project-key and --mapping set up a Jira project, and this workflow uses ${template.tool}.\n`))
     process.exit(1)
@@ -356,15 +376,40 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
   // A template recorded before Jira had types to map declares none (#1577)
   const appliedTemplate = template.tool === 'jira' ? { ...template, issueTypes: template.issueTypes ?? DEFAULT_ISSUE_TYPES } : template
   const workflowWith = (jira: JiraMappingBlock | undefined) => workflowAfterUse(manifest.workflow, appliedTemplate, templateName, projectUrl, jira)
-  const jiraSetup = appliedTemplate.tool === 'jira' ? await setUpJira({ root: process.cwd(), manifest, templateName, options: options.jira, workflowWith }) : undefined
+  const applyTemplateWith =
+    (setup: JiraSetup | undefined) =>
+    (current: SaaSFoundryManifest): void => {
+      current.workflow = workflowAfterUse(current.workflow, appliedTemplate, templateName, projectUrl, setup?.jira)
+      if (appliedTemplate.aiRules !== undefined) current.aiRules = appliedTemplate.aiRules
+      setup?.assertVerified(current)
+    }
+  /** Every refusal of the write below that can be known before a Jira project is created (#1581). */
+  const rehearse = async (key: TicketKeyStyle): Promise<void> => {
+    await fs.access(process.cwd(), constants.W_OK)
+    await applyTicketKey(process.cwd(), key, { also: applyTemplateWith(undefined), dryRun: true })
+  }
+  const jiraSetup = appliedTemplate.tool === 'jira' ? await setUpJira({ root: process.cwd(), manifest, templateName, options: options.jira, workflowWith, rehearse }) : undefined
   // Said, with its exit code, by the setup: nothing is written
   if (appliedTemplate.tool === 'jira' && jiraSetup === undefined) return
 
-  const applyTemplate = (current: SaaSFoundryManifest): void => {
-    current.workflow = workflowAfterUse(current.workflow, appliedTemplate, templateName, projectUrl, jiraSetup?.jira)
-    if (appliedTemplate.aiRules !== undefined) current.aiRules = appliedTemplate.aiRules
-    jiraSetup?.assertVerified(current)
-  }
+  const write = (recorded?: () => void): Promise<boolean> => writeTemplate({ manifest, appliedTemplate, templateName, jiraSetup, applyTemplate: applyTemplateWith(jiraSetup), recorded })
+  if (jiraSetup?.created) await jiraSetup.created.record(write)
+  else await write()
+}
+
+interface TemplateWrite {
+  /** The manifest before the command. */
+  manifest: SaaSFoundryManifest
+  appliedTemplate: WorkflowTemplate
+  templateName: string
+  jiraSetup: JiraSetup | undefined
+  applyTemplate: (current: SaaSFoundryManifest) => void
+  /** Called once the manifest holds the template. */
+  recorded?: () => void
+}
+
+/** Writes the manifest, then every file that follows it. False when the project refused, which is said, and nothing was written. */
+async function writeTemplate({ manifest, appliedTemplate, templateName, jiraSetup, applyTemplate, recorded }: TemplateWrite): Promise<boolean> {
   let appliedManifest: SaaSFoundryManifest
   // The root leaves Jira once, and an app that could not follow then does on a later run
   const traces = appliedTemplate.tool === 'jira' ? undefined : await tracesOfJira(process.cwd(), manifest)
@@ -381,10 +426,11 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
       reportTicketKeyChange(change)
       appliedManifest = change.manifest
     } catch (error) {
-      if (reportTicketKeyRefusal(error)) return
+      if (reportTicketKeyRefusal(error)) return false
       throw error
     }
   } else appliedManifest = await mutateProjectManifestSafe(process.cwd(), applyTemplate)
+  recorded?.()
   await updateWorkflowHistory(templateName)
 
   // Regenerate the workflow skill so SKILL.md and the statuses/ docs match
@@ -433,6 +479,7 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     console.log(chalk.yellow(`⚠️  ${missingBoardNotice(appliedManifest.workflow)}`))
     console.log(chalk.gray(`   ${boardRemediation(appliedManifest.workflow)}\n`))
   }
+  return true
 }
 
 type ManifestWorkflow = NonNullable<SaaSFoundryManifest['workflow']>

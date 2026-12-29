@@ -313,19 +313,14 @@ Elle demande plus d'accès que `whoami` :
 - un jeton avec portées a aussi besoin de `read:workflow:jira` (en bêta chez Atlassian), et de `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` et `read:project:jira` pour les
   colonnes du tableau. Sa portée d'écriture ne peut pas être lue sans écrire : `verify` avertit donc toujours à ce sujet.
 
-### Préparer la création d'un projet
+### Ce que demande une création
 
-Aucune commande de SaaSFoundry ne crée encore pour vous le projet Jira d'un workflow. Celle-ci vérifie que ce serait possible, et affiche les appels qu'elle enverrait. Elle ne fait que lire : elle
-n'écrit rien dans Jira ni sur votre machine. Sans `--dry-run`, elle est refusée.
+[`sf workflow use <modèle> --create-project`](/fr/cli/sf-workflow#creer-le-projet-jira-use-create-project) crée le projet Jira d'un workflow, une fois que vous avez dit oui dans votre terminal.
+Ajoutez `--dry-run` pour vérifier que c'est possible et voir les appels qu'elle enverrait : elle ne fait alors que lire, et n'écrit rien dans Jira ni sur votre machine. Elle lance
+`jira-cli.sh provision`, qui refuse de créer quoi que ce soit quand vous l'appelez vous-même.
 
-```bash
-sf tools add atlassian my-admin     # un compte avec des droits d'administration, pour la mise en place seulement
-.claude/skills/sf-tool-jira/jira-cli.sh provision --name "Mon projet" --account my-admin --dry-run
-```
-
-La clé vient de `workflow.ticketKey.projectKey` et les statuts de `workflow.statuses` dans `.saasfoundry.json`. Un nouveau projet prend une clé de 2 à 10 lettres majuscules et chiffres, et les statuts
-du modèle Solo ou du modèle d'équipe, dans leur ordre. Pour d'autres statuts, créez le projet vous-même dans Jira, puis associez-le avec
-[`sf workflow use`](/fr/cli/sf-workflow#configurer-un-projet-jira-use).
+Un nouveau projet prend une clé de 2 à 10 lettres majuscules et chiffres, et les statuts du modèle Solo ou du modèle d'équipe, dans leur ordre. Pour d'autres statuts, créez le projet vous-même dans
+Jira, puis associez-le avec [`sf workflow use`](/fr/cli/sf-workflow#configurer-un-projet-jira-use).
 
 Le nom prend 80 caractères au plus. Il peut contenir un point, comme `Node.js app`, mais ni URL, ni site Jira, ni e-mail, ni jeton.
 

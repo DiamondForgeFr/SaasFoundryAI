@@ -26,57 +26,71 @@ export interface JiraUseOptions {
   projectKey?: string
   /** A file that holds the `workflow.jira` block. */
   mapping?: string
+  /** Creates the project instead of mapping one that exists (#1581, `workflow-jira-create.ts`). */
+  create?: boolean
+  /** The name of the project to create. */
+  projectName?: string
+  /** The label of the setup account, which administers Jira. */
+  account?: string
+  /** Shows the creation, and starts none. */
+  dryRun?: boolean
 }
 
 export interface JiraSetup {
   key: TicketKeyStyle
   jira: JiraMappingBlock
+  /** Set when this command has just created the project. */
+  created?: {
+    /** Runs the write of the project, which calls its argument once the manifest names the Jira project. If it fails or is cut, says what is in Jira; else checks it. */
+    record: (write: (recorded: () => void) => Promise<boolean>) => Promise<void>
+  }
   /** Refuses a manifest that is not the one Jira was checked for: it changed during the command. Called on the block about to be written. */
   assertVerified: (manifest: SaaSFoundryManifest) => void
 }
 
-interface SetUpInput {
+export interface SetUpInput {
   root: string
   manifest: SaaSFoundryManifest
   templateName: string
   options: JiraUseOptions
   /** The workflow block the command writes with this mapping. */
   workflowWith: (jira: JiraMappingBlock | undefined) => WorkflowConfig
+  /** Throws when the project would refuse this key, or cannot be written. It writes nothing. */
+  rehearse: (key: TicketKeyStyle) => Promise<void>
 }
 
 /** Ends the setup: what to say, and the exit code. */
-class SetupStop extends Error {
+export class SetupStop extends Error {
   constructor(
     readonly exitCode: 1 | 2,
-    readonly lines: string[]
+    readonly lines: string[],
+    /** The last line: what the command left. */
+    readonly left = NOTHING_WRITTEN
   ) {
     super(lines[0])
   }
 }
 
-const NOTHING_WRITTEN = 'Nothing was written.'
-const interruptible = <T>(ask: () => Promise<T>): Promise<T> => askInterruptible(ask, sayInterrupted)
+export const NOTHING_WRITTEN = 'Nothing was written.'
+export const interruptible = <T>(ask: () => Promise<T>): Promise<T> => askInterruptible(ask, sayInterrupted)
 const sayInterrupted = (): void => console.error(chalk.yellow(`\n⚠️  Interrupted. ${NOTHING_WRITTEN}`))
 
-/** The mapping to write, or undefined when the setup stopped: the reason is printed and `process.exitCode` is set (.claude/docs/exit-codes.md). */
-export async function setUpJira(input: SetUpInput): Promise<JiraSetup | undefined> {
-  try {
-    return await collectAndVerify(input)
-  } catch (error) {
-    if (!(error instanceof SetupStop)) throw error
-    const [first, ...rest] = error.lines
-    console.error(chalk.red(`\n❌ ${first}`))
-    for (const line of rest) console.error(`   ${line}`)
-    console.error(chalk.gray(`   ${NOTHING_WRITTEN}\n`))
-    process.exitCode = error.exitCode
-    return undefined
-  }
+/** Prints why the setup stopped, and sets `process.exitCode` (.claude/docs/exit-codes.md). */
+export function reportStop({ lines: [first, ...rest], left, exitCode }: SetupStop): void {
+  console.error(chalk.red(`\n❌ ${first}`))
+  for (const line of rest) console.error(`   ${line}`)
+  console.error(chalk.gray(`   ${left}\n`))
+  process.exitCode = exitCode
 }
 
-async function collectAndVerify({ root, manifest, templateName, options, workflowWith }: SetUpInput): Promise<JiraSetup> {
+export async function refuseInApp(root: string, manifest: SaaSFoundryManifest): Promise<void> {
   if (await isAppBesideRoot(root, manifest)) {
     throw new SetupStop(2, ['This folder is one app of a multirepo project, and Jira is set up for the whole project.', 'Run the command in the project root, two folders up.'])
   }
+}
+
+/** The mapping of a project that exists, checked by Jira. */
+export async function mapJiraProject({ root, manifest, templateName, options, workflowWith }: SetUpInput): Promise<JiraSetup> {
   const onTerminal = Boolean(process.stdin.isTTY)
   const projectKey = await projectKeyOf(manifest, options, onTerminal)
   const key = { style: 'key' as const, projectKey }
@@ -155,18 +169,18 @@ async function mappingFromFile(path: string): Promise<JiraMappingBlock> {
   }
 }
 
-function candidateOf(workflow: WorkflowConfig, ticketKey: TicketKeyStyle, accounts: SaaSFoundryManifest['skillsAccounts']): JiraCandidate {
+export function candidateOf(workflow: WorkflowConfig, ticketKey: TicketKeyStyle, accounts: SaaSFoundryManifest['skillsAccounts']): JiraCandidate {
   const { tool, statuses, issueTypes, jira } = workflow
   return { workflow: { tool, ticketKey, statuses, issueTypes, jira }, ...(accounts?.jira === undefined ? {} : { skillsAccounts: { jira: accounts.jira } }) }
 }
 
 /** As a file holds it: without the fields that are undefined. */
-const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value))
+export const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value))
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** The names to map: the statuses, the declared types, and the types mapped today that the workflow does not declare, which must not vanish in silence. */
-function namesOf(workflow: WorkflowConfig, current: unknown): { statuses: string[]; issueTypes: string[] } {
+export function namesOf(workflow: WorkflowConfig, current: unknown): { statuses: string[]; issueTypes: string[] } {
   const declared = workflowStatusNames({ statuses: workflow.issueTypes } as WorkflowConfig)
   const mapped = isRecord(current) && isRecord(current.types) ? Object.keys(current.types) : []
   return { statuses: workflowStatusNames(workflow), issueTypes: [...declared, ...mapped.filter((name) => !declared.some((other) => other.toLowerCase() === name.toLowerCase()))] }
@@ -180,9 +194,9 @@ function carriedMapping(current: JiraMappingBlock | undefined, statuses: string[
 }
 
 /** What the project holds. The adapter says why it could not be read, and where it looks for the credentials. */
-async function describe(root: string, candidate: JiraCandidate, projectKey: string): Promise<JiraProject> {
+export async function describe(root: string, candidate: JiraCandidate, projectKey: string, onInterrupt = sayInterrupted): Promise<JiraProject> {
   console.error(chalk.gray(`Reading the issue types and statuses of the Jira project ${projectKey}…`))
-  const run = await runJiraAdapter(root, 'describe', candidate, sayInterrupted)
+  const run = await runJiraAdapter(root, 'describe', candidate, onInterrupt)
   if (run.code !== 0) throw new SetupStop(run.code, [`The Jira project ${projectKey} could not be read.`, ...run.message.split('\n')])
   const project = parsed(run) as (JiraProject & { describeVersion?: number }) | undefined
   if (project?.describeVersion !== 1) throw unreadable('describe')
@@ -211,9 +225,9 @@ async function askMapping(walk: { project: JiraProject; statuses: string[]; issu
   return mappingOf(answers, walk.project)
 }
 
-const subjectOf = ({ part, logical }: JiraQuestion): string => (logical === 'subtaskType' ? 'subtaskType' : `${part} ${isJiraLabel(logical) ? `"${logical}"` : '(a name that is not shown)'}`)
-const labelOf = ({ id, choices }: JiraAnswer): string => choices.find((choice) => choice.id === id)?.label ?? String(id)
-const neededFor = ({ expected }: JiraQuestion): string => `It needs ${expected}. Add one in Jira, or apply a template that does without it.`
+export const subjectOf = ({ part, logical }: JiraQuestion): string => (logical === 'subtaskType' ? 'subtaskType' : `${part} ${isJiraLabel(logical) ? `"${logical}"` : '(a name that is not shown)'}`)
+export const labelOf = ({ id, choices }: JiraAnswer): string => choices.find((choice) => choice.id === id)?.label ?? String(id)
+export const neededFor = ({ expected }: JiraQuestion): string => `It needs ${expected}. Add one in Jira, or apply a template that does without it.`
 
 /** Without a terminal nobody confirms, so nothing is taken: the block is on stdout with what can be proposed, the choices and the command on stderr. */
 function refuseWithProposal(answers: JiraAnswer[], project: JiraProject, again: string): never {
@@ -241,7 +255,7 @@ function refuseWithProposal(answers: JiraAnswer[], project: JiraProject, again: 
   ])
 }
 
-interface Check {
+export interface Check {
   name: string
   status: 'pass' | 'warn' | 'fail'
   reason?: string
@@ -276,7 +290,7 @@ function namedAsInJira(jira: JiraMappingBlock, statuses: { id: string; name: str
   return { ...jira, statuses: Object.fromEntries(Object.entries(jira.statuses).map(([logical, { id }]) => [logical, entryOf(id)])) }
 }
 
-function reportOf(run: JiraAdapterRun): Report {
+export function reportOf(run: JiraAdapterRun): Report {
   if (run.code === 1) throw new SetupStop(1, ['The Jira project could not be checked.', ...run.message.split('\n')])
   const report = parsed(run) as Report | undefined
   if (report?.verifyVersion !== 1 || !Array.isArray(report.checks)) throw unreadable('verify')
@@ -284,7 +298,7 @@ function reportOf(run: JiraAdapterRun): Report {
 }
 
 /** What the report has to say beside "passed". The checks that wait for another one are one line, so that the failure to fix stays in sight. */
-function reportLines(checks: Check[]): string[] {
+export function reportLines(checks: Check[], toldLater: string[] = []): string[] {
   const waits = checks.filter(({ reason }) => reason === 'blocked')
   const judged = checks.filter((check) => !waits.includes(check))
   const colour = { pass: chalk.gray, warn: chalk.yellow, fail: chalk.red }
@@ -294,8 +308,9 @@ function reportLines(checks: Check[]): string[] {
       .filter(({ status, details }) => status !== 'pass' || details.length > 0)
       .flatMap(({ name, status, details, remediation }) => [
         colour[status](`  ${status}  ${name}`),
-        ...details.map((detail) => `        ${detail}`),
-        ...(remediation?.split('\n') ?? []).map((line) => `        -> ${line}`)
+        ...(toldLater.includes(name) && status !== 'fail'
+          ? ['        -> see the end of this output']
+          : [...details.map((detail) => `        ${detail}`), ...(remediation?.split('\n') ?? []).map((line) => `        -> ${line}`)])
       ]),
     ...(waits.length === 0 ? [] : [`  not checked  ${waits.map(({ name }) => name).join(', ')} (fix ${[...new Set(waits.flatMap(({ blockedBy }) => blockedBy ?? []))].join(', ')} first)`]),
     `  ${checks.length} checks: ${count('pass')} passed, ${count('warn')} to look at, ${count('fail')} failed, ${waits.length} not checked`

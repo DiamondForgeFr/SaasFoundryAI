@@ -100,8 +100,9 @@ Commands:
   describe The issue types and workflows of the project, as JSON (--json is accepted; --manifest <file> as above)
   provision --name <name> --account <setup account> --dry-run
            Whether a Jira project can be created with the key and the statuses of .saasfoundry.json, and the calls that would do it. It only reads. Without
-           --dry-run it is refused: only a person on a terminal creates a project, and no command starts it yet. The setup account comes from sources 2 and
-           3 below only, and is another one than skillsAccounts.jira
+           --dry-run it is refused: only a person on a terminal creates a project, with sf workflow use <template> --create-project. The setup account comes
+           from sources 2 and 3 below only, and is another one than skillsAccounts.jira
+             --json              one object instead of the calls; its outcome is exists when an earlier run created the project
              --manifest <file>   as above
              exits 0 when it can, 2 when it is refused, with what to do, 1 when Jira gave no answer
   help     This text

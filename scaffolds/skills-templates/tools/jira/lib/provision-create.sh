@@ -13,6 +13,8 @@
 { set +x +v; } 2>/dev/null
 
 JIRA_PROVISION_TEMPLATE=com.pyxis.greenhopper.jira:gh-simplified-agility-kanban
+# How the description of a project starts until it is whole
+JIRA_PROVISION_MARK='SaaSFoundry is setting up this project.'
 # How long after its creation a project may still be written by the steps that build it, and removed: the clock tells a laptop that slept
 JIRA_PROVISION_SECONDS=600
 JIRA_PROVISION_OLD='the creation was sent more than 10 minutes ago, or the clock of this computer changed'
@@ -23,13 +25,14 @@ JIRA_PROVISION_PATIENCE=60
 # ── What is said ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 # jira_provision_report <outcome>: the answer of --json. `created` is a whole project, `removed` one in the trash, `left` one that is there and not finished,
-# `unknown` one that may be there, `nothing` none. Every value is an id, a key, a status of a preset or a text of this file: none needs to be escaped.
+# `unknown` one that may be there, `nothing` none. `exists` is one an earlier run created: this one created none (lib/provision.sh). Every value is an id, a key, a status of a preset or a text of this file: none needs to be escaped.
 jira_provision_report() {
   local project=null removed=null left=null
   [[ -z "$_id" ]] || project="{\"id\":\"$_id\",\"key\":\"$_key\"}"
   case "$1" in
     removed) removed="\"$_key\"" ;;
     left | unknown) left="\"$_key\"" ;;
+    exists) [[ -z "$_unfinished" ]] || left="\"$_key\"" ;;
   esac
   printf '{"provisionVersion":1,"outcome":"%s","project":%s,"statuses":[%s],"removed":%s,"left":%s,"warnings":[%s]}' \
     "$1" "$project" "$_made" "$removed" "$left" "${_warnings#,}"
@@ -263,7 +266,7 @@ jira_provision_create() {
   local _building=yes _unchecked='' _note=''
   number="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
   [[ "$number" =~ ^[0-9a-f]{32}$ ]] || jira_die "the creation could not be prepared (no random number)"
-  _mark="SaaSFoundry is setting up this project. Please do not use it yet. Run $number"
+  _mark="$JIRA_PROVISION_MARK Please do not use it yet. Run $number"
   body="$(printf '%s' "$_name" | jq -Rs . 2>/dev/null)" && [[ "$body" == '"'*'"' ]] || jira_die "the creation could not be prepared (jq failed)"
   body="{\"key\":\"$_key\",\"name\":$body,\"description\":\"$_mark\",\"projectTypeKey\":\"software\",\"projectTemplateKey\":\"$JIRA_PROVISION_TEMPLATE\",\"leadAccountId\":$_lead}"
   _sent="$(date +%s)" && [[ "$_sent" =~ ^[0-9]+$ ]] || jira_die "the creation could not be prepared (the date cannot be read)"

@@ -303,18 +303,14 @@ It needs more access than `whoami`:
 - a scoped token also needs `read:workflow:jira` (in beta at Atlassian), and `read:board-scope:jira-software`, `read:board-scope.admin:jira-software` and `read:project:jira` for the board columns. Its
   write scope cannot be read without writing, so `verify` always warns about it.
 
-### Preparing the creation of a project
+### What a creation needs
 
-No command of SaaSFoundry creates the Jira project of a workflow for you yet. This one checks that it could, and prints the calls it would send. It only reads: it writes nothing in Jira or on your
-machine. Without `--dry-run` it is refused.
+[`sf workflow use <template> --create-project`](/cli/sf-workflow#creating-the-jira-project-use-create-project) creates the Jira project of a workflow, once you said yes on your terminal. Add
+`--dry-run` to check that it can, and to see the calls it would send: it then only reads, and writes nothing in Jira or on your machine. It runs `jira-cli.sh provision`, which refuses to create
+anything when you call it yourself.
 
-```bash
-sf tools add atlassian my-admin     # an account with administration rights, for the setup only
-.claude/skills/sf-tool-jira/jira-cli.sh provision --name "My project" --account my-admin --dry-run
-```
-
-The key comes from `workflow.ticketKey.projectKey` and the statuses from `workflow.statuses` of `.saasfoundry.json`. A new project takes a key of 2 to 10 capital letters and digits, and the statuses
-of the Solo or the team preset, in their order. For other statuses, create the project in Jira yourself, then map it with [`sf workflow use`](/cli/sf-workflow#setting-up-a-jira-project-use).
+A new project takes a key of 2 to 10 capital letters and digits, and the statuses of the Solo or the team preset, in their order. For other statuses, create the project in Jira yourself, then map it
+with [`sf workflow use`](/cli/sf-workflow#setting-up-a-jira-project-use).
 
 The name takes 80 characters at most. It may hold a dot, as in `Node.js app`, but no URL, Jira site, email or token.
 
