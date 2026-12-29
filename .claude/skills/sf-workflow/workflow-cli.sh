@@ -1496,7 +1496,13 @@ check_incomplete_children_guard() {
   [[ "$count" -eq 0 ]] && return 0
 
   echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} has ${count} native child issue(s) not verified Done — cannot transition to 'Done'.${ERR_NC}" >&2
-  printf '%s' "$children" | jq -r "${TICKET_JQ_DEFS}"'.[] | "  \(ticket_ref)\(.number) \(.title // "untitled"): \(.status // "status unavailable")"' >&2
+  # The log of a public repository is public, and the board of another tool may be private (#1582): no title goes there
+  local titles=true
+  if [[ "$WORKFLOW_TOOL" != github-projects && ( -n "${SF_WORKFLOW_SYNC_MOVE:-}" || "${GITHUB_ACTIONS:-}" == true ) ]]; then titles=false; fi
+  printf '%s' "$children" | jq -r --argjson titles "$titles" "${TICKET_JQ_DEFS}"'
+    .[]
+    | (if $titles then " \(.title // "untitled")" else "" end) as $title
+    | "  \(ticket_ref)\(.number)\($title): \(.status // "status unavailable")"' >&2
   echo "  Move every child to Done on the project board before completing its parent." >&2
   developer_hatch_line "Children guard"
   return 1
@@ -5924,6 +5930,36 @@ refuse_line_resolved_ticket() {
   return 0
 }
 
+# The session and the listener move one ticket at the same second (#1582): `ready-pr` or a merge starts the listener, and the session runs
+# `update-status` right after. On a board that keeps a record, the move and its record are two calls, so a read between them looks like a drift.
+# wait_for_move_under_way <ticket> <target> <slug>...: when what read_ticket_status set is that exact shape (the board holds the target of this
+# sync, the record still a status the sync acts on), reads the ticket again until the record has followed. Any other drift is judged at once.
+# It decides nothing: the caller judges what the last read set, and an automation, whose record never follows, is refused as before.
+# The seconds are the record seen 0.5 to 0.7 s late on a real site, with a margin; the specs set them to 0. The Jira adapter reads the same variable.
+SYNC_WAITS=${SF_WORKFLOW_SYNC_WAITS:-1 2 4}
+[[ "$SYNC_WAITS" != *[!0-9\ ]* ]] || SYNC_WAITS="1 2 4"
+wait_for_move_under_way() {
+  local ticket=$1 target=$2 pause
+  shift 2
+  move_may_be_under_way "$target" "$@" || return 0
+  echo "Ticket ${TICKET_REF}${ticket} is at '${TICKET_STATUS}' and its record is not: another run may be moving it, so it is read again."
+  for pause in $SYNC_WAITS; do
+    sleep "$pause"
+    read_ticket_status "$ticket" || true
+    # A read that failed says nothing of the move: the next one may
+    [[ "$TICKET_DRIFT" == unread ]] || move_may_be_under_way "$target" "$@" || return 0
+  done
+}
+
+move_may_be_under_way() {
+  local target slug
+  target=$(status_slug "$1")
+  shift
+  [[ "$TICKET_DRIFT" == moved && "$(status_slug "$TICKET_STATUS")" == "$target" ]] || return 1
+  for slug in "$@"; do [[ "$(status_slug "$TICKET_RECORD_STATUS")" != "$slug" ]] || return 0; done
+  return 1
+}
+
 # The merge sync of one ticket: an In Review delivery ticket goes to Done through the guarded update-status.
 sync_ticket_merge() {
   local repo=$1 ticket=$2 labels status GH_REPO="$1"
@@ -5938,8 +5974,9 @@ sync_ticket_merge() {
   fi
   # Before "already Done" and "not In Review" (#1578): a ticket dragged there was not synchronized, it was moved past its guards
   read_ticket_status "$ticket" || true
+  wait_for_move_under_way "$ticket" "Done" in-review
   # The nature guard refuses `Done` to a ticket held at AI testing, and to one with no record: it is not the advice there
-  local acts_on=in-review
+  local acts_on=in-review way="${TICKET_MOVE_COMMAND} ${ticket} \"Done\""
   if adopts_past_testing "Done" || [[ "$(status_slug "$TICKET_STATUS")" == ai-testing ]]; then acts_on=none; fi
   refuse_drifted_sync "$ticket" "Done" "$acts_on" && return 2
   status=$TICKET_STATUS
@@ -5947,7 +5984,10 @@ sync_ticket_merge() {
     done) echo "Ticket ${TICKET_REF}${ticket} is already Done; nothing to synchronize."; return 0 ;;
     in-review) ;;
     *)
-      echo "Ticket ${TICKET_REF}${ticket} is ${status:-without a status}, not In Review: a merge does not skip review. Take it through the workflow, then to Done."
+      # The pull request is closed, so nobody comes back to this run: a warning, not a line of its log (#1582). From AI testing, the
+      # nature guard refuses Done and In review needs an open pull request: In progress is the status a merge leads on from
+      if [[ "$(status_slug "$status")" == ai-testing ]]; then way="$(adoption_command "$ticket" "Done"), then ${way}"; fi
+      echo "::warning::Ticket ${TICKET_REF}${ticket} is ${status:-without a status}, not In Review: a merge does not skip review, so no ticket changed. Once its work is tested and reviewed, run: ${way}"
       return 0
       ;;
   esac
@@ -6160,7 +6200,7 @@ sync_pr_tickets() {
     output=$("$fn" "$repo" "$t" 2>&1)
     rc=$?
     printf '%s\n' "$output"
-    plain=$(printf '%s\n' "$output" | sed -E "s/${esc}\\[[0-9;]*m//g; s/^::notice:://; s/^[[:space:]]+//" | grep -v '^$')
+    plain=$(printf '%s\n' "$output" | sed -E "s/${esc}\\[[0-9;]*m//g; s/^::(notice|warning):://; s/^[[:space:]]+//" | grep -v '^$')
     if [[ "$rc" -ne 0 ]]; then
       failed=1
       line=$(printf '%s\n' "$plain" | grep -E '^(Error|✗)' | head -n 1)
@@ -6203,10 +6243,14 @@ sync_ticket_review() {
       acts_on=()
     elif status_in_sequence "Human Testing" && ! grep -qx 'nature:internal' <<<"$labels"; then
       acts_on=(human-testing)
+    fi
+    wait_for_move_under_way "$ticket" "In review" ${acts_on[@]+"${acts_on[@]}"}
+    # Told from what the last read says
+    if [[ "${acts_on[*]-}" == human-testing ]]; then
       if adopts_past_testing "In review" || [[ "$(status_slug "$TICKET_STATUS")" == ai-testing ]]; then acts_on=(); fi
     fi
-    refuse_drifted_sync "$ticket" "In review" ${acts_on[@]+"${acts_on[@]}"}
-    return 2
+    # Nothing to refuse once the record has followed: the status is judged below
+    refuse_drifted_sync "$ticket" "In review" ${acts_on[@]+"${acts_on[@]}"} && return 2
   fi
   refuse_drifted_sync "$ticket" "In review" && return 2
   status=$TICKET_STATUS

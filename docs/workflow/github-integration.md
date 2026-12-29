@@ -161,6 +161,13 @@ or a pull request into another branch does not count. Two pull requests that bot
 `sync-pr-review` moves every ticket the pull request resolves: the closing references GitHub verified on a pull request into the default branch, the `Resolves` lines on any other target. When it
 cannot move one of them, it still moves the others and ends with one line per ticket that names the cause; the check then fails. The same ticket on two `Resolves` lines is refused.
 
+A merge never skips the review. When the ticket of a merged pull request is not In review, nothing moves and the check stays green, with a warning on the run that gives the status of the ticket and
+the command to run.
+
+On a board that keeps a record of the guarded moves, such as Jira, the sync refuses a ticket that somebody else moved. When the ticket is already where the sync takes it and only its record is
+missing, another run of the workflow may be moving it: the sync reads it again for about 7 seconds before it refuses. In the log of a pull request check, which anybody can read in a public repository,
+the children that keep a parent open are named by their key and their status, without their title, unless the board is GitHub Projects. The keys and the names of the statuses are still there.
+
 ### A pull request stacked on another branch
 
 A ticket's own pull request is found by its head branch (`feature/{N}-…` or `fix/{N}-…`), **whatever branch it targets**. A pull request stacked on another ticket's branch, or one into a work stream,

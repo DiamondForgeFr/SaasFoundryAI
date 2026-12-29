@@ -75,6 +75,32 @@ jira_held() {
   if [[ -n "$1" ]]; then printf "'%s'" "$1"; else printf 'a status the workflow does not map (%s)' "$2"; fi
 }
 
+# jira_record_follows <key> <status id>: whether the record of a ticket that is at its target, with an earlier one, follows (#1582). The session may move the
+# ticket while the guards of a sync run, and its move and its record are two calls: it is read again after the waits of wait_for_move_under_way
+# (workflow-cli.sh). A record that never follows is an automation. Sets `drift` of the caller to none when it does.
+jira_record_follows() {
+  local pause waits="${SF_WORKFLOW_SYNC_WAITS:-1 2 4}"
+  [[ "$waits" != *[!0-9\ ]* ]] || waits='1 2 4'
+  for pause in $waits; do
+    sleep "$pause"
+    jira_issue "$1" status sf.workflow "$JIRA_MAPPING as \$mapping | $JIRA_DRIFT_JQ (.properties[\"sf.workflow\"] | record) as \$record | .status.id + \" \" + (drift(logical_status(.status.id); \$record) // \"none\")"
+    case "$JIRA_ANSWER" in
+      "$2 none") drift=none; return 0 ;;
+      "$2 moved") ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+
+# jira_is_there <key> <status id> <code of jira_send_move>: whether a ticket whose move Jira refused is at its target all the same (#1582): a workflow may
+# refuse a transition to the status another run just took the ticket to. In a subshell, so that a read that fails leaves the refusal as it is. A bad token
+# (401) and a rate limit (429) would refuse that read too: it is not sent.
+jira_is_there() {
+  [[ "$3" -ge 200 && "$3" != 201 && "$3" != 229 ]] || return 1
+  [[ "$(jira_issue "$1" status '' '.status.id' >/dev/null 2>&1 && printf '%s' "$JIRA_ANSWER")" == "$2" ]]
+}
+
 # Sends the move once, in a subshell, and prints why it did not go well. Exit 0 when Jira confirmed it, with 204 and nothing else; 200 and more when Jira
 # refused it, so that nothing moved (the HTTP status less 200); anything else when that is not known. A timeout (408) and a conflict (409) do not say.
 jira_send_move() {
@@ -154,12 +180,13 @@ jira_move_to() {
     else
       why="$key has no guarded move on record: Jira holds $(jira_held "$held" "$held_id"), and the workflow did not put it there."
     fi
-    if [[ -n "${SF_WORKFLOW_SYNC_MOVE:-}" ]]; then
+    # In a sync, a move under way is no drift: the ticket is at its target, and only its record is late
+    if [[ -n "${SF_WORKFLOW_SYNC_MOVE:-}" ]] && ! { [[ "$drift" == moved && "$way" == held && -n "$was" ]] && jira_record_follows "$key" "$target"; }; then
       # Nobody watches a sync, and the ticket was moved since it checked
       JIRA_DIE_NOTE="Check who moved the ticket, then make the move yourself, and its guards run."
       jira_die "$why No ticket changed." 2
     fi
-    printf 'Notice: %s\n' "$why" >&2
+    [[ "$drift" == none ]] || printf 'Notice: %s\n' "$why" >&2
   fi
 
   case "$way" in
@@ -191,6 +218,8 @@ jira_move_to() {
       why="$(jira_send_move "$key" "$way")"
       code=$?
       why="${why#Error: }"
+      # Refused, and there all the same: it goes on as a move that was not confirmed
+      ! jira_is_there "$key" "$target" "$code" || code=1
       if [[ "$code" -ge 200 ]]; then
         JIRA_STATUS=$((code + 200)) JIRA_DIE_NOTE=''
         JIRA_DIE_OUTCOME="$key was not moved to '$name'${_went:+: it is at '$_went' now}, and $also"

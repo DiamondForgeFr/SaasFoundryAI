@@ -37,6 +37,7 @@ const ISSUE = '/rest/api/3/issue/PROJ-12'
 const READ = `GET ${ISSUE}?fields=status,project&properties=sf.workflow&expand=transitions,transitions.fields&failFast=true`
 const SEND = `POST ${ISSUE}/transitions`
 const BACK = `GET ${ISSUE}?fields=status,project&failFast=true`
+const FOLLOW = `GET ${ISSUE}?fields=status,project&properties=sf.workflow&failFast=true`
 const RECORD = `PUT ${ISSUE}/properties/sf.workflow`
 const FOUR = [READ, SEND, BACK, RECORD]
 const LABELS = `GET ${ISSUE}?fields=labels,project&failFast=true`
@@ -65,10 +66,10 @@ interface Asked {
 }
 const move = async (site: Site, { status = 'AI Testing', manifest = manifestOf('solo'), env = {} }: Asked = {}): Promise<Run> => {
   const result = await runOnSite(sandbox, site, manifest, ['update-status', 'PROJ-12', status], { ...CLASSIC, SF_WORKFLOW_ROUTED: 'update-status', ...env })
-  // What holds whatever happened: one ticket is written, a move is sent once, four calls at most, and a reader who has no success is told what to run
+  // What holds whatever happened: one ticket is written, a move is sent once, five calls at most, and a reader who has no success is told what to run
   expect(site.issues['PROJ-4']).toEqual(issue())
   expect(result.requests.filter((request) => request === SEND).length).toBeLessThanOrEqual(1)
-  expect(result.requests.length).toBeLessThanOrEqual(4)
+  expect(result.requests.length).toBeLessThanOrEqual(5)
   if (result.code > 0) {
     expect(result.stdout).toBe('')
     expect(result.stderr).toContain('.claude/skills/sf-workflow/workflow-cli.sh update-status PROJ-12')
@@ -227,7 +228,7 @@ describe('jira-cli.sh update-status', () => {
     it('is sent when its screen came without its fields, and the field Jira then asks for is named', async () => {
       const site = through({ '3': NEEDS, '31': screen() })
       const result = await move(site)
-      expect(result).toMatchObject({ code: 1, requests: [READ, SEND] })
+      expect(result).toMatchObject({ code: 1, requests: [READ, SEND, BACK] })
       expect(result.bodies).toEqual([String.raw`"{\"transition\":{\"id\":\"31\"}}"`])
       expect(result.stderr).toContain('Jira refused the request (HTTP 400), fields: resolution')
       expect(result.stderr).toMatch(/^Error: PROJ-12 was not moved to 'AI Testing', and nothing was recorded\.\nCause: /)
@@ -305,10 +306,10 @@ describe('jira-cli.sh update-status', () => {
 
     it.each<[string, Partial<SiteIssue>, string]>([
       ['was dragged', dragged, "Jira holds 'In Review', the last guarded move was to 'In Progress'"],
-      ['was dragged to the target itself', { status: '10004' }, "Jira holds 'AI Testing', the last guarded move was to 'In Progress'"],
+      ['has no record at the target itself', { status: '10004', properties: {} }, 'has no guarded move on record'],
       ['has no record', { properties: {} }, 'has no guarded move on record'],
       ['has a status that is not mapped', { status: '10042' }, 'a status the workflow does not map (10042)']
-    ])('is refused in a sync when it %s, with no write', async (_name, change, says) => {
+    ])('is refused at once in a sync when it %s, with no write', async (_name, change, says) => {
       const site = siteWith(change)
       const result = await move(site, { env: { SF_WORKFLOW_SYNC_MOVE: '1' } })
       expect(result).toMatchObject({ code: 2, stdout: '', requests: [READ] })
@@ -318,12 +319,62 @@ describe('jira-cli.sh update-status', () => {
       expect(site.issues['PROJ-12']).toEqual(issue(change))
     })
 
+    // The session moves the ticket while the guards of the sync run: the status is there, its record comes a moment later (#1582)
+    const SYNC = { SF_WORKFLOW_SYNC_MOVE: '1', SF_WORKFLOW_SYNC_WAITS: '0 0 0' }
+    const recorded = (site: Site): void => {
+      site.issues['PROJ-12'].properties['sf.workflow'] = recordOf('AI Testing')
+    }
+    it.each([2, 4])('is waited for in a sync when it is at the target, and its record follows at read %i', async (read) => {
+      const site = siteWith({ status: '10004' })
+      site.before = before({ [read]: recorded })
+      expect(await move(site, { env: SYNC })).toMatchObject({ code: 0, stdout: MOVED, stderr: '', requests: [READ, ...Array<string>(read - 1).fill(FOLLOW)] })
+    })
+
+    it('is refused in a sync when it is at the target and its record never follows', async () => {
+      const site = siteWith({ status: '10004' })
+      const result = await move(site, { env: SYNC })
+      expect(result).toMatchObject({ code: 2, stdout: '', requests: [READ, FOLLOW, FOLLOW, FOLLOW] })
+      expect(result.stderr).toContain("Jira holds 'AI Testing', the last guarded move was to 'In Progress'")
+      expect(site.issues['PROJ-12']).toEqual(issue({ status: '10004' }))
+    })
+
+    it('is not waited for by hand: it is adopted at once', async () => {
+      expect(await move(siteWith({ status: '10004' }), { env: { SF_WORKFLOW_SYNC_WAITS: '0 0 0' } })).toMatchObject({ code: 0, requests: [READ, RECORD] })
+    })
+
     it('does not stop the sync of a ticket the workflow put there', async () => {
       expect(await move(siteWith(), { env: { SF_WORKFLOW_SYNC_MOVE: '1' } })).toMatchObject({ code: 0, stderr: '', requests: FOUR })
     })
   })
 
   describe('when Jira refuses the move', () => {
+    // The other run took the ticket there between the read and the send, in a workflow with no transition from a status to itself (#1582)
+    it.each<[SiteAnswer, Record<string, string>]>([
+      [400, {}],
+      [404, {}],
+      [400, { SF_WORKFLOW_SYNC_MOVE: '1' }]
+    ])('%j, and the ticket is at the target: it is recorded, and nothing is sent twice (%j)', async (gives, env) => {
+      const site = siteWith()
+      site.before = (_call, current, request) => {
+        if (request !== SEND) return undefined
+        current.issues['PROJ-12'].status = '10004'
+        return { gives }
+      }
+      const result = await move(site, { env })
+      expect(result).toMatchObject({ code: 0, stdout: MOVED, requests: [READ, SEND, BACK, BACK, RECORD] })
+      expect(result.stderr).toMatch(/^Notice: Jira did not confirm the move \(.+\)\. PROJ-12 is read again\.\n$/)
+      expect(ticketOf(site)).toEqual({ status: '10004', record: 'AI Testing' })
+    })
+
+    it('keeps the words of the refusal when the ticket cannot be read again', async () => {
+      const site = siteWith()
+      site.before = (_call, _site, request) => (request === SEND ? { gives: 403 } : request === BACK ? { gives: 500 } : undefined)
+      const result = await move(site)
+      expect(result).toMatchObject({ code: 1, requests: [READ, SEND, BACK] })
+      expect(result.stderr).toMatch(/^Error: PROJ-12 was not moved to 'AI Testing', and nothing was recorded\.\nCause: permission denied \(HTTP 403\)/)
+      expect(result.stderr).not.toContain('500')
+    })
+
     it.each<[SiteAnswer, string, string]>([
       [400, 'HTTP 400', 'A field Jira names is filled in Jira'],
       [{ status: 400, body: { errors: { resolution: 'Message localise' } } }, 'HTTP 400), fields: resolution', 'A field Jira names is filled in Jira'],
@@ -333,12 +384,13 @@ describe('jira-cli.sh update-status', () => {
       [413, 'HTTP 413', 'Then run: '],
       [422, 'HTTP 422', 'Then run: '],
       [429, 'rate limiting', 'Wait a minute. Then run: ']
-    ])('%j: it says so, reads nothing more and records nothing', async (gives, says, advice) => {
+    ])('%j: it says so, reads the ticket once more when that can tell, and records nothing', async (gives, says, advice) => {
       const site = siteWith()
       site.before = (_call, _site, request) => (request === SEND ? { gives } : undefined)
       const result = await runOnSite(sandbox, site, manifestOf('solo'), ['update-status', 'PROJ-12', 'AI Testing'], { ...CLASSIC, SF_WORKFLOW_ROUTED: 'update-status' })
       // A 429 is sent again since Jira did not process it: the first send, and three more
-      expect(result).toMatchObject({ code: 1, stdout: '', requests: gives === 429 ? [READ, SEND, SEND, SEND, SEND] : [READ, SEND] })
+      const after = gives === 429 ? [SEND, SEND, SEND] : gives === 401 ? [] : [BACK]
+      expect(result).toMatchObject({ code: 1, stdout: '', requests: [READ, SEND, ...after] })
       expect(result.stderr).toContain(says)
       expect(result.stderr).toMatch(/^Error: PROJ-12 was not moved to 'AI Testing', and nothing was recorded\.\nCause: /)
       expect(result.stderr).toContain(advice)
@@ -587,7 +639,7 @@ describe('jira-cli.sh update-status', () => {
     it('the other one lands before this move, from a status that has no such transition: Jira refuses, and nothing is recorded', async () => {
       const site = siteWith({}, 'company-managed')
       site.before = before({ 2: (now) => ((now.issues['PROJ-12'].status = '10007'), otherRecord(now)) })
-      expect(await move(site)).toMatchObject({ code: 1, requests: [READ, SEND] })
+      expect(await move(site)).toMatchObject({ code: 1, requests: [READ, SEND, BACK] })
       expect(ticketOf(site)).toEqual({ status: '10007', record: 'In Review' })
     })
 

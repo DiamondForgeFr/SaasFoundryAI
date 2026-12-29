@@ -627,7 +627,7 @@ exports[`number style: review and merge syncs sync merge, not in review 1`] = `
 "$ workflow-cli sync-pr-review 100
 exit 0
 [stdout]
-Ticket #42 is AI testing, not In Review: a merge does not skip review. Take it through the workflow, then to Done.
+::warning::Ticket #42 is AI testing, not In Review: a merge does not skip review, so no ticket changed. Once its work is tested and reviewed, run: .claude/skills/sf-workflow/workflow-cli.sh update-status 42 "In progress", then .claude/skills/sf-workflow/workflow-cli.sh update-status 42 "Done"
 [calls]
 gh pr view 100 --repo FakeOrg/FakeRepo --json number,state,headRefName,baseRefName,isCrossRepository,mergeCommit,body,closingIssuesReferences
 tool get-labels 42
