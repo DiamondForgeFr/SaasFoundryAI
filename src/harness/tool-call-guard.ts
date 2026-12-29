@@ -15,6 +15,7 @@
  */
 import { posix } from 'path'
 
+import { jiraProjectCreation, jiraProjectReason } from './jira-project-guard'
 import type { LineBranch, LineBranchReader } from '../lines/line-branches'
 import { getSkillDirectory, type HookProvider } from './agent-registry'
 import type { CheckoutKind } from './checkout-kind'
@@ -46,6 +47,7 @@ export type GuardRule =
   | 'nature-at-creation'
   | 'spike-decision'
   | 'spike-conversion'
+  | 'jira-project-creation'
   | 'line-create'
   | 'line-sync'
   | 'line-move'
@@ -542,7 +544,7 @@ function writesNatureThroughApi(gh: GhCall, command: SimpleCommand): boolean {
 // ───────────────────────────────────────────────────────────────────────────
 
 /** The rules of the escape hatches and of the developer's own decisions (R1 to R9); the line rewrite, the primary checkout and the shell shape rules have their own reasons. */
-type HatchRule = Exclude<GuardRule, `shell-${string}` | 'primary-checkout' | 'line-rewrite'>
+type HatchRule = Exclude<GuardRule, `shell-${string}` | 'primary-checkout' | 'line-rewrite' | 'jira-project-creation'>
 
 interface Finding {
   rule: HatchRule
@@ -1573,6 +1575,15 @@ export function guardHookOutput(decision: GuardDecision): { hookSpecificOutput: 
   }
 }
 
+/** The creation of a Jira project (#1581, `jira-project-guard.ts`), refused to every agent. It reads the line as a whole: what makes a terminal can stand in another command. */
+function jiraProjectDecision(call: ToolCall, commands: SimpleCommand[]): GuardDecision | undefined {
+  const found = jiraProjectCreation(
+    commands.map(({ words, bodies }) => ({ words: splitPrefix(words).rest, bodies })),
+    WRAPPERS
+  )
+  return found && { decision: 'deny', rule: 'jira-project-creation', reason: `${HEAD} ${jiraProjectReason(found)}` }
+}
+
 /** The decision for a line that is not one plain command, or `undefined` when it is one. */
 function shellShapeDecision(call: ToolCall, mode: 'refuse' | 'warn'): GuardDecision | undefined {
   const analysis = analyzeShellShape(call.command, { allowQuotedHeredocArgument: call.host === 'claude-code' })
@@ -1632,6 +1643,8 @@ export function evaluateToolCall(call: ToolCall): GuardDecision | undefined {
       }
     }
   }
+  const jiraProject = jiraProjectDecision(call, commands)
+  if (jiraProject) return jiraProject
   const lineRewrite = delegated ? lineRewriteDecision(call, commands) : undefined
   if (lineRewrite) return lineRewrite
   const checkout = primaryCheckoutDecision(call, commands)

@@ -218,8 +218,9 @@ sf workflow use solo --create-project --project-key PROJ --project-name "My proj
 
 On a terminal, `sf workflow use <template>` with no key and no option asks whether to map a project that exists or to create one.
 
-**Only you create a project.** The command shows what it will create, then asks, with _No_ as the default. Without a terminal, for a coding agent, a script or a pipe, it prints the plan and the
-command to type, and exits `2`. No option answers for you.
+**Only you create a project.** The command shows what it will create, then asks you to type its key: anything else cancels. If the project already uses a Jira project or a GitHub board, it says which
+one stays behind. Without a terminal, for a coding agent, a script or a pipe, it prints the plan and the command to type, and exits `2`. No option answers for you, and the
+[guard hook](./sf-agents.md#the-creation-of-a-jira-project) refuses the command to an agent.
 
 **Two accounts.** The setup account is used for the creation and nothing else, and its label is written in no file. The project then runs with the daily account. The command warns you when both hold
 the same token. See [What a creation needs](/skills/tool-skills#what-a-creation-needs).
@@ -243,7 +244,8 @@ The types are found by their level and their English name. When Jira gives them 
 | The project is there, and the manifest was not written | Named the project                                                                         | `sf workflow use <template> --project-key <KEY>`. Running the creation again finds the project and makes no other |
 | `verify` failed                                        | Kept the project and its mapping                                                          | Fix what is named, then run `verify` again                                                                        |
 
-It exits `0` when the project is created, recorded and checked, or when `--dry-run` found nothing to refuse, `2` for a refusal, a _No_, no terminal or a failed check, and `1` for everything else.
+It exits `0` when the project is created, recorded and checked, or when `--dry-run` found nothing to refuse, `2` for a refusal, another answer than the key, no terminal or a failed check, and `1` for
+everything else.
 
 ### Local CI gate (`set-local-ci`)
 

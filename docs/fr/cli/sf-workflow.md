@@ -221,8 +221,9 @@ sf workflow use solo --create-project --project-key PROJ --project-name "Mon pro
 
 Dans un terminal, `sf workflow use <modèle>` sans clé ni option demande s'il faut associer un projet existant ou en créer un.
 
-**Vous seul créez un projet.** La commande montre ce qu'elle va créer, puis demande, avec _Non_ par défaut. Sans terminal, pour un agent de code, un script ou un tube, elle affiche le plan et la
-commande à taper, et sort en `2`. Aucune option ne répond à votre place.
+**Vous seul créez un projet.** La commande montre ce qu'elle va créer, puis vous demande d'en taper la clé : toute autre réponse annule. Si le projet utilise déjà un projet Jira ou un tableau GitHub,
+elle dit lequel reste derrière. Sans terminal, pour un agent de code, un script ou un tube, elle affiche le plan et la commande à taper, et sort en `2`. Aucune option ne répond à votre place, et la
+[garde](./sf-agents.md#la-creation-d-un-projet-jira) refuse la commande à un agent.
 
 **Deux comptes.** Le compte de mise en place sert à la création et à rien d'autre, et son libellé n'est écrit dans aucun fichier. Le projet vit ensuite avec le compte de tous les jours. La commande
 vous avertit quand les deux portent le même jeton. Voir [Ce que demande une création](/fr/skills/tool-skills#ce-que-demande-une-creation).
@@ -246,8 +247,8 @@ Les types sont trouvés par leur niveau et leur nom anglais. Quand Jira les donn
 | Le projet existe, et le manifeste n'a pas été écrit | Nommé le projet                                                                               | `sf workflow use <modèle> --project-key <KEY>`. Relancer la création retrouve le projet et n'en crée pas d'autre                 |
 | `verify` a échoué                                   | Gardé le projet et sa correspondance                                                          | Corrigez ce qui est nommé, puis relancez `verify`                                                                                |
 
-Elle sort en `0` quand le projet est créé, enregistré et vérifié, ou quand `--dry-run` n'a rien trouvé à refuser, en `2` pour un refus, un _Non_, l'absence de terminal ou un contrôle qui échoue, et en
-`1` pour tout le reste.
+Elle sort en `0` quand le projet est créé, enregistré et vérifié, ou quand `--dry-run` n'a rien trouvé à refuser, en `2` pour un refus, une autre réponse que la clé, l'absence de terminal ou un
+contrôle qui échoue, et en `1` pour tout le reste.
 
 ### Garde-fou de CI locale (`set-local-ci`)
 

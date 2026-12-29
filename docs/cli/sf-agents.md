@@ -1116,6 +1116,21 @@ The same calls from the primary checkout are allowed: the session and the develo
 `env`, heredocs and here-strings are looked into, to three levels. The command that `sf ci queue run -- <command>` starts is read too, as a command of its own
 ([below](#what-the-queue-starts-is-read-too)). It does not expand `$(…)` in a string or a variable.
 
+### The creation of a Jira project
+
+[`sf workflow use <template> --create-project`](./sf-workflow.md#creating-the-jira-project-use-create-project) creates a Jira project once a person typed its key on their terminal. The hook refuses to
+every agent, the main session included:
+
+- `sf workflow use … --create-project` without `--dry-run`, whichever way the CLI is spelled;
+- any `sf workflow use` on a line that makes a pseudo-terminal (`script`, `expect`, `unbuffer`, `tmux`, `ssh -t`, the `pty` module of an interpreter…), since on a terminal the command offers to create
+  a project by itself.
+
+A plain `sf workflow use` stays allowed: an agent's shell has no terminal, so nothing is asked and nothing is created. The CLI alone sets the marker `SF_WORKFLOW_ROUTED` for the creation.
+
+**What still holds without the hook.** The hook closes the ordinary path, not every path: a script file that opens a pseudo-terminal and types the key is not seen, and neither is a host that gives its
+agent a real terminal. On a host with no guard hook (Kimi Code), the only barrier is the question itself. The setup account is the real limit: do not keep its token on a machine where an agent runs
+unattended.
+
 ### A full test run outside the queue
 
 `sf ci queue run -- <command>` ([`sf ci`](./sf-ci.md)) keeps the full test runs of a clone to its limit (`modules.harness.tests.maxConcurrentFullRuns`, one by default), and until #1471 that held only

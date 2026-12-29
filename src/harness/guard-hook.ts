@@ -193,6 +193,12 @@ const SPIKE_DECISION_PATTERNS: readonly (readonly string[])[] = [
   ['workflow-cli', 'convert']
 ]
 
+/**
+ * What the Jira project rule needs it to mention (#1581): `--create-project`, and `workflow` then `use`, in that order, for a `sf workflow use` that a line runs on
+ * a pseudo-terminal. `use` is a whole word (`WORD_END`), since every payload holds `tool_use_id`. What makes the terminal is not named: the guard knows the programs. A plain `sf workflow use` pays for one Node start, and is allowed.
+ */
+const JIRA_PROJECT_PATTERNS = ["*'create-project'*", `*'workflow'*'use'${WORD_END}*`]
+
 const pairPattern = (pieces: readonly string[]): string => `*${pieces.map((piece) => `'${piece}'`).join('*')}*`
 
 /**
@@ -216,7 +222,8 @@ const GUARD_PATTERNS = [
   NPM_T_PATTERN,
   ...QUEUE_LIMIT_PATTERNS.map(pairPattern),
   GIT_PUSH_PATTERN,
-  ...SPIKE_DECISION_PATTERNS.map(pairPattern)
+  ...SPIKE_DECISION_PATTERNS.map(pairPattern),
+  ...JIRA_PROJECT_PATTERNS
 ].join('|')
 
 /**

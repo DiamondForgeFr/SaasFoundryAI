@@ -87,10 +87,10 @@ export async function promptSetupAccount(daily: string): Promise<string> {
   return account as string
 }
 
-/** No is the default, and there is no option that answers. */
-export async function promptCreateProject(): Promise<boolean> {
-  const { create } = await inquirer.prompt([{ type: 'confirm', name: 'create', message: 'Create this project in Jira?', default: false }])
-  return create as boolean
+/** The person types the key of the project: a key pressed by habit creates nothing, and there is no option that answers. */
+export async function promptCreateProject(key: string): Promise<boolean> {
+  const { create } = await inquirer.prompt([{ type: 'input', name: 'create', message: `Create this project in Jira? Type its key, ${key}, to agree. Anything else cancels:` }])
+  return (create as string).trim() === key
 }
 
 export async function promptMapExisting(project: string): Promise<boolean> {

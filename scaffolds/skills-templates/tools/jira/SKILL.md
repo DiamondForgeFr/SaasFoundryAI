@@ -37,7 +37,7 @@ project against it: permissions, issue types, statuses, transitions, start statu
 `0` when none fails, `2` when one does, `1` when it could not run. Show the developer the failed checks and their remediation. A mapping is their choice: propose ids from `describe`, never fill it in
 alone, and never change the Jira project yourself. The `translatedName` of an issue type is translated: show it, never compare it, never write it in the manifest.
 
-**A new Jira project** is created by the developer, who says yes on their own terminal to `sf workflow use <template> --create-project`. You can show the plan: add `--dry-run`, with
+**A new Jira project** is created by the developer, with `sf workflow use <template> --create-project` typed on their own terminal: the guard hook refuses it to you. You can show the plan: add `--dry-run`, with
 `--project-key`, `--project-name` and `--account`. Never create a project another way, nor a second one when the first run did not end well: its message says how to go on.
 
 `whoami` reads the project key from `workflow.ticketKey.projectKey` of `.saasfoundry.json`; without it, it only checks that the credentials sign in. Run it from the project root.
