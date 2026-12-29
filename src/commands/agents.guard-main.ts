@@ -109,6 +109,7 @@ export async function agentsGuard(options: AgentsGuardOptions): Promise<void> {
       host,
       toolName,
       command: commandOf(event.tool_input),
+      onTerminal: record(event.tool_input)?.tty === true,
       shellShape: settings.shellShape,
       ...(settings.workingBranch ? { workingBranch: settings.workingBranch } : {}),
       checkoutOf: checkoutKind,

@@ -71,6 +71,8 @@ export interface ToolCall {
   host: GuardHost
   toolName: string
   command: string
+  /** The call asks the host to run the line on a pseudo-terminal (`tty` of the Codex `exec_command`). */
+  onTerminal?: boolean
   /** The working directory the host reports for the call. */
   cwd?: string
   /** Present on every tool event a host fires inside a subagent: the call is delegated. */
@@ -1579,7 +1581,8 @@ export function guardHookOutput(decision: GuardDecision): { hookSpecificOutput: 
 function jiraProjectDecision(call: ToolCall, commands: SimpleCommand[]): GuardDecision | undefined {
   const found = jiraProjectCreation(
     commands.map(({ words, bodies }) => ({ words: splitPrefix(words).rest, bodies })),
-    WRAPPERS
+    WRAPPERS,
+    call.onTerminal
   )
   return found && { decision: 'deny', rule: 'jira-project-creation', reason: `${HEAD} ${jiraProjectReason(found)}` }
 }

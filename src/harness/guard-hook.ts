@@ -234,10 +234,17 @@ const GUARD_PATTERNS = [
  */
 const STRIPPED_PAYLOAD = `"$(printf %s "$p" | LC_ALL=C tr -d '\\047\\042\\134')"`
 
+/**
+ * A payload longer than this many characters goes to the guard without the filter (#1581). A pattern of two pieces (`*'workflow'*'use'*`) takes a shell a time
+ * that grows with the square of the text: 250 KB of `use_workflow_` took over 40 s, and past the timeout of the hook the call goes through unchecked. The guard
+ * reads a long line in a time that follows its length, and such a call is rare enough to pay for one Node start.
+ */
+const FILTERED_CHARACTERS = 8000
+
 const GUARD_SCRIPT = [
   'p=$(cat)',
   `m() { case "$1" in ${GUARD_PATTERNS}) return 0;; esac; return 1; }`,
-  `m "$p" || m ${STRIPPED_PAYLOAD} || exit 0`,
+  `[ \${#p} -gt ${FILTERED_CHARACTERS} ] || m "$p" || m ${STRIPPED_PAYLOAD} || exit 0`,
   'd="${CLAUDE_PROJECT_DIR:-.}"',
   hookNoteFunction('agents guard', 'PreToolUse'),
   'run() { printf %s "$p" | "$@" agents guard --host @HOST@ 2>/dev/null || note "$*" $?; exit 0; }',

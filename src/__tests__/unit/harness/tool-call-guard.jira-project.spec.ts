@@ -32,6 +32,10 @@ describe('sf workflow use --create-project (#1581)', () => {
     // The flag after `--` is an operand, and one with a value is another word
     'sf workflow use solo --create-project -- --dry-run',
     'sf workflow use solo --create-project --dry-run=no',
+    // Printed text, with something on the line that can run it
+    `echo sf ${ARGS} | bash`,
+    `echo \`sf ${ARGS}\``,
+    `echo <(sf ${ARGS})`,
     // One dry run on the line does not cover another command
     `sf ${ARGS} --dry-run; sf ${ARGS}`
   ])('is refused to the session and to a delegated agent, on both hosts: %s', (command) => {
@@ -49,7 +53,9 @@ describe('sf workflow use --create-project (#1581)', () => {
     'sf workflow show',
     'grep -rn "workflow use solo --create-project" docs',
     'git commit -m "feat: sf workflow use --create-project"',
-    'npm run create-project'
+    'npm run create-project',
+    'echo sf workflow use solo --create-project',
+    'printf %s sf workflow use solo --create-project'
   ])('allows %s', (command) => {
     expect(ruleOf(command)).toBeUndefined()
     expect(ruleOf(command, { agentId: 'agent-a1' })).toBeUndefined()
@@ -76,7 +82,11 @@ describe('sf workflow use on a pseudo-terminal (#1581)', () => {
     "socat - EXEC:'sf workflow use solo',pty",
     "tmux send-keys -t x 'sf workflow use solo' Enter",
     'ssh -tt localhost sf workflow use solo',
-    'docker exec -it box sf workflow use solo'
+    'docker exec -it box sf workflow use solo',
+    'timeout 9 expect -c "spawn sf workflow use solo"',
+    'perl -MExpect -e \'Expect->spawn("sf workflow use solo")\'',
+    'perl -e \'use Expect; Expect->spawn("sf workflow use solo")\'',
+    "tclsh <<'EOF'\npackage require Expect\nspawn sf workflow use solo\nEOF"
   ])('is refused: %s', (command) => {
     expect(ruleOf(command)).toBe('jira-project-creation')
   })
@@ -88,7 +98,9 @@ describe('sf workflow use on a pseudo-terminal (#1581)', () => {
     'docker exec -i box sf workflow use solo',
     'python3 tools/empty.py sf workflow use solo',
     'grep -rn "workflow use" src/pty-session.py',
-    'sf workflow use solo > script'
+    'sf workflow use solo > script',
+    'python3 -m pytest -k "workflow use expect"',
+    'node scripts/check.js "workflow use" --expect ok'
   ])('allows %s', (command) => {
     expect(ruleOf(command)).toBeUndefined()
   })

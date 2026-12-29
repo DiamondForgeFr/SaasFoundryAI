@@ -543,6 +543,14 @@ describe('Ctrl-C on a real terminal', () => {
     expect(writesOf(site)).toEqual([])
   })
 
+  it('Ctrl-D at the question is a No: nothing was created', async () => {
+    const site = newSite()
+    const output = await session(site, [['Create this project in Jira?', '\u0004']])
+    expect(output).toContain('The Jira project PROJ was not created.')
+    expect(output.trimEnd().split('\n').pop()).toBe('exit 2')
+    expect(writesOf(site)).toEqual([])
+  })
+
   it('while Jira creates the project: its answer is awaited, and the project is named and left', async () => {
     slow('/rest/api/3/project"')
     const site = newSite()

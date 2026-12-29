@@ -109,6 +109,14 @@ describe('compiled sf agents guard', () => {
     expect(JSON.parse(exec.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
   })
 
+  // #1581 — on a terminal, `sf workflow use` offers to create a Jira project
+  it('refuses sf workflow use in a call that asks Codex for a terminal, and allows it without one', () => {
+    const exec = (tool_input: object) => guard('codex', JSON.stringify({ hook_event_name: 'PreToolUse', cwd: project, tool_name: 'exec_command', tool_input })).stdout
+    expect(exec({ cmd: 'sf workflow use solo', tty: true })).toContain('on a pseudo-terminal')
+    expect(exec({ cmd: 'sf workflow use solo', tty: false })).toBe('')
+    expect(exec({ cmd: 'sf workflow show', tty: true })).toBe('')
+  })
+
   // #1251 — a line that is not one plain command is refused, with the split to make
   describe('the shape of the line', () => {
     it('refuses a chain on Claude Code, and names the commands to run one by one', () => {

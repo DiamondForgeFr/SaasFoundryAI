@@ -1205,14 +1205,14 @@ Les mêmes appels depuis le checkout principal sont permis : la session et le d�
 à tout agent, la session principale comprise :
 
 - `sf workflow use … --create-project` sans `--dry-run`, quelle que soit la façon d'appeler le CLI ;
-- tout `sf workflow use` sur une ligne qui ouvre un pseudo-terminal (`script`, `expect`, `unbuffer`, `tmux`, `ssh -t`, le module `pty` d'un interpréteur…), car dans un terminal la commande propose
-  d'elle-même de créer un projet.
+- tout `sf workflow use` sur une ligne qui ouvre un pseudo-terminal (`script`, `expect`, `unbuffer`, `tmux`, `ssh -t`, le module `pty` d'un interpréteur…), ou dans un appel qui demande un terminal à
+  son hôte (`"tty": true` de l'`exec_command` de Codex), car dans un terminal la commande propose d'elle-même de créer un projet.
 
 Un simple `sf workflow use` reste permis : le shell d'un agent n'a pas de terminal, donc rien n'est demandé et rien n'est créé. Seul le CLI pose le marqueur `SF_WORKFLOW_ROUTED` pour la création.
 
 **Ce qui tient encore sans la garde.** Elle ferme le chemin ordinaire, pas tous les chemins : un fichier de script qui ouvre un pseudo-terminal et tape la clé n'est pas vu, pas plus qu'un hôte qui
-donne un vrai terminal à son agent. Sur un hôte sans garde (Kimi Code), la seule barrière est la question elle-même. La vraie limite est le compte de mise en place : ne gardez pas son jeton sur une
-machine où un agent travaille sans surveillance.
+donne un vrai terminal à son agent sans que l'appel le dise. Sur un hôte sans garde (Kimi Code), la seule barrière est la question elle-même. La vraie limite est le compte de mise en place : ne gardez
+pas son jeton sur une machine où un agent travaille sans surveillance.
 
 ### Une exécution complète hors de la file
 
@@ -1469,7 +1469,8 @@ d'agent n'en a besoin, et la copie de la charge sans ses barres obliques inverse
 [la règle de la réécriture d'une ligne](#une-ligne-reecrite-a-la-main) (#1473), `git` (quelle que soit la casse : `[Gg][Ii][Tt]`, puisqu'un système de fichiers qui ignore la casse exécute `GIT push`)
 suivi de `push`. Les mots entre les deux morceaux d'une paire ne sont pas cherchés : une option, un `-C <dir>`, un `-c <clé>=<valeur>`, un `--`, un chemin (`/usr/bin/git`,
 `/usr/lib/git-core/git-push`) ou un enveloppeur (`xcrun git`, `xargs git`) entre eux ne peut donc pas passer. Le filtre lit toute la charge, pas la commande : il ne distingue donc pas un push d'un
-appel qui ne fait que mentionner les deux mots (`git log --grep push`, une description, un message de commit), qui démarre Node aussi, et le garde les autorise. Le filtre est volontairement un
+appel qui ne fait que mentionner les deux mots (`git log --grep push`, une description, un message de commit), qui démarre Node aussi, et le garde les autorise. Une charge de plus de 8000 caractères
+va au garde sans filtre : un shell cherche une paire en un temps qui croît comme le carré du texte, et passé le délai de la garde l'appel partirait sans contrôle. Le filtre est volontairement un
 sur-ensemble : une commande simple, un tube et une redirection ne paient aucun processus, une charge qui le franchit ne coûte qu'un démarrage rapide de Node, et aucun mot-clé n'est cherché (`for`,
 `if`), car la description d'un appel est de la prose. Un shell retire les guillemets et les barres obliques inverses d'un mot : `pol''icy`, `li\ne`, `"line"` et `'ci' 'policy'` lancent ce que lancent
 `policy`, `line` et `ci policy`, et aucun motif écrit en littéral ne les verrait. Le filtre compare donc la charge, puis une copie d'elle sans aucun guillemet ni barre oblique inverse (un `tr`,
