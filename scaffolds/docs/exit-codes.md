@@ -183,12 +183,14 @@ no project key, or when the project or its workflows cannot be read. `jira_type_
 
 `provision --dry-run` (#1581) exits `0` when a Jira project could be created with the key, the name and the two accounts it was given, and prints the calls. It exits `2`, with what to do, for a key, a
 name, an account or a list of statuses a new project cannot have, one account for both roles, two sites, a setup account that does not administer Jira, and a key or a name Jira says is taken. It exits
-`1` for a wrong argument, no credentials, and an answer Jira did not give. Nothing is on stdout but with `0`. Without `--dry-run` it exits `2` before it reads any credentials, unless the marker
-`SF_WORKFLOW_ROUTED=provision` says that a person agreed on a terminal; no command sets it yet.
+`1` for a wrong argument, no credentials, and an answer Jira did not give. The calls are on stdout with `0` only. Without `--dry-run` it exits `2` before it reads any credentials, unless the marker
+`SF_WORKFLOW_ROUTED=provision` says that a person agreed on a terminal: `sf workflow use --create-project` alone sets it, after that answer. With `--json` it prints the object below instead of the
+calls.
 
 A creation exits `0` when the project has its statuses and its workflow, whatever is left to do by hand (Releases, the columns of the board), `2` for the refusals above, and `1` for everything else.
 With `1` a project may be there: `--json` prints one object, whose `outcome` is `nothing`, `removed` (in the trash of Jira), `left` (there, and not finished), `unknown` (Jira did not say) or, with
-`0`, `created`. stderr says the same, after one line for each step. `2` and a creation Jira refused are always `nothing`, and a wrong argument prints nothing on stdout.
+`0`, `created`. stderr says the same, after one line for each step. `2` is `nothing`, or `exists` when the key is held by a project that an earlier run created: nothing was created then, and `left`
+names it when its description says that it is not finished. A creation Jira refused is `nothing`, and a wrong argument prints nothing on stdout.
 
 The reads of one ticket (`status`, `get-labels`, `get-complexity`, `get-issue-type`, `get-parent`, #1578) exit `1` with nothing on stdout when Jira gave no whole answer: refused, not found, a field
 missing, a ticket that left the project. `get-parent` exits `1` too when there is no parent, and says so on stderr with no `Error:`. `status --json` still prints its object then, with `error`

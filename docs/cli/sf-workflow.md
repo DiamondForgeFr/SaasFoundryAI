@@ -161,8 +161,8 @@ with its baseline when it holds its recorded bytes, and kept and named in a warn
 
 ### Setting up a Jira project (`use`)
 
-On a workflow whose tool is Jira, `sf workflow use <template>` also maps the workflow to an existing Jira project. It creates and changes nothing in Jira. What the workflow can do there is in
-[What works on Jira today](/skills/tool-skills#what-works-on-jira-today).
+On a workflow whose tool is Jira, `sf workflow use <template>` also maps the workflow to an existing Jira project. It creates and changes nothing in Jira; to have the project created, see
+[below](#creating-the-jira-project-use-create-project). What the workflow can do there is in [What works on Jira today](/skills/tool-skills#what-works-on-jira-today).
 
 1. **The project key** (`PROJ` for the tickets `PROJ-1`, `PROJ-2`). It is asked when the manifest has none.
 2. **The mapping**: which Jira issue type stands for each type of the workflow, which one is for the sub-tasks, and which Jira status stands for each status. Each question lists only what the project
@@ -198,6 +198,52 @@ tool.
 
 The command never asks for the Jira site, the email or the token, and writes none of them. The adapter reads them from the environment, the OS keychain, the entry of `sf tools add atlassian` or an
 ignored `.env`: see [Connecting to Jira](/skills/tool-skills#connecting-to-jira).
+
+### Creating the Jira project (`use --create-project`)
+
+With `--create-project`, the command creates the Jira project first: a team-managed Kanban project with the statuses of the Solo or the team preset, one workflow in which each status can be reached
+from any other, and Releases turned on. It then writes the mapping by itself, and checks the project with `verify`.
+
+```bash
+sf tools add atlassian my-admin   # the account that administers Jira, for the setup only
+sf workflow use solo --create-project --project-key PROJ --project-name "My project" --account my-admin
+```
+
+| Option                      | Effect                                                                                                                                                |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--project-key <KEY>`       | The key of the new project: 2 to 10 capital letters and digits. Without it, the key of the manifest when no project is mapped to it, else a question. |
+| `--project-name <name>`     | Its name, 80 characters at most. Asked when it is missing.                                                                                            |
+| `--account <setup account>` | The label of the account that administers Jira. Asked when it is missing. It must be another one than the daily account, `skillsAccounts.jira`.       |
+| `--dry-run`                 | Prints every call a creation would send, and creates nothing.                                                                                         |
+
+On a terminal, `sf workflow use <template>` with no key and no option asks whether to map a project that exists or to create one.
+
+**Only you create a project.** The command shows what it will create, then asks, with _No_ as the default. Without a terminal, for a coding agent, a script or a pipe, it prints the plan and the
+command to type, and exits `2`. No option answers for you.
+
+**Two accounts.** The setup account is used for the creation and nothing else, and its label is written in no file. The project then runs with the daily account. The command warns you when both hold
+the same token. See [What a creation needs](/skills/tool-skills#what-a-creation-needs).
+
+**What stays to do by hand**, listed at the end:
+
+- the columns of the board, in the order given: Atlassian has no public call that writes them;
+- a type for spikes, if you want one. Add it in Jira, then run `sf workflow use <template> --project-key <KEY>` and choose it for `sf-spike`;
+- who can see the project: a new one is open to everybody on the Jira site.
+
+The types are found by their level and their English name. When Jira gives them in another language, the command asks which one stands for the others, for example for `sf-task`.
+
+**When it does not end well**, the message says what is in Jira:
+
+| What happened                                          | What the command did                                                                      | What to do                                                                                                        |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Something was refused before the creation              | Created nothing: the project files, both accounts, the key and the name are checked first | Fix what is named                                                                                                 |
+| The workflow could not be built                        | Moved its project to the trash of Jira, where it stays 60 days                            | Fix the cause, then take another key, or delete the project for good in the trash first: the key is held          |
+| It holds a ticket, or you pressed Ctrl-C               | Left the project                                                                          | Look at it in Jira, then map it or delete it                                                                      |
+| Jira did not answer                                    | Does not know whether there is one                                                        | Look for the key in Jira before anything else                                                                     |
+| The project is there, and the manifest was not written | Named the project                                                                         | `sf workflow use <template> --project-key <KEY>`. Running the creation again finds the project and makes no other |
+| `verify` failed                                        | Kept the project and its mapping                                                          | Fix what is named, then run `verify` again                                                                        |
+
+It exits `0` when the project is created, recorded and checked, or when `--dry-run` found nothing to refuse, `2` for a refusal, a _No_, no terminal or a failed check, and `1` for everything else.
 
 ### Local CI gate (`set-local-ci`)
 

@@ -24,6 +24,80 @@ export async function promptJiraProjectKey(proposed?: string): Promise<string> {
   return projectKey as string
 }
 
+/** Whether the Jira project exists, or is to be created (#1581). */
+export async function promptJiraOrigin(): Promise<'map' | 'create'> {
+  const { origin } = await inquirer.prompt([
+    {
+      type: 'list',
+      name: 'origin',
+      message: 'The Jira project of this workflow:',
+      choices: [
+        { name: 'Map a Jira project that exists', value: 'map' },
+        { name: 'Create a new one (it takes an account that administers Jira)', value: 'create' }
+      ],
+      default: 'map'
+    }
+  ])
+  return origin as 'map' | 'create'
+}
+
+/** Whether a new Jira project can have this key: Jira is stricter for one than for those it already has. */
+export const isNewProjectKey = (value: string): boolean => /^[A-Z][A-Z0-9]{1,9}$/.test(value) && isProjectKey(value)
+
+export async function promptNewProjectKey(): Promise<string> {
+  const { projectKey } = await inquirer.prompt([
+    {
+      type: 'input',
+      name: 'projectKey',
+      message: 'Key of the new Jira project (PROJ for the tickets PROJ-1, PROJ-2):',
+      validate: (input: string) => isNewProjectKey(input) || 'Not a key for a new project: 2 to 10 capital letters and digits, a letter first'
+    }
+  ])
+  return projectKey as string
+}
+
+/** The adapter judges the name; only what it could not even be given is refused here. */
+export async function promptNewProjectName(proposed?: string): Promise<string> {
+  const { projectName } = await inquirer.prompt([
+    {
+      type: 'input',
+      name: 'projectName',
+      message: 'Name of the new Jira project:',
+      default: proposed,
+      filter: (input: string) => input.trim(),
+      validate: (input: string) => (input.trim() !== '' && !input.trim().startsWith('--') && [...input.trim()].length <= 80) || '1 to 80 characters'
+    }
+  ])
+  return projectName as string
+}
+
+/** The account that administers Jira, by its label, and never the one of the daily work: that one must not keep these rights. */
+export async function promptSetupAccount(daily: string): Promise<string> {
+  const { account } = await inquirer.prompt([
+    {
+      type: 'input',
+      name: 'account',
+      message: `Label of the account that administers Jira, for the setup only (added with \`sf tools add atlassian <account>\`, and not "${isJiraLabel(daily) ? daily : 'the daily one'}"):`,
+      validate: (input: string) => {
+        if (!/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(input)) return 'A label takes letters, digits, - and _: never an email or a token'
+        return input.toLowerCase() !== daily.toLowerCase() || 'That is the account of the daily work: administration rights are for the setup only'
+      }
+    }
+  ])
+  return account as string
+}
+
+/** No is the default, and there is no option that answers. */
+export async function promptCreateProject(): Promise<boolean> {
+  const { create } = await inquirer.prompt([{ type: 'confirm', name: 'create', message: 'Create this project in Jira?', default: false }])
+  return create as boolean
+}
+
+export async function promptMapExisting(project: string): Promise<boolean> {
+  const { mapExisting } = await inquirer.prompt([{ type: 'confirm', name: 'mapExisting', message: `Is ${project} the project of this workflow, to be mapped instead?`, default: false }])
+  return mapExisting as boolean
+}
+
 /** Whether to keep what the manifest already maps, and ask only for the rest. */
 export async function promptKeepMapping(): Promise<boolean> {
   const { keep } = await inquirer.prompt([{ type: 'confirm', name: 'keep', message: 'Keep the ids the manifest already maps, and choose only the others?', default: true }])

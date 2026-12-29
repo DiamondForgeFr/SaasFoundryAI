@@ -61,6 +61,10 @@ export interface RunOptions {
   input?: string
   /** Kills the script and what it started when it aborts: a process group of its own gets no Ctrl-C from the terminal. */
   signal?: AbortSignal
+  /** Every piece of its stderr as it comes, for a script that takes a minute and says where it is. */
+  onStderr?: (chunk: string) => void
+  /** The process id of the script once it runs, for a caller that has to signal the script alone, and not what it started. */
+  onSpawn?: (pid: number) => void
 }
 
 /**
@@ -76,6 +80,7 @@ export function runWorkflowCli(script: string, args: string[], options: RunOptio
       resolve({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
       return
     }
+    if (child.pid !== undefined) options.onSpawn?.(child.pid)
     if (options.input !== undefined) {
       // a script that exits before it reads its input closes the pipe: that is its answer, not an error of ours
       child.stdin?.on('error', () => undefined)
@@ -120,6 +125,7 @@ export function runWorkflowCli(script: string, args: string[], options: RunOptio
     })
     child.stderr?.on('data', (chunk: string) => {
       if (stderr.length < MAX_STDERR) stderr += chunk
+      if (!settled) options.onStderr?.(chunk)
     })
     child.on('error', (error) => finish({ kind: 'error', message: error.message }))
     child.on('close', (code) => finish({ kind: 'exit', code, stdout, stderr }))

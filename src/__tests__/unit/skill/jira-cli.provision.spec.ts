@@ -116,7 +116,7 @@ describe('jira-cli.sh provision --dry-run (AC-5)', () => {
 })
 
 describe('without --dry-run', () => {
-  // Only the marker of this command opens it, which no command of the CLI sets yet
+  // Only the marker of this command opens it, which the CLI sets after a person said yes (workflow.use-jira-create.spec.ts)
   it.each([[{}], [{ SF_WORKFLOW_ROUTED: 'yes' }], [{ SF_WORKFLOW_ROUTED: 'create-ticket' }]])('creates nothing, and reads neither Jira nor the credentials (%j)', async (env) => {
     const run = await provision(freshSite(), project(), ARGS.slice(0, -1), { ...CLASSIC, ...env })
     expect(run).toMatchObject({ code: 2, stdout: '', signed: [] })
@@ -130,20 +130,14 @@ describe('without --dry-run', () => {
     expect(JSON.parse(run.stdout)).toEqual({ provisionVersion: 1, outcome: 'nothing', project: null, statuses: [], removed: null, left: null, warnings: [] })
   })
 
-  it.each([
-    [[]],
-    [['--dry-run']],
-    [['--name', NAME, '--dry-run']],
-    [['--account', 'admin', '--dry-run']],
-    [['--name', '--account', 'admin', '--dry-run']],
-    [[...ARGS, 'PROJ']],
-    [[...ARGS, '--yes']],
-    [[...ARGS, '--json']]
-  ])('exits 1 for the arguments %j', async (args) => {
-    const run = await provision(freshSite(), project(), args)
-    expect(run).toMatchObject({ code: 1, stdout: '', signed: [] })
-    expect(run.stderr).toContain('usage: jira-cli.sh provision --name <name> --account <setup account> [--dry-run | --json]')
-  })
+  it.each([[[]], [['--dry-run']], [['--name', NAME, '--dry-run']], [['--account', 'admin', '--dry-run']], [['--name', '--account', 'admin', '--dry-run']], [[...ARGS, 'PROJ']], [[...ARGS, '--yes']]])(
+    'exits 1 for the arguments %j',
+    async (args) => {
+      const run = await provision(freshSite(), project(), args)
+      expect(run).toMatchObject({ code: 1, stdout: '', signed: [] })
+      expect(run.stderr).toContain('usage: jira-cli.sh provision --name <name> --account <setup account> [--dry-run] [--json]')
+    }
+  )
 
   it('does not repeat an argument it does not know', async () => {
     const run = await provision(freshSite(), project(), [...ARGS, '--token=canary'])
@@ -319,10 +313,44 @@ describe('what Jira refuses (exit 2)', () => {
   ] as [string, Partial<Site>, string, number][])('%s', async (_case, more, says, calls) => {
     const run = await provision(freshSite(more))
     expect(run).toMatchObject({ code: 2, stdout: '' })
-    expect(run.signed).toEqual(READS.slice(0, calls))
+    // A key that is held is looked at once, for the text of an earlier run
+    expect(run.signed).toEqual([...READS.slice(0, calls), ...(says.startsWith('Jira does not accept PROJ') ? ['setup GET /rest/api/3/project/PROJ'] : [])])
     expect(run.stderr).toContain(says)
     expect(run.stderr).toContain('Nothing was created.')
     expect(run.stderr).not.toContain('canary')
+  })
+
+  // A creation that worked and was not recorded: the same command must lead to that project, and never to a second one
+  it.each([
+    ['whole', 'Created with SaaSFoundry.', 'SaaSFoundry created it', null],
+    ['unfinished', 'SaaSFoundry is setting up this project. Please do not use it yet. Run 0a', 'still setting it up', 'PROJ']
+  ])('a key held by a project of an earlier run, %s: it is named, with the command that maps it', async (_case, description, says, left) => {
+    const site = freshSite({ taken: { keys: ['PROJ'] }, answers: { 'GET /rest/api/3/project/PROJ': { body: { id: '10777', key: 'PROJ', description } } } })
+    const text = await provision(site)
+    expect(text).toMatchObject({ code: 2, stdout: '' })
+    expect(text.stderr).toContain(says)
+    expect(text.stderr).toContain('`sf workflow use <template> --project-key PROJ`')
+    const json = await provision(site, project(), [...ARGS, '--json'])
+    expect(json.code).toBe(2)
+    expect(JSON.parse(json.stdout)).toMatchObject({ outcome: 'exists', project: { id: '10777', key: 'PROJ' }, left })
+  })
+
+  it.each([
+    ['another project', { id: '10777', key: 'PROJ', description: 'Created with SaaSFoundry. canary' }],
+    ['no description', { id: '10777', key: 'PROJ' }],
+    ['a former key', { id: '10777', key: 'NEXT', description: 'Created with SaaSFoundry.' }]
+  ])('but not %s', async (_case, body) => {
+    const run = await provision(freshSite({ taken: { keys: ['PROJ'] }, answers: { 'GET /rest/api/3/project/PROJ': { body } } }), project(), [...ARGS, '--json'])
+    expect(run.code).toBe(2)
+    expect(JSON.parse(run.stdout)).toMatchObject({ outcome: 'nothing', project: null, left: null })
+    expect(run.stderr).toContain('Jira does not accept PROJ')
+    expect(run.stderr).not.toContain('canary')
+  })
+
+  it('gives a dry run as JSON too, without the calls', async () => {
+    const run = await provision(freshSite(), project(), [...ARGS, '--json'])
+    expect(run).toMatchObject({ code: 0, stdout: '{"provisionVersion":1,"outcome":"nothing","project":null,"statuses":[],"removed":null,"left":null,"warnings":[]}\n' })
+    expect(run.signed).toEqual(READS)
   })
 
   it('names the three places where a key can hide', async () => {

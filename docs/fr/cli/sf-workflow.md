@@ -164,8 +164,8 @@ supprimée avec sa référence quand elle contient les octets enregistrés, et c
 
 ### Configurer un projet Jira (`use`)
 
-Pour un workflow dont l'outil est Jira, `sf workflow use <modèle>` associe aussi le workflow à un projet Jira existant. Elle ne crée et ne modifie rien dans Jira. Ce que le workflow sait y faire est
-dans [Ce qui marche avec Jira aujourd'hui](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui).
+Pour un workflow dont l'outil est Jira, `sf workflow use <modèle>` associe aussi le workflow à un projet Jira existant. Elle ne crée et ne modifie rien dans Jira ; pour faire créer le projet, voir
+[plus bas](#creer-le-projet-jira-use-create-project). Ce que le workflow sait y faire est dans [Ce qui marche avec Jira aujourd'hui](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui).
 
 1. **La clé du projet** (`PROJ` pour les tickets `PROJ-1`, `PROJ-2`). Elle est demandée quand le manifeste n'en a pas.
 2. **La correspondance** : quel type de ticket Jira tient lieu de chaque type du workflow, lequel sert aux sous-tâches, et quel statut Jira tient lieu de chaque statut. Chaque question ne liste que ce
@@ -201,6 +201,53 @@ un échec. `--project-url` et `--create-board` sont refusées pour Jira, et les 
 
 La commande ne demande jamais le site Jira, l'e-mail ni le jeton, et n'en écrit aucun. L'adaptateur les lit dans l'environnement, le trousseau du système, l'entrée de `sf tools add atlassian` ou un
 `.env` ignoré par Git : voir [Se connecter à Jira](/fr/skills/tool-skills#se-connecter-a-jira).
+
+### Créer le projet Jira (`use --create-project`)
+
+Avec `--create-project`, la commande crée d'abord le projet Jira : un projet Kanban géré par l'équipe, avec les statuts du modèle Solo ou du modèle d'équipe, un seul workflow où chaque statut est
+accessible depuis tous les autres, et les versions activées. Elle écrit ensuite elle-même la correspondance, et vérifie le projet avec `verify`.
+
+```bash
+sf tools add atlassian my-admin   # le compte qui administre Jira, pour la mise en place seulement
+sf workflow use solo --create-project --project-key PROJ --project-name "Mon projet" --account my-admin
+```
+
+| Option                 | Effet                                                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--project-key <KEY>`  | La clé du nouveau projet : 2 à 10 lettres majuscules et chiffres. Sans elle, celle du manifeste si aucun projet ne lui est associé, sinon une question. |
+| `--project-name <nom>` | Son nom, 80 caractères au plus. Demandé s'il manque.                                                                                                    |
+| `--account <compte>`   | Le libellé du compte qui administre Jira. Demandé s'il manque. Ce doit être un autre compte que celui de tous les jours, `skillsAccounts.jira`.         |
+| `--dry-run`            | Affiche chaque appel qu'une création enverrait, et ne crée rien.                                                                                        |
+
+Dans un terminal, `sf workflow use <modèle>` sans clé ni option demande s'il faut associer un projet existant ou en créer un.
+
+**Vous seul créez un projet.** La commande montre ce qu'elle va créer, puis demande, avec _Non_ par défaut. Sans terminal, pour un agent de code, un script ou un tube, elle affiche le plan et la
+commande à taper, et sort en `2`. Aucune option ne répond à votre place.
+
+**Deux comptes.** Le compte de mise en place sert à la création et à rien d'autre, et son libellé n'est écrit dans aucun fichier. Le projet vit ensuite avec le compte de tous les jours. La commande
+vous avertit quand les deux portent le même jeton. Voir [Ce que demande une création](/fr/skills/tool-skills#ce-que-demande-une-creation).
+
+**Ce qui reste à faire à la main**, listé à la fin :
+
+- les colonnes du tableau, dans l'ordre donné : Atlassian n'a pas d'appel public qui les écrive ;
+- un type pour les spikes, si vous en voulez un. Ajoutez-le dans Jira, puis lancez `sf workflow use <modèle> --project-key <KEY>` et choisissez-le pour `sf-spike` ;
+- qui voit le projet : un nouveau projet est ouvert à toutes les personnes du site Jira.
+
+Les types sont trouvés par leur niveau et leur nom anglais. Quand Jira les donne dans une autre langue, la commande demande à quoi correspondent les autres, par exemple pour `sf-task`.
+
+**Quand la création se passe mal**, le message dit ce qu'il y a dans Jira :
+
+| Ce qui s'est passé                                  | Ce que la commande a fait                                                                     | Que faire                                                                                                                        |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Un refus avant la création                          | Rien créé : les fichiers du projet, les deux comptes, la clé et le nom sont contrôlés d'abord | Corrigez ce qui est nommé                                                                                                        |
+| Le workflow n'a pas pu être construit               | Mis son projet dans la corbeille de Jira, où il reste 60 jours                                | Corrigez la cause, puis prenez une autre clé, ou supprimez d'abord le projet définitivement dans la corbeille : la clé est tenue |
+| Il contient un ticket, ou vous avez fait Ctrl-C     | Laissé le projet                                                                              | Regardez-le dans Jira, puis associez-le ou supprimez-le                                                                          |
+| Jira n'a pas répondu                                | Ne sait pas s'il y en a un                                                                    | Cherchez la clé dans Jira avant toute autre chose                                                                                |
+| Le projet existe, et le manifeste n'a pas été écrit | Nommé le projet                                                                               | `sf workflow use <modèle> --project-key <KEY>`. Relancer la création retrouve le projet et n'en crée pas d'autre                 |
+| `verify` a échoué                                   | Gardé le projet et sa correspondance                                                          | Corrigez ce qui est nommé, puis relancez `verify`                                                                                |
+
+Elle sort en `0` quand le projet est créé, enregistré et vérifié, ou quand `--dry-run` n'a rien trouvé à refuser, en `2` pour un refus, un _Non_, l'absence de terminal ou un contrôle qui échoue, et en
+`1` pour tout le reste.
 
 ### Garde-fou de CI locale (`set-local-ci`)
 

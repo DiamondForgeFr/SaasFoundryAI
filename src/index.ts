@@ -130,7 +130,7 @@ program
   .argument('[subcommand]', 'Subcommand to execute (list, create, show, use, line, set-working-branch, set-ai-rules, etc.)')
   .argument(
     '[args...]',
-    'Additional arguments for the subcommand (use: --project-url <url> | --create-board, or --project-key <KEY> and --mapping <file> for Jira; line list: --json | --no-network | --fetch | --timeout <s>)'
+    'Additional arguments for the subcommand (use: --project-url <url> | --create-board, or --project-key <KEY> and --mapping <file> for Jira, or --create-project to create the Jira project; line list: --json | --no-network | --fetch | --timeout <s>)'
   )
   .allowUnknownOption()
   .action((subcommand, args) => workflowCommand(subcommand, ...(Array.isArray(args) ? args : [args])))

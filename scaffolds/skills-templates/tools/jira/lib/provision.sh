@@ -1,10 +1,10 @@
 # The creation of a Jira project that carries the workflow (FR-BRD-007, #1581). Sourced by jira-cli.sh after lib/project.sh.
 #
-#   jira_provision --name <name> --account <setup account> [--dry-run | --json]     `provision`: the checks, then the creation (lib/provision-create.sh), or
-#                                                                                   with --dry-run every call it would send
+#   jira_provision --name <name> --account <setup account> [--dry-run] [--json]     `provision`: the checks, then the creation (lib/provision-create.sh), or
+#                                                                                   with --dry-run every call it would send (with --json, the answer only)
 #
-# This file only reads: it sends five kinds of GET and nothing else. A run without --dry-run is refused before any credentials are read, but with the marker
-# SF_WORKFLOW_ROUTED=provision, which stands for a person who said yes on a terminal. No command of the CLI sets it yet.
+# This file only reads: it sends six kinds of GET and nothing else. A run without --dry-run is refused before any credentials are read, but with the marker
+# SF_WORKFLOW_ROUTED=provision, which stands for a person who said yes on a terminal. `sf workflow use --create-project` alone sets it, after that yes.
 # Two accounts take part. The setup one, named by --account, has administration rights and is read from its own entry only, never from the environment or a
 # .env. The daily one is skillsAccounts.jira, read as for every other command. A message names them by their label, and never tells the site.
 # Exit 2 is a refusal, with what to do; exit 1 is an answer Jira did not give. Works with bash 3.2 and jq 1.7.
@@ -88,6 +88,24 @@ jira_provision_name_free() {
   return 1
 }
 
+# Refuses a key that is held by a project an earlier run created: the way on is to map that one, never to create a second. Its description tells, by one of the
+# two texts of a run, and is not printed. Returns when it is another project, a former key, or a project that cannot be read.
+jira_provision_held() {
+  local again="\`sf workflow use <template> --project-key $1\`" held _id='' _key="$1" _made='' _warnings='' _unfinished=''
+  # shellcheck disable=SC2016
+  jira_provision_fact "$(printf 'if .key != "%s" then "other" elif .description == "%s" then "whole \\(.id | id)"
+    elif (.description | type == "string" and startswith("%s")) then "unfinished \\(.id | id)" else "other" end' "$1" "$JIRA_PROVISION_DESCRIPTION" "$JIRA_PROVISION_MARK")" \
+    GET "/rest/api/3/project/$1" || return 0
+  held="${JIRA_FACT//\"/}"
+  [[ "$held" != other ]] || return 0
+  _id="${held#* }"
+  [[ "$held" != unfinished* ]] || _unfinished=yes
+  [[ -z "$_json" ]] || JIRA_DIE_JSON="$(jira_provision_report exists)"
+  [[ -z "$_unfinished" ]] || jira_provision_refuse "the project $1 is there already, and its description says that SaaSFoundry is still setting it up" \
+    "A run is at work on it, or was stopped. Look at it in Jira. If it has the statuses of the workflow, map it with $again; if not, and nobody uses it, delete it there. Do not create a second one before."
+  jira_provision_refuse "the project $1 is there already, and SaaSFoundry created it" "Map it with $again: it needs no other one. If it belongs to another team, choose another key."
+}
+
 jira_provision_check() {
   local key="$1" name="$2" setup="$3" site who
 
@@ -110,12 +128,15 @@ jira_provision_check() {
   # The answer is 200 in both cases. Its text is translated and holds the name of the project that has the key, so it is never printed: only whether there is
   # one counts. A key in use, one of a project in the trash and a former one all read the same.
   jira_provision_read setup '(.errors | shape("object") | length > 0) or (.errorMessages // [] | shape("array") | length > 0)' "/rest/api/3/projectvalidate/key?key=$key"
-  [[ "$JIRA_FACT" == *',"data":false}' ]] || jira_provision_refuse "Jira does not accept $key as the key of a new project" \
-    "It is most likely in use: by a project, maybe one you cannot see, by a project that had this key before it was renamed, or by one in the trash. Choose another key."
+  if [[ "$JIRA_FACT" != *',"data":false}' ]]; then
+    jira_provision_held "$key"
+    jira_provision_refuse "Jira does not accept $key as the key of a new project" \
+      "It is most likely in use: by a project, maybe one you cannot see, by a project that had this key before it was renamed, or by one in the trash. Choose another key."
+  fi
 
   # Jira gives the name back when it is free, another one when it is not, and 404 when it finds none
   jira_provision_name_free "$name" || jira_provision_refuse "Jira does not accept that name for a new project" \
-    "Another project most likely has it: choose another name."
+    "Another project most likely has it. If you created it with this command, map it with \`sf workflow use <template> --project-key <KEY>\`. Else choose another name."
 }
 
 # One call of the plan: its method and path, then what it sends
@@ -162,7 +183,7 @@ jira_provision_plan() {
 
 jira_provision() {
   local name='' account='' dry='' key statuses daily _json='' _lead=''
-  local usage='usage: jira-cli.sh provision --name <name> --account <setup account> [--dry-run | --json] [--manifest <file>]'
+  local usage='usage: jira-cli.sh provision --name <name> --account <setup account> [--dry-run] [--json] [--manifest <file>]'
   JIRA_DIE_NOTE='Nothing was created.'
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -182,10 +203,10 @@ jira_provision() {
     esac
     shift
   done
-  [[ -n "$name" && -n "$account" && (-z "$dry" || -z "$_json") ]] || jira_die "$usage"
+  [[ -n "$name" && -n "$account" ]] || jira_die "$usage"
   [[ -z "$_json" ]] || JIRA_DIE_JSON='{"provisionVersion":1,"outcome":"nothing","project":null,"statuses":[],"removed":null,"left":null,"warnings":[]}'
   [[ -n "$dry" || "${SF_WORKFLOW_ROUTED:-}" == provision ]] \
-    || jira_provision_refuse "only a person on a terminal creates a Jira project, and no command starts it yet" \
+    || jira_provision_refuse "only a person on a terminal creates a Jira project, with \`sf workflow use <template> --create-project\`" \
       "Add --dry-run to check the accounts, the key and the name, and to see the calls."
   command -v jq >/dev/null 2>&1 || jira_die "jq is required"
 
@@ -231,7 +252,9 @@ jira_provision() {
     || printf '! The accounts "%s" and "%s" hold the same token: the daily work would keep the administration rights of the setup.\n' "$account" "$daily" >&2
 
   jira_provision_check "$key" "$name" "$account"
-  if [[ -n "$dry" ]]; then
+  if [[ -n "$dry" && -n "$_json" ]]; then
+    printf '%s\n' "$JIRA_DIE_JSON"
+  elif [[ -n "$dry" ]]; then
     jira_provision_plan "$key" "$name" "$statuses"
   else
     jira_provision_create "$key" "$name" "$statuses"
