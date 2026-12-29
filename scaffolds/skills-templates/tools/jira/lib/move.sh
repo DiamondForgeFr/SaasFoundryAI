@@ -78,9 +78,11 @@ jira_held() {
 # jira_record_follows <key> <status id>: whether the record of a ticket that is at its target, with an earlier one, follows (#1582). The session may move the
 # ticket while the guards of a sync run, and its move and its record are two calls: it is read again after the waits of wait_for_move_under_way
 # (workflow-cli.sh), and a read that fails says nothing of the move. A record that never follows is an automation. Sets `drift` of the caller to none when it
-# does. Ends the script when the ticket goes somewhere else meanwhile: the target is no advice any more.
+# does. Ends the script when the ticket goes somewhere else meanwhile: the target is no advice any more. Only an ordinary update-status waits: a sync ends and
+# revives no spike, and "no ticket changed" would not hold after a first step.
 jira_record_follows() {
   local pause answer now now_id now_drift waits="${SF_WORKFLOW_SYNC_WAITS:-1 2 4}" shape='^ *(10|[0-9])( +(10|[0-9])){0,2} *$'
+  [[ "${SF_WORKFLOW_ROUTED:-}" == update-status && "${SF_WORKFLOW_MOVE_BY_STEPS:-}" != yes ]] || return 1
   [[ "$waits" =~ $shape ]] || waits='1 2 4'
   for pause in $waits; do
     sleep "$pause"
@@ -109,10 +111,12 @@ jira_record_follows() {
 
 # jira_is_there <key> <status id> <code of jira_send_move>: whether a ticket whose move Jira refused is at its target all the same (#1582): a workflow may
 # refuse a transition to the status another run just took the ticket to. In a subshell, so that a read that fails leaves the refusal as it is. A bad token
-# (401) and a rate limit (429) would refuse that read too: it is not sent.
+# (401) and a rate limit (429) would refuse that read too: it is not sent. The status is the one of this move, so a step on the way (jira_move_by) is only
+# ever taken for that step. The reason of a closing is never written over: with _reason, or with a reason on record, the refusal stands, and the same command
+# run again reads which reason the ticket has.
 jira_is_there() {
-  [[ "$3" -ge 200 && "$3" != 201 && "$3" != 229 ]] || return 1
-  [[ "$(jira_issue "$1" status '' '.status.id' >/dev/null 2>&1 && printf '%s' "$JIRA_ANSWER")" == "$2" ]]
+  [[ -z "$_reason" && "$3" -ge 200 && "$3" != 201 && "$3" != 229 ]] || return 1
+  [[ "$(jira_issue "$1" status sf.workflow "$JIRA_MAPPING as \$mapping | $JIRA_DRIFT_JQ (.properties[\"sf.workflow\"] | record) as \$record | if \$record.reason != null and drift(logical_status(.status.id); \$record) == null then \"\" else .status.id end" >/dev/null 2>&1 && printf '%s' "$JIRA_ANSWER")" == "$2" ]]
 }
 
 # Sends the move once, in a subshell, and prints why it did not go well. Exit 0 when Jira confirmed it, with 204 and nothing else; 200 and more when Jira
