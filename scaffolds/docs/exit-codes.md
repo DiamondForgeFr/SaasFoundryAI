@@ -108,6 +108,16 @@ line waits for one and the gate passes. Every release since 1.0.0 prints these w
 cannot be read, an adapter that refuses, a script bash cannot parse) is a failed read, like exit `1`: the gate answers `unknown` and exits `1`, and nothing is released or cut. `ticket-facts` is read
 the same way, by its own refusals.
 
+`milestone of <ticket>` tells the same two apart for one ticket (#1580). Exit `1` is a failed read. Exit `2` is a refusal, which stands until somebody fixes the ticket (one that is in two releases, on
+a board that allows it), so `workflow-cli.sh` never answers in its place and prints the reason of the adapter. The GitHub Projects adapter refuses none: its exit `2` is read as a failed read.
+
+| What reads the milestone of a ticket                                    | Exit `1` of `milestone of`                                | Exit `2` of `milestone of`                                                          |
+| ----------------------------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `base-branch`, and `create-pr` without `--base`                         | A warning, the working branch, exit `0`                   | Exit `2`: no branch is printed, no pull request is created                          |
+| `update-status <ticket> Done` and its sync, for a merge into a line     | Exit `2`: the ticket stays where it is; retry             | Exit `2`: the ticket stays where it is, with the reason                             |
+| `ticket-facts`, for the ticket and its children that are not Done       | Exit `1`, nothing on stdout                               | Exit `2`, nothing on stdout: `sf workflow line move` reports the reason and stops   |
+| `create-subtask` without `--milestone`, for the milestone of the parent | The child is created in no milestone, and nothing is said | The child is created in no milestone, with a notice on stderr that gives the reason |
+
 The creation commands (`create-ticket`, `create-subtask`, `create-epic`) are the workflow's too (#1543): `workflow-cli.sh` applies their rules (`ticket-rules.sh`: Rule 8 and its exempt kinds, what a
 ticket cannot be, the milestone a child inherits) whatever the adapter, then calls the adapter, which writes the board. The adapter declares the three as a capability and receives them with the
 environment `SF_WORKFLOW_ROUTED` (the command that went through the rules), `SF_TICKET_SRS_EXEMPT` (the exempt kind the ticket passes as) and `SF_TICKET_MILESTONE` (the milestone of the parent), set

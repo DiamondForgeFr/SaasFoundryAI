@@ -29,7 +29,7 @@
 # A guard that cannot read is never skipped: a manifest this script cannot read refuses the creation (exit 2), and so does a missing
 # or broken copy of this file (workflow-cli.sh says so).
 #
-# What it uses of workflow-cli.sh: the colours, developer_hatch_line, adapter_declares, route_to_tool and WORKFLOW_TOOL.
+# What it uses of workflow-cli.sh: the colours, developer_hatch_line, adapter_declares, read_ticket_milestone, TICKET_REF and WORKFLOW_TOOL.
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   echo "ticket-rules.sh is sourced by workflow-cli.sh, it does not run alone: use workflow-cli.sh create-ticket | create-subtask | create-epic." >&2
@@ -144,6 +144,8 @@ check_marker_options() {
 # A child joins its parent's milestone: one created during release work used to be invisible to that release. --milestone picks
 # another, and then nothing is asked. Best effort, as it always was: an adapter that does not declare the capability, or a parent
 # it cannot read, leaves the child without a milestone and says nothing. The adapter assigns it after the child exists and is linked.
+# An adapter that refuses to say the milestone of the parent (exit 2, a parent in two releases, #1580) blocks no child either: its author did
+# not choose that milestone. But the child is then outside the release, so a notice on stderr says it, with the reason.
 #
 # The parent is read here, once: `#42` names the same ticket as `42` (the adapter links a child either way), so a single leading `#`
 # is dropped and nothing else is touched. A key that is not a number (another tool's) goes to the adapter as it was written, and in key
@@ -153,7 +155,15 @@ inherit_parent_milestone() {
   [ "${TICKET_KEY_STYLE:-number}" = key ] || parent=${parent#\#}
   TICKET_INHERITED_MILESTONE=""
   adapter_declares "${WORKFLOW_TOOL:-}" milestone || return 0
-  TICKET_INHERITED_MILESTONE=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$parent" 2>/dev/null) || TICKET_INHERITED_MILESTONE=""
+  read_ticket_milestone "$parent" || {
+    [ "$?" -eq 2 ] || return 0
+    # The reason is text of the board: never through `echo -e`, which would read its backslashes
+    printf '%b⚠ The child takes no milestone from its parent %s: the adapter refused to say which one it is in.%b\n' "$ERR_YELLOW" "${TICKET_REF:-}${parent}" "$ERR_NC" >&2
+    sed 's/^/  /' <<<"$TICKET_MILESTONE_WHY" >&2
+    echo "  Once it is created, put it in a milestone yourself: workflow-cli.sh milestone assign <child> <name>" >&2
+    return 0
+  }
+  TICKET_INHERITED_MILESTONE=$TICKET_MILESTONE
 }
 
 # ───────────────────────────────────────────────────────────────────────────

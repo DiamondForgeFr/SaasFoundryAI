@@ -904,6 +904,41 @@ let_unread_through() {
   return 1
 }
 
+# read_ticket_milestone <ticket>: the one reader of `milestone of` (#1580). Run it in the shell that uses its answer, once the adapter is known
+# to declare `milestone`. It leaves the title in TICKET_MILESTONE, empty when the ticket has none, and returns 0. It returns 1 when the read
+# failed (offline, an adapter that predates the command), and 2 when the adapter refuses to answer (a ticket in two releases), which holds until
+# somebody fixes the ticket or the project. TICKET_MILESTONE_WHY then has its reason, cleaned for a terminal. The caller decides what each is.
+TICKET_MILESTONE="" TICKET_MILESTONE_WHY=""
+read_ticket_milestone() {
+  local ticket=$1 answer code=0 mark=$'\036'
+  TICKET_MILESTONE="" TICKET_MILESTONE_WHY=""
+  # One call gives the title, the reason and the exit code. The code is an exit code, never text read back: a title can hold anything
+  answer=$({
+    why=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>&1 >&3 3>&-)
+    code=$?
+    printf '%s%s' "$mark" "${why//$mark/ }"
+    exit "$code"
+  } 3>&1) || code=$?
+  if [[ "$code" -eq 0 ]]; then
+    TICKET_MILESTONE=$(printf '%s' "${answer%"$mark"*}")
+    return 0
+  fi
+  adapter_refused "$code" || return 1
+  TICKET_MILESTONE_WHY=$(printf '%s' "${answer##*"$mark"}" | spike_clean | sed '/^[[:space:]]*$/d')
+  [[ -n "$TICKET_MILESTONE_WHY" ]] || TICKET_MILESTONE_WHY="it gave no reason"
+  return 2
+}
+
+# print_milestone_refusal <ticket> <outcome>: what read_ticket_milestone was refused, on stderr. The reason starts on the first line, the one that
+# the summary of a sync and `sf workflow line move` quote. It is text of the board: `%s`, never `echo -e`, which would read its backslashes.
+print_milestone_refusal() {
+  local ticket=$1 outcome=$2 first=${TICKET_MILESTONE_WHY%%$'\n'*}
+  printf "%b✗ The '%s' adapter refused to say which milestone %s is in: %s%b\n" "$ERR_RED" "$WORKFLOW_TOOL" "${TICKET_REF}${ticket}" "$first" "$ERR_NC" >&2
+  [[ "$first" == "$TICKET_MILESTONE_WHY" ]] || sed 's/^/  /' <<<"${TICKET_MILESTONE_WHY#*$'\n'}" >&2
+  echo "  ${outcome}" >&2
+  echo "  It will not answer until that is fixed: fix it, then run the same command again." >&2
+}
+
 # Function to display status description
 # ───────────────────────────────────────────────────────────────────────────
 # Manifest-driven status resolution
@@ -3932,7 +3967,8 @@ own_prs_of_ticket() {
 # the ticket (state, board status, issue type, milestone, labels), its open pull requests and its merged ones, with the head,
 # the base and, for a merged one, the patch id of its whole diff (`gh pr diff | git patch-id --stable`, null when it cannot be
 # computed), and its children that are not Done (with whether each lands on this ticket's branch: nature bundled-pr). Read-only. Exit 0 answered, 1 misuse or a read that failed (nothing on stdout: an empty answer would read as "no
-# pull request", which is a different one; a list of pull requests that is full, so that the one of the ticket may be beyond it, is a read that failed), 2 when the adapter has no ticket reads or no milestones, or does not declare a command this one reads through (named).
+# pull request", which is a different one; a list of pull requests that is full, so that the one of the ticket may be beyond it, is a read that failed), 2 when the adapter has no ticket reads or no milestones, or does not declare a command this one reads through (named),
+# or refuses to say the milestone of the ticket or of a child (its reason, #1580).
 ticket_facts_command() {
   local ticket=${1:-} issue milestone issue_type open_payload merged_payload open_own merged_own number patch_id numbers patches='{}'
   local child_payload nature child_milestone children='[]'
@@ -3958,10 +3994,12 @@ ticket_facts_command() {
     echo -e "${ERR_RED}Error: ${TICKET_REF}${ticket} could not be read.${ERR_NC}" >&2
     return 1
   }
-  milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || {
+  read_ticket_milestone "$ticket" || {
+    if [[ $? -eq 2 ]]; then print_milestone_refusal "$ticket" "The facts of the ticket were not read."; return 2; fi
     echo -e "${ERR_RED}Error: the milestone of ${TICKET_REF}${ticket} could not be read (an adapter older than this workflow CLI may lack \`milestone of\`: run sf update).${ERR_NC}" >&2
     return 1
   }
+  milestone=$TICKET_MILESTONE
   # A type that cannot be read is no type: the Epic refusal is a courtesy, as in the guard that keeps an Epic out of AI testing
   issue_type=$(get_ticket_issue_type "$ticket" 2>/dev/null) || issue_type=""
   # A list that is full may not hold the pull request of the ticket: a read that cannot tell refuses, it does not answer "none"
@@ -4005,10 +4043,12 @@ ticket_facts_command() {
       echo -e "${ERR_RED}Error: the labels of child ${TICKET_REF}${number} could not be read.${ERR_NC}" >&2
       return 1
     }
-    child_milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$number" 2>/dev/null) || {
+    read_ticket_milestone "$number" || {
+      if [[ $? -eq 2 ]]; then print_milestone_refusal "$number" "It is a child of ${TICKET_REF}${ticket}, whose facts were not read."; return 2; fi
       echo -e "${ERR_RED}Error: the milestone of child ${TICKET_REF}${number} could not be read.${ERR_NC}" >&2
       return 1
     }
+    child_milestone=$TICKET_MILESTONE
     children=$(printf '%s' "$children" | jq -c --argjson c "$(printf '%s' "$child_payload" | jq -c --arg n "$number" "${TICKET_JQ_DEFS}${TICKET_STYLE_JQ_DEFS}"'(if tickets_are_issues then $n | tonumber else $n end) as $t | .[] | select(.number == $t)')" --arg nature "$nature" --arg milestone "$child_milestone" \
       '. + [{number: ($c.number | tostring), title: ($c.title // ""), status: ($c.status // null), bundled: ($nature == "bundled-pr"), milestone: (if $milestone == "" then null else $milestone end)}]')
   done
@@ -4164,7 +4204,8 @@ line_of_milestone() {
 }
 
 # base_branch_of_ticket <ticket>: the base branch on stdout, why on stderr. Returns 2, with the base empty, when the ticket
-# belongs to a line whose branch is not there to start from: that is for the developer to settle, never worked around.
+# belongs to a line whose branch is not there to start from, or when the adapter refuses to say its milestone (#1580): that is for the
+# developer to settle, never worked around.
 base_branch_of_ticket() {
   local ticket=$1 target labels="" milestone="" unread="" older="" names count stream branch heads verdict state
   target=$(pr_target_branch)
@@ -4185,11 +4226,14 @@ base_branch_of_ticket() {
     unread="its labels"
   }
   if adapter_declares "$WORKFLOW_TOOL" milestone; then
-    milestone=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || {
+    read_ticket_milestone "$ticket" || {
+      # Its line may be another than the working branch, and no later read would say so
+      if [[ $? -eq 2 ]]; then print_milestone_refusal "$ticket" "The line it belongs to cannot be told, so no base was chosen."; return 2; fi
       unread="${unread:+${unread} and }its milestone"
       # Only a milestone that cannot be read is blamed on an adapter that predates `milestone of`
       older=" (an adapter older than this workflow CLI may lack \`milestone of\`: run sf update)"
     }
+    milestone=$TICKET_MILESTONE
   fi
   if [[ -n "$unread" ]]; then
     echo -e "${ERR_YELLOW}⚠ Ticket ${TICKET_REF}${ticket}: ${unread} could not be read${older}, so a line it belongs to may be missed.${ERR_NC}" >&2
@@ -4249,14 +4293,19 @@ base_branch_of_ticket() {
 
 # What a ticket says of itself, for the question "is this branch its line" (#1435): its labels and, when the tool has
 # milestones, its milestone, in LINE_FACT_LABELS and LINE_FACT_MILESTONE. Returns 1, with LINE_FACT_UNREAD naming what could
-# not be read, when a read fails: a line is never taken for the ticket's on a guess. Run it in this shell, never in $(...).
+# not be read, when a read fails: a line is never taken for the ticket's on a guess. Returns 2 when the adapter refuses to say the
+# milestone, with the reason where read_ticket_milestone leaves it (#1580). Run it in this shell, never in $(...).
 LINE_FACT_LABELS="" LINE_FACT_MILESTONE="" LINE_FACT_UNREAD=""
 read_ticket_line_facts() {
   local ticket=$1
   LINE_FACT_LABELS="" LINE_FACT_MILESTONE="" LINE_FACT_UNREAD=""
   LINE_FACT_LABELS=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || LINE_FACT_UNREAD="its labels"
   if adapter_declares "$WORKFLOW_TOOL" milestone; then
-    LINE_FACT_MILESTONE=$(route_to_tool "$WORKFLOW_TOOL" milestone of "$ticket" 2>/dev/null) || LINE_FACT_UNREAD="${LINE_FACT_UNREAD:+${LINE_FACT_UNREAD} and }its milestone"
+    read_ticket_milestone "$ticket" || {
+      [[ $? -ne 2 ]] || return 2
+      LINE_FACT_UNREAD="${LINE_FACT_UNREAD:+${LINE_FACT_UNREAD} and }its milestone"
+    }
+    LINE_FACT_MILESTONE=$TICKET_MILESTONE
   fi
   [[ -z "$LINE_FACT_UNREAD" ]]
 }
@@ -5273,17 +5322,22 @@ commit_contained_in() {
 
 # Whether ticket $1 was delivered into its own line (#1435): a pull request of its own merged into a line, and that line is
 # the ticket's (ticket_line_verdict). Returns 0 when one did, 1 with the refusal printed when the ones that merged into a line
-# reached another ticket's or the ticket's line cannot be told (a read failed), 2 when none merged into any line, so that the
+# reached another ticket's or the ticket's line cannot be told (a read failed or was refused), 2 when none merged into any line, so that the
 # caller says what it always said. Reads the ticket's labels and milestone only then: a project without lines never does.
 merged_into_own_line() {
-  local ticket=$1 merged number base verdict reason line
+  local ticket=$1 merged number base verdict reason line facts=0
   local -a refused=()
   merged=$(get_pr_for_ticket "$ticket" merged lines) || {
     echo "Error: unable to verify merged PR state; no status transition was made." >&2
     return 1
   }
   [[ -n "$merged" ]] || return 2
-  if ! read_ticket_line_facts "$ticket"; then
+  read_ticket_line_facts "$ticket" || facts=$?
+  if [[ "$facts" -eq 2 ]]; then
+    print_milestone_refusal "$ticket" "It has a pull request merged into a line, and whether it is the ticket's own line cannot be verified: it does not move to 'Done'."
+    developer_hatch_line "PR merged guard"
+    return 1
+  elif [[ "$facts" -ne 0 ]]; then
     echo -e "${ERR_RED}✗ Ticket ${TICKET_REF}${ticket} has a pull request merged into a line, but ${LINE_FACT_UNREAD} could not be read, so whether it is the ticket's own line cannot be verified — cannot transition to 'Done'.${ERR_NC}" >&2
     if [[ "$LINE_FACT_UNREAD" == *milestone* ]]; then
       echo "  Retry once the ticket tool answers. An adapter older than this workflow CLI may lack \`milestone of\`: run sf update." >&2

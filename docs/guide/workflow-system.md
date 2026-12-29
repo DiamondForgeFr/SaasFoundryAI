@@ -707,6 +707,8 @@ A project with no lines never sees a difference: every ticket answers the PR tar
 - A stream, or a line of a milestone, whose branch is not on origin (or is only in this clone) stops the command, with exit status 2 and no pull request: there is nothing to branch from, and a pull
   request into the PR target would deliver the line's work to the wrong place. Create or push the branch, then retry.
 - A ticket that matches several streams stops it too: keep one of them on the ticket.
+- A ticket tool that refuses to say the milestone of the ticket (exit status 2 of `milestone of`, such as a ticket in two releases) stops it as well, with exit status 2 and the reason of the tool: fix
+  the ticket, then retry.
 - When the lines cannot be confirmed (no CLI found, `sf workflow line list` failed, the milestones were not read, or a ticket tool older than the workflow CLI that cannot answer `milestone of`), the
   PR target is used and a warning on stderr says why. If the milestone has a line, branch from it by hand and open the pull request against it.
 

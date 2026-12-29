@@ -583,7 +583,9 @@ pas. Désormais :
 - une commande que l'adaptateur déclare et qui échoue, parce que vous êtes hors ligne ou que l'API a répondu une erreur, se comporte comme avant : les gardes interactives laissent passer, les chemins
   privilégiés refusent ;
 - une commande que l'adaptateur déclare et à laquelle il **refuse de répondre** (code `2` : le projet n'est pas configuré comme il le lui faut, une correspondance qui ne tient pas par exemple) arrête
-  le passage, ou la commande de pull request, et donne la raison. Il refuserait à chaque fois : laisser passer reviendrait à éteindre la garde ;
+  le passage, ou la commande de pull request, et donne la raison. Il refuserait à chaque fois : laisser passer reviendrait à éteindre la garde. Il en va de même pour le jalon d'un ticket
+  (`milestone of`) : `base-branch`, `create-pr`, `ticket-facts` et le passage à Done d'un ticket fusionné dans une ligne s'arrêtent. Seul `create-subtask` continue quand le jalon du parent est refusé
+  : l'enfant est créé sans jalon, et un avertissement le dit ;
 - un ticket qui porte le label `ui` est refusé à l'entrée de la relecture quand l'adaptateur ne conserve pas la validation de la maquette, puisque rien ne peut dire qu'une maquette a été validée ;
 - `workflow.tool: none` n'a pas d'adaptateur et rien à déclarer : les commandes qui ne touchent que git continuent de répondre.
 
