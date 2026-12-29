@@ -4,7 +4,8 @@
  *
  * Each question lists only what `jira-cli.sh verify` can accept: a type of the right level, a status that every mapped type has, in the right category, and that
  * nothing else took. One entry may be proposed. It comes from the mapping of the manifest, from the only possible choice, from the start status, or from a name
- * equal to the logical one. A proposal is never an answer: a name is compared here and nowhere else, and whoever is asked confirms the id.
+ * equal to the logical one, or to the one Jira gives a type in French. A proposal is never an answer: a name is compared here and nowhere else, and whoever is
+ * asked confirms the id.
  */
 import type { WorkflowConfig } from '../types'
 import { isJiraLabel, JIRA_REQUIRED_TYPES } from './jira-mapping'
@@ -30,9 +31,13 @@ export interface JiraQuestion {
   part: 'type' | 'status'
   /** The logical name, or `subtaskType`. */
   logical: string
+  /** What a type is for, in a few words, when the workflow says it. */
+  purpose?: string
   choices: JiraChoice[]
   /** One of `choices`, never taken without an answer. */
   proposed?: string
+  /** Whether only a French name gives the proposal: a person confirms it, even where an English one needs nobody (`--create-project`). */
+  byFrenchName?: boolean
   /** Whether the proposal is the id the manifest already has. */
   held: boolean
   /** A type that may stay without a Jira one. */
@@ -46,10 +51,13 @@ export interface JiraAnswer extends JiraQuestion {
 }
 
 const CATEGORY_NAMES: Record<Category, string> = { TODO: 'to do', IN_PROGRESS: 'in progress', DONE: 'done' }
-/** The names Jira gives in English to what the workflow calls otherwise. Any other language gets no proposal from a name. */
-const TYPE_NAMES: Record<string, string[]> = { 'sf-issue': ['issue', 'bug'] }
+/** The names Jira gives in English to what the workflow calls otherwise. */
+const TYPE_NAMES: Record<string, string[]> = { 'sf-issue': ['issue', 'bug'], subtaskType: ['sub-task', 'subtask'] }
+/** The names Jira gives in French, where they are not the English ones. Any other language gets no proposal from a name. */
+const FRENCH_TYPE_NAMES: Record<string, string[]> = { 'sf-epic': ['épopée'], 'sf-story': ['récit'], 'sf-task': ['tâche'], 'sf-issue': ['bogue'], subtaskType: ['sous-tâche'] }
 
-const fold = (name: string): string => name.toLowerCase()
+/** Without its case, and with each accent written in one way: Unicode has two. */
+const fold = (name: string): string => name.normalize('NFC').toLowerCase()
 const sameName = (one: string, other: string): boolean => fold(one) === fold(other)
 const onlyOne = <T>(items: T[]): T | undefined => (items.length === 1 ? items[0] : undefined)
 
@@ -72,6 +80,8 @@ export interface WalkInput {
   /** The statuses of the workflow, in order, and its declared issue types. */
   statuses: string[]
   issueTypes: string[]
+  /** What a type is for, ready to be shown. */
+  purposeOf?: (type: string) => string | undefined
   /** `workflow.jira` as the manifest has it, when it is a mapping of this same project. */
   current?: unknown
   /** The id to take, or undefined for none. */
@@ -79,7 +89,7 @@ export interface WalkInput {
 }
 
 /** Every question, with its answer. One with no choice goes through `answer` too, which can stop there. */
-export async function walkMapping({ project, statuses, issueTypes, current, answer }: WalkInput): Promise<JiraAnswer[]> {
+export async function walkMapping({ project, statuses, issueTypes, purposeOf, current, answer }: WalkInput): Promise<JiraAnswer[]> {
   const answers: JiraAnswer[] = []
   const ask = async (question: JiraQuestion): Promise<string | undefined> => {
     const id = await answer(question)
@@ -90,16 +100,21 @@ export async function walkMapping({ project, statuses, issueTypes, current, answ
 
   const askType = async (logical: string, level: number, taken: Set<string>, optional = false): Promise<string | undefined> => {
     const types = project.types.filter((type) => type.level === level && !taken.has(type.id))
-    const names = TYPE_NAMES[logical] ?? [logical.replace(/^sf-/, '')]
-    const named = types.filter(({ translatedName }) => translatedName !== null && names.some((name) => sameName(name, translatedName)))
+    const french = FRENCH_TYPE_NAMES[logical] ?? []
+    const isNamed = (names: string[], { translatedName }: JiraProject['types'][number]): boolean => translatedName !== null && names.some((name) => sameName(name, translatedName))
+    // Both languages together: "Task" beside "Tâche" does not tell which one it is
+    const named = onlyOne(types.filter((type) => isNamed([...(TYPE_NAMES[logical] ?? [logical.replace(/^sf-/, '')]), ...french], type)))
     const held = logical === 'subtaskType' ? (current as Partial<JiraMappingBlock> | undefined)?.subtaskType?.id : currentId(current, 'types', logical)
     // A spike shares its type with none, so the only type left is no hint that it is the one of spikes
-    const proposed = types.find(({ id }) => id === held) ?? (optional ? undefined : onlyOne(types)) ?? onlyOne(named)
+    const settled = types.find(({ id }) => id === held) ?? (optional ? undefined : onlyOne(types))
+    const proposed = settled ?? named
     return ask({
       part: 'type',
       logical,
+      purpose: purposeOf?.(logical),
       choices: typeChoices(types),
       proposed: proposed?.id,
+      byFrenchName: settled === undefined && named !== undefined && isNamed(french, named),
       held: proposed !== undefined && proposed.id === held,
       optional,
       expected: `an issue type at level ${level}`

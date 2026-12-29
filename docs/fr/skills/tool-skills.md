@@ -302,7 +302,7 @@ partageait le type d'une story, il serait lu comme une story. Si le projet n'a p
 aucun spike ne peut être créé dans Jira.
 
 `describe` donne à chaque type de ticket son `translatedName`, le nom que Jira affiche, dans la langue où il l'affiche. Il aide à distinguer une story d'une tâche. `sf workflow use` propose un type du
-même nom, que vous confirmez : rien d'autre ne le compare.
+même nom, ou de son nom français, que vous confirmez : rien d'autre ne le compare.
 
 Le statut Done est celui du workflow qui s'appelle `Done`, ou le dernier si aucun ne porte ce nom. Il doit être dans la catégorie Terminé de Jira, et les statuts qui le précèdent ne doivent pas y
 être. Un statut placé après lui, comme `Cancelled`, peut y être ou non.

@@ -136,7 +136,7 @@ export async function promptKeepMapping(): Promise<boolean> {
  * One status or type, among those the project holds. The proposed one is only the selected entry of the list. Without one, the first entry is no answer and
  * the question comes back: a list always has an entry selected, and Enter would take a status nobody chose.
  */
-export async function promptJiraChoice({ part, logical, choices, proposed, optional }: JiraQuestion): Promise<string | undefined> {
+export async function promptJiraChoice({ part, logical, purpose, choices, proposed, optional }: JiraQuestion): Promise<string | undefined> {
   const subject = logical === 'subtaskType' ? 'issue type of the sub-tasks' : part === 'type' ? `issue type for ${logical}` : `status for ${logical}`
   const none = optional ? { name: 'None: no ticket of this type can be created in Jira', value: PICK } : { name: 'Choose one below', value: PICK }
   for (;;) {
@@ -144,7 +144,7 @@ export async function promptJiraChoice({ part, logical, choices, proposed, optio
       {
         type: 'list',
         name: 'id',
-        message: `Jira ${subject}${proposed === undefined ? '' : ' (proposed: the selected one)'}:`,
+        message: `Jira ${subject}${proposed === undefined ? '' : ' (proposed: the selected one)'}${purpose === undefined ? '' : ` - ${purpose}`}:`,
         choices: [...(optional || proposed === undefined ? [none] : []), ...choices.map(({ id, label }) => ({ name: label, value: id }))],
         default: proposed ?? PICK,
         pageSize: 15

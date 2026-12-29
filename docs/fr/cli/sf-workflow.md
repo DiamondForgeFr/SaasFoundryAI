@@ -170,7 +170,8 @@ Pour un workflow dont l'outil est Jira, `sf workflow use <modèle>` associe auss
 1. **La clé du projet** (`PROJ` pour les tickets `PROJ-1`, `PROJ-2`). Elle est demandée quand le manifeste n'en a pas.
 2. **La correspondance** : quel type de ticket Jira tient lieu de chaque type du workflow, lequel sert aux sous-tâches, et quel statut Jira tient lieu de chaque statut. Chaque question ne liste que ce
    que le projet contient et que le workflow peut utiliser. Le niveau, la catégorie, le statut de départ ou un nom identique peuvent donner une proposition, qui n'est que l'entrée sélectionnée de la
-   liste. Quand plusieurs entrées conviennent, aucune n'est sélectionnée. Si le manifeste a déjà une correspondance pour ce projet, vous pouvez la garder et ne choisir que le reste.
+   liste. Pour un type, ce nom peut aussi être celui que Jira donne en français (« Tâche » pour `sf-task`). Quand plusieurs entrées conviennent, aucune n'est sélectionnée. La question sur un type
+   affiche la description que le workflow en donne. Si le manifeste a déjà une correspondance pour ce projet, vous pouvez la garder et ne choisir que le reste.
 3. **Le contrôle** : une fois la correspondance entière confirmée, `jira-cli.sh verify` lit le projet et dit s'il peut porter le workflow (voir
    [Vérifier le projet](/fr/skills/tool-skills#verifier-le-projet)).
 4. **L'écriture**, seulement si aucun contrôle n'échoue : la correspondance, la clé du projet, commitlint et les instructions, dans les mêmes fichiers que [`set-ticket-key`](#cles-de-ticket). Dans
@@ -234,7 +235,8 @@ vous avertit quand les deux portent le même jeton. Voir [Ce que demande une cr�
 - un type pour les spikes, si vous en voulez un. Ajoutez-le dans Jira, puis lancez `sf workflow use <modèle> --project-key <KEY>` et choisissez-le pour `sf-spike` ;
 - qui voit le projet : un nouveau projet est ouvert à toutes les personnes du site Jira.
 
-Les types sont trouvés par leur niveau et leur nom anglais. Quand Jira les donne dans une autre langue, la commande demande à quoi correspondent les autres, par exemple pour `sf-task`.
+Les types sont trouvés par leur niveau et leur nom anglais. Quand Jira les donne dans une autre langue, la commande demande à quoi correspondent les autres, par exemple pour `sf-task`. En français,
+elle propose le type dans la question, et vous le confirmez.
 
 **Quand la création se passe mal**, le message dit ce qu'il y a dans Jira :
 

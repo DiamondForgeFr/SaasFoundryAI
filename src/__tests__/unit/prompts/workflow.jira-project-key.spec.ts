@@ -6,6 +6,7 @@ jest.mock('child_process', () => ({ ...jest.requireActual('child_process'), exec
 
 import { isProjectKey, promptJiraChoice, promptJiraProjectKey } from '../../../prompts/jira-mapping.prompts'
 import { promptWorkflowConfiguration } from '../../../prompts/workflow.prompts'
+import { shownPurpose } from '../../../workflow/jira-mapping'
 import type { JiraQuestion } from '../../../workflow/jira-proposal'
 
 type Question = { name: string; message: string; default?: unknown; choices?: { name: string; value: string }[]; validate?: (input: string) => boolean | string }
@@ -76,6 +77,42 @@ describe('the question for one status or type', () => {
     expect(await promptJiraChoice(question({ proposed: '3' }))).toBe('3')
     expect(asked[0]).toMatchObject({ default: '3', message: expect.stringContaining('proposed') })
     expect(asked[0].choices?.map(({ value }) => value)).toEqual(['2', '3'])
+  })
+
+  // #1632
+  it('says what a type is for, when the workflow does', async () => {
+    answering({ id: '2' })
+    const task = { part: 'type', logical: 'sf-task' } as const
+    await promptJiraChoice(question({ ...task, purpose: 'Delivers a technical action (refactor, infra, tooling)' }))
+    await promptJiraChoice(question({ ...task, purpose: 'Technical work', proposed: '3' }))
+    await promptJiraChoice(question(task))
+    expect(asked.map(({ message }) => message)).toEqual([
+      'Jira issue type for sf-task - Delivers a technical action (refactor, infra, tooling):',
+      'Jira issue type for sf-task (proposed: the selected one) - Technical work:',
+      'Jira issue type for sf-task:'
+    ])
+  })
+
+  it.each<[string, unknown, string | undefined]>([
+    ['on one line', '  Technical\n\twork ', 'Technical work'],
+    ['whole, up to 100 characters', `${'word '.repeat(19)}words`, `${'word '.repeat(19)}words`],
+    ['cut between two words after that', 'word '.repeat(40), `${'word '.repeat(19)}word…`],
+    ['not with a control character', 'Technical\u001b[2J work', undefined],
+    ['not with a character that turns the text', 'Technical \u202ework', undefined],
+    ['not with a site', 'See your-domain.atlassian.net', undefined],
+    ['not with an email', 'Ask me@example.org', undefined],
+    ['not with what reads like a secret', `Use ${'x'.repeat(33)}`, undefined],
+    ['not a part of a long word', 'x'.repeat(300), undefined],
+    ['not when it is empty', ' \n', undefined],
+    ['not when it is no text', { text: 'x' }, undefined],
+    ['not when there is none', undefined, undefined]
+  ])('shows the description of the manifest %s', (_case, description, shown) => {
+    expect(shownPurpose(description)).toBe(shown)
+  })
+
+  it('cuts no site in two: what is left would pass', () => {
+    for (let length = 60; length < 100; length++)
+      expect(shownPurpose(`${'a '.repeat(length / 2)}your-domain.atlassian.net and more words after it, so that it is cut`) ?? '').not.toContain('your-domain')
   })
 
   it('with no proposal, selects no status, and asks again until one is chosen', async () => {
