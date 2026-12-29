@@ -308,7 +308,7 @@ It needs more access than `whoami`:
 
 ### What a creation needs
 
-[`sf workflow use <template> --create-project`](/cli/sf-workflow#creating-the-jira-project-use-create-project) creates the Jira project of a workflow, once you said yes on your terminal. Add
+[`sf workflow use <template> --create-project`](/cli/sf-workflow#creating-the-jira-project-use-create-project) creates the Jira project of a workflow, once you typed its key on your terminal. Add
 `--dry-run` to check that it can, and to see the calls it would send: it then only reads, and writes nothing in Jira or on your machine. It runs `jira-cli.sh provision`, which refuses to create
 anything when you call it yourself.
 

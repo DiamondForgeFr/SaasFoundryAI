@@ -18,7 +18,7 @@ import { createJiraProject, planJiraProject, provisionReport, runJiraAdapter, ty
 import { TicketKeyRefusal } from '../workflow/apply-ticket-key'
 import { readJiraMapping } from '../workflow/jira-mapping'
 import { mappingOf, walkMapping, type JiraAnswer, type JiraMappingBlock } from '../workflow/jira-proposal'
-import { jiraKeyFromUrl } from '../workflow/jira-url'
+import { holdsJiraSite, jiraKeyFromUrl } from '../workflow/jira-url'
 import { readTicketKey } from '../workflow/ticket-key'
 import { askInterruptible } from './update.issue-types'
 import {
@@ -44,7 +44,7 @@ import {
 /**
  * `sf workflow use --create-project` (#1581): creates the Jira project of a workflow, then maps it.
  *
- * - Only a person starts a creation, with a yes on their terminal. Without a terminal the plan is shown, and the command to type.
+ * - Only a person starts a creation, who types its key on their terminal. Without a terminal the plan is shown, and the command to type.
  * - Whatever can be refused is refused before the first write in Jira: the manifest and the files that follow the key, both accounts, the key and the name.
  * - From the creation on, no message says that nothing happened: each end names what is in Jira and how to go on with that project, never with a second one.
  * - The setup account is a label. It goes to the adapter, and into no file.
@@ -115,68 +115,115 @@ async function createAndMap(input: SetUpInput): Promise<JiraSetup | undefined> {
   }
   for (const line of plan.message.split('\n').filter(Boolean)) console.log(chalk.yellow(`⚠️  ${line.replace(/^! /, '')}`))
   for (const line of planLines(input, wanted)) console.log(line)
-  if (!(await interruptible(promptCreateProject))) throw new SetupStop(2, [`The Jira project ${projectKey} was not created.`, 'It was not confirmed.'])
+  if (!(await interruptible(() => promptCreateProject(projectKey)))) throw new SetupStop(2, [`The Jira project ${projectKey} was not created.`, 'It was not confirmed.'])
 
-  const creation = await createJiraProject(
-    root,
-    wanted,
-    candidateWith(undefined),
-    (line) => console.log(chalk.gray(`  ${line}`)),
-    () => console.error(chalk.yellow(`\n⚠️  Interrupted. Waiting for what Jira is answering, to say what is there (about a minute at most)…`))
-  )
-  if (creation.outcome !== 'created') throw notCreated(creation, projectKey, mapIt)
-  console.log(chalk.green(`\n✅ The Jira project ${projectKey} was created, with its statuses and its workflow`))
-
-  // From here on the project exists: every way out says so
+  // From the creation on the project exists: every way out says so, a signal included
   const sayLeft = (recorded: boolean): void => {
     console.error(chalk.yellow(`\n⚠️  The Jira project ${projectKey} was created, with its statuses and its workflow. Do not create another one.`))
     console.error(recorded ? `   .saasfoundry.json names it. To finish: ${mapIt}` : `   .saasfoundry.json does not name it yet. Once what stopped the command is settled, map it: ${mapIt}`)
   }
+  const hold = holdSignals(sayLeft)
+  let kept = false
   try {
-    const jira = await mapNewProject(input, candidateWith, creation, projectKey, () => sayLeft(false))
-    return {
-      key,
-      jira,
-      assertVerified: (written) => {
-        if (!isDeepStrictEqual(plain(candidateOf(written.workflow!, key, written.skillsAccounts)), plain(candidateWith(jira)))) {
-          throw new TicketKeyRefusal('.saasfoundry.json changed while the Jira project was being created', 'The project is in Jira: see below.')
-        }
-      },
-      created: {
-        record: async (write) => {
-          if (await recorded(write, sayLeft)) await finish(root, candidateWith(jira), creation, projectKey, mapIt)
+    const creation = await createJiraProject(
+      root,
+      wanted,
+      candidateWith(undefined),
+      (line) => console.log(chalk.gray(`  ${line}`)),
+      () => console.error(chalk.yellow(`\n⚠️  Interrupted. Waiting for what Jira is answering, to say what is there (about a minute at most)…`))
+    )
+    if (creation.outcome !== 'created') throw notCreated(creation, projectKey, mapIt)
+    console.log(chalk.green(`\n✅ The Jira project ${projectKey} was created, with its statuses and its workflow`))
+    hold.created()
+    const setup = await recordable(creation)
+    kept = setup !== undefined
+    return setup
+  } finally {
+    if (!kept) hold.release()
+  }
+
+  async function recordable(creation: JiraCreation): Promise<JiraSetup | undefined> {
+    try {
+      const jira = await mapNewProject(input, candidateWith, creation, projectKey)
+      return {
+        key,
+        jira,
+        assertVerified: (written) => {
+          if (!isDeepStrictEqual(plain(candidateOf(written.workflow!, key, written.skillsAccounts)), plain(candidateWith(jira)))) {
+            throw new TicketKeyRefusal('.saasfoundry.json changed while the Jira project was being created', 'The project is in Jira: see below.')
+          }
+        },
+        created: {
+          record: async (write) => {
+            try {
+              if (await recorded(write, hold, sayLeft)) await finish(root, candidateWith(jira), creation, projectKey, mapIt)
+            } finally {
+              hold.release()
+            }
+          }
         }
       }
+    } catch (error) {
+      if (error instanceof SetupStop) reportStop(new SetupStop(error.exitCode, error.lines, 'Nothing was written in this project.'))
+      sayLeft(false)
+      if (error instanceof SetupStop) return undefined
+      throw error
     }
-  } catch (error) {
-    if (error instanceof SetupStop) reportStop(new SetupStop(error.exitCode, error.lines, 'Nothing was written in this project.'))
-    sayLeft(false)
-    if (error instanceof SetupStop) return undefined
-    throw error
   }
 }
 
-/** Runs the write of the project. A refusal, a failure and a signal are followed by what is in Jira. */
-async function recorded(write: (recorded: () => void) => Promise<boolean>, sayLeft: (recorded: boolean) => void): Promise<boolean> {
-  let named = false
+interface SignalHold {
+  /** The project is in Jira. A signal that came while Jira worked, and did not stop it, is answered now. */
+  created: () => void
+  /** The manifest names it. */
+  named: () => void
+  isNamed: () => boolean
+  release: () => void
+}
+
+/**
+ * One listener from the creation to the end of the command, so that no moment is left where a signal ends it in silence. While Jira creates the project,
+ * `createJiraProject` answers the signals, and this one only remembers. The reads and the questions that follow end by themselves, and say nothing.
+ */
+function holdSignals(sayLeft: (recorded: boolean) => void): SignalHold {
   const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP']
+  let inJira = false
+  let named = false
+  let waiting: NodeJS.Signals | undefined
   const release = (): void => signals.forEach((signal) => void process.removeListener(signal, cut))
   const cut: NodeJS.SignalsListener = (signal) => {
+    if (!inJira) {
+      waiting = signal
+      return
+    }
     release()
+    // A question can be open, and the terminal in raw mode
+    if (process.stdin.isRaw) process.stdin.setRawMode(false)
     sayInterrupted('')
     sayLeft(named)
     process.kill(process.pid, signal)
   }
   for (const signal of signals) process.on(signal, cut)
+  return {
+    created: () => {
+      inJira = true
+      if (waiting) cut(waiting)
+    },
+    named: () => void (named = true),
+    isNamed: () => named,
+    release
+  }
+}
+
+/** Runs the write of the project. A refusal and a failure are followed by what is in Jira. */
+async function recorded(write: (recorded: () => void) => Promise<boolean>, hold: SignalHold, sayLeft: (recorded: boolean) => void): Promise<boolean> {
   try {
-    const written = await write(() => void (named = true))
+    const written = await write(hold.named)
     if (!written) sayLeft(false)
     return written
   } catch (error) {
-    sayLeft(named)
+    sayLeft(hold.isNamed())
     throw error
-  } finally {
-    release()
   }
 }
 
@@ -222,11 +269,23 @@ function planLines(input: SetUpInput, { key, name, account }: Wanted): string[] 
   ]
 }
 
-function consequences({ workflow, ...manifest }: SaaSFoundryManifest, key: string): string[] {
-  const declared = readTicketKey({ ...manifest, workflow })
-  const former = workflow?.jira !== undefined && declared.ok && declared.key.style === 'key' && declared.key.projectKey !== key ? declared.key.projectKey : undefined
+/** Where the tickets of this project are today, with or without a mapping: a declared key, the address of an older manifest, a GitHub board. */
+function leftBehind(manifest: SaaSFoundryManifest, key: string): string[] {
+  const { workflow } = manifest
+  const declared = readTicketKey(manifest)
+  const former = declared.ok && declared.key.style === 'key' ? declared.key.projectKey : workflow?.tool === 'jira' ? jiraKeyFromUrl(workflow.projectUrl ?? '') : undefined
+  const left: string[] = []
+  if (former !== undefined && former !== key) left.push(`  Replaces       ${former}, for this project. The project ${former} and its tickets stay in Jira`)
+  // The address itself is not shown: it names the site
+  else if (former === undefined && workflow !== undefined && holdsJiraSite(workflow))
+    left.push('  Replaces       the Jira project of .saasfoundry.json, for this project. That one and its tickets stay in Jira')
+  if (workflow?.tool === 'github-projects') left.push('  Replaces       GitHub Projects, for this project. Its board and its issues stay on GitHub')
+  return left
+}
+
+function consequences(manifest: SaaSFoundryManifest, key: string): string[] {
   return [
-    ...(former === undefined ? [] : [`  Replaces       ${former}, for this project. The project ${former} and its tickets stay in Jira`]),
+    ...leftBehind(manifest, key),
     '  Who sees it    everybody on the Jira site, until you change it in Space settings, Access',
     '  By hand after  the columns of the board, which the command lists, and a type for spikes if you want one'
   ]
@@ -242,12 +301,14 @@ async function showCalls(input: SetUpInput, wanted: Wanted, candidate: JiraCandi
   if (input.options.dryRun) return undefined
   throw new SetupStop(2, [
     'Only a person on a terminal creates a Jira project. This is the plan.',
-    'To create it, the developer types this in a terminal, and answers yes:',
+    'To create it, the developer types this in a terminal, then the key of the project:',
     `sf workflow use ${input.templateName} --create-project --project-key ${wanted.key} --project-name ${word(wanted.name)} --account ${wanted.account}`
   ])
 }
 
 const sayInterrupted = (left: string): void => console.error(chalk.yellow(`\n⚠️  Interrupted. ${left}`))
+/** `holdSignals` says it. */
+const heldElsewhere = (): void => undefined
 
 /** Every end of a creation but a whole project, by what is in Jira. */
 function notCreated({ outcome, code, message }: JiraCreation, key: string, mapIt: string): SetupStop {
@@ -279,18 +340,8 @@ function notCreated({ outcome, code, message }: JiraCreation, key: string, mapIt
  * The mapping of the project that was just created. Its statuses are the ones the creation gave, by id. The types come from the template of Jira: what one of
  * them must be, or its name in English, settles it; a name in another language is asked, since nothing in Jira tells what it stands for.
  */
-async function mapNewProject(
-  { root, workflowWith }: SetUpInput,
-  candidateWith: (jira: JiraMappingBlock | undefined) => JiraCandidate,
-  creation: JiraCreation,
-  key: string,
-  onInterrupt: () => void
-): Promise<JiraMappingBlock> {
-  const interrupted = (): void => {
-    sayInterrupted('Nothing was written in this project.')
-    onInterrupt()
-  }
-  const project = await describe(root, candidateWith(undefined), key, interrupted)
+async function mapNewProject({ root, workflowWith }: SetUpInput, candidateWith: (jira: JiraMappingBlock | undefined) => JiraCandidate, creation: JiraCreation, key: string): Promise<JiraMappingBlock> {
+  const project = await describe(root, candidateWith(undefined), key, heldElsewhere)
   const current = { statuses: Object.fromEntries(creation.statuses.map(({ logical, id }) => [logical, { id }])) }
   const answers: JiraAnswer[] = await walkMapping({
     project,
@@ -302,7 +353,7 @@ async function mapNewProject(
       // The template has no type for spikes, and one it has must not be taken for them
       if (question.logical.toLowerCase() === 'sf-spike' || (question.optional && question.choices.length === 0)) return undefined
       if (question.choices.length === 0) throw new SetupStop(2, [`Jira has nothing to give to ${subjectOf(question)}.`, neededFor(question)])
-      return askInterruptible(() => promptJiraChoice(question), interrupted)
+      return askInterruptible(() => promptJiraChoice(question), heldElsewhere)
     }
   })
   const jira = mappingOf(answers, project)
@@ -321,7 +372,7 @@ async function finish(root: string, candidate: JiraCandidate, { warnings }: Jira
   console.log(chalk.blue(`🔎 Checking the Jira project ${key} with the daily account. Nothing is written in Jira.\n`))
   let late = false
   try {
-    const run = await runJiraAdapter(root, 'verify', candidate, () => sayInterrupted(`${recorded} To check it: ${verify}`))
+    const run = await runJiraAdapter(root, 'verify', candidate, heldElsewhere)
     const { checks, ok } = reportOf(run)
     const left = (name: string): boolean => warnings.some((warning) => warning.name === name)
     // Jira shows Fix versions some seconds to a minute after Releases is turned on: nothing is to be added by hand

@@ -365,7 +365,8 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
   }
 
   if (template.tool !== 'jira' && options.jira.create) {
-    console.error(chalk.red(`\n❌ --create-project creates a Jira project, and this workflow uses ${template.tool}.\n`))
+    console.error(chalk.red(`\n❌ --create-project creates a Jira project, and this workflow uses ${template.tool === 'none' ? 'no ticket tool' : template.tool}.`))
+    console.error('   Make a template that uses Jira with `sf workflow create <name>`, then run `sf workflow use <name> --create-project`.\n')
     process.exit(1)
   }
   if (template.tool !== 'jira' && (options.jira.projectKey !== undefined || options.jira.mapping !== undefined)) {

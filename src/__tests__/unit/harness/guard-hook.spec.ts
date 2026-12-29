@@ -53,6 +53,9 @@ const LINE_REWRITE_FILTER = "|*[Gg][Ii][Tt]*'push'*"
 /** The pairs of the spike decision rule (#1530, #1531, #1588), which come last in the filter: the workflow script, then `decide`, `revive` or `convert`. v1.5.0 and the releases before it had none. */
 const SPIKE_DECISION_FILTER = "|*'workflow-cli'*'decide'*|*'workflow-cli'*'revive'*|*'workflow-cli'*'convert'*"
 
+/** The patterns of the Jira project rule (#1581), which come last in the filter: the option, then `workflow` and `use`. v1.5.0 and the releases before it had none. */
+const JIRA_PROJECT_FILTER = "|*'create-project'*|*'workflow'*'use'[!A-Za-z0-9_:.-]*"
+
 /** The pair the branch of #1473 first wrote, in lower case only: a line of an unreleased build, which a refresh replaces where it stands. */
 const LINE_REWRITE_PAIR_FILTER = "|*'git'*'push'*"
 
@@ -271,7 +274,11 @@ describe('the guard commands v1.4.0 shipped (#1387)', () => {
 
   it('differs from today command only by the pairs the filter learned, and by what it matches them against (#1478)', () => {
     const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace(
-      "|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER + SPIKE_DECISION_FILTER,
+      "|*'security'*'scan'*|*'security'*'declare'*|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" +
+        FULL_RUN_FILTER +
+        LINE_REWRITE_FILTER +
+        SPIKE_DECISION_FILTER +
+        JIRA_PROJECT_FILTER,
       ''
     )
     expect(today).toBe(V1_4_0_GUARD_COMMANDS[0])
@@ -309,7 +316,7 @@ describe('the guard commands v1.5.0 shipped (#1438)', () => {
 
   it('differs from today command only by the pairs the filter learned, and by what it matches the pairs against (#1478)', () => {
     const today = withTheFilterOfV150(CLAUDE_GUARD_COMMAND).replace(
-      "|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER + SPIKE_DECISION_FILTER,
+      "|*'workflow'*'line'*|*'ci'*'policy'*|*'ci'*'generate'*|*'ci'*'machine'*" + FULL_RUN_FILTER + LINE_REWRITE_FILTER + SPIKE_DECISION_FILTER + JIRA_PROJECT_FILTER,
       ''
     )
     expect(today).toBe(V1_5_0_GUARD_COMMANDS[0])
@@ -460,6 +467,12 @@ describe('the filter of the hook line lets through every call the guard refuses 
       'bash .agents/skills/sf-workflow/workflow-cli.sh decide 12 go --finish',
       '.claude/skills/sf-workflow/workflow-cli.sh "de"cide 12 park --finish',
       '.claude/skills/sf-workflow/workflow-cli.sh spike revive 12 --reason "Yes" --from 3-abc'
+    ],
+    'jira-project-creation': [
+      'sf workflow use solo --create-project --project-key PROJ',
+      'node bin/sf.js workflow -- use solo --create-project',
+      'script -q /dev/null node bin/sf.js workflow use solo',
+      'unbuffer npx saasfoundryai workflow use solo'
     ],
     'spike-conversion': [
       '.claude/skills/sf-workflow/workflow-cli.sh spike convert 12 --reason "Nothing to build"',
@@ -792,7 +805,7 @@ describe('the filter of the hook line lets through every call the guard refuses 
       for (const command of [CLAUDE_GUARD_COMMAND, CODEX_GUARD_COMMAND]) {
         expect(command).toContain("*[Gg][Ii][Tt]*'push'*")
         // it comes after the full test run and the queue limit, before the spike decision (#1530)
-        expect(command).toContain(`${FULL_RUN_FILTER}${LINE_REWRITE_FILTER}${SPIKE_DECISION_FILTER}${FILTER_CALLS}`)
+        expect(command).toContain(`${FULL_RUN_FILTER}${LINE_REWRITE_FILTER}${SPIKE_DECISION_FILTER}${JIRA_PROJECT_FILTER}${FILTER_CALLS}`)
       }
       // `git` alone and `push` alone are not words of the rule: `git status`, `git log` and `npm run push-docs` leave before Node starts
       expect(CLAUDE_GUARD_COMMAND).not.toContain('*git*')

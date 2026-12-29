@@ -1198,6 +1198,21 @@ Les mêmes appels depuis le checkout principal sont permis : la session et le d�
 `bash -c '…'`, `eval`, `env`, heredocs et here-strings sont examinés, sur trois niveaux. La commande que lance `sf ci queue run -- <commande>` est lue aussi, comme une commande à part entière
 ([plus bas](#ce-que-la-file-lance-est-lu-aussi)). Elle ne développe ni `$(…)` dans une chaîne, ni une variable.
 
+### La création d'un projet Jira
+
+[`sf workflow use <modèle> --create-project`](./sf-workflow.md#creer-le-projet-jira-use-create-project) crée un projet Jira une fois qu'une personne en a tapé la clé dans son terminal. La garde refuse
+à tout agent, la session principale comprise :
+
+- `sf workflow use … --create-project` sans `--dry-run`, quelle que soit la façon d'appeler le CLI ;
+- tout `sf workflow use` sur une ligne qui ouvre un pseudo-terminal (`script`, `expect`, `unbuffer`, `tmux`, `ssh -t`, le module `pty` d'un interpréteur…), car dans un terminal la commande propose
+  d'elle-même de créer un projet.
+
+Un simple `sf workflow use` reste permis : le shell d'un agent n'a pas de terminal, donc rien n'est demandé et rien n'est créé. Seul le CLI pose le marqueur `SF_WORKFLOW_ROUTED` pour la création.
+
+**Ce qui tient encore sans la garde.** Elle ferme le chemin ordinaire, pas tous les chemins : un fichier de script qui ouvre un pseudo-terminal et tape la clé n'est pas vu, pas plus qu'un hôte qui
+donne un vrai terminal à son agent. Sur un hôte sans garde (Kimi Code), la seule barrière est la question elle-même. La vraie limite est le compte de mise en place : ne gardez pas son jeton sur une
+machine où un agent travaille sans surveillance.
+
 ### Une exécution complète hors de la file
 
 `sf ci queue run -- <commande>` ([`sf ci`](./sf-ci.md)) tient les exécutions complètes des tests d'un clone dans sa limite (`modules.harness.tests.maxConcurrentFullRuns`, une par défaut), et jusqu'à

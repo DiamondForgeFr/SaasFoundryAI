@@ -18,6 +18,7 @@ import { parseUseArgs, workflowCommand } from '../../../commands/workflow'
 import type { SaaSFoundryManifest } from '../../../types'
 import { SHIPPED_COMMITLINT_CONFIG } from '../../../workflow/commitlint-config'
 import { spawnSync } from '../../helpers/bounded-child'
+import { saveTemplate } from '../../helpers/generated-project'
 import { type NewSite, newSite, type World, writesOf } from '../../helpers/jira-new-project'
 import { at, buildProvisionSandbox, NAME } from '../../helpers/jira-provision-run'
 import { expectNoPrivate, removeSandbox, SETUP_CLASSIC, addAccount, seen, serveSite, type Sandbox, type SiteAnswer } from '../../helpers/jira-site-stub'
@@ -84,7 +85,7 @@ function projectWith(workflow: Record<string, unknown> = {}, rest: Record<string
 
 /** Answers by the name of the question. The type for sf-task is the one of the French template: its name tells nothing. */
 function answering(answers: Record<string, unknown> = {}): void {
-  const given: Record<string, unknown> = { create: true, id: '10112', ...answers }
+  const given: Record<string, unknown> = { create: 'PROJ', id: '10112', ...answers }
   mockedPrompt.mockImplementation(async ([question]: Question[]) => {
     questions.push(question)
     if (!(question.name in given)) throw new Error(`no answer for ${question.name}`)
@@ -98,6 +99,7 @@ async function use(site: NewSite, args: string[] = ARGS): Promise<number> {
   err = []
   questions = []
   process.exitCode = undefined
+  const listeners = process.listenerCount('SIGTERM')
   let code = 0
   await workflowCommand('use', ...args).catch((error: Error) => {
     const exit = /^process\.exit\((\d+)\)$/.exec(error.message)
@@ -105,6 +107,8 @@ async function use(site: NewSite, args: string[] = ARGS): Promise<number> {
     if (!exit) err.push(error.message)
   })
   expectSafe(site, said())
+  // A listener left behind would keep a later signal from ending the process
+  expect(process.listenerCount('SIGTERM')).toBe(listeners)
   return code || Number(process.exitCode ?? 0)
 }
 function expectSafe(site: NewSite, text: string): void {
@@ -191,8 +195,10 @@ describe('a person who says yes', () => {
       if (question.name !== 'create') return { id: '10112' }
       before = said()
       expect(writesOf(site)).toEqual([])
-      expect(question.default).toBe(false)
-      return { create: true }
+      // The key is typed: a key pressed by habit agrees to nothing
+      expect(question).toMatchObject({ type: 'input', message: expect.stringContaining('Type its key, PROJ') })
+      expect(question.default).toBeUndefined()
+      return { create: ' PROJ ' }
     })
     expect(await use(site)).toBe(0)
     expect(before).toContain(`PROJ, "${NAME}"`)
@@ -236,7 +242,7 @@ describe('a person who says yes', () => {
 
   it('is told, before the question, when both accounts hold one token', async () => {
     await addAccount(s, 'acme', SETUP_CLASSIC)
-    answering({ create: false })
+    answering({ create: '' })
     expect(await refused(newSite())).toBe(2)
     expect(said()).toContain('hold the same token')
   })
@@ -249,9 +255,37 @@ describe('a person who says yes', () => {
   })
 })
 
+describe('what the project uses today and leaves behind is said before the question', () => {
+  const OLD_KEY = 'Replaces       OLD, for this project. The project OLD and its tickets stay in Jira'
+  it.each<[string, Record<string, unknown>, string, string]>([
+    ['a key with no mapping', { ticketKey: { style: 'key', projectKey: 'OLD' } }, 'solo', OLD_KEY],
+    ['the address of an older manifest', { projectUrl: 'https://your-domain.atlassian.net/browse/OLD' }, 'solo', OLD_KEY],
+    ['an address with no key', { projectUrl: 'https://your-domain.atlassian.net/' }, 'solo', 'Replaces       the Jira project of .saasfoundry.json'],
+    ['a GitHub board', { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/1' }, 'with-jira', 'Its board and its issues stay on GitHub']
+  ])('%s', async (_case, workflow, template, says) => {
+    projectWith(workflow)
+    saveTemplate(mockHome.dir, 'jira')
+    let before = ''
+    mockedPrompt.mockImplementation(async () => {
+      before = said()
+      return { create: '' }
+    })
+    expect(await refused(newSite(), [template, ...ARGS.slice(1)])).toBe(2)
+    expect(before).toContain(says)
+    expect(before).not.toContain('your-domain')
+  })
+
+  it('and nothing when the key is the one it declares', async () => {
+    projectWith({ ticketKey: { style: 'key', projectKey: 'PROJ' } })
+    answering({ create: '' })
+    expect(await refused(newSite())).toBe(2)
+    expect(said()).not.toContain('Replaces')
+  })
+})
+
 describe('nobody else creates a project', () => {
-  it('not a No', async () => {
-    answering({ create: false })
+  it.each(['', 'y', 'proj', 'PROJ2'])('not an answer that is not the key (%j)', async (create) => {
+    answering({ create })
     expect(await refused(newSite())).toBe(2)
     expect(said()).toContain('It was not confirmed.')
     expect(said()).toContain('Nothing was written.')
@@ -336,6 +370,10 @@ describe('what can be refused is refused before the first write in Jira', () => 
     projectWith({ tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/1' })
     expect(await refused(newSite())).toBe(1)
     expect(said()).toContain('--create-project creates a Jira project')
+    projectWith({ tool: 'none' })
+    expect(await refused(newSite())).toBe(1)
+    expect(said()).toContain('this workflow uses no ticket tool')
+    expect(said()).toContain('`sf workflow create <name>`, then run `sf workflow use <name> --create-project`')
     expect(() => parseUseArgs(['solo', '--create-project', '--mapping', 'x'])).toThrow('exclusive')
     for (const alone of [['--dry-run'], ['--account', 'admin'], ['--project-name', 'x']]) expect(() => parseUseArgs(['solo', ...alone])).toThrow('go with --create-project')
   })
@@ -435,17 +473,30 @@ describe('a project that was created and not recorded', () => {
 })
 
 describe('once the project is recorded', () => {
-  it('a signal that comes while the files are written names the project', async () => {
+  // No other listener is there at these moments: the reads and the questions have not started, or have ended
+  it.each<['log' | 'error', string, NodeJS.Signals]>([
+    ['log', 'was created, with its statuses', 'SIGINT'],
+    ['error', 'Reading the issue types', 'SIGTERM'],
+    ['log', 'The mapping written in', 'SIGHUP'],
+    ['log', 'names a ticket by', 'SIGINT'],
+    ['log', 'Checking the Jira project', 'SIGTERM']
+  ])('a signal that comes at %s "%s" names the project (%s)', async (method, moment, signal) => {
     const kill = jest.spyOn(process, 'kill').mockReturnValue(true)
     try {
       const site = newSite()
-      const rename = jest.spyOn(console, 'log').mockImplementation((...parts) => {
-        out.push(parts.join(' '))
-        if (parts.join(' ').includes('names a ticket by')) process.emit('SIGINT', 'SIGINT')
+      const before = process.listenerCount(signal)
+      let sent = false
+      const spy = jest.spyOn(console, method).mockImplementation((...parts) => {
+        ;(method === 'log' ? out : err).push(parts.join(' '))
+        if (sent || !parts.join(' ').includes(moment)) return
+        sent = true
+        process.emit(signal, signal)
       })
-      spies.push(rename)
+      spies.push(spy)
       await use(site)
-      expect(kill).toHaveBeenCalledWith(process.pid, 'SIGINT')
+      expect(sent).toBe(true)
+      expect(process.listenerCount(signal)).toBe(before)
+      expect(kill).toHaveBeenCalledWith(process.pid, signal)
       expect(said()).toContain('Interrupted.')
       expect(said()).toContain('Do not create another one.')
       expect(said()).toContain(MAP)
@@ -496,7 +547,7 @@ describe('Ctrl-C on a real terminal', () => {
     slow('/rest/api/3/project"')
     const site = newSite()
     const output = await session(site, [
-      ['Create this project in Jira?', 'y\r'],
+      ['Create this project in Jira?', 'PROJ\r'],
       ['Create project PROJ', '\u0003']
     ])
     expect(output).toContain('Interrupted. Waiting for what Jira is answering')
@@ -507,12 +558,17 @@ describe('Ctrl-C on a real terminal', () => {
     expect(site.world.projects[0].trashed).toBe(false)
   })
 
-  it('at the question on a type, once the project is there: it is named, with the command that maps it', async () => {
+  it.each([
+    ['Ctrl-C', '\u0003', 'signal 2'],
+    ['SIGTERM', 'SIGTERM', 'signal 15']
+  ])('%s at the question on a type, once the project is there: it is named, with the command that maps it', async (_name, keys, end) => {
     const site = newSite()
     const output = await session(site, [
-      ['Create this project in Jira?', 'y\r'],
-      ['sf-task', '\u0003']
+      ['Create this project in Jira?', 'PROJ\r'],
+      ['sf-task', keys]
     ])
+    expect(output.trimEnd().split('\n').pop()).toBe(end)
+    expect(output.split('Do not create another one.')).toHaveLength(2)
     expect(output).toContain('Do not create another one.')
     expect(output).toContain(MAP)
     expect(saved().workflow).not.toHaveProperty('jira')
@@ -522,7 +578,7 @@ describe('Ctrl-C on a real terminal', () => {
   it('twice: the adapter is killed, and a project may be there', async () => {
     slow('/rest/api/3/project"')
     const output = await session(newSite(), [
-      ['Create this project in Jira?', 'y\r'],
+      ['Create this project in Jira?', 'PROJ\r'],
       ['Create project PROJ', '\u0003'],
       ['Waiting for what Jira', '\u0003']
     ])

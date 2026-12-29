@@ -4,7 +4,7 @@ A prompt behaves otherwise without a terminal: Ctrl-C reaches it as a key it rea
 
     pty-session.py '[["text to wait for", "keys to send"], ...]' command [argument...]
 
-`SIGINT` as the keys sends the signal to the command instead. What the command prints goes to stdout as it is. The last line says how it ended:
+`SIGINT` or `SIGTERM` as the keys sends the signal to the command instead. What the command prints goes to stdout as it is. The last line says how it ended:
 `exit <code>`, `signal <number>`, or `timeout <text>` when a text did not come or the command did not end in time.
 """
 import json
@@ -62,8 +62,8 @@ for text, keys in steps:
         give_up(text)
     if not found:
         break
-    if keys == "SIGINT":
-        os.kill(pid, signal.SIGINT)
+    if keys in ("SIGINT", "SIGTERM"):
+        os.kill(pid, getattr(signal, keys))
     else:
         os.write(terminal, keys.encode())
 
