@@ -25,6 +25,8 @@ export interface UnblockRecord {
   /** The advisories the ticket lists: one that still blocks and is not among them is marked. */
   listed: ReadonlySet<string>
   rows: RecordRow[]
+  /** The ticket tool puts blank lines of its own in a text (Jira does, beside a marker): a block that differs by them only is the same one. */
+  respaced?: boolean
 }
 
 export type RecordMerge = { ok: true; body: string; changed: boolean } | { ok: false; reason: 'ambiguous-block' | 'record-too-large' }
@@ -80,7 +82,8 @@ export function mergeRecord(body: string, record: UnblockRecord): RecordMerge {
     ...[...rows.entries()].sort(([a], [b]) => a - b).map(([, row]) => row.line),
     UNBLOCK_END
   ]
-  if (next.join('\n') === before.join('\n')) return { ok: true, body, changed: false }
+  const compared = (block: string[]): string => block.filter((line) => record.respaced !== true || line !== '').join('\n')
+  if (compared(next) === compared(before)) return { ok: true, body, changed: false }
   const merged = withBlock(body, block, openFence, next)
   if (merged.length > BODY_MAX) return { ok: false, reason: 'record-too-large' }
   return { ok: true, body: merged, changed: true }

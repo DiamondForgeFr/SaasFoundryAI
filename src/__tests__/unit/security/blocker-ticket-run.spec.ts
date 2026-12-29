@@ -314,7 +314,7 @@ describe('sf security ticket, the decisions (#1523)', () => {
     it('keeps its own ticket, and leaves a later one alone: it closes only what it created', async () => {
       const board = memoryBoard({
         afterCreate: (ticket, memory) => {
-          memory.seed({ body: bodyOf(['GHSA-aaaa-bbbb-cccc']), number: ticket.number + 1, createdAt: memory.clock.time + 5000 })
+          memory.seed({ body: bodyOf(['GHSA-aaaa-bbbb-cccc']), number: Number(ticket.number) + 1, createdAt: memory.clock.time + 5000 })
         }
       })
       const { result } = await run(board)
@@ -326,7 +326,7 @@ describe('sf security ticket, the decisions (#1523)', () => {
     it('breaks a tie of the creation time by the number of the ticket', async () => {
       const board = memoryBoard({
         afterCreate: (ticket, memory) => {
-          memory.seed({ body: bodyOf(['GHSA-aaaa-bbbb-cccc']), number: ticket.number + 10, createdAt: ticket.createdAt })
+          memory.seed({ body: bodyOf(['GHSA-aaaa-bbbb-cccc']), number: Number(ticket.number) + 10, createdAt: ticket.createdAt })
         }
       })
       const { result } = await run(board)

@@ -2,6 +2,7 @@
 #
 #   jira_move <key> <status>              `update-status`: read, move, read back, record; four calls at most
 #   jira_close <key> --reason <reason>    `close-ticket`: the move to Done, with the reason in its record, then one more read
+#   jira_close_duplicate <key> --of <key> [--comment <text>]   `close-duplicate`: a comment that names the other ticket, then the same move
 #   jira_set_complexity <key> <level>     `set-complexity`: read, then one write that names the level labels only
 #
 # A move is said to be made only after Jira was read again, and recorded only then. The record is the property `sf.workflow` of the issue: `status --json`
@@ -239,7 +240,7 @@ jira_move() {
 # `close-ticket`: on Jira a ticket is closed when its status is in the Done category, so this is the move to Done, and its record holds the reason. The
 # resolution of Jira is not written: a team-managed project sets it by itself, and elsewhere it is the choice of the project.
 jira_close() {
-  local _target='' _name='' _reason='' _steps='[]' _held_reason='' said found
+  local _target='' _name='' _reason='' _steps='[]' _held_reason='' said
   [[ $# -eq 3 && "$2" == --reason ]] || jira_die "usage: jira-cli.sh close-ticket <ticket> --reason <completed|not-planned>"
   case "$3" in
     completed) _reason=completed said=completed ;;
@@ -257,6 +258,15 @@ jira_close() {
   JIRA_DIE_AGAIN="run the same command of workflow-cli.sh again."
   JIRA_DIE_NEEDS="The account needs the Browse projects permission, and a scoped token the scope read:jira-work."
   jira_resolve_credentials
+  jira_close_as "$1"
+  if [[ -n "$_held_reason" ]]; then said="is already closed as $said"; else said="closed as $said"; fi
+  printf '%b✓ %s %s%b\n' "$GREEN" "$1" "$said" "$NC"
+}
+
+# jira_close_as <key>: the move of a closing, to _target (_name) for _reason, which a message writes as $said; then the ticket read back as closed for that
+# reason, or the script ends.
+jira_close_as() {
+  local found
   jira_move_to "$1" "$_target" "$_name"
   found="$_held_reason"
   if [[ -z "$found" ]]; then
@@ -281,8 +291,85 @@ jira_close() {
       jira_die "$1 is at '$_name', and is not read back as closed as $said"
       ;;
   esac
-  if [[ -n "$_held_reason" ]]; then said="is already closed as $said"; else said="closed as $said"; fi
-  printf '%b✓ %s %s%b\n' "$GREEN" "$1" "$said" "$NC"
+}
+
+# Two lines, of the ticket to close: whether it may be ("new", "duplicate" for one closed that way already, "closed", or "moved"), and its status for a message
+# shellcheck disable=SC2016
+JIRA_DUPLICATE_JQ="$JIRA_DRIFT_JQ"'
+  logical_status(.status.id) as $held
+  | (.properties["sf.workflow"] | record) as $record
+  | (if .status.state == "CLOSED" then (if closed_as(.status.state; $held; $record) == "duplicate" then "duplicate" else "closed" end)
+      elif .status.id == $mapping.statuses[0].id then "new" else "moved" end)
+    + "\n" + (if $held == "" then "a status the workflow does not map (\(.status.id))" else "\u0027\($held)\u0027" end)'
+
+# `close-duplicate`: what `sf security ticket` does of the ticket it created, when another run created one first. No guard runs for it, so it only closes a
+# ticket nobody started, in the first status of the workflow, and only while the other one is open: of two tickets, one is left.
+# The comment goes first: a ticket that is closed names the other one. Run again after a stop, it is not posted twice.
+jira_close_duplicate() {
+  local usage='usage: jira-cli.sh close-duplicate <ticket> --of <ticket> [--comment <text>]'
+  local ticket="${1:-}" of='' comment='' has_comment='' held said='a duplicate' _body='' _target='' _name='' _reason=duplicate _steps='[]' _held_reason=''
+  [[ $# -gt 0 ]] && shift
+  while [[ $# -gt 0 ]]; do
+    [[ $# -ge 2 ]] || jira_die "$usage"
+    case "$1" in
+      --of) of="$2" ;;
+      --comment) comment="$2" has_comment=yes ;;
+      *) jira_die "$usage" ;;
+    esac
+    shift 2
+  done
+  [[ -n "$ticket" && -n "$of" ]] || jira_die "$usage"
+  jira_ticket_key "$ticket"
+  jira_ticket_key "$of"
+  [[ "$ticket" != "$of" ]] || jira_die "$ticket is not the duplicate of itself. Nothing was sent." 2
+  [[ -z "$has_comment" || (-n "$comment" && ${#comment} -le 2000) ]] || jira_die "--comment needs a text of 1 to 2000 characters. Nothing was sent."
+  [[ -n "$has_comment" ]] || comment="Duplicate of $of."
+  jira_need_mapping
+  jira_move_target "$ticket" Done
+  jira_steps "$_target"
+  jira_comment_body <(printf '%s\n' "$comment")
+  JIRA_DIE_NEEDS="The account needs the Browse projects permission, and a scoped token the scope read:jira-work."
+  jira_resolve_credentials
+  jira_own_links
+
+  JIRA_LEFT_CODE=2
+  jira_issue "$ticket" status sf.workflow "$JIRA_MAPPING as \$mapping | $JIRA_DUPLICATE_JQ"
+  held="${JIRA_ANSWER#*$'\n'}"
+  case "${JIRA_ANSWER%%$'\n'*}" in
+    new) ;;
+    duplicate)
+      printf '%b✓ %s is already closed as a duplicate%b\n' "$GREEN" "$ticket" "$NC"
+      return 0
+      ;;
+    closed) jira_die "$ticket is already closed, and not as a duplicate. Nothing was sent." 2 ;;
+    moved) jira_die "$ticket is at $held: somebody works on it, or did. Only a ticket nobody started is closed as a duplicate. Nothing was sent." 2 ;;
+    *) jira_die "the answer about $ticket could not be used. Nothing was sent." ;;
+  esac
+  jira_issue "$of" status '' '.status.state'
+  case "$JIRA_ANSWER" in
+    OPEN) ;;
+    CLOSED) jira_die "$of is closed, so $ticket is the only open one and stays open. Nothing was sent." 2 ;;
+    *) jira_die "the answer about $of could not be used. Nothing was sent." ;;
+  esac
+  JIRA_LEFT_CODE=1
+
+  JIRA_DIE_AGAIN="run the same command again: the comment is not posted twice."
+  JIRA_DIE_NOTE="The comments of $ticket were not all read. Nothing was sent."
+  JIRA_FACT_INCLUDE="$JIRA_ADF"
+  jira_read_comments "$ticket"
+  JIRA_DIE_NOTE=''
+  # In the words Jira gives back, on both sides
+  case "$(printf '%s' "{\"pages\":$JIRA_COMMENTS,\"sent\":$_body}" | jq -r -L "$JIRA_LIB_DIR" "$JIRA_ADF"' (.sent.body | to_markdown) as $text | any(.pages[].data.comments[]; .body == $text)' 2>/dev/null)" in
+    true) ;;
+    false)
+      jira_post_comment "$ticket"
+      trap - HUP INT TERM
+      ;;
+    *) jira_die "the comments of $ticket could not be compared (jq failed). Nothing was sent." ;;
+  esac
+  JIRA_DIE_OUTCOME='' JIRA_DIE_NOTE="The comment that names $of is on $ticket."
+  jira_close_as "$ticket"
+  printf '%b✓ %s closed as a duplicate of %s%b\n' "$GREEN" "$ticket" "$of" "$NC"
 }
 
 # Names the level labels only, each as Jira stores it: a label somebody adds meanwhile is kept. Empty when the level is there and is the only one.

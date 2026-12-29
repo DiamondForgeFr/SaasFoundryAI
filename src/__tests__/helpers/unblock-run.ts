@@ -1,5 +1,6 @@
 import { mergeBody } from '../../security/blocker/ticket/body'
 import type { GateResult, UnblockDeps } from '../../security/blocker/unblock/run'
+import type { TicketId } from '../../security/blocker/ticket/found'
 import { harnessScanDeclaration } from '../../security/scan-declaration'
 import { REPOSITORY } from './blocker-forge'
 import { memoryBoard, type MemoryBoard, type MemoryOptions, type MemoryTicket } from './memory-ticket-board'
@@ -46,20 +47,25 @@ export interface Fixture {
   board: MemoryBoard
   ticket: MemoryTicket
   forge: ReturnType<typeof world>
-  gated: Array<[number, number]>
+  gated: Array<[TicketId, number]>
 }
 
 export function fixture(state: World, options: { listed?: number[]; body?: string; gate?: GateResult; board?: MemoryOptions; ticket?: Partial<MemoryTicket> } = {}): Fixture {
   const board = memoryBoard(options.board)
-  const ticket = board.seed({ number: TICKET, body: options.body ?? blockerBody(options.listed ?? state.pulls.filter((pull) => pull.number !== FIX).map((pull) => pull.number)), ...options.ticket })
+  const ticket = board.seed({
+    number: options.board?.projectKey === undefined ? TICKET : `${options.board.projectKey}-${TICKET}`,
+    body: options.body ?? blockerBody(options.listed ?? state.pulls.filter((pull) => pull.number !== FIX).map((pull) => pull.number)),
+    ...options.ticket
+  })
   const forge = world(state)
-  const gated: Array<[number, number]> = []
+  const gated: Array<[TicketId, number]> = []
   const deps: UnblockDeps = {
     gh: forge.gh,
     repository: REPOSITORY,
     board,
     scan: harnessScanDeclaration(),
     patterns: PATTERNS,
+    key: options.board?.projectKey === undefined ? { style: 'number' } : { style: 'key', projectKey: options.board.projectKey },
     gate: async (number, pullRequest) => {
       gated.push([number, pullRequest])
       return options.gate ?? 'green'

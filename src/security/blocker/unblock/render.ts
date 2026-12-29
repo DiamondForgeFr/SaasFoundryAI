@@ -1,12 +1,14 @@
+import { showTicket } from '../../../workflow/ticket-key'
 import { clean } from '../text'
+import type { TicketId } from '../ticket/found'
 import type { UnblockAnswer, UnblockEntry } from './contract'
 
 /** The answer of `sf security unblock` for a person: the message first, then what each pull request is at, and what was written. */
 
 const RECORDS = {
-  written: (ticket: number) => `The record was written into #${ticket}.`,
-  unchanged: (ticket: number) => `#${ticket} holds this record already: nothing was written.`,
-  'would-write': (ticket: number) => `Dry run: the record of #${ticket} would be written.`
+  written: (ticket: TicketId) => `The record was written into ${showTicket(ticket)}.`,
+  unchanged: (ticket: TicketId) => `${showTicket(ticket)} holds this record already: nothing was written.`,
+  'would-write': (ticket: TicketId) => `Dry run: the record of ${showTicket(ticket)} would be written.`
 }
 
 function lineOf(entry: UnblockEntry): string {

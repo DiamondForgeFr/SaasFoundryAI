@@ -61,6 +61,13 @@ export function ticketSource(key: TicketKeyStyle, numberSource: string): string 
   return key.style === 'number' ? numberSource : `${key.projectKey}-${TICKET_NUMBER}`
 }
 
+/** `readTicketKey`, for a command that cannot go on without it: a field that does not hold is an error, never numbers on a guess. */
+export function ticketKeyOf(manifest: unknown): TicketKeyStyle {
+  const read = readTicketKey(manifest)
+  if (!read.ok) throw new Error(`${read.issue}. ${read.remediation}`)
+  return read.key
+}
+
 /** A ticket argument in the style of the project, as a record holds it (a number, or the key), or undefined: a key takes its own project, its case, no `#` and no leading zero. */
 export function parseTicket(value: string, key: TicketKeyStyle): TicketRef | undefined {
   if (!new RegExp(`^(?:${ticketSource(key, TICKET_NUMBER)})$`).test(value)) return undefined

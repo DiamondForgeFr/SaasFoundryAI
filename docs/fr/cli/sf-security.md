@@ -25,8 +25,8 @@ sf security scan status [--json]
 sf security scan clear [--json]
 sf security classify --pr <numéro> --check <nom> [--json]
 sf security ticket --pr <numéro> --check <nom> [--dry-run] [--json]
-sf security unblock list --ticket <numéro> --fix <numéro> [--json]
-sf security unblock verify --ticket <numéro> --fix <numéro> [--dry-run] [--json]
+sf security unblock list --ticket <ticket> --fix <numéro> [--json]
+sf security unblock verify --ticket <ticket> --fix <numéro> [--dry-run] [--json]
 ```
 
 Exécutez la commande depuis la racine du projet, c'est-à-dire le dossier qui contient `.saasfoundry.json`.
@@ -470,24 +470,25 @@ d'un rapport n'agit dans le ticket.
 | `refused`      | `2`    | Une règle de la commande dit non : rien n'a été créé, et le message dit quand un ticket a été écrit avant que la règle s'applique                |
 | `failed`       | `1`    | Un appel à l'outil de tickets a échoué : le message dit quel ticket a été créé ou écrit avant                                                    |
 
-| `reason`                | Résultat      | Pourquoi                                                                                                                                                  |
-| ----------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no-ticket-tool`        | `unsupported` | Le projet n'a pas d'outil de tickets (`workflow.tool`), ou `none`                                                                                         |
-| `adapter-not-installed` | `unsupported` | L'adaptateur de l'outil de tickets, ou le script de workflow qui applique les règles de création, n'est pas installé : lancez `sf update`                 |
-| `no-contract`           | `unsupported` | L'adaptateur ne déclare aucun contrat : il n'a pas de commande `capabilities`                                                                             |
-| `adapter-unreadable`    | `unsupported` | L'adaptateur déclare un contrat que cette commande ne sait pas lire                                                                                       |
-| `missing-capability`    | `unsupported` | L'adaptateur ne déclare pas `find-or-create`, ou une commande de tickets que le flux envoie                                                               |
-| `search-incomplete`     | `refused`     | L'outil de tickets liste plus d'issues ouvertes que la commande n'en lit (quarante pages de cent) : le ticket cherché pourrait être dans le reste         |
-| `invalid-advisory`      | `refused`     | Un avis du rapport a un identifiant qui n'est pas celui d'un avis                                                                                         |
-| `too-many-advisories`   | `refused`     | Plus d'avis qu'un ticket n'en contient (200), ou un corps qui serait trop grand                                                                           |
-| `ticket-full`           | `refused`     | Le ticket à réutiliser ne peut pas contenir ce que ce lancement y ajouterait                                                                              |
-| `ambiguous-block`       | `refused`     | Un ticket contient le marqueur d'un avis et pas un seul bloc généré que la commande sache lire (deux, ou abîmé) : aucun ticket n'est créé à côté          |
-| `untrusted-account`     | `refused`     | Le compte de la commande ne peut pas être dit, ou un ticket qu'il a créé pour ces avis existe et le dépôt ne croit pas son auteur                         |
-| `ticket-gate`           | `refused`     | Les règles de création ont refusé le bug (la porte des tickets SRS) : le développeur décide, et relancer ne change rien                                   |
-| `milestone-unreadable`  | `refused`     | Le jalon en préparation n'a pas pu être lu : ce n'est pas un projet qui n'en a pas, donc aucun ticket n'est créé                                          |
-| `search-failed`         | `failed`      | L'outil de tickets n'a pas pu être interrogé, un ticket n'a pas pu être lu, ou la permission de l'auteur d'un ticket à écrire n'est pas connue            |
-| `create-failed`         | `failed`      | Le ticket n'a pas pu être créé, ou sa création n'a pas répondu et la recherche ne le renvoie pas : il peut exister (le message le dit)                    |
-| `write-failed`          | `failed`      | Un ticket n'a pas pu être mis à jour ou fermé, ne contenait pas ce qui a été écrit après trois essais, ou a été fermé pendant que ce lancement y écrivait |
+| `reason`                | Résultat      | Pourquoi                                                                                                                                                                    |
+| ----------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-ticket-tool`        | `unsupported` | Le projet n'a pas d'outil de tickets (`workflow.tool`), ou `none`                                                                                                           |
+| `adapter-not-installed` | `unsupported` | L'adaptateur de l'outil de tickets, ou le script de workflow qui applique les règles de création, n'est pas installé : lancez `sf update`                                   |
+| `no-contract`           | `unsupported` | L'adaptateur ne déclare aucun contrat : il n'a pas de commande `capabilities`                                                                                               |
+| `adapter-unreadable`    | `unsupported` | L'adaptateur déclare un contrat que cette commande ne sait pas lire                                                                                                         |
+| `missing-capability`    | `unsupported` | L'adaptateur ne déclare pas `find-or-create`, ou une commande de tickets que le flux envoie                                                                                 |
+| `search-incomplete`     | `refused`     | L'outil de tickets liste plus d'issues ouvertes que la commande n'en lit (quarante pages de cent) : le ticket cherché pourrait être dans le reste                           |
+| `invalid-advisory`      | `refused`     | Un avis du rapport a un identifiant qui n'est pas celui d'un avis                                                                                                           |
+| `too-many-advisories`   | `refused`     | Plus d'avis qu'un ticket n'en contient (200), ou un corps trop grand pour l'outil de tickets                                                                                |
+| `ticket-full`           | `refused`     | Le ticket à réutiliser ne peut pas contenir ce que ce lancement y ajouterait                                                                                                |
+| `ambiguous-block`       | `refused`     | Un ticket contient le marqueur d'un avis et pas un seul bloc généré que la commande sache lire (deux, ou abîmé) : aucun ticket n'est créé à côté                            |
+| `ticket-locked`         | `refused`     | Jira seulement : la description du ticket contient ce qui ne peut pas être réécrit (une image, une mention, un panneau). Rien n'est écrit, et aucun autre ticket n'est créé |
+| `untrusted-account`     | `refused`     | Le compte de la commande ne peut pas être dit, ou un ticket qu'il a créé pour ces avis existe et le dépôt ne croit pas son auteur                                           |
+| `ticket-gate`           | `refused`     | Les règles de création ont refusé le bug (la porte des tickets SRS) : le développeur décide, et relancer ne change rien                                                     |
+| `milestone-unreadable`  | `refused`     | Le jalon en préparation n'a pas pu être lu : ce n'est pas un projet qui n'en a pas, donc aucun ticket n'est créé                                                            |
+| `search-failed`         | `failed`      | L'outil de tickets n'a pas pu être interrogé, un ticket n'a pas pu être lu, ou la permission de l'auteur d'un ticket à écrire n'est pas connue                              |
+| `create-failed`         | `failed`      | Le ticket n'a pas pu être créé, ou sa création n'a pas répondu et la recherche ne le renvoie pas : il peut exister (le message le dit)                                      |
+| `write-failed`          | `failed`      | Un ticket n'a pas pu être mis à jour ou fermé, ne contenait pas ce qui a été écrit après trois essais, ou a été fermé pendant que ce lancement y écrivait                   |
 
 Pour `not-shared`, `reason` est celle de `sf security classify`, ou `own`.
 
@@ -504,39 +505,55 @@ de son corps que la forge garde (l'heure et le corps entier de chacun, et aucun 
 refuse un ticket comme son propre doublon ; un `gh` plus ancien que `--duplicate-of` reçoit une seule fermeture comme non planifié, avec le commentaire dans le même appel, et dit de quelle façon il a
 fermé.
 
-| Outil de tickets  | Ce qu'il fait                                                                                                                                          |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `github-projects` | Déclare `find-or-create` : la commande dépose le blocage                                                                                               |
-| Jira              | Son adaptateur ne déclare pas encore `close-duplicate` : la réponse est `unsupported` (`missing-capability`), rien n'est créé, et les avis sont listés |
-| Linear, Notion    | Leurs adaptateurs ne déclarent aucun contrat aujourd'hui : la réponse est `unsupported` (`no-contract`), rien n'est créé, et les avis sont listés      |
+| Outil de tickets  | Ce qu'il fait                                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `github-projects` | Déclare `find-or-create` : la commande dépose le blocage                                                                                          |
+| Jira              | Déclare `find-or-create` : la commande dépose le blocage. Voir [avec Jira](#avec-jira)                                                            |
+| Linear, Notion    | Leurs adaptateurs ne déclarent aucun contrat aujourd'hui : la réponse est `unsupported` (`no-contract`), rien n'est créé, et les avis sont listés |
+
+#### Avec Jira
+
+Les tickets sont dans Jira et les pull requests restent sur GitHub : un ticket est une clé (`PROJ-41`), et un numéro est toujours une pull request. `Resolves #41` dans une pull request n'y nomme aucun
+ticket ; `Resolves PROJ-41` en nomme un. Les décisions sont celles décrites plus haut, avec ces différences :
+
+- **Quels tickets comptent.** Jira ne donne pas le droit d'écriture de chaque auteur. Le ticket de tout compte Atlassian compte, celui d'un client d'un centre de services ne compte pas.
+- **La recherche peut avoir du retard.** La recherche de Jira renvoie un nouveau ticket après quelques secondes, parfois plus. Les tickets que ce clone a créés dans la dernière heure sont toujours
+  trouvés. Un ticket créé à l'instant par le lancement d'un collègue peut lui échapper : elle attend alors que son propre ticket soit dans la recherche, cherche de nouveau et garde le plus ancien des
+  deux. Quand la recherche n'est pas à jour après 30 secondes, un avertissement dit que la vérification n'a pas pu se faire. Deux tickets peuvent alors rester ouverts : le lancement suivant utilise le
+  plus ancien et nomme l'autre dans `others`.
+- **Ce qu'une personne écrit n'est pas écrasé.** La commande relit le ticket juste avant d'écrire, et recommence quand quelqu'un l'a modifié. Une description qui contient une image, une mention ou un
+  panneau n'est pas réécrite (`ticket-locked`) : ajoutez à la main ce que dit le message, ou déplacez ce contenu dans un commentaire et relancez la commande.
+- **Un doublon** reçoit un commentaire et passe à Done, par les statuts intermédiaires quand le workflow n'a pas de transition directe. La raison est dans la trace de ce déplacement, et la résolution
+  Jira n'est pas écrite. Un ticket que quelqu'un a déjà commencé n'est jamais fermé.
+- **Aucun jalon** n'est posé : `milestone` vaut `null`, et un avertissement le dit.
 
 ### La réponse
 
 `--json` affiche ce document. Il est versionné : dans `securityTicketVersion` 1, une clé n'est jamais renommée ni ne change de sens, et un résultat ou une raison n'est jamais retiré. Les clés sont
 toujours là, dans cet ordre. La sortie lisible est les mêmes faits sur quelques lignes.
 
-| Clé                     | Valeur                                                                                                                                        |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `securityTicketVersion` | `1`                                                                                                                                           |
-| `pullRequest`           | La pull request demandée                                                                                                                      |
-| `check`                 | Le check tel qu'il a été demandé, nettoyé et coupé à 200 caractères                                                                           |
-| `dryRun`                | `true` pour `--dry-run`                                                                                                                       |
-| `outcome`               | L'un des résultats ci-dessus                                                                                                                  |
-| `reason`                | Pourquoi, pour `not-shared`, `unsupported`, `refused` et `failed` ; `null` pour les autres                                                    |
-| `message`               | Ce qu'il faut faire, en une phrase que la commande a écrite : aucun mot du rapport n'y figure                                                 |
-| `verdict`               | Le verdict de `sf security classify`                                                                                                          |
-| `ticket`                | Le numéro du ticket à lire et à corriger, ou `null` quand il n'y en a pas : ni adresse, ni compte, ni dépôt                                   |
-| `ticketStatus`          | La colonne du tableau où est `ticket` ; `null` quand il n'est dans aucune, qu'elle n'a pas pu être lue, ou qu'aucun ticket n'a été traité     |
-| `fixUnderWay`           | `true` d'« In progress » à l'avant-dernière colonne, `false` avant, dans la dernière ou sans colonne, `null` si on ne sait pas                |
-| `milestone`             | Le jalon dans lequel un ticket créé a été mis ; `null` quand il n'a pas été créé, ou que le projet n'en prépare aucun                         |
-| `added`                 | `{ advisories, pullRequest }` : les identifiants que ce lancement a ajoutés au ticket, et s'il a ajouté la pull request à sa liste            |
-| `linked`                | Les tickets fermés que le ticket créé lie, du plus récent au plus ancien, aucun rouvert                                                       |
-| `duplicate`             | `{ closed, of }` quand ce lancement a fermé le ticket qu'il a créé comme doublon d'un plus ancien, sinon `null`                               |
-| `others`                | Les autres tickets ouverts d'un mainteneur qui listent l'un des avis : laissés ouverts et non touchés, et celui de ce lancement qu'il a gardé |
-| `ignored`               | `{ ticket, reason }` des tickets qui portent un marqueur et dont l'auteur ne peut pas écrire dans le dépôt (`author-not-maintainer`)          |
-| `advisories`            | Les avis partagés : `id`, `package`, `version`, `fixedVersion`, `surface` et `location` de chacun                                             |
-| `missing`               | Les commandes qui manquent à l'outil de tickets, pour `unsupported`                                                                           |
-| `warnings`              | Ce qui n'est pas comme il faut et que le résultat ne dit pas : un ticket que la recherche n'a pas renvoyé, un texte remplacé par une écriture |
+| Clé                     | Valeur                                                                                                                                                                       |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `securityTicketVersion` | `1`                                                                                                                                                                          |
+| `pullRequest`           | La pull request demandée                                                                                                                                                     |
+| `check`                 | Le check tel qu'il a été demandé, nettoyé et coupé à 200 caractères                                                                                                          |
+| `dryRun`                | `true` pour `--dry-run`                                                                                                                                                      |
+| `outcome`               | L'un des résultats ci-dessus                                                                                                                                                 |
+| `reason`                | Pourquoi, pour `not-shared`, `unsupported`, `refused` et `failed` ; `null` pour les autres                                                                                   |
+| `message`               | Ce qu'il faut faire, en une phrase que la commande a écrite : aucun mot du rapport n'y figure                                                                                |
+| `verdict`               | Le verdict de `sf security classify`                                                                                                                                         |
+| `ticket`                | Le numéro du ticket à lire et à corriger (sa clé, en texte, là où les tickets ont des clés : `"PROJ-41"`), ou `null` quand il n'y en a pas : ni adresse, ni compte, ni dépôt |
+| `ticketStatus`          | La colonne du tableau où est `ticket` ; `null` quand il n'est dans aucune, qu'elle n'a pas pu être lue, ou qu'aucun ticket n'a été traité                                    |
+| `fixUnderWay`           | `true` d'« In progress » à l'avant-dernière colonne, `false` avant, dans la dernière ou sans colonne, `null` si on ne sait pas                                               |
+| `milestone`             | Le jalon dans lequel un ticket créé a été mis ; `null` quand il n'a pas été créé, ou que le projet n'en prépare aucun                                                        |
+| `added`                 | `{ advisories, pullRequest }` : les identifiants que ce lancement a ajoutés au ticket, et s'il a ajouté la pull request à sa liste                                           |
+| `linked`                | Les tickets fermés que le ticket créé lie, du plus récent au plus ancien, aucun rouvert                                                                                      |
+| `duplicate`             | `{ closed, of }` quand ce lancement a fermé le ticket qu'il a créé comme doublon d'un plus ancien, sinon `null`                                                              |
+| `others`                | Les autres tickets ouverts d'un mainteneur qui listent l'un des avis : laissés ouverts et non touchés, et celui de ce lancement qu'il a gardé                                |
+| `ignored`               | `{ ticket, reason }` des tickets qui portent un marqueur et dont l'auteur ne peut pas écrire dans le dépôt (`author-not-maintainer`)                                         |
+| `advisories`            | Les avis partagés : `id`, `package`, `version`, `fixedVersion`, `surface` et `location` de chacun                                                                            |
+| `missing`               | Les commandes qui manquent à l'outil de tickets, pour `unsupported`                                                                                                          |
+| `warnings`              | Ce qui n'est pas comme il faut et que le résultat ne dit pas : un ticket que la recherche n'a pas renvoyé, un texte remplacé par une écriture                                |
 
 ```json
 {
@@ -592,12 +609,12 @@ Sans `--json`, elle affiche `Error: <ce qui ne va pas>` sur la sortie d'erreur.
 Une fois prête la pull request qui corrige un blocage partagé, la session dit au développeur ce que son merge débloque, et après le merge elle vérifie que c'est arrivé. `list` est la lecture avant le
 merge, `verify` celle d'après. Aucune des deux ne merge, ne pousse, ne relance, ne ferme ni ne rouvre quoi que ce soit : le merge revient au développeur.
 
-| Option              | Description                                                          | Défaut      |
-| ------------------- | -------------------------------------------------------------------- | ----------- |
-| `--ticket <numéro>` | Le ticket du blocage partagé, tel que `sf security ticket` l'a écrit | obligatoire |
-| `--fix <numéro>`    | La pull request qui le corrige                                       | obligatoire |
-| `--dry-run`         | `verify` seulement : dire ce qui serait consigné, sans rien écrire   | -           |
-| `--json`            | Imprimer la réponse versionnée comme un seul document JSON           | -           |
+| Option              | Description                                                                                            | Défaut      |
+| ------------------- | ------------------------------------------------------------------------------------------------------ | ----------- |
+| `--ticket <ticket>` | Le ticket du blocage partagé, tel que `sf security ticket` l'a écrit : son numéro, ou sa clé avec Jira | obligatoire |
+| `--fix <numéro>`    | La pull request qui le corrige                                                                         | obligatoire |
+| `--dry-run`         | `verify` seulement : dire ce qui serait consigné, sans rien écrire                                     | -           |
+| `--json`            | Imprimer la réponse versionnée comme un seul document JSON                                             | -           |
 
 Les deux lisent le ticket et les pull requests qu'il liste. Le ticket ne sert que si son auteur peut écrire dans le dépôt, et `--fix` que si sa branche ou un mot-clé de fermeture nomme le ticket et
 qu'elle ne vient pas d'un fork. `verify` écrit dans le ticket. Aucune des deux commandes ne fait partie de celles que le harness autorise sans demander.
@@ -698,41 +715,42 @@ Fix: #20, merged into `develop`. Written by `sf security unblock verify`: write 
 | `unsupported` | `2`    | les deux | La forge ou l'outil de tickets ne peut pas le faire                     |
 | `failed`      | `1`    | les deux | Un appel a échoué                                                       |
 
-| `reason`                | Résultat      | Pourquoi                                                                                              |
-| ----------------------- | ------------- | ----------------------------------------------------------------------------------------------------- |
-| `fix-closed`            | `not-ready`   | Le correctif est fermé sans merge                                                                     |
-| `fix-draft`             | `not-ready`   | Le correctif est encore en brouillon : `ready-pr` vient d'abord                                       |
-| `fix-conflicting`       | `not-ready`   | Le correctif est en conflit avec sa base                                                              |
-| `mergeability-unknown`  | `not-ready`   | GitHub n'a pas encore calculé s'il peut être mergé : relancez la commande                             |
-| `scan-not-run`          | `not-ready`   | Un check de contrôle déclaré n'a aucun verdict sur sa tête                                            |
-| `scan-pending`          | `not-ready`   | Le contrôle tourne encore sur sa tête                                                                 |
-| `scan-red`              | `not-ready`   | Le contrôle échoue sur sa tête                                                                        |
-| `gate-red`              | `not-ready`   | La vérification qu'applique `ready-pr` n'est pas verte : `workflow-cli.sh local-ci-gate` dit pourquoi |
-| `gate-unavailable`      | `not-ready`   | Cette vérification ne peut pas tourner ici (worktree délégué, pas de script de workflow)              |
-| `head-moved`            | `not-ready`   | Le correctif a été poussé pendant sa lecture                                                          |
-| `base-changed`          | `not-ready`   | Le correctif a été redirigé vers une autre base pendant sa lecture                                    |
-| `no-scan-declared`      | `refused`     | Le projet ne déclare aucun contrôle des dépendances                                                   |
-| `declaration-invalid`   | `refused`     | La déclaration du contrôle n'est pas exploitable                                                      |
-| `no-report-declared`    | `refused`     | Elle ne nomme aucun rapport : rien ne peut dire ce qui bloque une pull request                        |
-| `not-a-blocker-ticket`  | `refused`     | Le ticket ne contient aucun bloc de blocage partagé                                                   |
-| `ticket-not-believed`   | `refused`     | Son auteur ne peut pas écrire dans le dépôt                                                           |
-| `ambiguous-block`       | `refused`     | Il contient deux blocs générés du même genre                                                          |
-| `not-the-fix`           | `refused`     | Ni la branche de `--fix` ni un de ses mots-clés de fermeture ne nomme le ticket                       |
-| `fix-from-fork`         | `refused`     | `--fix` vient d'un fork                                                                               |
-| `record-too-large`      | `refused`     | La trace ne tient pas dans le corps du ticket                                                         |
-| `unsupported-forge`     | `unsupported` | Le remote `origin` ne désigne aucun dépôt GitHub                                                      |
-| `no-ticket-tool`        | `unsupported` | Le projet n'a pas d'outil de tickets                                                                  |
-| `adapter-not-installed` | `unsupported` | L'adaptateur de l'outil de tickets n'est pas installé : lancez `sf update`                            |
-| `no-contract`           | `unsupported` | L'adaptateur ne déclare aucun contrat (Linear et Notion aujourd'hui)                                  |
-| `adapter-unreadable`    | `unsupported` | L'adaptateur déclare un contrat que cette commande ne sait pas lire                                   |
-| `missing-capability`    | `unsupported` | Il manque à l'adaptateur une commande que le déroulement envoie, comme pour `sf security ticket`      |
-| `gh-missing`            | `failed`      | La CLI GitHub (`gh`) n'est pas installée                                                              |
-| `no-access`             | `failed`      | GitHub a refusé une lecture, ou la pull request n'y est pas                                           |
-| `rate-limited`          | `failed`      | Limite de débit de GitHub atteinte                                                                    |
-| `no-network`            | `failed`      | GitHub est injoignable                                                                                |
-| `forge-error`           | `failed`      | GitHub a répondu quelque chose d'illisible                                                            |
-| `ticket-read-failed`    | `failed`      | Le ticket n'a pas pu être lu                                                                          |
-| `ticket-write-failed`   | `failed`      | La trace n'a pas pu être écrite ; la réponse contient quand même ce qui a été lu                      |
+| `reason`                | Résultat      | Pourquoi                                                                                                                |
+| ----------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `fix-closed`            | `not-ready`   | Le correctif est fermé sans merge                                                                                       |
+| `fix-draft`             | `not-ready`   | Le correctif est encore en brouillon : `ready-pr` vient d'abord                                                         |
+| `fix-conflicting`       | `not-ready`   | Le correctif est en conflit avec sa base                                                                                |
+| `mergeability-unknown`  | `not-ready`   | GitHub n'a pas encore calculé s'il peut être mergé : relancez la commande                                               |
+| `scan-not-run`          | `not-ready`   | Un check de contrôle déclaré n'a aucun verdict sur sa tête                                                              |
+| `scan-pending`          | `not-ready`   | Le contrôle tourne encore sur sa tête                                                                                   |
+| `scan-red`              | `not-ready`   | Le contrôle échoue sur sa tête                                                                                          |
+| `gate-red`              | `not-ready`   | La vérification qu'applique `ready-pr` n'est pas verte : `workflow-cli.sh local-ci-gate` dit pourquoi                   |
+| `gate-unavailable`      | `not-ready`   | Cette vérification ne peut pas tourner ici (worktree délégué, pas de script de workflow)                                |
+| `head-moved`            | `not-ready`   | Le correctif a été poussé pendant sa lecture                                                                            |
+| `base-changed`          | `not-ready`   | Le correctif a été redirigé vers une autre base pendant sa lecture                                                      |
+| `no-scan-declared`      | `refused`     | Le projet ne déclare aucun contrôle des dépendances                                                                     |
+| `declaration-invalid`   | `refused`     | La déclaration du contrôle n'est pas exploitable                                                                        |
+| `no-report-declared`    | `refused`     | Elle ne nomme aucun rapport : rien ne peut dire ce qui bloque une pull request                                          |
+| `not-a-blocker-ticket`  | `refused`     | Le ticket ne contient aucun bloc de blocage partagé                                                                     |
+| `ticket-not-believed`   | `refused`     | Son auteur ne peut pas écrire dans le dépôt                                                                             |
+| `ambiguous-block`       | `refused`     | Il contient deux blocs générés du même genre                                                                            |
+| `ticket-locked`         | `refused`     | Jira seulement : la description du ticket contient ce qui ne peut pas être réécrit (une image, une mention, un panneau) |
+| `not-the-fix`           | `refused`     | Ni la branche de `--fix` ni un de ses mots-clés de fermeture ne nomme le ticket                                         |
+| `fix-from-fork`         | `refused`     | `--fix` vient d'un fork                                                                                                 |
+| `record-too-large`      | `refused`     | La trace ne tient pas dans le corps du ticket                                                                           |
+| `unsupported-forge`     | `unsupported` | Le remote `origin` ne désigne aucun dépôt GitHub                                                                        |
+| `no-ticket-tool`        | `unsupported` | Le projet n'a pas d'outil de tickets                                                                                    |
+| `adapter-not-installed` | `unsupported` | L'adaptateur de l'outil de tickets n'est pas installé : lancez `sf update`                                              |
+| `no-contract`           | `unsupported` | L'adaptateur ne déclare aucun contrat (Linear et Notion aujourd'hui)                                                    |
+| `adapter-unreadable`    | `unsupported` | L'adaptateur déclare un contrat que cette commande ne sait pas lire                                                     |
+| `missing-capability`    | `unsupported` | Il manque à l'adaptateur une commande que le déroulement envoie, comme pour `sf security ticket`                        |
+| `gh-missing`            | `failed`      | La CLI GitHub (`gh`) n'est pas installée                                                                                |
+| `no-access`             | `failed`      | GitHub a refusé une lecture, ou la pull request n'y est pas                                                             |
+| `rate-limited`          | `failed`      | Limite de débit de GitHub atteinte                                                                                      |
+| `no-network`            | `failed`      | GitHub est injoignable                                                                                                  |
+| `forge-error`           | `failed`      | GitHub a répondu quelque chose d'illisible                                                                              |
+| `ticket-read-failed`    | `failed`      | Le ticket n'a pas pu être lu                                                                                            |
+| `ticket-write-failed`   | `failed`      | La trace n'a pas pu être écrite ; la réponse contient quand même ce qui a été lu                                        |
 
 Une pull request illisible n'arrête pas l'étape : elle est `unknown`, avec la même raison.
 
@@ -745,7 +763,7 @@ toujours là, dans cet ordre.
 | ------------------------ | ------------------------------------------------------------------------------------------- |
 | `securityUnblockVersion` | `1`                                                                                         |
 | `step`                   | `list` ou `verify`                                                                          |
-| `ticket`                 | Le ticket du blocage partagé                                                                |
+| `ticket`                 | Le ticket du blocage partagé : un numéro, ou une clé en texte avec Jira                     |
 | `fix`                    | La pull request qui le corrige                                                              |
 | `dryRun`                 | `true` pour `verify --dry-run`                                                              |
 | `outcome`                | Un des résultats ci-dessus                                                                  |
@@ -809,11 +827,11 @@ Le `message` et `needs` sont écrits en anglais, dans toutes les langues de la d
 
 ### Codes de sortie
 
-| Code | Signification                                                                                                                        |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `0`  | Une réponse a été donnée, quoi qu'elle dise des pull requests                                                                        |
-| `1`  | La commande est inutilisable (pas de `.saasfoundry.json`, un `--ticket` ou un `--fix` qui n'est pas un numéro), ou un appel a échoué |
-| `2`  | Une règle dit non (`refused`), ou la forge ou l'outil de tickets ne peut pas le faire (`unsupported`)                                |
+| Code | Signification                                                                                                                                                        |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Une réponse a été donnée, quoi qu'elle dise des pull requests                                                                                                        |
+| `1`  | La commande est inutilisable (pas de `.saasfoundry.json`, un `--ticket` qui n'est pas un ticket du projet, un `--fix` qui n'est pas un numéro), ou un appel a échoué |
+| `2`  | Une règle dit non (`refused`), ou la forge ou l'outil de tickets ne peut pas le faire (`unsupported`)                                                                |
 
 Avec `--json`, une commande inutilisable affiche une ligne, `{ "securityUnblockVersion": 1, "error": "<ce qui ne va pas>" }`, et sort avec 1. Sans `--json`, elle affiche `Error: <ce qui ne va pas>`
 sur la sortie d'erreur.

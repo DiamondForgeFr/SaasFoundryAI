@@ -32,6 +32,7 @@ import { resolveAdjustPolicy } from './routing-adjust-config'
 import { resolveTierCandidate } from './routing-grid'
 import { blockerClaimFault, readSharedBlockers } from './shared-blockers'
 import { CHECKS } from '../execution/calibration'
+import type { TicketRef } from '../workflow/ticket-key'
 
 /**
  * Host capture (#1035): turn what a coding agent's hooks hand us into ledger records, with no help
@@ -73,13 +74,13 @@ export interface DelegationReport {
   /** Keys the line carried that the ledger does not read (a delegate's own claim of kind, ticket or trial is among them). */
   ignored: string[]
   /** `blocker=<ticket>`: the shared blocker the delegate says kept its check red (#1524). Checked against what this clone filed, never believed alone. */
-  blocker?: number
+  blocker?: TicketRef
 }
 
 const DELEGATION_LINE = /^[\s*_`-]*SF-DELEGATION:[ \t]*(pass|fail|pending)(?![A-Za-z0-9_])(.*)$/i
 const FENCE = /^\s*(`{3,}|~{3,})(.*)$/
 const ROUTE_ID = /^[0-9a-f]{20}$/
-const BLOCKER_ID = /^#?([1-9]\d{0,8})$/
+const BLOCKER_ID = /^(?:#?([1-9]\d{0,8})|([A-Z][A-Z0-9_]+-[1-9]\d{0,8}))$/
 
 /**
  * The delegate's closing line: the last non-empty line of the message outside a code fence. A line quoted
@@ -124,13 +125,13 @@ export function parseDelegationLine(message: unknown): DelegationReport | undefi
     .split(',')
     .map((entry) => entry.trim())
     .filter((entry) => (CHECKS as readonly string[]).includes(entry))
-  const blocker = BLOCKER_ID.exec(fields.get('blocker') ?? '')?.[1]
+  const blocker = BLOCKER_ID.exec(fields.get('blocker') ?? '')
   return {
     verdict: match[1].toLowerCase() as DelegationReport['verdict'],
     route: ROUTE_ID.test(route) ? route : null,
     checks: [...new Set(checks)],
     ignored: [...fields.keys()].filter((key) => key !== 'route' && key !== 'checks' && key !== 'blocker'),
-    ...(blocker ? { blocker: Number(blocker) } : {})
+    ...(blocker ? { blocker: blocker[2] ?? Number(blocker[1]) } : {})
   }
 }
 

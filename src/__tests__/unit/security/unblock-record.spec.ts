@@ -24,6 +24,13 @@ describe('the record of the ticket', () => {
     expect(again.body.startsWith(body)).toBe(true)
   })
 
+  it('is the same record with other blank lines, only where the ticket tool puts its own (#1579)', () => {
+    const spaced = merged('', record([green])).body.replace(UNBLOCK_BEGIN, `${UNBLOCK_BEGIN}\n`)
+    expect(merged(spaced, record([green], { respaced: true })).changed).toBe(false)
+    expect(merged(spaced, record([green])).changed).toBe(true)
+    expect(merged(spaced, record([{ ...green, run: 1202 }], { respaced: true })).changed).toBe(true)
+  })
+
   it('takes a block quoted in a code fence for a quotation', () => {
     const body = ['```', UNBLOCK_BEGIN, UNBLOCK_END, '```'].join('\n')
     expect(merged(body, record([green])).body.split(UNBLOCK_BEGIN)).toHaveLength(3)

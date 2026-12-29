@@ -1,5 +1,6 @@
 import { ticketsDeliveredBy } from '../../../harness/shared-blockers'
 import type { GithubRepository } from '../../../lines/protection'
+import { showTicket, type TicketKeyStyle } from '../../../workflow/ticket-key'
 import { declarationProblems, parseDeclaration } from '../../scan-declaration'
 import { failureReason } from '../classify'
 import type { BlockingAdvisory } from '../contract'
@@ -7,7 +8,7 @@ import { ForgeFailure, readPullRequest, type GhApi, type PullRequestFacts } from
 import { clean } from '../text'
 import { BoardError, type TicketBoard } from '../ticket/board'
 import { listsFinding, parseBody } from '../ticket/body'
-import { canWriteTicket, isMaintainerTicket, type FoundTicket } from '../ticket/found'
+import { canWriteTicket, isMaintainerTicket, type FoundTicket, type TicketId } from '../ticket/found'
 import { writeTicket } from '../ticket/write'
 import {
   UNBLOCK_REASON_SENTENCES,
@@ -49,13 +50,15 @@ export interface UnblockDeps {
   scan: unknown
   /** The delivery branch patterns of the project, which say which tickets a branch delivers. */
   patterns: readonly string[]
+  /** How the project writes a ticket: a number, or a key. */
+  key: TicketKeyStyle
   /** The gate of `ready-pr` on the fix pull request (`workflow-cli.sh local-ci-gate <ticket> --pr <n>`), which changes nothing. */
-  gate: (ticket: number, pullRequest: number) => Promise<GateResult>
+  gate: (ticket: TicketId, pullRequest: number) => Promise<GateResult>
   sleep: (ms: number) => Promise<void>
 }
 
 export interface UnblockInput {
-  ticket: number
+  ticket: TicketId
   fix: number
 }
 
@@ -128,7 +131,7 @@ async function open(input: UnblockInput, deps: UnblockDeps): Promise<Opened> {
 
   const fix = await readSettled(deps, repository, input.fix)
   if (fix.fork) throw refused('fix-from-fork')
-  if (!ticketsDeliveredBy(fix, deps.patterns).includes(input.ticket)) throw refused('not-the-fix')
+  if (!ticketsDeliveredBy(fix, deps.patterns, deps.key).includes(input.ticket)) throw refused('not-the-fix')
   return {
     context: { gh: deps.gh, repository, checks, report },
     ticket,
@@ -155,9 +158,14 @@ function stopped(step: UnblockStep, input: UnblockInput, error: unknown, fields:
 }
 
 /** One pull request of the answer, its keys in the order of the contract. */
-function entryOf(pullRequest: number, facts: PullRequestFacts | null, patterns: readonly string[], fields: Pick<UnblockEntry, 'state'> & Partial<UnblockEntry>): UnblockEntry {
+function entryOf(
+  pullRequest: number,
+  facts: PullRequestFacts | null,
+  { patterns, key }: Pick<UnblockDeps, 'patterns' | 'key'>,
+  fields: Pick<UnblockEntry, 'state'> & Partial<UnblockEntry>
+): UnblockEntry {
   const { state, run = null, advisories = [], reason = null, needs = null } = fields
-  const [base, head, delivers] = facts === null ? [null, null, []] : [clean(facts.base, 200), facts.headSha, ticketsDeliveredBy(facts, patterns)]
+  const [base, head, delivers] = facts === null ? [null, null, []] : [clean(facts.base, 200), facts.headSha, ticketsDeliveredBy(facts, patterns, key)]
   return { pullRequest, state, base, head, delivers, run, advisories, reason, needs }
 }
 
@@ -194,7 +202,7 @@ function namedFinding(finding: BlockingAdvisory, listed: ReadonlySet<string>): s
 async function beforeMerge(number: number, opened: Opened, deps: UnblockDeps): Promise<UnblockEntry> {
   const { context, fix, advisories, rows } = opened
   let facts: PullRequestFacts | null = null
-  const entry = (fields: Parameters<typeof entryOf>[3]): UnblockEntry => entryOf(number, facts, deps.patterns, fields)
+  const entry = (fields: Parameters<typeof entryOf>[3]): UnblockEntry => entryOf(number, facts, deps, fields)
   try {
     facts = await readSettled(deps, context.repository, number)
     const settled = settledState(facts)
@@ -243,8 +251,8 @@ const numbers = (list: readonly number[]): string => list.map((number) => `#${nu
 
 function mergeMessage(input: UnblockInput, entries: UnblockEntry[]): string {
   const unblocked = entries.filter((entry) => entry.state === 'will-unblock')
-  if (entries.length === 0) return `merge #${input.fix}: #${input.ticket} lists no other pull request.`
-  if (unblocked.length === 0) return `merge #${input.fix}: the merge is not shown to unblock any pull request #${input.ticket} lists, as they stand.`
+  if (entries.length === 0) return `merge #${input.fix}: ${showTicket(input.ticket)} lists no other pull request.`
+  if (unblocked.length === 0) return `merge #${input.fix}: the merge is not shown to unblock any pull request ${showTicket(input.ticket)} lists, as they stand.`
   const notes = unblocked.filter((entry) => entry.reason !== null).map(noteOf)
   return `merge #${input.fix}, it unblocks ${numbers(unblocked.map((entry) => entry.pullRequest))}.${notes.length === 0 ? '' : ` (${notes.join('; ')}.)`}`
 }
@@ -339,7 +347,7 @@ function needsOf(state: VerifyState, number: number, facts: PullRequestFacts, sa
 async function afterMerge(number: number, opened: Opened, commit: string, deps: UnblockDeps): Promise<UnblockEntry> {
   const { context, fix } = opened
   let facts: PullRequestFacts | null = null
-  const entry = (fields: Parameters<typeof entryOf>[3]): UnblockEntry => entryOf(number, facts, deps.patterns, fields)
+  const entry = (fields: Parameters<typeof entryOf>[3]): UnblockEntry => entryOf(number, facts, deps, fields)
   try {
     facts = await readPullRequest(deps.gh, context.repository, number)
     const settled = settledState(facts)
@@ -377,16 +385,16 @@ async function afterMerge(number: number, opened: Opened, commit: string, deps: 
 }
 
 function verifyMessage(input: UnblockInput, entries: UnblockEntry[]): string {
-  if (entries.length === 0) return `#${input.ticket} lists no pull request but the fix.`
+  if (entries.length === 0) return `${showTicket(input.ticket)} lists no pull request but the fix.`
   const green = entries.filter((entry) => entry.state === 'green').map((entry) => entry.pullRequest)
   const rest = entries.filter((entry) => entry.state !== 'green').map((entry) => `#${entry.pullRequest} (${entry.state})`)
-  const shown = `${green.length} of ${entries.length} pull requests #${input.ticket} lists ${green.length === 1 ? 'is' : 'are'} shown unblocked by a run${green.length === 0 ? '' : `: ${numbers(green)}`}.`
+  const shown = `${green.length} of ${entries.length} pull requests ${showTicket(input.ticket)} lists ${green.length === 1 ? 'is' : 'are'} shown unblocked by a run${green.length === 0 ? '' : `: ${numbers(green)}`}.`
   return rest.length === 0 ? shown : `${shown} Not: ${rest.join(', ')}.`
 }
 
 /** A merge of the record the body does not allow. */
 class Refusal extends Error {
-  constructor(readonly reason: 'ambiguous-block' | 'record-too-large') {
+  constructor(readonly reason: 'ambiguous-block' | 'record-too-large' | 'ticket-locked') {
     super(reason)
   }
 }
@@ -406,6 +414,7 @@ async function writeRecord(input: UnblockInput, record: UnblockRecord, deps: Unb
         if (!merged.ok) throw new Refusal(merged.reason)
         return { body: merged.body, changed: merged.changed, added: null }
       },
+      refuse: (reason) => new Refusal(reason === 'locked' ? 'ticket-locked' : 'record-too-large'),
       holds(body) {
         const merged = mergeRecord(body, record)
         return merged.ok && !merged.changed
@@ -440,6 +449,7 @@ export async function verifyUnblock(input: UnblockInput & { dryRun: boolean }, d
       fix: input.fix,
       base: fix.base,
       listed: opened.advisories,
+      respaced: deps.key.style === 'key',
       rows: entries.map((entry) => ({ pullRequest: entry.pullRequest, state: entry.state as VerifyState, head: entry.head, run: entry.run, advisories: entry.advisories }))
     }
     try {

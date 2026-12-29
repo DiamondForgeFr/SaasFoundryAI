@@ -22,7 +22,15 @@
  * `null` when the forge gives none. A list carries none.
  *
  * A list can name the same ticket twice (an issue opened while its pages are read moves the next page by one): the first is kept.
+ *
+ * In a project whose tickets are keys (`workflow.ticketKey`), `number` is a key of that project, as text, and never a number: a number there is an issue or a
+ * pull request of GitHub. `indexed: false` marks a ticket the tool knows of by other means than its search (it created it), which the search does not name yet.
  */
+
+import { parseTicket, type TicketKeyStyle, type TicketRef } from '../../../workflow/ticket-key'
+
+/** A ticket, as this project writes them: the number of an issue, or a key such as `PROJ-12`. A pull request is always a number. */
+export type TicketId = TicketRef
 
 /**
  * One save of the body of a ticket, as the forge records it: the time of the save (`editedAt`) and the whole body that save wrote (`diff`), untrusted text.
@@ -35,7 +43,7 @@ export interface TicketEdit {
 }
 
 export interface FoundTicket {
-  number: number
+  number: TicketId
   open: boolean
   stateReason: string | null
   title: string
@@ -50,11 +58,13 @@ export interface FoundTicket {
   updatedAt: number
   /** The saves of the body, when the ticket was read with its history and the forge gave it; `null` otherwise. */
   edits: TicketEdit[] | null
+  /** Set when the search of the tool did not name the ticket: it proves nothing about the other tickets the search would name. */
+  unindexed?: true
 }
 
 /** A ticket the tool dropped because its author cannot write to the repository: its number and its author, never its body. */
 export interface IgnoredTicket {
-  number: number
+  number: TicketId
   author: string | null
 }
 
@@ -90,11 +100,14 @@ export type Trust = 'yes' | 'no' | 'unknown'
  * the permission of the author, the permission decides (it can only take trust away, never give it to an association that is not one of the three). When it
  * could not, the owner stands (an owner can write, whatever else is unknown), and a member or a collaborator is `unknown`: such a ticket may be read and
  * linked, but never written to or closed on the strength of an association alone.
+ *
+ * A ticket named by a key is on no repository, and its tool reads no permission. Its association is the tool's own word: on Jira, `MEMBER` is a person of the
+ * site with an Atlassian account, whom the project let create the ticket, and nobody else is. That is who is believed there (#1579).
  */
 export function trustOf(ticket: FoundTicket): Trust {
   if (!WRITE_ASSOCIATIONS.has(ticket.association)) return 'no'
   if (ticket.permission !== null) return WRITE_PERMISSIONS.has(ticket.permission) ? 'yes' : 'no'
-  return ticket.association === 'OWNER' ? 'yes' : 'unknown'
+  return ticket.association === 'OWNER' || typeof ticket.number === 'string' ? 'yes' : 'unknown'
 }
 
 /** Is the ticket one of someone who is, or may be, allowed to write? What is read, linked and reused is: what is written to is `canWriteTicket`. */
@@ -139,10 +152,18 @@ function editsOf(value: unknown): TicketEdit[] | null | undefined {
   return edits
 }
 
-function ticketOf(value: unknown): FoundTicket | undefined {
+/** The ticket an answer names, in the style of the project and in no other: a number for an issue, a key of the project, as text, for a key. */
+function idOf(value: unknown, key: TicketKeyStyle): TicketId | undefined {
+  if (key.style === 'key') return typeof value === 'string' ? parseTicket(value, key) : undefined
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+function ticketOf(value: unknown, key: TicketKeyStyle): FoundTicket | undefined {
   if (!isRecord(value)) return undefined
-  const { number, state, stateReason, title, body, authorAssociation } = value
-  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return undefined
+  const { state, stateReason, title, body, authorAssociation, indexed } = value
+  const number = idOf(value.number, key)
+  if (number === undefined) return undefined
+  if (indexed !== undefined && typeof indexed !== 'boolean') return undefined
   if (state !== 'open' && state !== 'closed') return undefined
   if (stateReason !== null && stateReason !== undefined && (typeof stateReason !== 'string' || stateReason.length > 40)) return undefined
   if (typeof title !== 'string' || title.length > 1000) return undefined
@@ -154,19 +175,32 @@ function ticketOf(value: unknown): FoundTicket | undefined {
   const updatedAt = timeOf(value.updatedAt)
   const edits = editsOf(value.edits)
   if (author === undefined || permission === undefined || createdAt === undefined || updatedAt === undefined || edits === undefined) return undefined
-  return { number, open: state === 'open', stateReason: stateReason ?? null, title, body, association: (authorAssociation ?? '').toUpperCase(), author, permission, createdAt, updatedAt, edits }
+  return {
+    number,
+    open: state === 'open',
+    stateReason: stateReason ?? null,
+    title,
+    body,
+    association: (authorAssociation ?? '').toUpperCase(),
+    author,
+    permission,
+    createdAt,
+    updatedAt,
+    edits,
+    ...(indexed === false ? { unindexed: true as const } : {})
+  }
 }
 
-function ignoredOf(value: unknown): IgnoredTicket | undefined {
+function ignoredOf(value: unknown, key: TicketKeyStyle): IgnoredTicket | undefined {
   if (!isRecord(value)) return undefined
-  const { number } = value
-  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return undefined
+  const number = idOf(value.number, key)
+  if (number === undefined) return undefined
   const author = loginOf(value.author)
   return author === undefined ? undefined : { number, author }
 }
 
 /** The answer of `find-tickets`, or `undefined` when it is not exactly the shape above. */
-export function parseFound(output: string): FindResult | undefined {
+export function parseFound(output: string, key: TicketKeyStyle = { style: 'number' }): FindResult | undefined {
   let value: unknown
   try {
     value = JSON.parse(output)
@@ -178,7 +212,7 @@ export function parseFound(output: string): FindResult | undefined {
   if (viewer === undefined) return undefined
   const tickets: FoundTicket[] = []
   for (const entry of value.tickets) {
-    const ticket = ticketOf(entry)
+    const ticket = ticketOf(entry, key)
     if (ticket === undefined) return undefined
     // the same ticket twice (a page moved while it was read): the first is the one, so that a ticket is never its own rival
     if (!tickets.some((known) => known.number === ticket.number)) tickets.push(ticket)
@@ -187,7 +221,7 @@ export function parseFound(output: string): FindResult | undefined {
   if (!Array.isArray(rawIgnored) || rawIgnored.length > FOUND_MAX_IGNORED) return undefined
   const ignored: IgnoredTicket[] = []
   for (const entry of rawIgnored) {
-    const one = ignoredOf(entry)
+    const one = ignoredOf(entry, key)
     if (one === undefined) return undefined
     if (!ignored.some((known) => known.number === one.number)) ignored.push(one)
   }

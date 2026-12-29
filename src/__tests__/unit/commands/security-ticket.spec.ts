@@ -117,6 +117,27 @@ describe('sf security ticket, the command (#1523)', () => {
       expect(stdout).toBe('')
     })
 
+    describe('on a project whose tickets are keys (#1579)', () => {
+      const keyed = (ticketKey: object = { style: 'key', projectKey: 'PROJ' }) => manifest({ security: { scan: harnessScanDeclaration() }, workflow: { tool: 'jira', ticketKey } })
+
+      it('gives the key as text, in the same version of the answer, and shows it as it is', async () => {
+        await keyed()
+        const board = memoryBoard({ projectKey: 'PROJ' })
+        await run({ pr: '12', check: CHECK, json: true }, { board, deps: { milestone: async () => null } })
+        expect(JSON.parse(stdout)).toMatchObject({ securityTicketVersion: 1, pullRequest: 12, outcome: 'created', ticket: 'PROJ-1', milestone: null })
+        await run({ pr: '12', check: CHECK }, { board })
+        expect(output()).toContain('  ticket: PROJ-1\n')
+        expect(output()).toContain('PROJ-1 already tracks this blocker and lists pull request #12')
+      })
+
+      it('refuses a style it cannot read, and asks nothing: a key read as a number names a pull request', async () => {
+        await keyed({ style: 'key' })
+        const { board, forge } = await run({ pr: '12', check: CHECK, json: true })
+        expect(JSON.parse(stdout)).toEqual({ securityTicketVersion: 1, error: expect.stringContaining('workflow.ticketKey') })
+        expect([process.exitCode, board.calls, forge.calls]).toEqual([1, [], []])
+      })
+    })
+
     it('keeps the keys of the answer in the order of the contract', async () => {
       await scanned()
       await run({ pr: '12', check: CHECK, json: true })

@@ -1,6 +1,7 @@
 import { plural } from '../../../ci/usage-core'
 import type { ClassifiedAdvisory, ClassifyAnswer } from '../contract'
 import { clean } from '../text'
+import { showTicket } from '../../../workflow/ticket-key'
 import { BoardError, type CloseMode, type TicketBoard } from './board'
 import { holdsAddition, holdsDamagedListing, MARKER_NEEDLE, MAX_ADVISORIES, MAX_EARLIER, MAX_ROWS, mergeBody, parseBody, validAdvisoryId, type BodyAddition, type BodyAdded } from './body'
 import {
@@ -16,7 +17,7 @@ import {
   type TicketReason,
   type UnsupportedReason
 } from './contract'
-import { canWriteTicket, isMaintainerTicket, type FindResult, type FoundTicket } from './found'
+import { canWriteTicket, isMaintainerTicket, type FindResult, type FoundTicket, type TicketId } from './found'
 import { sameBody, SETTLE_MS, WRITE_ATTEMPTS, writeTicket, type Written } from './write'
 
 /**
@@ -103,24 +104,26 @@ export interface TicketInput {
 }
 
 interface State {
-  ticket: number | null
+  ticket: TicketId | null
   milestone: string | null
   added: TicketAdded
-  linked: number[]
-  duplicate: { closed: number; of: number } | null
-  others: number[]
+  linked: TicketId[]
+  duplicate: { closed: TicketId; of: TicketId } | null
+  others: TicketId[]
   ignored: TicketAnswer['ignored']
   missing: string[]
   warnings: string[]
   /** The ticket this run created, and the last it wrote to: what a message about a stop says was done. */
-  created: number | null
-  written: number | null
+  created: TicketId | null
+  written: TicketId | null
+  /** The ticket whose write got no answer: it may have been written. */
+  uncertain: TicketId | null
 }
 
 /** The ticket a run was about to write to is no longer the ticket it chose: closed, gone, rewritten, or its author is no longer believed. */
 class Gone extends Error {
-  constructor(readonly ticket: number) {
-    super(`ticket #${ticket} is no longer the ticket this run chose`)
+  constructor(readonly ticket: TicketId) {
+    super(`ticket ${showTicket(ticket)} is no longer the ticket this run chose`)
   }
 }
 
@@ -128,7 +131,7 @@ class Gone extends Error {
 class Refusal extends Error {
   constructor(
     readonly reason: RefusedReason,
-    readonly ticket: number
+    readonly ticket: TicketId
   ) {
     super(reason)
   }
@@ -136,21 +139,24 @@ class Refusal extends Error {
 
 /** A ticket of this run that changed while it was folded into the earlier one. */
 class Unstable extends Error {
-  constructor(readonly ticket: number) {
-    super(`ticket #${ticket} changed`)
+  constructor(readonly ticket: TicketId) {
+    super(`ticket ${showTicket(ticket)} changed`)
   }
 }
 
 /** A ticket of this run that holds more than what the run wrote (a note, a block a person edited): it is never closed as a duplicate. */
 class Noted extends Error {
-  constructor(readonly ticket: number) {
-    super(`ticket #${ticket} holds more than this run wrote`)
+  constructor(readonly ticket: TicketId) {
+    super(`ticket ${showTicket(ticket)} holds more than this run wrote`)
   }
 }
 
 const AGAIN = Symbol('search again')
 
-const byAge = (a: FoundTicket, b: FoundTicket): number => a.createdAt - b.createdAt || a.number - b.number
+/** The order in which the tool numbers its tickets: a key counts by its digits, or `PROJ-10` would come before `PROJ-9`. */
+const rankOf = (ticket: TicketId): number => (typeof ticket === 'number' ? ticket : Number(ticket.slice(ticket.lastIndexOf('-') + 1)))
+
+const byAge = (a: FoundTicket, b: FoundTicket): number => a.createdAt - b.createdAt || rankOf(a.number) - rankOf(b.number)
 
 function advisoryOf(advisory: ClassifiedAdvisory): TicketAdvisory {
   const text = (value: string | null, max: number): string | null => (value === null ? null : clean(value, max))
@@ -178,6 +184,7 @@ const REFUSED: ReadonlySet<string> = new Set([
   'too-many-advisories',
   'ticket-full',
   'ambiguous-block',
+  'ticket-locked',
   'untrusted-account',
   'ticket-gate',
   'milestone-unreadable'
@@ -206,7 +213,8 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     missing: [],
     warnings: [],
     created: null,
-    written: null
+    written: null,
+    uncertain: null
   }
   const resetRound = (): void => {
     state.ticket = null
@@ -243,12 +251,14 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
   /** What was done before the run stopped: a message that says "nothing" when a ticket was created is a lie that sends a person to create it again. */
   const ledger = (): string => {
     const notes: string[] = []
-    if (state.created !== null) notes.push(`Ticket #${state.created} was created before this.`)
-    if (state.written !== null && state.written !== state.created) notes.push(`Ticket #${state.written} was written before this.`)
+    if (state.created !== null) notes.push(`Ticket ${showTicket(state.created)} was created before this.`)
+    if (state.written !== null && state.written !== state.created) notes.push(`Ticket ${showTicket(state.written)} was written before this.`)
+    if (state.uncertain !== null && state.uncertain !== state.written) notes.push(`Ticket ${showTicket(state.uncertain)} may have been written: read it.`)
     return notes.length > 0 ? ` ${notes.join(' ')}` : ' Nothing was created or changed.'
   }
   /** A refusal about a ticket names it: the reader is sent to a ticket, not to a search. */
-  const named = (reason: string): string => ((reason === 'ambiguous-block' || reason === 'untrusted-account') && state.ticket !== null ? ` Ticket #${state.ticket} is the one.` : '')
+  const named = (reason: string): string =>
+    (reason === 'ambiguous-block' || reason === 'untrusted-account' || reason === 'ticket-locked') && state.ticket !== null ? ` Ticket ${showTicket(state.ticket)} is the one.` : ''
   const stop = (reason: UnsupportedReason | RefusedReason | FailedReason): TicketAnswer => answer(reasonOutcome(reason), reason, `${REASON_SENTENCES[reason]}${named(reason)}${ledger()}`)
 
   if (shared.length === 0) return answer('not-shared', classified.reason ?? classified.verdict, classified.message)
@@ -267,7 +277,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
   /** The advisories of this run that a ticket lists, in its one generated block. */
   const listedBy = (ticket: FoundTicket): string[] => parseBody(ticket.body).advisories.filter((id) => wanted.has(id))
   const addition: BodyAddition = { advisories, pullRequests: [classified.pullRequest], earlier: [] }
-  const note = (number: number): void => {
+  const note = (number: TicketId): void => {
     if (state.ignored.length < MAX_IGNORED && !state.ignored.some((entry) => entry.ticket === number)) state.ignored.push({ ticket: number, reason: 'author-not-maintainer' })
   }
   /** The tickets the tool dropped, and the ones it kept whose author is not believed: reported, and used for nothing. */
@@ -305,7 +315,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       return { ...result, ticketStatus: status === '' ? null : clean(status, 100), fixUnderWay: isFixUnderWay(status, deps.statuses) }
     } catch (error) {
       if (!(error instanceof BoardError)) throw error
-      state.warnings.push(`The board status of #${result.ticket} could not be read, so this run cannot say whether its fix is under way: read it before you start one.`)
+      state.warnings.push(`The board status of ${showTicket(result.ticket)} could not be read, so this run cannot say whether its fix is under way: read it before you start one.`)
       return result
     }
   }
@@ -374,7 +384,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       return answer(
         'would-reuse',
         null,
-        merged.changed ? `Would add ${describeAdded(state.added)} to #${target.number}.` : `Would reuse #${target.number}: it lists everything already, nothing would be written.`
+        merged.changed ? `Would add ${describeAdded(state.added)} to ${showTicket(target.number)}.` : `Would reuse ${showTicket(target.number)}: it lists everything already, nothing would be written.`
       )
     }
 
@@ -382,18 +392,18 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     state.added = fromAdded(written.added)
     if (state.others.length > 0) {
       state.warnings.push(
-        `${plural(state.others.length, 'other open ticket', 'other open tickets')} (${state.others.map((number) => `#${number}`).join(', ')}) also list these advisories: they were left open, as they are.`
+        `${plural(state.others.length, 'other open ticket', 'other open tickets')} (${state.others.map((number) => showTicket(number)).join(', ')}) also list these advisories: they were left open, as they are.`
       )
     }
-    if (!written.wrote) return answer('reused', null, `#${target.number} already tracks this blocker and lists pull request #${classified.pullRequest}: nothing was written.`)
-    return answer('reused', null, `Added ${describeAdded(state.added)} to #${target.number}.`)
+    if (!written.wrote) return answer('reused', null, `${showTicket(target.number)} already tracks this blocker and lists pull request #${classified.pullRequest}: nothing was written.`)
+    return answer('reused', null, `Added ${describeAdded(state.added)} to ${showTicket(target.number)}.`)
   }
 
   /**
    * What this run adds, written into the ticket as `write.ts` writes: the ticket is checked again before every write (open, believed, still listing an
    * advisory of this run), and read back after it.
    */
-  function writeInto(number: number, adding: BodyAddition): Promise<Written<BodyAdded>> {
+  function writeInto(number: TicketId, adding: BodyAddition): Promise<Written<BodyAdded>> {
     const stillThere = (back: FoundTicket): void => {
       if (!back.open) throw new Gone(number)
     }
@@ -415,13 +425,17 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
         checkBack: stillThere,
         saved() {
           state.written = number
-        }
+        },
+        uncertain() {
+          state.uncertain = number
+        },
+        refuse: (reason) => new Refusal(reason === 'locked' ? 'ticket-locked' : 'ticket-full', number)
       },
       { board, sleep: deps.sleep, warnings: state.warnings }
     )
   }
 
-  async function readOurs(number: number): Promise<FoundTicket> {
+  async function readOurs(number: TicketId): Promise<FoundTicket> {
     const ticket = await board.read(number)
     if (ticket === null) throw new BoardError('search')
     if (!ticket.open) throw new Gone(number)
@@ -434,19 +448,21 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
    * run added, means it is not closed), and then what this run listed in it, which is all it holds, is written into `target` and read back. `mine` is read
    * again before the close: if it changed meanwhile, it stays open, and says so.
    */
-  async function foldAndClose(mine: number, target: number, base: BodyAddition): Promise<{ added: BodyAdded; wrote: boolean; mode: CloseMode | null }> {
+  async function foldAndClose(mine: TicketId, target: TicketId, base: BodyAddition): Promise<{ added: BodyAdded; wrote: boolean; mode: CloseMode | null }> {
     // never itself: a ticket is not the duplicate of itself
     if (mine === target) throw new Unstable(mine)
     const own = await readOurs(mine)
     const rendered = mergeBody(null, base)
-    if (!rendered.ok || !sameBody(own.body, rendered.body)) throw new Noted(mine)
+    // in the words the tool gives back: Jira keeps another format, and a ticket nobody touched would read as edited
+    const held = rendered.ok ? await board.held(rendered.body) : null
+    if (held === null || !sameBody(own.body, held)) throw new Noted(mine)
     const written = await writeInto(target, base)
     if ((await readOurs(mine)).body !== own.body) throw new Unstable(mine)
     try {
       const mode = await board.closeDuplicate(
         mine,
         target,
-        `Closed as a duplicate of #${target}: both were created by runs of sf security ticket for the same advisories, and #${target} is the earlier. What this ticket listed was added there.`
+        `Closed as a duplicate of ${showTicket(target)}: both were created by runs of sf security ticket for the same advisories, and ${showTicket(target)} is the earlier. What this ticket listed was added there.`
       )
       return { added: written.added, wrote: written.wrote, mode }
     } catch (error) {
@@ -456,35 +472,41 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
   }
 
   /** What a close says: closed as a duplicate, closed as not planned (a gh with no `--duplicate-of`), or not closed (it stays open, and is named). */
-  function concludeDuplicate(mine: number, target: number, mode: CloseMode | null): void {
+  function concludeDuplicate(mine: TicketId, target: TicketId, mode: CloseMode | null): void {
     if (mode === null) {
       if (!state.others.includes(mine)) state.others = [mine, ...state.others]
-      state.warnings.push(`Ticket #${mine} could not be closed as a duplicate of #${target}: what it lists is in #${target} now, so close #${mine} by hand.`)
+      state.warnings.push(
+        `Ticket ${showTicket(mine)} could not be closed as a duplicate of ${showTicket(target)}: what it lists is in ${showTicket(target)} now, so close ${showTicket(mine)} by hand.`
+      )
       return
     }
     state.duplicate = { closed: mine, of: target }
     state.others = state.others.filter((number) => number !== mine)
     if (mode === 'not-planned') {
-      state.warnings.push(`This gh cannot close a ticket as a duplicate (no --duplicate-of): #${mine} was closed as not planned, with a comment that names #${target}.`)
+      state.warnings.push(`This gh cannot close a ticket as a duplicate (no --duplicate-of): ${showTicket(mine)} was closed as not planned, with a comment that names ${showTicket(target)}.`)
     }
   }
 
   /** The words of a fold that stopped for what the tickets are, `null` for anything else (an error of the ticket tool, which is an outcome of its own). */
-  function foldStop(error: unknown, mine: number, target: number): string | null {
+  function foldStop(error: unknown, mine: TicketId, target: TicketId): string | null {
     if (error instanceof Gone) {
       return error.ticket === mine
-        ? `Ticket #${mine} was closed while this run was using it: check that #${target} is the ticket of this blocker.`
-        : `Ticket #${target} was closed while this run was using it: #${mine} was kept open.`
+        ? `Ticket ${showTicket(mine)} was closed while this run was using it: check that ${showTicket(target)} is the ticket of this blocker.`
+        : `Ticket ${showTicket(target)} was closed while this run was using it: ${showTicket(mine)} was kept open.`
     }
     if (error instanceof Refusal) {
+      if (error.reason === 'ticket-locked') {
+        return `Ticket ${showTicket(target)} holds what cannot be written again (an image, a mention), so what ${showTicket(mine)} lists was not added to it: ${showTicket(mine)} was kept open.`
+      }
       return error.reason === 'ambiguous-block'
-        ? `Ticket #${target} holds more than one generated block, so what #${mine} lists was not added to it: #${mine} was kept open.`
-        : `Ticket #${target} is full, so what #${mine} lists was not added to it: #${mine} was kept open.`
+        ? `Ticket ${showTicket(target)} holds more than one generated block, so what ${showTicket(mine)} lists was not added to it: ${showTicket(mine)} was kept open.`
+        : `Ticket ${showTicket(target)} is full, so what ${showTicket(mine)} lists was not added to it: ${showTicket(mine)} was kept open.`
     }
     if (error instanceof Noted) {
-      return `Ticket #${mine} holds more than this run wrote (a note, an edited block, or what another run added): it was kept open, and not closed as a duplicate of #${target}. Move what is not generated, then close it by hand.`
+      return `Ticket ${showTicket(mine)} holds more than this run wrote (a note, an edited block, or what another run added): it was kept open, and not closed as a duplicate of ${showTicket(target)}. Move what is not generated, then close it by hand.`
     }
-    if (error instanceof Unstable) return `Ticket #${mine} changed while this run added it to #${target}: it was kept open, and #${target} lists what it held when it was last read.`
+    if (error instanceof Unstable)
+      return `Ticket ${showTicket(mine)} changed while this run added it to ${showTicket(target)}: it was kept open, and ${showTicket(target)} lists what it held when it was last read.`
     return null
   }
 
@@ -502,7 +524,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
         )
         state.linked = listing
           .filter(isMaintainerTicket)
-          .sort((a, b) => b.number - a.number)
+          .sort((a, b) => rankOf(b.number) - rankOf(a.number))
           .slice(0, MAX_EARLIER)
           .map((ticket) => ticket.number)
       } else {
@@ -521,13 +543,14 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     }
     const created: BodyAddition = { ...addition, earlier: state.linked }
     const first = mergeBody(null, created)
-    if (!first.ok) return stop('too-many-advisories')
+    // the body limit is the one of the tool: known before anything is created
+    if (!first.ok || (await board.held(first.body)) === null) return stop('too-many-advisories')
     state.added = { advisories: ids, pullRequest: true }
     if (dryRun) return answer('would-create', null, `Would create one bug for ${plural(ids.length, 'advisory', 'advisories')} and list pull request #${classified.pullRequest} in it.`)
 
     if (state.milestone === null) state.warnings.push('No milestone is being prepared in this project: the ticket was created without one.')
     const since = new Date(searchStart - CLOCK_MARGIN_MS).toISOString()
-    let made: { ticket: number; complete: boolean }
+    let made: { ticket: TicketId; complete: boolean }
     /** Did this run see its own creation answer with the number? A ticket found afterwards, by its author and its advisories, may be a concurrent run's: it is never closed. */
     let certain = true
     try {
@@ -540,7 +563,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       const known = new Set([...open.tickets.map((ticket) => ticket.number), ...open.ignored.map((entry) => entry.number)])
       const recovered = await recover(known, since)
       if (recovered === null) return answer('failed', 'create-failed', CREATE_UNCERTAIN_SENTENCE)
-      state.warnings.push(`The creation of the ticket did not answer, but #${recovered}, created by this account for these advisories, was found: it was kept, and no other was created.`)
+      state.warnings.push(`The creation of the ticket did not answer, but ${showTicket(recovered)}, created by this account for these advisories, was found: it was kept, and no other was created.`)
       state.ticket = recovered
       state.created = recovered
       certain = false
@@ -556,12 +579,12 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     }
     state.ticket = made.ticket
     state.created = made.ticket
-    if (!made.complete) state.warnings.push(`Ticket #${made.ticket} was created, but a step after its creation (milestone, label or board) failed: check it.`)
+    if (!made.complete) state.warnings.push(`Ticket ${showTicket(made.ticket)} was created, but a step after its creation (milestone, label or board) failed: check it.`)
     return await settle(made.ticket, created, since, certain)
   }
 
   /** The ticket of this account that a creation that said nothing made, if the search returns it within the time a creation is waited for. */
-  async function recover(known: Set<number>, since: string): Promise<number | null> {
+  async function recover(known: Set<TicketId>, since: string): Promise<TicketId | null> {
     const deadline = deps.now() + SEEN_TIMEOUT_MS
     for (;;) {
       let result: FindResult
@@ -584,14 +607,15 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
   }
 
   /** The ticket this run created exists: wait for the search to return it, then keep the earliest open ticket. */
-  async function settle(mine: number, adding: BodyAddition, since: string, certain: boolean): Promise<TicketAnswer> {
+  async function settle(mine: TicketId, adding: BodyAddition, since: string, certain: boolean): Promise<TicketAnswer> {
     // `certain`: whether this run saw its creation answer with the number, and so knows the ticket is its own
     const deadline = deps.now() + SEEN_TIMEOUT_MS
     let seen: FindResult | null = null
     for (;;) {
       const result = await board.find({ contains: MARKER_NEEDLE, since, state: 'all' }).catch(() => null)
-      // the ticket is in the answer, kept or dropped: a dropped one is an account whose tickets the repository does not believe
-      if (result !== null && result.complete && (result.tickets.some((ticket) => ticket.number === mine) || result.ignored.some((entry) => entry.number === mine))) {
+      // the ticket is in the answer, kept or dropped: a dropped one is an account whose tickets the repository does not believe. One the tool knows of by itself,
+      // and which its search does not name yet, proves nothing: the ticket of another machine could be missing too
+      if (result !== null && result.complete && (result.tickets.some((ticket) => ticket.number === mine && ticket.unindexed !== true) || result.ignored.some((entry) => entry.number === mine))) {
         seen = result
         break
       }
@@ -600,16 +624,16 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     }
     if (seen === null) {
       state.warnings.push(
-        `Ticket #${mine} was not returned by the search within ${SEEN_TIMEOUT_MS / 1000} s, so a ticket of a concurrent run was not looked for: check the open tickets that list these advisories.`
+        `Ticket ${showTicket(mine)} was not returned by the search within ${SEEN_TIMEOUT_MS / 1000} s, so a ticket of a concurrent run was not looked for: check the open tickets that list these advisories.`
       )
-      return answer('created', null, `Created #${mine}, but could not check that no concurrent run created another.`)
+      return answer('created', null, `Created ${showTicket(mine)}, but could not check that no concurrent run created another.`)
     }
     const own = seen.tickets.find((ticket) => ticket.number === mine)
     if (own === undefined || !isMaintainerTicket(own)) {
       state.warnings.push(
-        `Ticket #${mine} was created, but the repository does not report its author as someone who can write to it: the next run will not find it, and will create another ticket for the same advisories. Use an account that can write to the repository.`
+        `Ticket ${showTicket(mine)} was created, but the repository does not report its author as someone who can write to it: the next run will not find it, and will create another ticket for the same advisories. Use an account that can write to the repository.`
       )
-      return answer('created', null, `Created #${mine} for ${plural(ids.length, 'advisory', 'advisories')}; pull request #${classified.pullRequest} is listed in it.`)
+      return answer('created', null, `Created ${showTicket(mine)} for ${plural(ids.length, 'advisory', 'advisories')}; pull request #${classified.pullRequest} is listed in it.`)
     }
     const listing = seen.tickets.filter((ticket) => ticket.number !== mine && ticket.open && listedBy(ticket).length > 0)
     noteIgnored(
@@ -619,14 +643,15 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
     const rivals = listing.filter(isMaintainerTicket)
     const earliest = [own, ...rivals].sort(byAge)[0]
     state.others = rivals.filter((ticket) => ticket.number !== earliest.number).map((ticket) => ticket.number)
-    if (earliest.number === mine) return answer('created', null, `Created #${mine} for ${plural(ids.length, 'advisory', 'advisories')}; pull request #${classified.pullRequest} is listed in it.`)
+    if (earliest.number === mine)
+      return answer('created', null, `Created ${showTicket(mine)} for ${plural(ids.length, 'advisory', 'advisories')}; pull request #${classified.pullRequest} is listed in it.`)
     if (!certain) {
       // the only ticket this command closes is one it saw itself create: this one was found, and may be another run's
       state.warnings.push(
-        `Ticket #${mine} was found after a creation that did not answer, so it is not known to be this run's: it was kept open, and #${earliest.number} is earlier and lists the same advisories.`
+        `Ticket ${showTicket(mine)} was found after a creation that did not answer, so it is not known to be this run's: it was kept open, and ${showTicket(earliest.number)} is earlier and lists the same advisories.`
       )
       state.others = rivals.map((ticket) => ticket.number)
-      return answer('created', null, `Created #${mine}; #${earliest.number} is earlier and lists the same advisories.`)
+      return answer('created', null, `Created ${showTicket(mine)}; ${showTicket(earliest.number)} is earlier and lists the same advisories.`)
     }
 
     // a ticket of a concurrent run was created before ours: ours joins it, then is closed as its duplicate when it holds nothing but what this run wrote
@@ -635,12 +660,16 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       state.ticket = earliest.number
       state.added = fromAdded(folded.added)
       concludeDuplicate(mine, earliest.number, folded.mode)
-      if (state.duplicate === null) return answer('reused', null, `A concurrent run created #${earliest.number} first and it lists everything, but #${mine} could not be closed.`)
-      return answer('reused', null, `A concurrent run created #${earliest.number} first: #${mine} was closed as its duplicate, and #${earliest.number} lists everything.`)
+      if (state.duplicate === null) return answer('reused', null, `A concurrent run created ${showTicket(earliest.number)} first and it lists everything, but ${showTicket(mine)} could not be closed.`)
+      return answer(
+        'reused',
+        null,
+        `A concurrent run created ${showTicket(earliest.number)} first: ${showTicket(mine)} was closed as its duplicate, and ${showTicket(earliest.number)} lists everything.`
+      )
     } catch (error) {
       if (error instanceof Gone && error.ticket === mine) {
         // ours was closed while this one waited: by another run, or by a person. The earlier ticket is the ticket, and this run's pull request is put in it if it is not
-        state.warnings.push(`Ticket #${mine}, which this run created, was closed meanwhile.`)
+        state.warnings.push(`Ticket ${showTicket(mine)}, which this run created, was closed meanwhile.`)
         return await reuse([earliest, ...rivals.filter((ticket) => ticket.number !== earliest.number)])
       }
       const warning = foldStop(error, mine, earliest.number)
@@ -648,7 +677,7 @@ export async function fileBlocker(input: TicketInput, deps: TicketDeps): Promise
       state.warnings.push(warning)
       state.ticket = mine
       state.others = rivals.map((ticket) => ticket.number)
-      return answer('created', null, `Created #${mine}; #${earliest.number} is earlier and lists the same advisories.`)
+      return answer('created', null, `Created ${showTicket(mine)}; ${showTicket(earliest.number)} is earlier and lists the same advisories.`)
     }
   }
 }

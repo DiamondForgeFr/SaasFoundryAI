@@ -5,8 +5,10 @@ import path from 'node:path'
 import { WORKFLOW_SKILL_DIR } from '../../../installers/workflow-skill.installer'
 import { runWorkflowCli, type Outcome } from '../../../lines/run-workflow-cli'
 import { installedAdapterPath } from '../../../utils/board-adapter-contract'
+import { readCreatedTicket } from '../../../srs/spawn/creation'
+import type { TicketKeyStyle } from '../../../workflow/ticket-key'
 import { REQUIRED_COMMANDS, type RequiredCommand, type UnsupportedReason } from './contract'
-import { parseFound, type FindResult, type FoundTicket } from './found'
+import { parseFound, type FindResult, type FoundTicket, type TicketId } from './found'
 
 /**
  * The ticket tool, as `sf security ticket` asks it (#1523, AC-6, DS-WORKFLOW-02): a port, so that the decisions of the command (`run.ts`) are specified
@@ -30,6 +32,12 @@ export interface BoardErrorDetail {
    * whether the issue exists: it may, so the run looks for it before it says anything.
    */
   rules?: boolean
+  /** `write`: the ticket is no longer the one that was read, and nothing was sent. */
+  changed?: boolean
+  /** `write`: the body holds what the tool cannot write again (an image, a mention), so a rewrite would destroy it. Nothing was sent. */
+  locked?: boolean
+  /** `write`: nobody can say whether the body was written. */
+  uncertain?: boolean
 }
 
 export class BoardError extends Error {
@@ -59,15 +67,20 @@ export interface TicketBoard {
    * answer also carries what the forge recorded of the saves of its body (`FoundTicket.edits`), `null` when the forge gives none; without it the call is shorter,
    * which matters just before a write.
    */
-  read(ticket: number, options?: { edits?: boolean }): Promise<FoundTicket | null>
+  read(ticket: TicketId, options?: { edits?: boolean }): Promise<FoundTicket | null>
   /** The column of the board a ticket is in, `''` when it is on none (the core `status` command of the adapter). Throws `BoardError('search')` when it cannot be read. */
-  status(ticket: number): Promise<string>
+  status(ticket: TicketId): Promise<string>
+  /**
+   * The text as the tool will give it back once it is written, `null` when the tool cannot hold it (it is too long). GitHub gives a text back as it was sent;
+   * Jira keeps another format. A text is compared in this form, and always sent as it is. Local: it asks no ticket. Throws `BoardError('search')`.
+   */
+  held(text: string): Promise<string | null>
   /** Create the bug. `complete` is `false` when the ticket exists but a step after its creation (milestone, label, board) failed. Throws `BoardError('create')` when no ticket exists. */
-  create(input: { title: string; body: string; milestone: string | null }): Promise<{ ticket: number; complete: boolean }>
-  /** Rewrite the body of a ticket. Throws `BoardError('write')`. */
-  edit(ticket: number, body: string): Promise<void>
+  create(input: { title: string; body: string; milestone: string | null }): Promise<{ ticket: TicketId; complete: boolean }>
+  /** Rewrite the body of a ticket, made from the body `read`. A tool that can refuses the write when the ticket holds another one by then. Throws `BoardError('write')`. */
+  edit(ticket: TicketId, body: string, read: string): Promise<void>
   /** Comment on a ticket and close it as a duplicate of another, and say how it was closed. Throws `BoardError('write')`. */
-  closeDuplicate(ticket: number, of: number, comment: string): Promise<CloseMode>
+  closeDuplicate(ticket: TicketId, of: TicketId, comment: string): Promise<CloseMode>
 }
 
 /** The version of the contract this reads: `WF_CONTRACT_VERSION` of `workflow-cli.sh`, which a spec keeps equal. */
@@ -80,6 +93,8 @@ const MILESTONE_NAME = /^[^\s-][^\u0000-\u001f\u007f]{0,99}$/
 export const FIND_TIMEOUT_MS = 180_000
 export const WRITE_TIMEOUT_MS = 90_000
 export const CAPABILITIES_TIMEOUT_MS = 15_000
+/** The adapter of a key tool looks by itself, for a minute, for a ticket whose creation did not answer: cut short, it would leave that to the next run. */
+const KEY_CREATE_TIMEOUT_MS = 240_000
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isNames = (value: unknown): value is string[] => Array.isArray(value) && value.every((name) => typeof name === 'string')
@@ -103,7 +118,28 @@ export interface ScriptBoardOptions {
   projectRoot: string
   /** `workflow.tool` of the manifest, as it was read: unchecked. */
   tool: unknown
+  /** How the project writes a ticket (`workflow.ticketKey`): a number without one. */
+  key?: TicketKeyStyle
   env?: NodeJS.ProcessEnv
+}
+
+/** The ticket a creation answered with: the line of the GitHub adapter, or the object of `--json`, which holds a key as text. */
+function createdTicket(stdout: string, key: TicketKeyStyle): TicketId | undefined {
+  if (key.style === 'key') return readCreatedTicket(stdout, key, /(?!)/g) || undefined
+  const number = /Ticket #(\d{1,9}) created/.exec(stdout)?.[1]
+  return number === undefined ? undefined : Number(number)
+}
+
+/** A text given to a script as a file, removed whatever happens. */
+async function withFile<T>(text: string, use: (file: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(path.join(tmpdir(), 'sf-security-ticket-'))
+  try {
+    const file = path.join(dir, 'body.md')
+    writeFileSync(file, text, { mode: 0o600 })
+    return await use(file)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 const ALL_REQUIRED = Object.keys(REQUIRED_COMMANDS)
@@ -119,7 +155,7 @@ export function withoutEscapeHatches(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
 const failedOutcome = (outcome: Outcome): boolean => outcome.kind !== 'exit' || outcome.code !== 0
 
 /** The column in the answer of `status <n> --json`, or `undefined` when that is no answer about this ticket. */
-export function parseStatus(text: string, ticket: number): string | undefined {
+export function parseStatus(text: string, ticket: TicketId): string | undefined {
   let answer: unknown
   try {
     answer = JSON.parse(text)
@@ -127,12 +163,28 @@ export function parseStatus(text: string, ticket: number): string | undefined {
     return undefined
   }
   if (!isRecord(answer) || answer.ticket !== ticket || typeof answer.status !== 'string' || answer.status.length > 100) return undefined
+  // a ticket of a key tool always has a status: with none, it is in one the workflow does not map, and nothing says whether somebody works on it
+  if (typeof ticket === 'string' && answer.status === '') return undefined
   return answer.status
+}
+
+/** What `get-ticket --json` says of a body just before it is rewritten. `revision` is what `edit-ticket --if-revision` takes. */
+function parseHeld(text: string, ticket: TicketId): { body: string; revision: string; locked: boolean } | undefined {
+  let answer: unknown
+  try {
+    answer = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (!isRecord(answer) || answer.number !== ticket || typeof answer.body !== 'string') return undefined
+  if (typeof answer.revision !== 'string' || !/^[0-9]+-[0-9]+$/.test(answer.revision)) return undefined
+  return { body: answer.body, revision: answer.revision, locked: answer.bodyLocked !== undefined }
 }
 
 /** The ticket tool of a project, through its scripts. */
 export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
-  const { projectRoot } = options
+  const { projectRoot, key = { style: 'number' } } = options
+  let declared: ReadonlySet<string> | undefined
   const tool = typeof options.tool === 'string' && TOOL_NAME.test(options.tool) && options.tool !== 'none' ? options.tool : undefined
   const workflow = path.join(projectRoot, WORKFLOW_SKILL_DIR, 'workflow-cli.sh')
   const adapter = tool === undefined ? undefined : installedAdapterPath(projectRoot, tool)
@@ -159,28 +211,43 @@ export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
       } catch {
         return { ok: false, reason: 'adapter-unreadable', missing: ALL_REQUIRED }
       }
-      const declared = declaredCommands(declaration)
+      declared = declaredCommands(declaration)
       if (declared === undefined) return { ok: false, reason: 'adapter-unreadable', missing: ALL_REQUIRED }
       const missing = missingCommands(declared)
+      // the revision of a text, which its rewrite is conditioned on
+      if (key.style === 'key' && !declared.has('get-ticket')) missing.push('get-ticket')
       if (missing.length > 0) return { ok: false, reason: 'missing-capability', missing }
       // a creation goes through the rules of the workflow script: an adapter alone would create what the rules refuse
       if (!existsSync(workflow)) return { ok: false, reason: 'adapter-not-installed', missing: ['workflow-cli.sh'] }
       return { ok: true }
     },
 
-    async find({ contains, since, state }) {
+    async find({ contains, since: from, state }) {
+      // Jira's adapter takes whole seconds and refuses the rest: cut, so that nothing is left out
+      const since = key.style === 'key' ? from?.replace(/\.\d+Z$/, 'Z') : from
       const args = ['find-tickets', '--contains', contains, ...(since === undefined ? [] : ['--since', since]), ...(state === undefined ? [] : ['--state', state])]
       const outcome = await run(adapterScript(), args, FIND_TIMEOUT_MS)
       if (failedOutcome(outcome) || outcome.kind !== 'exit') throw new BoardError('search')
-      const found = parseFound(outcome.stdout)
+      const found = parseFound(outcome.stdout, key)
       if (found === undefined) throw new BoardError('search')
       return found
+    },
+
+    async held(text) {
+      // GitHub gives a text back as it was sent, and is asked nothing
+      if (declared === undefined || !declared.has('normal-text')) return text
+      return await withFile(text, async (file) => {
+        const outcome = await run(adapterScript(), ['normal-text', file], CAPABILITIES_TIMEOUT_MS)
+        if (outcome.kind === 'exit' && outcome.code === 2) return null
+        if (failedOutcome(outcome) || outcome.kind !== 'exit') throw new BoardError('search')
+        return outcome.stdout
+      })
     },
 
     async read(ticket, readOptions = {}) {
       const outcome = await run(adapterScript(), ['find-tickets', '--ticket', String(ticket), ...(readOptions.edits === true ? ['--with-edits'] : [])], WRITE_TIMEOUT_MS)
       if (failedOutcome(outcome) || outcome.kind !== 'exit') throw new BoardError('search')
-      const found = parseFound(outcome.stdout)
+      const found = parseFound(outcome.stdout, key)
       if (found === undefined || found.tickets.length > 1) throw new BoardError('search')
       return found.tickets[0] ?? null
     },
@@ -194,31 +261,42 @@ export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
     },
 
     async create({ title, body, milestone }) {
-      const dir = mkdtempSync(path.join(tmpdir(), 'sf-security-ticket-'))
-      try {
-        const file = path.join(dir, 'body.md')
-        writeFileSync(file, body, { mode: 0o600 })
+      return await withFile(body, async (file) => {
         // A bug (`issue`, `--complexity bug`) is exempt from the SRS ticket gate by the project's own rule: no `--bypass-srs`, ever.
         const args = ['create-ticket', 'issue', title, '--body-file', file, '--complexity', 'bug']
-        if (milestone !== null && MILESTONE_NAME.test(milestone)) args.push('--milestone', milestone)
-        const outcome = await run(workflow, args, WRITE_TIMEOUT_MS)
-        // the number is printed as soon as the issue exists: a step after it (milestone, label, board) that fails leaves a ticket, and a second one must not follow
-        const number = outcome.kind === 'exit' ? /Ticket #(\d{1,9}) created/.exec(outcome.stdout)?.[1] : undefined
-        if (number === undefined) {
+        if (key.style === 'key') args.push('--json')
+        // no key tool takes a milestone yet (#1580)
+        else if (milestone !== null && MILESTONE_NAME.test(milestone)) args.push('--milestone', milestone)
+        const outcome = await run(workflow, args, key.style === 'key' ? KEY_CREATE_TIMEOUT_MS : WRITE_TIMEOUT_MS)
+        // the ticket is printed as soon as it exists: a step after it (milestone, label, board) that fails leaves a ticket, and a second one must not follow
+        const ticket = outcome.kind === 'exit' ? createdTicket(outcome.stdout, key) : undefined
+        if (ticket === undefined) {
           // exit 2 is the creation rules saying no (rule 8, an unreadable rule file): nothing was created. Any other end without a number says nothing
           // about the issue: a call that was cut never said, and one that exited with another code can have created it and failed to read its number back
           if (outcome.kind === 'exit' && outcome.code === 2) throw new BoardError('create', { rules: true })
           throw new BoardError('create')
         }
-        return { ticket: Number(number), complete: !failedOutcome(outcome) }
-      } finally {
-        rmSync(dir, { recursive: true, force: true })
-      }
+        return { ticket, complete: !failedOutcome(outcome) }
+      })
     },
 
-    async edit(ticket, body) {
-      const outcome = await run(workflow, ['edit-ticket', String(ticket), '--body-file', '-'], WRITE_TIMEOUT_MS, body)
-      if (failedOutcome(outcome)) throw new BoardError('write')
+    async edit(ticket, body, read) {
+      if (key.style === 'number') {
+        const outcome = await run(workflow, ['edit-ticket', String(ticket), '--body-file', '-'], WRITE_TIMEOUT_MS, body)
+        if (failedOutcome(outcome)) throw new BoardError('write')
+        return
+      }
+      // A key tool rewrites a text only while it is still the one that was read: the revision it has now, if its body is the one the merge started from
+      const now = await run(adapterScript(), ['get-ticket', String(ticket), '--json'], WRITE_TIMEOUT_MS)
+      if (failedOutcome(now) || now.kind !== 'exit') throw new BoardError('search')
+      const held = parseHeld(now.stdout, ticket)
+      if (held === undefined) throw new BoardError('search')
+      if (held.locked) throw new BoardError('write', { locked: true })
+      if (held.body !== read) throw new BoardError('write', { changed: true })
+      const outcome = await withFile(body, (file) => run(workflow, ['edit-ticket', String(ticket), '--body-file', file, '--if-revision', held.revision], WRITE_TIMEOUT_MS))
+      if (!failedOutcome(outcome)) return
+      // exit 2 is a refusal before anything is sent: the ticket changed in between. Any other end does not say whether the text was written
+      throw new BoardError('write', outcome.kind === 'exit' && outcome.code === 2 ? { changed: true } : { uncertain: true })
     },
 
     async closeDuplicate(ticket, of, comment) {

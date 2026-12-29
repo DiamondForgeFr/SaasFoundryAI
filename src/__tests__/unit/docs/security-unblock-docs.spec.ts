@@ -32,7 +32,7 @@ const PAGES = [
     outcomes: '### The outcomes',
     answer: '### The answer',
     exitCodes: '### Exit codes',
-    usage: ['sf security unblock list --ticket <number> --fix <number> [--json]', 'sf security unblock verify --ticket <number> --fix <number> [--dry-run] [--json]'],
+    usage: ['sf security unblock list --ticket <ticket> --fix <number> [--json]', 'sf security unblock verify --ticket <ticket> --fix <number> [--dry-run] [--json]'],
     says: { neverMerges: /[Nn]either of them merges/, reRun: /re-running a run uses the same commit/, developerMerges: /the merge is the developer's/ }
   },
   {
@@ -44,7 +44,7 @@ const PAGES = [
     outcomes: '### Les résultats',
     answer: '### La réponse',
     exitCodes: '### Codes de sortie',
-    usage: ['sf security unblock list --ticket <numéro> --fix <numéro> [--json]', 'sf security unblock verify --ticket <numéro> --fix <numéro> [--dry-run] [--json]'],
+    usage: ['sf security unblock list --ticket <ticket> --fix <numéro> [--json]', 'sf security unblock verify --ticket <ticket> --fix <numéro> [--dry-run] [--json]'],
     says: { neverMerges: /[Aa]ucune des deux ne merge/, reRun: /relancer un run reprend le même commit/, developerMerges: /le merge revient au développeur/ }
   }
 ]

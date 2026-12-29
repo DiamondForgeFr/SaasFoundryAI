@@ -1,6 +1,7 @@
 import { BoardError, type TicketBoard } from './board'
 import { BLOCK_BEGIN, BLOCK_END, blocksOf, codeLines, UNBLOCK_BEGIN, UNBLOCK_END } from './body'
-import type { FoundTicket } from './found'
+import { showTicket } from '../../../workflow/ticket-key'
+import type { FoundTicket, TicketId } from './found'
 
 /**
  * One write into the ticket of a shared blocker, for `sf security ticket` (#1523) and `sf security unblock` (#1525): read the ticket as it is now, merge into
@@ -8,8 +9,9 @@ import type { FoundTicket } from './found'
  * meantime would lose it. The ticket is checked again before every write, and what is written is checked after it: a concurrent edit that landed over ours is
  * merged again, on top of what the ticket holds then, and the text a person wrote that is gone after the write is named in a warning.
  *
- * What stays open: no ticket tool writes a body on the condition that it is still the one that was read, so a text saved by someone else between the read and
- * the write is replaced. It is found out afterwards, from the history of the edits when the forge gives it (`warnLostEdits`), and named.
+ * What stays open: GitHub does not write a body on the condition that it is still the one that was read, so a text saved by someone else between the read and
+ * the write is replaced. It is found out afterwards, from the history of the edits when the forge gives it (`warnLostEdits`), and named. The adapter of a key
+ * tool reads the ticket again just before it writes and refuses when it changed (`changed`): the merge is then made again from what it holds.
  */
 
 /** How long after a write the ticket is read once more: a concurrent edit that read the old body saves after ours. */
@@ -18,7 +20,7 @@ export const SETTLE_MS = 2_000
 export const WRITE_ATTEMPTS = 3
 
 export interface TicketWrite<Added> {
-  number: number
+  number: TicketId
   /** The ticket as it was just read (`null`: there is none), when it is one to write to; throws when it is not. */
   accept(current: FoundTicket | null): FoundTicket
   /** The body to write, made from the body just read, whether anything is missing, and what the merge adds. Throws when the two cannot be merged. */
@@ -29,6 +31,10 @@ export interface TicketWrite<Added> {
   checkBack?(back: FoundTicket): void
   /** A body was saved. */
   saved?(): void
+  /** Nobody can say whether a body was saved. */
+  uncertain?(): void
+  /** What to throw when the tool cannot hold the merged body, or cannot write this ticket without destroying what a person put in it. Nothing was sent. */
+  refuse(reason: 'too-large' | 'locked'): Error
 }
 
 export interface WriteContext {
@@ -56,8 +62,18 @@ export async function writeTicket<Added>(write: TicketWrite<Added>, context: Wri
     const merged = write.merge(current.body)
     first ??= { added: merged.added }
     if (!merged.changed) return { ticket: current, added: first.added, wrote }
+    if ((await board.held(merged.body)) === null) throw write.refuse('too-large')
 
-    await board.edit(number, merged.body)
+    try {
+      await board.edit(number, merged.body, current.body)
+    } catch (error) {
+      if (!(error instanceof BoardError)) throw error
+      if (error.detail.locked === true) throw write.refuse('locked')
+      // somebody saved the ticket since it was read, and nothing was sent: what they wrote is read, and merged into
+      if (error.detail.changed === true) continue
+      if (error.detail.uncertain === true) write.uncertain?.()
+      throw error
+    }
     wrote = true
     write.saved?.()
     let back = await board.read(number, { edits: true })
@@ -73,7 +89,7 @@ export async function writeTicket<Added>(write: TicketWrite<Added>, context: Wri
     if (!write.holds(back.body)) continue
     const lines = linesOf(back.body)
     if (personsLines(current.body).some((line) => !lines.has(line.replace(/\r$/, '')))) {
-      warnings.push(`Text that was in #${number} when this run read it is no longer in it: another edit saved over this one. Check the ticket.`)
+      warnings.push(`Text that was in ${showTicket(number)} when this run read it is no longer in it: another edit saved over this one. Check the ticket.`)
     }
     return { ticket: back, added: first.added, wrote }
   }
@@ -102,7 +118,7 @@ export const sameBody = (a: string, b: string): boolean => a.replace(/\r\n/g, '\
  * first save of a ticket is recorded twice by the forge, the second entry holding the body it replaced with the time the ticket was created: that body is the
  * one this run read, so it holds no line of someone else's. Nothing is said when the forge gives no history.
  */
-function warnLostEdits(warnings: string[], number: number, read: FoundTicket, back: FoundTicket, written: string): void {
+function warnLostEdits(warnings: string[], number: TicketId, read: FoundTicket, back: FoundTicket, written: string): void {
   if (back.edits === null) return
   const before = linesOf(read.body)
   const after = linesOf(back.body)
@@ -112,6 +128,6 @@ function warnLostEdits(warnings: string[], number: number, read: FoundTicket, ba
     .sort((a, b) => a.at - b.at)[0]
   if (lost === undefined) return
   warnings.push(
-    `A text saved in #${number} at ${new Date(lost.at).toISOString()}, after this run read the ticket and before it wrote, was replaced by this write: look at the edit history of the ticket to restore it.`
+    `A text saved in ${showTicket(number)} at ${new Date(lost.at).toISOString()}, after this run read the ticket and before it wrote, was replaced by this write: look at the edit history of the ticket to restore it.`
   )
 }

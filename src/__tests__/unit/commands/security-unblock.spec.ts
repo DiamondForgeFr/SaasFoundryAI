@@ -111,6 +111,62 @@ describe('sf security unblock, the commands (#1525)', () => {
     expect(process.exitCode).toBe(0)
   })
 
+  describe('on a project whose tickets are keys (#1579)', () => {
+    const keyed = () => manifest({ security: { scan: harnessScanDeclaration() }, workflow: { tool: 'jira', ticketKey: { style: 'key', projectKey: 'PROJ' } } })
+    const FIX_OF_KEY = { headRef: 'fix/PROJ-41-patch', body: 'Resolves PROJ-41' }
+
+    it('takes the key, gives it back as text, and shows it as it is', async () => {
+      await keyed()
+      const made = await list({ ticket: 'PROJ-41', fix: '20', json: true }, fixture(state({ pulls: [fixPull(FIX_OF_KEY), blockedPull(12)] }), { board: { projectKey: 'PROJ' } }))
+      expect(JSON.parse(stdout)).toMatchObject({ securityUnblockVersion: 1, ticket: 'PROJ-41', fix: 20, outcome: 'ready', message: 'merge #20, it unblocks #12.' })
+      expect(made.gated).toEqual([['PROJ-41', 20]])
+    })
+
+    it('records in the ticket after the merge', async () => {
+      await keyed()
+      const world = state({
+        pulls: [fixPull({ ...FIX_OF_KEY, merged: true, mergeCommit: FIX_COMMIT }), blockedPull(12)],
+        runs: [redRun(12, { id: 1201, conclusion: 'success' })],
+        history: { [sha('2')]: [FIX_COMMIT], [DEVELOP]: [] }
+      })
+      const made = fixture(world, { board: { projectKey: 'PROJ' } })
+      await securityUnblockVerifyCommand({ ticket: 'PROJ-41', fix: '20' }, depsOf(made))
+      expect(output()).toContain('The record was written into PROJ-41.')
+      expect(made.ticket.body).toContain('| #12 | green | `222222222222` | 1201 | - |')
+    })
+
+    it.each([
+      ['cannot be written without destroying what a person put there', { locked: 'PROJ-41' }, 'refused', 'ticket-locked'],
+      ['holds as much as the tool takes', { maxHeld: 10 }, 'refused', 'record-too-large'],
+      ['may have been written or not', { editCut: true }, 'failed', 'ticket-write-failed']
+    ])('says why the record is not known to be in a ticket that %s', async (_what, board, outcome, reason) => {
+      await keyed()
+      const world = state({
+        pulls: [fixPull({ ...FIX_OF_KEY, merged: true, mergeCommit: FIX_COMMIT }), blockedPull(12)],
+        runs: [redRun(12, { id: 1201, conclusion: 'success' })],
+        history: { [sha('2')]: [FIX_COMMIT], [DEVELOP]: [] }
+      })
+      await securityUnblockVerifyCommand({ ticket: 'PROJ-41', fix: '20', json: true }, depsOf(fixture(world, { board: { projectKey: 'PROJ', ...board } })))
+      expect(JSON.parse(stdout)).toMatchObject({ outcome, reason, record: null })
+    })
+
+    it('does not take a fix that closes the pull request of the same number', async () => {
+      await keyed()
+      await list(
+        { ticket: 'PROJ-41', fix: '20', json: true },
+        fixture(state({ pulls: [fixPull({ headRef: 'fix/41-patch', body: 'Resolves #41' }), blockedPull(12)] }), { board: { projectKey: 'PROJ' } })
+      )
+      expect(JSON.parse(stdout)).toMatchObject({ outcome: 'refused', reason: 'not-the-fix' })
+    })
+
+    it.each(['41', '#41', 'proj-41', 'OTHER-41', 'PROJ-041'])('refuses %s as its ticket, and asks nothing', async (ticket) => {
+      await keyed()
+      const made = await list({ ticket, fix: '20', json: true })
+      expect(JSON.parse(stdout)).toEqual({ securityUnblockVersion: 1, error: expect.stringContaining('for example --ticket PROJ-123') })
+      expect([process.exitCode, made.board.calls, made.forge.calls]).toEqual([1, [], []])
+    })
+  })
+
   it('exits 2 when a rule says no, and 1 when a call failed', async () => {
     await manifest()
     await list({ ticket: '41', fix: '20', json: true }, fixture(state(), { body: 'No block here.' }))
