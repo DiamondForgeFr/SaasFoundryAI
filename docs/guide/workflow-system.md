@@ -171,9 +171,9 @@ $WORKFLOW get-ui-validation 42
 `--date` defaults to today. `get-ui-validation` prints the latest complete record as one line of JSON, and nothing when there is none. A comment that only quotes the marker, or that lacks one of its
 fields (the mockup, the approver and the date; or what was supplied and the date), is not a record.
 
-The guard fails open when the ticket's labels cannot be read (an offline `gh`, an expired token), like the nature guard, so that infrastructure trouble does not wedge the workflow. It fails closed
-when the ticket carries the marker and its record cannot be read: a read that failed is never taken for a ticket with no record. A workflow tool that has no marker and record commands (Linear, Notion)
-refuses them with exit code `2`.
+The guard also refuses the move when it cannot read the ticket's labels, or the record of a ticket that carries the marker (an offline `gh`, an expired token): a read that failed is never taken for a
+ticket with no marker, nor for one with no record. Nothing changes on the board: run the move again once the ticket can be read. The SRS, complexity and nature guards still let a failed read of the
+labels through. A workflow tool that has no marker and record commands (Linear, Notion) refuses them with exit code `2`.
 
 The refusal is lifted by `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1`, an [escape hatch](#escape-hatches) that is yours to apply, announced and recorded on the ticket like the others. The guard hook refuses
 an agent that sets it.

@@ -581,7 +581,7 @@ pas. Désormais :
 - une commande que l'adaptateur ne déclare pas (une commande de ticket, un jalon, un label, un marqueur ui, une commande de pull request) sort en `2`, pour elle seule, et dit que l'adaptateur ne
   l'implémente pas (`The 'jira' adapter does not implement milestones yet`) ;
 - une commande que l'adaptateur déclare et qui échoue, parce que vous êtes hors ligne ou que l'API a répondu une erreur, se comporte comme avant : les gardes interactives laissent passer, les chemins
-  privilégiés refusent ;
+  privilégiés refusent. Le [garde-fou de maquette UI](/fr/guide/workflow-system#le-garde-fou-de-maquette-ui) fait exception : il refuse l'entrée en relecture quand les labels sont illisibles ;
 - une commande que l'adaptateur déclare et à laquelle il **refuse de répondre** (code `2` : le projet n'est pas configuré comme il le lui faut, une correspondance qui ne tient pas par exemple) arrête
   le passage, ou la commande de pull request, et donne la raison. Il refuserait à chaque fois : laisser passer reviendrait à éteindre la garde. Il en va de même pour le jalon d'un ticket
   (`milestone of`) : `base-branch`, `create-pr`, `ticket-facts` et le passage à Done d'un ticket fusionné dans une ligne s'arrêtent. Seul `create-subtask` continue quand le jalon du parent est refusé

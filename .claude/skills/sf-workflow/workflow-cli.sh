@@ -314,7 +314,8 @@ create_through_rules() {
 #   - a command the adapter does not declare is refused with exit 2 and never sent to it, that command alone: `adapter_permits`
 #     in route_to_tool, and `require_adapter_commands` for the reads that sit behind a guard (below);
 #   - a command the adapter implements and that fails is a failed read, which behaves as it always did (the interactive guards
-#     let it through, the privileged paths refuse). The declaration is local, so being offline never turns into "no contract".
+#     let it through, but for the UI mockup guard, which refuses (#1633), and the privileged paths refuse). The declaration is
+#     local, so being offline never turns into "no contract".
 #
 # `workflow.tool: none` has no adapter and nothing to declare: it is left as it was.
 # One adapter predates the contract and is still installed in projects refreshed in part (a hand-edited copy kept beside its
@@ -894,6 +895,7 @@ refuse_drifted_sync() {
 # move through, as always, and this returns 0. A refused one (exit 2) is another thing: the adapter will not answer until the project is
 # fixed (a mapping that does not hold), so the guard would be off for good, in silence. It returns 1, with the refusal printed. A command
 # the adapter does not declare is no refusal of the adapter: `require_adapter_commands` answers for those.
+# The UI mockup guard asks it only for that refusal: it stops the move after a 0 too (#1633).
 let_unread_through() {
   local code=$1 ticket=$2 command=$3
   adapter_refused "$code" && adapter_declares "$WORKFLOW_TOOL" "$command" || return 0
@@ -1441,10 +1443,10 @@ check_nature_guard() {
 #
 # The guard fires on the move that hands the ticket to the developer: In review under Solo, Human testing
 # (and In review, for a ticket that skips it) on a workflow that declares Human testing. A ticket without the
-# marker is not read any further. It fails open when the labels cannot be read, like the nature guard (offline
-# or auth trouble never wedges the workflow), and closed when the label is there and the record cannot be read,
-# like the children guard: "no record" must never be read from a failure. Escape hatch:
-# SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1.
+# marker is not read any further. It fails closed when the labels cannot be read, unlike the SRS, complexity and
+# nature guards (#1633), and when the label is there and the record cannot be read, like the children guard:
+# neither "no marker" nor "no record" must be read from a failure. That wedges nobody who works offline: the move
+# itself needs the ticket tool. Escape hatch: SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1.
 
 is_review_handoff_target() {
   local target=$1
@@ -1466,8 +1468,14 @@ check_ui_mockup_guard() {
   is_review_handoff_target "$target" || return 0
 
   local raw
-  # fail-open on fetch error, not on a refusal of the adapter
-  raw=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || { let_unread_through "$?" "$ticket" get-labels; return $?; }
+  raw=$(route_to_tool "$WORKFLOW_TOOL" get-labels "$ticket" 2>/dev/null) || {
+    # Refused below either way: a refusal of the adapter is said as one, with its reason
+    let_unread_through "$?" "$ticket" get-labels || return 1
+    echo -e "${ERR_RED}✗ The labels of ticket ${TICKET_REF}${ticket} could not be read, so nothing says whether it needs a mockup validation ('ui' marker) — no status transition was made.${ERR_NC}" >&2
+    echo "  Retry once the ticket can be read." >&2
+    developer_hatch_line "UI mockup guard"
+    return 1
+  }
   echo "$raw" | grep -qix 'ui' || return 0
 
   # An adapter that declares no ui capability keeps no record: a ticket that needs one is refused, not let through (#1578)

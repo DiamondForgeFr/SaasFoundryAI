@@ -176,9 +176,10 @@ $WORKFLOW get-ui-validation 42
 `--date` vaut la date du jour par défaut. `get-ui-validation` affiche l'enregistrement complet le plus récent sur une seule ligne de JSON, et rien quand il n'y en a pas. Un commentaire qui ne fait que
 citer le marqueur, ou auquel manque un champ (la maquette, l'approbateur et la date ; ou ce qui a été fourni et la date), n'est pas un enregistrement.
 
-Le garde-fou laisse passer quand les labels du ticket sont illisibles (un `gh` hors ligne, un jeton expiré), comme le garde-fou de nature, pour qu'un incident d'infrastructure ne bloque pas le
-workflow. Il refuse quand le ticket porte le marqueur et que son enregistrement est illisible : une lecture en échec n'est jamais prise pour un ticket sans enregistrement. Un outil de workflow qui n'a
-pas les commandes du marqueur et de l'enregistrement (Linear, Notion) les refuse avec le code de sortie `2`.
+Le garde-fou refuse aussi le passage quand il ne peut pas lire les labels du ticket, ou l'enregistrement d'un ticket qui porte le marqueur (un `gh` hors ligne, un jeton expiré) : une lecture en échec
+n'est jamais prise pour un ticket sans marqueur, ni pour un ticket sans enregistrement. Rien ne change sur le board : relancez le passage dès que le ticket est lisible. Les garde-fous SRS, de
+complexité et de nature laissent toujours passer une lecture des labels en échec. Un outil de workflow qui n'a pas les commandes du marqueur et de l'enregistrement (Linear, Notion) les refuse avec le
+code de sortie `2`.
 
 Le refus est levé par `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1`, une [échappatoire](#echappatoires) qui vous revient, annoncée et consignée sur le ticket comme les autres. Le hook de garde refuse l'agent
 qui l'active.
