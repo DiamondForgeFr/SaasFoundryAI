@@ -84,9 +84,9 @@ function projectWith(workflow: Record<string, unknown> = {}, rest: Record<string
   writeFileSync(file('commitlint.config.mjs'), readFileSync(SHIPPED_COMMITLINT_CONFIG, 'utf8'))
 }
 
-/** Answers by the name of the question. The type for sf-task is the one of the French template: its name tells nothing. */
+/** Answers by the name of the question. The type for sf-task is the one of the French template: its name tells nothing. The last one is on the job of pull requests. */
 function answering(answers: Record<string, unknown> = {}): void {
-  const given: Record<string, unknown> = { create: 'PROJ', id: '10112', ...answers }
+  const given: Record<string, unknown> = { create: 'PROJ', id: '10112', prListener: false, ...answers }
   mockedPrompt.mockImplementation(async ([question]: Question[]) => {
     questions.push(question)
     if (!(question.name in given)) throw new Error(`no answer for ${question.name}`)
@@ -218,12 +218,12 @@ describe('a person who says yes', () => {
 
   it('is asked for a type only when its name does not tell, and never for a spike', async () => {
     await use(newSite())
-    expect(questions.map(({ name }) => name)).toEqual(['create', 'id'])
+    expect(questions.map(({ name }) => name)).toEqual(['create', 'id', 'prListener'])
     expect(questions[1].message).toContain('sf-task')
 
     projectWith()
     expect(await use(siteWithTask('Task'))).toBe(0)
-    expect(questions.map(({ name }) => name)).toEqual(['create'])
+    expect(questions.map(({ name }) => name)).toEqual(['create', 'prListener'])
     expect(saved().workflow?.jira?.types['sf-task']).toEqual({ id: '10112' })
   })
 
@@ -238,7 +238,7 @@ describe('a person who says yes', () => {
   // #1632 — the selected entry, and still a question: a French name is not taken in silence
   it('confirms the type a French name proposes, and reads what it is for', async () => {
     expect(await use(siteWithTask('Tâche'))).toBe(0)
-    expect(questions.map(({ name }) => name)).toEqual(['create', 'id'])
+    expect(questions.map(({ name }) => name)).toEqual(['create', 'id', 'prListener'])
     expect(questions[1]).toMatchObject({ default: '10112', message: 'Jira issue type for sf-task (proposed: the selected one) - Delivers a technical action (refactor, infra, tooling):' })
     expect(saved().workflow?.jira?.types['sf-task']).toEqual({ id: '10112' })
   })
@@ -246,7 +246,7 @@ describe('a person who says yes', () => {
   it('gives what the options do not, the setup account apart from the daily one', async () => {
     answering({ origin: 'create', projectKey: 'PROJ', projectName: NAME, account: 'admin' })
     expect(await use(newSite(), ['solo'])).toBe(0)
-    expect(questions.map(({ name }) => name)).toEqual(['origin', 'projectKey', 'projectName', 'account', 'create', 'id'])
+    expect(questions.map(({ name }) => name)).toEqual(['origin', 'projectKey', 'projectName', 'account', 'create', 'id', 'prListener'])
     const [, key, , account] = questions
     for (const refusedKey of ['P', 'PROJ_1', 'proj', 'ABCDEFGHIJK']) expect(key.validate!(refusedKey)).not.toBe(true)
     for (const refusedAccount of ['acme', 'ACME', 'me@example.org', '-x', '']) expect(account.validate!(refusedAccount)).not.toBe(true)
@@ -599,6 +599,25 @@ describe('Ctrl-C on a real terminal', () => {
     expect(output).toContain(MAP)
     expect(saved().workflow).not.toHaveProperty('jira')
     expect(site.world.projects[0].trashed).toBe(false)
+  })
+
+  /** Once the workflow is written, the job of pull requests (#1582). Anything but a typed yes installs nothing, and the workflow stays. */
+  it.each([
+    ['y', 'y\r', 'exit 0', 'gh secret set ATLASSIAN_API_TOKEN'],
+    ['the Enter key', '\r', 'exit 0', 'No job installed'],
+    ['Ctrl-D', '\u0004', 'exit 0', 'No job installed'],
+    ['Ctrl-C', '\u0003', 'signal 2', 'The workflow is applied, and no job that moves the tickets was installed.']
+  ])('%s at the question on the job of pull requests', async (name, keys, end, says) => {
+    const output = await session(newSite(), [
+      ['Create this project in Jira?', 'PROJ\r'],
+      ['sf-task', '\u001b[B\r'],
+      ['Install the job', keys]
+    ])
+    expect(output).toContain('Anybody who can push a branch there can read it.')
+    expect(output).toContain(says)
+    expect(output.trimEnd().split('\n').pop()).toBe(end)
+    expect(saved().workflow).toHaveProperty('jira')
+    expect(existsSync(file('.github/workflows/pr-review-sync.yml'))).toBe(name === 'y')
   })
 
   it('twice: the adapter is killed, and a project may be there', async () => {

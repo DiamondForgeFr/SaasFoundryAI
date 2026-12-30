@@ -180,12 +180,11 @@ On a workflow whose tool is Jira, `sf workflow use <template>` also maps the wor
 In a monorepo, the copy of the skill and of the adapter that each app holds follows too. Leaving Jira for GitHub Projects updates the same files, and a run that could not finish is finished by the
 next one. The Jira adapter stays in `.claude/skills/sf-tool-jira`, and you can delete it.
 
-On a project whose harness SaaSFoundryAI manages, the commands of the Jira adapter that only read are added to the permissions of `.claude/settings.json`; the ones that write still ask. Leaving GitHub
-Projects, the command names `.github/workflows/pr-review-sync.yml` when it is there: that job only moves tickets on GitHub Projects, so it would fail on each pull request. Delete the file yourself;
-the command never does.
+On a project whose harness SaaSFoundryAI manages, the commands of the Jira adapter that only read are added to the permissions of `.claude/settings.json`; the ones that write still ask.
 
 | Option                | Effect                                                                                                                       |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--pr-listener`       | Installs [the job that follows pull requests](#the-job-that-follows-pull-requests), and asks nothing about it.               |
 | `--project-key <KEY>` | The key of the Jira project. It replaces the one of the manifest, and the mapping of the former project is then left aside.  |
 | `--mapping <file>`    | A JSON file that holds the `workflow.jira` block: `statuses`, `types` and `subtaskType`. Nothing is asked about the mapping. |
 
@@ -194,11 +193,32 @@ choices for each empty id and the command to run on stderr, and writes nothing. 
 
 The command exits `0` when the workflow is applied, `2` when something is missing, refused or not confirmed or when a check fails, and `1` when Jira could not be checked (no credentials, a refused
 token, no network) or when the options are wrong. It also exits `1` when step 5 failed: the mapping is written by then, and the output names what is left. An app folder that is itself a link leaves
-`0`, as an absent one does, since it belongs to another checkout; a link inside an app is a failure. `--project-url` and `--create-board` are refused for Jira, and the two options above for any other
+`0`, as an absent one does, since it belongs to another checkout; a link inside an app is a failure. `--project-url` and `--create-board` are refused for Jira, and the options above for any other
 tool.
 
 The command never asks for the Jira site, the email or the token, and writes none of them. The adapter reads them from the environment, the OS keychain, the entry of `sf tools add atlassian` or an
 ignored `.env`: see [Connecting to Jira](/skills/tool-skills#connecting-to-jira).
+
+### The job that follows pull requests
+
+Once a workflow on Jira is written, the command asks, on a terminal, whether pull requests should move the tickets by themselves. The answer is No unless you type yes: the job needs a Jira token in
+the secrets of GitHub, which anybody who can push a branch can read. Read [Pull requests that move tickets](/skills/tool-skills#pull-requests-that-move-tickets) before you answer; it says which token
+to take and what to turn off in Jira.
+
+The job is `.github/workflows/pr-review-sync.yml`, in each repository of the project:
+
+| The file today                         | You answer Yes, or give `--pr-listener`                | You answer No                        | No terminal, no option                  |
+| -------------------------------------- | ------------------------------------------------------ | ------------------------------------ | --------------------------------------- |
+| None                                   | Written                                                | Nothing                              | Nothing: one line names `--pr-listener` |
+| The one of GitHub Projects, as shipped | Replaced by the one of Jira                            | Removed, since it would fail on Jira | Kept, with a warning                    |
+| One you edited                         | Kept, with the one of Jira in `<file>.saasfoundry.new` | Kept, with a warning                 | Kept, with a warning                    |
+| The one of Jira                        | Kept. The question is not put again                    |                                      | Kept                                    |
+
+A No is recorded nowhere, so the next run asks again. Ctrl-D is a No, and Ctrl-C stops at the question: the workflow is applied in both cases. When the job was asked for and could not be written, the
+command names the file and exits `1`. A coding agent passes `--pr-listener` only when the developer said yes.
+
+Back on GitHub Projects, a repository gets the job of GitHub Projects in place of the one of Jira, under the same rules, and nothing is asked. A project already on GitHub Projects that deleted its job
+does not get it back. `sf new` on a Jira workflow installs no job and does not ask: run `sf workflow use <template> --pr-listener` in the project.
 
 ### Creating the Jira project (`use --create-project`)
 

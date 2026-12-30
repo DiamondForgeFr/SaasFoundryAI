@@ -37,7 +37,6 @@ import {
 } from '../utils/workflow-board'
 import { isRealFolder, refreshToolFiles, tracesOfJira } from '../installers/workflow-tool-files'
 import { claudeSettingsRoots, logHarnessSettings, syncHarnessSettings } from '../harness/harness-settings'
-import { REVIEW_LISTENER_PATH } from '../installers/harness.migrations'
 import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { getRemoteUrl } from '../utils/git-info'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
@@ -55,8 +54,9 @@ import { readCiPlacement } from '../ci/placement'
 import { prReadyGateSummary, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { localPlatformOf, readRepositoryFacts } from '../ci/repo-context'
 import { NOTHING_IN_FOLDER, type JiraSetup, type JiraUseOptions } from './workflow-jira'
-import { setUpJira } from './workflow-jira-create'
+import { personThere, setUpJira } from './workflow-jira-create'
 import { workflowLine } from './workflow-line'
+import { formerTools, settleJiraListener, settleOtherListener } from './workflow-review-listener'
 import { reportTicketKeyChange, reportTicketKeyRefusal, setTicketKeyCommand } from './workflow-ticket-key'
 import { MOLTEN_PROJECT_FILE } from '../molten-pipeline'
 import { workflowStatusNames } from '../status/render'
@@ -160,6 +160,7 @@ function showUsage() {
   console.log('      [--project-key <KEY>] [--mapping <file>]  Jira: the project, and which status and issue type stand for each one (exit 0, 2 refused, 1 not checked)')
   console.log('      --create-project [--project-key <KEY>] [--project-name <name>] [--account <setup account>]  Jira: create the project, then map it; asks, on a terminal only')
   console.log('      --create-project … --dry-run  Show what a creation would send, and create nothing')
+  console.log('      [--pr-listener]  Jira: install the job that moves tickets on pull request events; it needs a Jira token in the GitHub secrets')
   console.log('  set-working-branch <branch> Change the working branch')
   console.log('  set-pr-target-branch <branch> Change the branch pull requests target')
   console.log('  set-local-ci <context...>   Record the commit statuses that must be green before review (local CI gate)')
@@ -254,17 +255,20 @@ interface UseOptions {
   projectUrl?: string
   createBoard: boolean
   jira: JiraUseOptions
+  /** Installs the job that moves Jira tickets on pull request events (#1582). */
+  prListener: boolean
 }
 
 const USE_USAGE = [
   'Usage: sf workflow use <template-name> [--project-url <url> | --create-board]',
   '       sf workflow use <template-name> [--project-key <KEY>] [--mapping <file>]   (Jira)',
-  '       sf workflow use <template-name> --create-project [--project-key <KEY>] [--project-name <name>] [--account <setup account>] [--dry-run]   (Jira)\n'
+  '       sf workflow use <template-name> --create-project [--project-key <KEY>] [--project-name <name>] [--account <setup account>] [--dry-run]   (Jira)',
+  '       Add --pr-listener to install the job that moves tickets on pull request events. It needs a Jira token in the GitHub secrets.   (Jira)\n'
 ].join('\n')
 
 /** The options of `USE_USAGE`; any other flag is refused rather than ignored. */
 export function parseUseArgs(args: string[]): UseOptions {
-  const options: UseOptions = { createBoard: false, jira: {} }
+  const options: UseOptions = { createBoard: false, jira: {}, prListener: false }
   const withValue = new Map<string, { needs: string; set: (value: string) => void }>([
     ['--project-url', { needs: 'the board URL', set: (value) => void (options.projectUrl = value) }],
     ['--project-key', { needs: 'the key of the Jira project', set: (value) => void (options.jira.projectKey = value) }],
@@ -284,6 +288,8 @@ export function parseUseArgs(args: string[]): UseOptions {
       options.createBoard = true
     } else if (arg === '--create-project') {
       options.jira.create = true
+    } else if (arg === '--pr-listener') {
+      options.prListener = true
     } else if (arg === '--dry-run') {
       options.jira.dryRun = true
     } else if (arg.startsWith('-')) {
@@ -373,6 +379,10 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
     console.error(chalk.red(`\n❌ --project-key and --mapping set up a Jira project, and this workflow uses ${template.tool}.\n`))
     process.exit(1)
   }
+  if (template.tool !== 'jira' && options.prListener) {
+    console.error(chalk.red(`\n❌ --pr-listener installs the job that moves Jira tickets, and this workflow uses ${template.tool === 'none' ? 'no ticket tool' : template.tool}.\n`))
+    process.exit(1)
+  }
   const projectUrl = await resolveUseBoard(manifest, template, options)
   // A template recorded before Jira had types to map declares none (#1577)
   const appliedTemplate = template.tool === 'jira' ? { ...template, issueTypes: template.issueTypes ?? DEFAULT_ISSUE_TYPES } : template
@@ -392,9 +402,29 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
   // Said, with its exit code, by the setup: nothing is written
   if (appliedTemplate.tool === 'jira' && jiraSetup === undefined) return
 
-  const write = (recorded?: () => void): Promise<boolean> => writeTemplate({ manifest, appliedTemplate, templateName, jiraSetup, applyTemplate: applyTemplateWith(jiraSetup), recorded })
+  let applied = false
+  const write = async (recorded?: () => void): Promise<boolean> =>
+    (applied = await writeTemplate({ manifest, appliedTemplate, templateName, jiraSetup, applyTemplate: applyTemplateWith(jiraSetup), recorded }))
   if (jiraSetup?.created) await jiraSetup.created.record(write)
   else await write()
+
+  // Last, so that the secrets to set end the output
+  if (applied && appliedTemplate.tool === 'jira') {
+    await settlingListener(async () =>
+      settleJiraListener({ root: process.cwd(), manifest: (await readManifest(process.cwd()))!, templateName, requested: options.prListener, personThere: personThere() })
+    )
+  }
+}
+
+/** The workflow is written by now: a listener that cannot be is one thing left to do, with exit 1. */
+async function settlingListener(settle: () => Promise<void>): Promise<void> {
+  try {
+    await settle()
+  } catch (error) {
+    console.error(chalk.red(`\n❌ The workflow is applied, but the job that moves tickets on pull request events is not settled: ${error instanceof Error ? error.message : String(error)}`))
+    console.error('   Once that is fixed, run the command again.\n')
+    process.exitCode = 1
+  }
 }
 
 interface TemplateWrite {
@@ -414,6 +444,7 @@ async function writeTemplate({ manifest, appliedTemplate, templateName, jiraSetu
   // The root leaves Jira once, and an app that could not follow then does on a later run
   const traces = appliedTemplate.tool === 'jira' ? undefined : await tracesOfJira(process.cwd(), manifest)
   const leavesJira = traces !== undefined && (manifest.workflow?.tool === 'jira' || traces.manifests)
+  const former = traces === undefined ? new Map<string, string | undefined>() : await formerTools(process.cwd(), manifest)
   // The tickets become GitHub issues, or Jira keys (#1575, #1577): commitlint and the files that show a commit follow in the same write. A project that leaves
   // Jira for no tool keeps its key, and goes the same way: the apps of a multirepo project follow
   const declared = readTicketKey(manifest)
@@ -462,8 +493,7 @@ async function writeTemplate({ manifest, appliedTemplate, templateName, jiraSetu
     for (const root of await claudeSettingsRoots(process.cwd(), appliedManifest)) {
       if (await isRealFolder(process.cwd(), root)) logHarnessSettings([await syncHarnessSettings(process.cwd(), root, { tool: 'jira' })])
     }
-    await warnOfReviewListeners(process.cwd(), appliedManifest)
-  }
+  } else await settlingListener(() => settleOtherListener(process.cwd(), appliedManifest, former, leavesJira || traces?.files === true))
 
   // Align the GitHub Project board with the new status set (best-effort).
   if (appliedManifest.workflow?.tool === 'github-projects' && appliedManifest.workflow.projectUrl && appliedManifest.workflow.statuses?.length) {
@@ -483,21 +513,6 @@ async function writeTemplate({ manifest, appliedTemplate, templateName, jiraSetu
 }
 
 type ManifestWorkflow = NonNullable<SaaSFoundryManifest['workflow']>
-
-/**
- * The job that moves a ticket when its pull request goes to review or is merged reads the ticket tool, and signs in to GitHub alone (#1578): on a Jira project it
- * fails on each pull request. The file is the project's own, so it is named and left.
- */
-async function warnOfReviewListeners(root: string, applied: SaaSFoundryManifest): Promise<void> {
-  const apps = applied.structure === 'multirepo' ? ['api', 'web'].map((name) => `apps/${applied.projectName}-${name}/`) : []
-  for (const folder of ['', ...apps]) {
-    const file = `${folder}${REVIEW_LISTENER_PATH}`
-    if (!(await pathExists(path.join(root, file)))) continue
-    console.log(
-      chalk.yellow(`⚠️  ${file} moves tickets on GitHub Projects only, and does not sign in to Jira: it will fail on each pull request. Remove that file yourself; this command deletes nothing.`)
-    )
-  }
-}
 
 /**
  * The adapter of the root and the workflow files of each app, on the way to Jira or back (#1577). False when an app or a file does not follow yet: the developer
@@ -533,7 +548,8 @@ export async function switchWorkflowSkill(targetPath: string, previous: Manifest
     projectUrl: applied.workflow?.projectUrl,
     baselines: applied.fileHashes,
     injectSection: hadWorkflow ? await hasWorkflowSection(targetPath) : true,
-    depositListener: previous?.tool !== 'github-projects'
+    // From Jira, `settleOtherListener` does it: a Jira listener may be there
+    depositListener: previous?.tool !== 'github-projects' && previous?.tool !== 'jira'
   })
   const prefix = `${WORKFLOW_SKILL_DIR}/`
   if (Object.keys(applied.fileHashes ?? {}).some((file) => file.startsWith(prefix))) {

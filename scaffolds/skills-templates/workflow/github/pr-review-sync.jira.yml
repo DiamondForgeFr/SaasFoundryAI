@@ -1,0 +1,68 @@
+name: Sync PR review status
+
+# The listener of a project whose tickets are in Jira (#1582). Its events, its job condition and its
+# checkout are those of pr-review-sync.yml, the GitHub Projects one: a test compares the two files.
+# It needs a Jira token in the Actions secrets of this repository, which anybody who can push a branch
+# here can read: take a scoped token of an account limited to the project. A team that wants no Jira
+# token in GitHub deletes this file and moves its tickets with `workflow-cli.sh update-status`.
+
+on:
+  # A pull request opened ready for review never emits ready_for_review (#876);
+  # a merge into the PR target moves the ticket to Done (#845).
+  pull_request:
+    types: [opened, reopened, ready_for_review, closed]
+
+# Every permission that is not named here is none. The GitHub token only reads the pull request.
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: pr-review-sync-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  sync-review:
+    # Branches of this repository only: a pull request of a fork or of Dependabot gets no
+    # Actions secret, so its ticket is moved by hand.
+    if:
+      github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event.action == 'closed' &&
+      github.event.pull_request.merged == true || github.event.action != 'closed' && github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # github.sha is the pull request merged into its target (#808). Once merged,
+      # merge_commit_sha is the commit the target branch received.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || github.sha }}
+          persist-credentials: false
+      - name: Sync the linked ticket through the guarded workflow
+        # The secrets are given to this step and to no other: never move them to the job.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATLASSIAN_SITE: ${{ secrets.ATLASSIAN_SITE }}
+          ATLASSIAN_EMAIL: ${{ secrets.ATLASSIAN_EMAIL }}
+          ATLASSIAN_API_TOKEN: ${{ secrets.ATLASSIAN_API_TOKEN }}
+          ATLASSIAN_CLOUD_ID: ${{ secrets.ATLASSIAN_CLOUD_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          TARGET_STATUS: ${{ github.event.action == 'closed' && 'Done' || 'In review' }}
+        shell: bash
+        run: |
+          missing=""
+          if [[ -z "$ATLASSIAN_EMAIL" ]]; then missing="$missing ATLASSIAN_EMAIL,"; fi
+          if [[ -z "$ATLASSIAN_API_TOKEN" ]]; then missing="$missing ATLASSIAN_API_TOKEN,"; fi
+          if [[ -z "$ATLASSIAN_CLOUD_ID" && -z "$ATLASSIAN_SITE" ]]; then
+            missing="$missing ATLASSIAN_CLOUD_ID for a scoped token or ATLASSIAN_SITE for a classic one,"
+          fi
+          if [[ -n "$missing" ]]; then
+            echo "::error::These Actions secrets are not set:${missing%,}. No ticket moved. Set each with 'gh secret set <NAME>', then run this job again. To do without a Jira token in GitHub, delete this workflow and move the tickets with 'workflow-cli.sh update-status'."
+            exit 1
+          fi
+          code=0
+          bash .claude/skills/sf-workflow/workflow-cli.sh sync-pr-review "$PR_NUMBER" || code=$?
+          if [[ "$code" -ne 0 ]]; then
+            echo "::error::The ticket of pull request #$PR_NUMBER may not have moved: the lines above say why. Once that is settled, run this job again, or run: workflow-cli.sh update-status <ticket> \"$TARGET_STATUS\""
+          fi
+          exit "$code"

@@ -3,6 +3,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'f
 import path from 'path'
 import { promisify } from 'util'
 
+import { load } from 'js-yaml'
+
 jest.mock('ora', () => () => {
   const spinner: Record<string, unknown> = { text: '', succeed: jest.fn(), fail: jest.fn(), stop: jest.fn() }
   spinner.start = jest.fn(() => spinner)
@@ -11,7 +13,7 @@ jest.mock('ora', () => () => {
 
 import { execFileSync } from '../helpers/bounded-child'
 import { generateProject, saveTemplate } from '../helpers/generated-project'
-import { allowComments, allowMoves, buildSandbox, expectNoPrivate, manifestOf, removeSandbox, type Sandbox, seen, serveSite, type Site, siteOf } from '../helpers/jira-site-stub'
+import { allowComments, allowMoves, buildSandbox, CLASSIC, expectNoPrivate, manifestOf, removeSandbox, type Sandbox, seen, serveSite, type Site, siteOf } from '../helpers/jira-site-stub'
 import { sandboxGitEnv } from '../helpers/pushed-git-sandbox'
 
 /**
@@ -27,6 +29,7 @@ const REPO = 'FakeOrg/FakeRepo'
 const TICKET = 'PROJ-12'
 const BRANCH = `feature/${TICKET}-sample`
 const SCRIPT = '.claude/skills/sf-workflow/workflow-cli.sh'
+const LISTENER = '.github/workflows/pr-review-sync.yml'
 const MAPPING = manifestOf('solo').workflow.jira!
 const DELIVERY = { number: 100, title: `[${TICKET}] Sample`, headRefName: BRANCH, baseRefName: 'develop', body: `Resolves ${TICKET}`, isCrossRepository: false, closingIssuesReferences: [] }
 
@@ -126,6 +129,35 @@ function pullRequest(git: (...args: string[]) => string, merged: boolean): Recor
   return { GITHUB_REPOSITORY: REPO, GITHUB_EVENT_PATH: path.join(s.dir, 'event.json') }
 }
 
+/**
+ * Runs the sync step of the listener the project holds, as GitHub does: its script from the YAML, in the shell GitHub gives it, with the values its `env` asks
+ * for and nothing else of ours. An expression this does not know fails the test.
+ */
+async function listen(folder: string, event: Record<string, string>): Promise<Run> {
+  const { jobs } = load(readFileSync(at(folder, LISTENER), 'utf8')) as { jobs: { 'sync-review': { steps: { env?: Record<string, string>; run?: string }[] } } }
+  const { env: declared = {}, run = '' } = jobs['sync-review'].steps[1]
+  const { action, number } = JSON.parse(readFileSync(event.GITHUB_EVENT_PATH, 'utf8')) as { action: string; number: number }
+  const values: Record<string, string> = {
+    'github.token': 'gh-token',
+    'github.event.pull_request.number': String(number),
+    "github.event.action == 'closed' && 'Done' || 'In review'": action === 'closed' ? 'Done' : 'In review',
+    // A secret that is not set is an empty text
+    'secrets.ATLASSIAN_CLOUD_ID': '',
+    ...Object.fromEntries(Object.entries(CLASSIC).map(([name, value]) => [`secrets.${name}`, value]))
+  }
+  const env = Object.fromEntries(
+    Object.entries(declared).map(([name, expression]) => {
+      const inner = /^\$\{\{ (.*) \}\}$/.exec(expression)?.[1] ?? ''
+      expect(Object.keys(values)).toContain(inner)
+      return [name, values[inner]]
+    })
+  )
+  const unset = Object.fromEntries(Object.keys(CLASSIC).map((name) => [name, '']))
+  const step = path.join(s.dir, 'step.sh')
+  writeFileSync(step, run)
+  return start('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', step], folder, { ...unset, ...event, ...env })
+}
+
 async function project(structure: 'cli' | 'monorepo' | 'multirepo'): Promise<void> {
   if (structure !== 'cli') return generateProject(s.dir, s.project, structure)
   const { statuses, issueTypes } = manifestOf('solo').workflow
@@ -149,7 +181,11 @@ describe.each([
     chmodSync(path.join(s.bin, 'gh'), 0o755)
     writeFileSync(path.join(s.dir, 'gh.json'), JSON.stringify({ prs: [], rules: [] }))
 
-    const used = await sf('workflow', 'use', 'with-jira', '--project-key', 'PROJ', '--mapping', path.join(home, 'mapping.json'))
+    const listened = followed === 'by the syncs' ? ['--pr-listener'] : []
+    const used = await sf('workflow', 'use', 'with-jira', '--project-key', 'PROJ', '--mapping', path.join(home, 'mapping.json'), ...listened)
+    // A generated project keeps the job of GitHub Projects it came with, unless the option was given
+    const job = existsSync(at(folder, LISTENER)) ? readFileSync(at(folder, LISTENER), 'utf8') : ''
+    expect(job.includes('secrets.ATLASSIAN_API_TOKEN')).toBe(listened.length > 0)
     expect(used.text).toContain('✅ Workflow template "with-jira" applied')
     expect(used.code).toBe(0)
     const checks = JSON.parse((await sf('status', '--json', '--no-network')).stdout).preconditions as { name: string; status: string }[]
@@ -197,8 +233,17 @@ describe.each([
       const event = pullRequest(git, merged)
       if (followed === 'by hand') await move(target, status)
       else {
-        const synced = await cli(['sync-pr-review', '100'], event)
+        // The step of the job itself, as the project got it. A token Jira refuses moves nothing, and the run says how to finish
+        const before = held()
+        site.answers = { 'GET /rest/api/3/issue/': { status: 401, body: {} } }
+        const failed = await listen(folder, event)
+        site.answers = {}
+        expect([failed.code === 0, held()]).toEqual([false, before])
+        expect(failed.text).toContain(`::error::The ticket of pull request #100 may not have moved`)
+        expect(failed.text).toContain(`update-status <ticket> "${target}"`)
+        const synced = await listen(folder, event)
         expect([synced.code, held(), synced.code === 0 ? '' : synced.text]).toEqual([0, [MAPPING.statuses[status].id, status], ''])
+        for (const run of [failed, synced]) expect(run.text).not.toMatch(/Sample ticket|gh-token/)
       }
     }
     const done = await cli(['next', TICKET])

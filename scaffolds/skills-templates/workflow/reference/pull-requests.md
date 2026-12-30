@@ -44,15 +44,16 @@ read content instead: ancestry, then patch identity (`git cherry`). A guard refu
 
 ## The review listener
 
-For GitHub Projects, `.github/workflows/pr-review-sync.yml` listens to `ready_for_review` (and to `opened` / `reopened` for a pull request that is not a draft) and calls
-`workflow-cli.sh sync-pr-review <PR>`. The button is the developer's approval to enter review; the job still enforces the workflow guards.
+`.github/workflows/pr-review-sync.yml` listens to `ready_for_review` (and to `opened` / `reopened` when it is not a draft) and calls `workflow-cli.sh sync-pr-review <PR>`. The button is the
+developer's approval to enter review; the guards still run.
 
 - A click before the ticket awaits review (in AI testing with Human testing required, or earlier) moves nothing and leaves a notice, not a failing check.
 - A pull request merged into the PR target or a line moves its ticket to Done through the guards (closing the issue, rolling an Epic up); a ticket not yet In Review stays put.
 - The PR must close the ticket named by its configured feature/fix branch convention, and closes the others it resolves the same way. Fork and Dependabot PRs are skipped.
-- Set the Actions secret `SF_PROJECTS_TOKEN` with access to the repository and write access to the organization Project (a dedicated token with `repo` and `project` scopes): the default `GITHUB_TOKEN`
-  cannot reach Projects. Never put credentials in the manifest or a PR.
+- GitHub Projects: set the Actions secret `SF_PROJECTS_TOKEN` (a dedicated token, scopes `repo` and `project`, write access to the organization Project): the default `GITHUB_TOKEN` cannot reach
+  Projects. Never put credentials in the manifest or a PR.
+- Jira: only if the developer agrees to a Jira token in the Actions secrets, which anybody who can push reads: `sf workflow use <template> --pr-listener`.
 - It runs on `pull_request` (GitHub blocks `pull_request_target` in public repositories) with the PR merged into its target: write access is the trust boundary, and a conflicting PR runs nothing.
-  Commit it to the default branch first: clicks made before installation are not processed. A run that failed for missing credentials can be rerun.
+  Commit it to the default branch first: earlier clicks are not processed. A run that lacked credentials can be rerun.
 - `installWorkflowSkill` keeps an existing listener; `sf update` replaces an unedited one, or writes `pr-review-sync.yml.saasfoundry.new`. A skill refresh updates neither external CI configuration nor
   custom push hooks: draft PRs skip test and build CI, and the ready PR runs full CI.

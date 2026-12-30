@@ -103,7 +103,7 @@ async function placeAdapter(root: string, tool: AdapterTool, baselines: Hashes, 
 }
 
 /** One app: rendered in a folder of its own first, so that nothing of the app is replaced before it is compared. */
-async function refreshApp(root: string, app: string, ownRepository: boolean, workflow: WorkflowConfig & { tool: AdapterTool }, baselines: Hashes, result: ToolFilesResult): Promise<void> {
+async function refreshApp(root: string, app: string, workflow: WorkflowConfig & { tool: AdapterTool }, baselines: Hashes, result: ToolFilesResult): Promise<void> {
   const folder = join(root, app)
   const own: Hashes = Object.fromEntries(
     Object.entries(baselines)
@@ -112,7 +112,7 @@ async function refreshApp(root: string, app: string, ownRepository: boolean, wor
   )
   const staging = await mkdtemp(join(tmpdir(), 'sf-workflow-app-'))
   try {
-    await installWorkflowSkill({ targetPath: staging, workflow, injectSection: false })
+    await installWorkflowSkill({ targetPath: staging, workflow, injectSection: false, depositListener: false })
     await installToolSkill({ targetPath: staging, tool: workflow.tool })
     const files = await listFiles(staging)
     const skills = files.filter((file) => file.startsWith('.claude/'))
@@ -122,9 +122,6 @@ async function refreshApp(root: string, app: string, ownRepository: boolean, wor
     // Only once the new documents are there: an app that stops above keeps those it had
     const retired = await retireStatusDocs(resolve(skillsTemplatesPath, 'workflow'), join(folder, WORKFLOW_SKILL_DIR, 'statuses'), docs, own)
     result.setAside.push(...retired.kept.map(({ keptAs }) => posix.join(app, keptAs)))
-    // The review listener of GitHub belongs to the project once it is there. GitHub reads it at the top of a repository only
-    for (const file of files.filter((name) => ownRepository && !skills.includes(name)))
-      if ((await bytesOf(join(folder, file))) === undefined) await place(staging, [file], root, app, baselines, result)
   } finally {
     await rm(staging, { recursive: true, force: true })
   }
@@ -174,7 +171,7 @@ async function manifestIn(folder: string): Promise<SaaSFoundryManifest> {
   return manifest
 }
 
-const appsOf = (manifest: SaaSFoundryManifest): string[] => ['api', 'web'].map((name) => (manifest.structure === 'multirepo' ? `apps/${manifest.projectName}-${name}` : `apps/${name}`))
+export const appsOf = (manifest: SaaSFoundryManifest): string[] => ['api', 'web'].map((name) => (manifest.structure === 'multirepo' ? `apps/${manifest.projectName}-${name}` : `apps/${name}`))
 
 /**
  * What still shows that the project was on Jira, once its root has left it (#1577): the manifest of a multirepo app, or an adapter, which nothing removes. An
@@ -217,12 +214,12 @@ export async function refreshToolFiles(root: string, applied: SaaSFoundryManifes
         const child = await manifestIn(join(root, app))
         const ofApp = Object.fromEntries(Object.entries(child.fileHashes ?? {}).map(([path, hash]) => [`${app}/${path}`, hash]))
         // From the manifest of the app, which its statuses and its template come from: a new preset of the root on GitHub leaves both as they are
-        await refreshApp(root, app, ownRepository, { ...child.workflow, template: child.workflow?.template ?? workflow.template, tool }, { ...ofApp, ...baselines }, result)
+        await refreshApp(root, app, { ...child.workflow, template: child.workflow?.template ?? workflow.template, tool }, { ...ofApp, ...baselines }, result)
         await record(root, app, result, child.fileHashes)
       } else {
         // An app of a monorepo is a folder of the project: with no copy of the skill, it has nothing to follow
         if (!tool || (await lstat(join(root, app, WORKFLOW_SKILL_DIR)).catch(() => undefined)) === undefined) continue
-        await refreshApp(root, app, ownRepository, { ...workflow, tool }, baselines, result)
+        await refreshApp(root, app, { ...workflow, tool }, baselines, result)
       }
       if (result.kept.length > kept) stop('it holds edited files, which were kept')
     } catch (error) {
@@ -235,7 +232,7 @@ export async function refreshToolFiles(root: string, applied: SaaSFoundryManifes
 }
 
 /** Why nothing can be done in an app of a multirepo project, or `undefined`. None of these is a failure: the app is not a part of this checkout, or not ready. */
-async function whyNotFollowing(root: string, app: string, tool: string): Promise<string | undefined> {
+export async function whyNotFollowing(root: string, app: string, tool: string): Promise<string | undefined> {
   if ((await stat(join(root, app)).catch(() => undefined)) === undefined) return 'it is not here'
   if (!(await isRealFolder(root, app))) return 'it is reached through a link'
   if ((await bytesOf(join(root, app, '.saasfoundry.json'))) === undefined) return 'it has no .saasfoundry.json'
