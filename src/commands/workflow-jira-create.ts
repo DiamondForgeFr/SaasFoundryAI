@@ -95,7 +95,7 @@ async function createAndMap(input: SetUpInput): Promise<JiraSetup | undefined> {
   const { key: projectKey } = wanted
   const key = { style: 'key' as const, projectKey }
   const candidateWith = (jira: JiraMappingBlock | undefined): JiraCandidate => candidateOf(workflowWith(jira), key, manifest.skillsAccounts)
-  const mapIt = `sf workflow use ${templateName} --project-key ${projectKey}`
+  const mapIt = `sf workflow use ${templateName} --project-key ${projectKey}${input.prListener ? ' --pr-listener' : ''}`
 
   await rehearse(key).catch((error: Error) => {
     if (error instanceof TicketKeyRefusal) throw new SetupStop(2, [`${error.issue}.`, error.remediation])
@@ -303,7 +303,7 @@ async function showCalls(input: SetUpInput, wanted: Wanted, candidate: JiraCandi
   throw new SetupStop(2, [
     'Only a person on a terminal creates a Jira project. This is the plan.',
     'To create it, the developer types this in a terminal, then the key of the project:',
-    `sf workflow use ${input.templateName} --create-project --project-key ${wanted.key} --project-name ${word(wanted.name)} --account ${wanted.account}`
+    `sf workflow use ${input.templateName} --create-project --project-key ${wanted.key} --project-name ${word(wanted.name)} --account ${wanted.account}${input.prListener ? ' --pr-listener' : ''}`
   ])
 }
 

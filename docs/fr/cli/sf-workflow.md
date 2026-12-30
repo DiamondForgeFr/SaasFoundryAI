@@ -219,7 +219,8 @@ Le job est `.github/workflows/pr-review-sync.yml`, dans chaque dépôt du projet
 | Celui de Jira                           | Gardé. La question n'est pas reposée                       |                                       | Gardé                                  |
 
 Un Non n'est enregistré nulle part : l'exécution suivante demande de nouveau. Ctrl-D vaut Non, et Ctrl-C s'arrête à la question : dans les deux cas, le workflow est appliqué. Quand le job a été
-demandé et n'a pas pu être écrit, la commande nomme le fichier et sort en `1`. Un agent de code ne donne `--pr-listener` que si le développeur a dit oui.
+demandé et qu'un dépôt du projet ne l'a pas reçu, la commande le nomme et sort en `1`. Une app absente, ou qui est un lien, est nommée aussi et laisse `0`. Un agent de code ne donne `--pr-listener`
+que si le développeur a dit oui.
 
 De retour sur GitHub Projects, un dépôt reçoit le job de GitHub Projects à la place de celui de Jira, avec les mêmes règles, et rien n'est demandé. Un projet déjà sur GitHub Projects qui a supprimé
 son job ne le reçoit pas de nouveau. `sf new` avec un workflow Jira n'installe aucun job et ne demande rien : lancez `sf workflow use <modèle> --pr-listener` dans le projet.

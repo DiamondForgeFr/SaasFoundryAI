@@ -621,8 +621,18 @@ Puis, dans chaque dépôt qui a reçu `.github/workflows/pr-review-sync.yml` :
    ```bash
    gh secret set ATLASSIAN_EMAIL
    gh secret set ATLASSIAN_API_TOKEN
-   gh secret set ATLASSIAN_CLOUD_ID   # un jeton avec portées
-   gh secret set ATLASSIAN_SITE       # au lieu du cloud id, pour un jeton classique : your-domain.atlassian.net
+   ```
+
+   Pour un jeton avec portées :
+
+   ```bash
+   gh secret set ATLASSIAN_CLOUD_ID
+   ```
+
+   Pour un jeton classique, le site au lieu du cloud id, par exemple `your-domain.atlassian.net` :
+
+   ```bash
+   gh secret set ATLASSIAN_SITE
    ```
 
 3. **Commitez le fichier** et amenez-le sur la branche que visent vos pull requests.
@@ -642,7 +652,8 @@ Les secrets n'arrivent qu'à l'étape qui déplace le ticket. Le jeton GitHub de
   [une option de chaque dépôt relié](https://support.atlassian.com/jira-cloud-administration/docs/enable-smart-commits/).
 
 Nous avons lu cela dans les pages d'Atlassian, sans l'essayer. Le signe à chercher est toujours le même : un ticket qui a bougé sans enregistrement du workflow. Le job refuse alors de le déplacer et
-nomme les deux statuts. Coupez ce qui l'a déplacé, puis lancez `update-status` vers le statut qu'a le ticket, ce qui l'accepte.
+nomme les deux statuts. Coupez ce qui l'a déplacé, puis faites ce que l'exécution affiche : cela dépend de l'endroit où en était le ticket dans le workflow. Un ticket envoyé en Done avant ses tests
+revient en arrière, et suit le workflow.
 
 | L'exécution dit                                      | Que faire                                                                                                                                 |
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -653,7 +664,7 @@ nomme les deux statuts. Coupez ce qui l'a déplacé, puis lancez `update-status`
 | Rien : il n'y a pas d'exécution                      | La pull request a un conflit, ou le fichier n'est pas sur la branche qu'elle vise                                                         |
 | Le job est ignoré (_skipped_)                        | La pull request est un brouillon, vient d'un fork ou de Dependabot, qui n'ont aucun secret, ou a été fermée sans fusion                   |
 
-Chaque exécution en échec finit par la commande qui termine le déplacement à la main.
+Les lignes d'une exécution en échec disent ce qu'est devenu le ticket et ce qu'il faut faire. Suivez-les, puis relancez le job.
 
 **Pour vous passer d'un jeton Jira dans GitHub**, supprimez le fichier : aucune commande ne le remet. Lancez ensuite `workflow-cli.sh update-status <ticket> "In review"` une fois la pull request
 sortie du brouillon, et `workflow-cli.sh update-status <ticket> "Done"` après la fusion. Supprimez les secrets, et révoquez le jeton chez Atlassian.

@@ -214,8 +214,8 @@ The job is `.github/workflows/pr-review-sync.yml`, in each repository of the pro
 | One you edited                         | Kept, with the one of Jira in `<file>.saasfoundry.new` | Kept, with a warning                 | Kept, with a warning                    |
 | The one of Jira                        | Kept. The question is not put again                    |                                      | Kept                                    |
 
-A No is recorded nowhere, so the next run asks again. Ctrl-D is a No, and Ctrl-C stops at the question: the workflow is applied in both cases. When the job was asked for and could not be written, the
-command names the file and exits `1`. A coding agent passes `--pr-listener` only when the developer said yes.
+A No is recorded nowhere, so the next run asks again. Ctrl-D is a No, and Ctrl-C stops at the question: the workflow is applied in both cases. When the job was asked for and a repository of the
+project did not get it, the command names it and exits `1`. An app that is absent, or a link, is named too and leaves `0`. A coding agent passes `--pr-listener` only when the developer said yes.
 
 Back on GitHub Projects, a repository gets the job of GitHub Projects in place of the one of Jira, under the same rules, and nothing is asked. A project already on GitHub Projects that deleted its job
 does not get it back. `sf new` on a Jira workflow installs no job and does not ask: run `sf workflow use <template> --pr-listener` in the project.

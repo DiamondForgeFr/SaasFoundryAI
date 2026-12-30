@@ -159,18 +159,20 @@ describe('a project that is on Jira now', () => {
     for (const who of ['yes', 'no', 'option', 'nobody'] as const) {
       await onJira(who)
       expect(read('elsewhere/workflows/pr-review-sync.yml')).toBe(GITHUB)
-      expect(said()).toContain(who === 'yes' || who === 'option' ? 'was not written: a link' : WARNING)
+      expect(said()).toContain(who === 'yes' || who === 'option' ? 'was not written: a link' : `${LISTENER} is reached through a link, so it was neither read nor changed`)
+      // It can be the one of Jira
+      expect(said()).not.toContain(WARNING)
     }
   })
 
   it('asks for no secret on a command line', async () => {
     project('jira')
     await onJira('yes')
-    const commands = said()
-      .split('\n')
-      .filter((line) => line.includes('gh secret set'))
-      .map((line) => line.replace(/#.*$/, '').trim())
-    expect(commands).toEqual(['ATLASSIAN_EMAIL', 'ATLASSIAN_API_TOKEN', 'ATLASSIAN_CLOUD_ID', 'ATLASSIAN_SITE'].map((name) => `gh secret set ${name}`))
+    // Nor with a comment behind it: zsh on a terminal takes `#` for a word of the command
+    const commands = ['ATLASSIAN_EMAIL', 'ATLASSIAN_API_TOKEN', 'ATLASSIAN_CLOUD_ID', 'ATLASSIAN_SITE'].map((name) => `gh secret set ${name}`)
+    const lines = (text: string): string[] => text.split('\n').filter((line) => line.includes('gh secret set'))
+    expect(lines(said())).toEqual(commands.map((command) => `  ${command}`))
+    for (const locale of ['docs', 'docs/fr']) expect(lines(readFileSync(join(ROOT, locale, 'skills/tool-skills.md'), 'utf8')).map((line) => line.trim())).toEqual(commands)
   })
 
   it('forgets the baseline of the GitHub job, or `sf update` would remove the Jira one as a file its template dropped', async () => {
@@ -202,12 +204,32 @@ describe('a multirepo project that is on Jira now', () => {
     for (const file of [LISTENER, API, WEB]) write(file, GITHUB)
     await onJira('yes')
     expect([read(API), read(WEB)]).toEqual([JIRA, GITHUB])
-    expect(said()).toContain('apps/acme-web does not follow this workflow yet')
+    expect(said()).toContain('apps/acme-web did not get the job: its .saasfoundry.json does not follow the root.')
+    expect(process.exitCode).toBe(1)
     // A job deleted meanwhile is not put back by that answer
     rmSync(join(dir, API))
     appOn('web', 'jira')
     await onJira('yes')
     expect([read(API), read(WEB)]).toEqual([undefined, JIRA])
+  })
+
+  it.each<[string, 0 | 1, string, () => void]>([
+    ['there with no job and not ready', 1, 'its .saasfoundry.json does not follow the root', () => appOn('web', 'github-projects')],
+    ['absent', 0, 'it is not here', () => rmSync(join(dir, 'apps/acme-web'), { recursive: true })],
+    [
+      'a link to another checkout',
+      0,
+      'it is reached through a link',
+      () => (rmSync(join(dir, 'apps/acme-web'), { recursive: true }), symlinkSync(join(dir, 'apps/acme-api'), join(dir, 'apps/acme-web')))
+    ]
+  ])('with --pr-listener, for an app that is %s: exit %i', async (_name, code, why, change) => {
+    project('jira', 'multirepo')
+    change()
+    await onJira('option')
+    expect([read(LISTENER), read(API)]).toEqual([JIRA, JIRA])
+    expect(said()).toContain(`apps/acme-web did not get the job: ${why}.`)
+    expect(said()).not.toContain('left as it is')
+    expect(process.exitCode ?? 0).toBe(code)
   })
 
   it('removes the untouched ones on No, and leaves the edited one', async () => {

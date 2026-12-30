@@ -138,6 +138,7 @@ const REFUSED: [string, string][] = [
   ['jq, a removal beside an addition', `jq -n --arg l nature:internal '{update:{labels:[{remove:"x"},{add:$l}]}}' | curl -X PUT ${ISSUE} -d @-`],
   ['jq, a removal beside a list', `jq --arg l nature:internal '.fields.labels = [$l] | del(.x)' b.json | curl -X PUT ${ISSUE} -d @-`],
   ['jq, a removal beside a label at an index', `jq 'del(.x) | .fields.labels[0]="nature:internal"' b.json | curl -X PUT ${ISSUE} -d @-`],
+  ['jq, a removal beside a label at the last index', `jq 'del(.a) | .fields.labels[-1]="nature:internal"' b.json | curl -X PUT ${ISSUE} -d @-`],
   ['jq, a removal beside labels in brackets', `jq -n --arg l nature:internal '{update:{labels:([$l])}} | del(.x)' | curl -X PUT ${ISSUE} -d @-`],
   ['jq, a removal beside setpath', `jq 'del(.x) | setpath(["fields","labels",0]; "nature:internal")' b.json | curl -X PUT ${ISSUE} -d @-`],
   ['jq, setpath in a quoted substitution', `curl -X PUT ${ISSUE} -d "$(jq 'del(.x) | setpath(["fields","labels",0]; "nature:internal")' b.json)"`],

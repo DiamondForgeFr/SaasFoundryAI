@@ -304,6 +304,9 @@ describe('without a terminal', () => {
     expect(text).toContain('Proposed, to confirm:')
     expect(text).toContain('sf workflow use solo --project-key PROJ --mapping <file>')
     expect(text).toContain(NOTHING)
+    expect(text).not.toContain('--pr-listener')
+    await refused(siteOf('team-managed', 'solo'), ['solo', '--project-key', 'PROJ', '--pr-listener'])
+    expect(plain(err.join('\n'))).toContain('sf workflow use solo --project-key PROJ --mapping <file> --pr-listener')
 
     // The block with its empty ids is refused too: nothing is confirmed by passing it back
     expect((await refused(siteOf('team-managed', 'solo'), ['solo', '--project-key', 'PROJ', '--mapping', mappingFile(block)])).code).toBe(2)

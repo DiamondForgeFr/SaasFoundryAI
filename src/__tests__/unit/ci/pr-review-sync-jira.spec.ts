@@ -54,8 +54,7 @@ describe('the review listener for Jira', () => {
       ATLASSIAN_EMAIL: '${{ secrets.ATLASSIAN_EMAIL }}',
       ATLASSIAN_API_TOKEN: '${{ secrets.ATLASSIAN_API_TOKEN }}',
       ATLASSIAN_CLOUD_ID: '${{ secrets.ATLASSIAN_CLOUD_ID }}',
-      PR_NUMBER: '${{ github.event.pull_request.number }}',
-      TARGET_STATUS: "${{ github.event.action == 'closed' && 'Done' || 'In review' }}"
+      PR_NUMBER: '${{ github.event.pull_request.number }}'
     })
     const outside = structuredClone(jira)
     outside.jobs['sync-review'].steps[1].env = {}
@@ -77,7 +76,7 @@ describe('the script of its sync step', () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
   /** As GitHub starts it: a secret that is not set is an empty text. The sync is a stub that says it ran. */
-  function run(secrets: Partial<typeof VALUES>, syncExit = 0, target = 'Done') {
+  function run(secrets: Partial<typeof VALUES>, syncExit = 0) {
     mkdirSync(join(dir, '.claude/skills/sf-workflow'), { recursive: true })
     writeFileSync(join(dir, '.claude/skills/sf-workflow/workflow-cli.sh'), `echo "SYNC $*"\nexit ${syncExit}\n`)
     writeFileSync(join(dir, 'step.sh'), script)
@@ -85,7 +84,7 @@ describe('the script of its sync step', () => {
     const { status, stdout, stderr } = spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', 'step.sh'], {
       cwd: dir,
       encoding: 'utf8',
-      env: { PATH: process.env.PATH, GH_TOKEN: 'value-of-gh', PR_NUMBER: '45', TARGET_STATUS: target, ...empty, ...secrets }
+      env: { PATH: process.env.PATH, GH_TOKEN: 'value-of-gh', PR_NUMBER: '45', ...empty, ...secrets }
     })
     expect(stdout + stderr).not.toContain('value-of')
     return { status, text: stdout + stderr }
@@ -112,13 +111,11 @@ describe('the script of its sync step', () => {
     expect(run(secrets)).toEqual({ status: 0, text: 'SYNC sync-pr-review 45\n' })
   })
 
-  it.each([
-    [1, 'Done'],
-    [2, 'In review']
-  ])('keeps exit %i of the sync, and says how to finish the move to %s', (exit, target) => {
-    const { status, text } = run(VALUES, exit, target)
-    expect(status).toBe(exit)
-    expect(text).toContain(`::error::The ticket of pull request #45 may not have moved`)
-    expect(text).toContain(`workflow-cli.sh update-status <ticket> "${target}"`)
+  // What to do depends on where the ticket stood, which only the sync knows: a status named here could contradict it
+  it.each([1, 2])('keeps exit %i of the sync, and sends to what it printed, with no command of its own', (exit) => {
+    expect(run(VALUES, exit)).toEqual({
+      status: exit,
+      text: 'SYNC sync-pr-review 45\n::error::The ticket of pull request #45 may not have moved: the lines above say why, and what to do. Follow them, then run this job again.\n'
+    })
   })
 })

@@ -4,7 +4,7 @@ import chalk from 'chalk'
 import { pathExists } from 'fs-extra'
 
 import { listenerPath, listenerState, placeListener, removeShippedListener, type ListenerState } from '../installers/review-listener'
-import { appsOf, whyNotFollowing } from '../installers/workflow-tool-files'
+import { appsOf, isRealFolder, whyNotFollowing } from '../installers/workflow-tool-files'
 import { promptPullRequestListener } from '../prompts/jira-mapping.prompts'
 import type { SaaSFoundryManifest } from '../types'
 import { readManifest } from '../utils'
@@ -24,21 +24,24 @@ const RISK = [
   'Without the job, tickets are moved with `workflow-cli.sh update-status`.'
 ]
 
-/** One repository of the project: the root, or an app of a multirepo project. `ready` is false when the app does not follow the workflow yet. */
+/** One repository of the project: the root, or an app of a multirepo project. */
 interface Repository {
   folder: string
+  /** False when the app does not follow the workflow yet: `why` says what is in the way. */
   ready: boolean
+  why?: string
+  /** False for an app that is absent, or a link: it belongs to another checkout. */
+  here: boolean
   state: ListenerState
 }
 
 async function repositoriesOf(root: string, manifest: SaaSFoundryManifest): Promise<Repository[]> {
   const folders = ['', ...(manifest.structure === 'multirepo' ? appsOf(manifest) : [])]
   return Promise.all(
-    folders.map(async (folder) => ({
-      folder,
-      ready: folder === '' || (await whyNotFollowing(root, folder, manifest.workflow!.tool).catch(() => 'it cannot be read')) === undefined,
-      state: await listenerState(root, folder)
-    }))
+    folders.map(async (folder) => {
+      const why = folder === '' ? undefined : await whyNotFollowing(root, folder, manifest.workflow!.tool).catch(() => 'its .saasfoundry.json cannot be read')
+      return { folder, ready: why === undefined, why, here: folder === '' || (await isRealFolder(root, folder)), state: await listenerState(root, folder) }
+    })
   )
 }
 
@@ -47,8 +50,11 @@ const done = (line: string): void => console.log(chalk.green(`✅ ${line}`))
 const holds = ({ state }: Repository, tool: 'github-projects' | 'jira'): boolean => 'tool' in state && state.tool === tool
 const isStale = (repository: Repository): boolean => repository.ready && repository.state.kind === 'shipped' && holds(repository, 'github-projects')
 
-function warnOfGithubListener(file: string): void {
-  warn(`${file} moves tickets on GitHub Projects only, and does not sign in to Jira: it will fail on each pull request. Remove that file yourself; this command deletes nothing.`)
+function warnOfLeftListener({ folder, state }: Repository): void {
+  const file = listenerPath(folder)
+  if (state.kind === 'unsafe')
+    warn(`${file} is reached through a link, so it was neither read nor changed. If it is the job of GitHub Projects, it will fail on each pull request: remove it yourself.`)
+  else warn(`${file} moves tickets on GitHub Projects only, and does not sign in to Jira: it will fail on each pull request. It was left as it is. Remove that file yourself.`)
 }
 
 /** Installs the job of `tool` in one repository, and says what became of it. True when the repository has the job, or a proposal of it. */
@@ -93,8 +99,7 @@ export async function settleJiraListener({ root, manifest, templateName, request
   const stale = repositories.filter(isStale)
   const installed = repositories.some((repository) => holds(repository, 'jira'))
   const linked = await Promise.all(repositories.map(({ folder, state }) => state.kind === 'unsafe' && pathExists(join(root, listenerPath(folder)))))
-  const others = (left: Repository[]): void =>
-    left.filter((repository) => holds(repository, 'github-projects') || linked[repositories.indexOf(repository)]).forEach(({ folder }) => warnOfGithubListener(listenerPath(folder)))
+  const others = (left: Repository[]): void => left.filter((repository) => holds(repository, 'github-projects') || linked[repositories.indexOf(repository)]).forEach(warnOfLeftListener)
 
   // A project that has the job is not asked again, unless a repository still holds the one that fails
   if (!requested && (!personThere || (installed && stale.length === 0))) {
@@ -130,10 +135,11 @@ export async function settleJiraListener({ root, manifest, templateName, request
 
   const have: string[] = []
   for (const repository of repositories) {
-    const { folder, ready, state } = repository
+    const { folder, ready, why, here, state } = repository
     if (!ready) {
       others([repository])
-      warn(`${listenerPath(folder)} was left as it is: ${folder} does not follow this workflow yet.`)
+      warn(`${folder} did not get the job: ${why}.`)
+      if (here) process.exitCode = 1
       continue
     }
     // Deleted in this repository, while another one has it: only the option, which names the job, puts it back
@@ -149,13 +155,16 @@ export async function settleJiraListener({ root, manifest, templateName, request
 function sayWhatIsLeft(folders: string[]): void {
   const where = folders.length === 1 && folders[0] === '' ? 'in the project root' : `in each of these repositories: ${folders.map((folder) => folder || 'the project root').join(', ')}`
   console.log(chalk.yellow(`\n📌 Left to do, ${where}. Each command asks for the value; never type a token on a command line:\n`))
+  // Nothing after a command: a shell on a terminal can take a `#` there for a word of it
   for (const line of [
-    'gh secret set ATLASSIAN_EMAIL',
-    'gh secret set ATLASSIAN_API_TOKEN',
-    'gh secret set ATLASSIAN_CLOUD_ID   # for a scoped token, which is the one to take',
-    'gh secret set ATLASSIAN_SITE       # instead of the cloud id, for a classic token'
+    '  gh secret set ATLASSIAN_EMAIL',
+    '  gh secret set ATLASSIAN_API_TOKEN',
+    '\n  For a scoped token, which is the one to take:\n',
+    '  gh secret set ATLASSIAN_CLOUD_ID',
+    '\n  For a classic token, instead of the cloud id:\n',
+    '  gh secret set ATLASSIAN_SITE'
   ])
-    console.log(`  ${line}`)
+    console.log(line)
   console.log('\n  The scopes of the token: read:jira-work, write:jira-work and read:jira-user.')
   console.log(`  Then commit ${listenerPath('')} and bring it to the branch your pull requests target.`)
   console.log('  No Jira token in GitHub after all? Delete that file: this command does not put it back.\n')
