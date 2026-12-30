@@ -1,10 +1,9 @@
-import { spawnSync } from 'node:child_process'
 import { existsSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { HARNESS_ALLOWED_COMMANDS, HARNESS_ASK_COMMANDS, JIRA_ALLOWED_COMMANDS } from '../../../harness/harness-settings'
 import { evaluateToolCall } from '../../../harness/tool-call-guard'
-import { execFileSync } from '../../helpers/bounded-child'
+import { execFileSync, spawnSync } from '../../helpers/bounded-child'
 import { buildSandbox, CLASSIC, type Manifest, manifestOf, removeSandbox, runOnSite, type Sandbox, type Site, siteOf } from '../../helpers/jira-site-stub'
 
 jest.setTimeout(300_000)
