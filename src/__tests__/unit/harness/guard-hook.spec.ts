@@ -20,7 +20,7 @@ import {
   V1_5_0_GUARD_COMMANDS,
   withCodexGuard
 } from '../../../harness/guard-hook'
-import { evaluateToolCall, type GuardRule } from '../../../harness/tool-call-guard'
+import { evaluateToolCall, type GuardRule, MAX_COMMAND_BYTES } from '../../../harness/tool-call-guard'
 import { lineBranchReaderFor } from '../../../lines/line-branches'
 import { spawnSync } from '../../helpers/bounded-child'
 import { ALLOWED_PUSHES, LINE_MANIFEST, OWN_BRANCH, REFUSED_PUSHES } from '../../helpers/line-rewrite-pushes'
@@ -331,7 +331,7 @@ describe('the filter of the hook line lets through every call the guard refuses 
   const WORKTREE = `${PRIMARY}/.claude/worktrees/agent-a1`
 
   /** The calls each rule refuses, in the forms an agent writes them: a rule with no sample here is a type error, so a new rule brings its own. */
-  const REFUSED: Record<GuardRule, string[]> = {
+  const REFUSED: Record<Exclude<GuardRule, 'command-too-long'>, string[]> = {
     'bypass-variable': [
       'SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1 echo hi',
       'SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1 SF_WORKFLOW_BYPASS_REASON="hotfix" git status',
@@ -574,6 +574,13 @@ describe('the filter of the hook line lets through every call the guard refuses 
 
   it.each(Object.entries(REFUSED).flatMap(([rule, commands]) => commands.map((command): [string, string] => [rule, command])))('reaches the guard for %s: %s', (_rule, command) => {
     expect(reachesTheGuard(command)).toBe(true)
+  })
+
+  // A sample of 32 KB has no place in the table, whose commands are the names of its tests
+  it('reaches the guard for a command longer than 32 KB, whatever it holds (#1582)', () => {
+    const long = `echo ${'x'.repeat(MAX_COMMAND_BYTES)}`
+    expect(reachesTheGuard(long)).toBe(true)
+    expect(guard(long)?.rule).toBe('command-too-long')
   })
 
   // A payload that leaves is not worth a Node start: the filter stays a filter, and the pair it learned is not a word of every call
@@ -961,7 +968,7 @@ describe('the filter of the hook line lets through every call the guard refuses 
       it('is then read by the guard in under 5 s', () => {
         for (const text of texts) {
           const start = Date.now()
-          guard(`ls ${text.repeat(Math.ceil(250_000 / text.length))}`)
+          guard(`ls ${text.repeat(Math.floor(32_000 / text.length))}`)
           expect({ text, slow: Date.now() - start >= 5000 }).toEqual({ text, slow: false })
         }
       })

@@ -4,7 +4,7 @@ import { evaluateToolCall, type GuardHost } from '../../../harness/tool-call-gua
 const PRIMARY = '/work/project'
 const ARGS = 'workflow use solo --create-project --project-key PROJ --project-name X --account admin'
 
-const ruleOf = (command: string, more: { agentId?: string; cwd?: string; host?: GuardHost; toolName?: string } = {}): string | undefined =>
+const ruleOf = (command: string, more: { agentId?: string; cwd?: string; host?: GuardHost; toolName?: string; onTerminal?: boolean } = {}): string | undefined =>
   evaluateToolCall({ host: 'claude-code', toolName: 'Bash', command, cwd: PRIMARY, shellShape: 'off', checkoutOf: () => 'linked', ...more })?.rule
 
 describe('sf workflow use --create-project (#1581)', () => {
@@ -105,6 +105,39 @@ describe('sf workflow use on a pseudo-terminal (#1581)', () => {
     expect(ruleOf(command)).toBeUndefined()
   })
 
+  // The host gives the terminal, so the program does not tell: a text is no command (#1582), and what can run a text is one
+  describe('when the call asks for the terminal', () => {
+    const asked = { host: 'codex', toolName: 'exec_command', onTerminal: true } as const
+    it.each([
+      'grep -rn "workflow use" docs',
+      'grep -rn "sf workflow use" docs | head -5',
+      'git commit -m "docs: sf workflow use solo asks a question"',
+      "git commit -F - <<'EOF'\ndocs: sf workflow use solo\nEOF",
+      'git log --grep "workflow use"',
+      'gh pr create --title "sf workflow use" --body-file b.md',
+      'echo "sf workflow use solo"'
+    ])('allows %s', (command) => {
+      expect(ruleOf(command, asked)).toBeUndefined()
+    })
+
+    it.each([
+      'sf workflow use solo',
+      'grep x docs; sf workflow use solo',
+      "echo 'sf workflow use solo' | bash",
+      "cat <<'EOF' | bash\nsf workflow use solo\nEOF",
+      'node run.js "sf workflow use solo"',
+      'git rebase -x "sf workflow use solo" main',
+      'git grep -O"sf workflow use solo" x',
+      "git submodule foreach 'sf workflow use solo'",
+      "git -c alias.x='!sf workflow use solo' x",
+      'git bisect run sf workflow use solo',
+      "gh alias set x '!sf workflow use solo'",
+      'make "RUN=sf workflow use solo"'
+    ])('refuses %s', (command) => {
+      expect(ruleOf(command, asked)).toBe('jira-project-creation')
+    })
+  })
+
   it('says what to do instead, and names no way round', () => {
     const reason = (command: string) => evaluateToolCall({ host: 'claude-code', toolName: 'Bash', command, cwd: PRIMARY })?.reason
     expect(reason(`sf ${ARGS}`)).toMatch(/an agent never creates a Jira project.*own terminal.*--dry-run/)
@@ -127,7 +160,8 @@ describe('sf workflow use on a pseudo-terminal (#1581)', () => {
       ruleOf(line(size))
       return Number(process.hrtime.bigint() - start) / 1e6
     }
+    // A longer line is refused unread (`MAX_COMMAND_BYTES`)
     time(20_000)
-    for (const size of [100_000, 250_000, 400_000]) expect(time(size)).toBeLessThan(3000)
+    for (const size of [8_000, 16_000, 32_000]) expect(time(size)).toBeLessThan(1000)
   })
 })

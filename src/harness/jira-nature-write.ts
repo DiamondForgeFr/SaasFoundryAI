@@ -14,24 +14,21 @@
  * the same character side by side, or a repeat a search can enter at every place, is a way past the whole guard. The spec measures it.
  */
 
-/** The longest line this reading takes. A longer one is refused when it names a label (`namesNatureLabel`). */
-export const MAX_READ = 256 * 1024
-
 /** The nature labels that are the developer's to give, inside a longer pattern, on a text brought to one space in a row. */
 const LABEL = 'nature ?: ?(?:internal|bundled-pr)'
 const ONLY_LABEL = new RegExp(`^${LABEL}$`, 'i')
-/** The label as a value of its own in a plain text: quoted, or between the marks of a list, never a word of a sentence. */
-const LABEL_IN_TEXT = new RegExp(`(?:^|["[,:{=|/]) ?${LABEL} ?(?=$|["\\],}|/])`, 'i')
+/** The label as a value of its own in a plain text: quoted, between the marks of a list, or after the path of `setpath([…]; …)`, never a word of a sentence. */
+const LABEL_IN_TEXT = new RegExp(`(?:^|["[,:{=|/]) ?${LABEL} ?(?=$|["\\],}|/])|\\]; ?${LABEL} ?\\)`, 'i')
 const LABEL_REMOVED = new RegExp(`remove"? ?: ?\\[? ?"? ?${LABEL}`, 'gi')
 /** The label handed to `jq --arg` or to a `%s` of `printf` inside a quoted `$(…)`, which the tokeniser leaves as one word. */
 const LABEL_ARGUMENT = new RegExp(`(?:--arg \\w+|%s[^%\\s]*) "?${LABEL}(?![\\w-])`, 'i')
-/** `labels` as the key of a JSON text or of a `jq` program: `"labels":`, `labels:`, `.labels +=`. JQL writes `labels =`, which is none of them. */
-const LABELS_KEY = /labels"?\]? ?(?::|\+=|\|=)/i
+/** `labels` as the key of a JSON text or of a `jq` program: `"labels":`, `labels:`, `.labels +=`, `.labels[0] =`, `setpath(…)`. JQL writes `labels =`, which is none of them. */
+const LABELS_KEY = /labels"?\]? ?(?::|\+=|\|=|\[ ?\d+ ?\] ?\|?=(?!=))|\bsetpath ?\(/i
 
 /** What takes a label away: `remove:`, and in a `jq` program `-=`, `- [`, `!=` and `del(`. */
 const REMOVES = /remove"? ?:|-=|- ?[[$]|!=|\bdel ?\(/i
-/** What gives one: the words `add` and `set`, `+=`, `+ [`, and a plain list or a value under `labels`. */
-const GIVES = /\b(?:add|set)\b|\+=|\+ ?[[$"]|labels"?\]? ?(?:[:=]|\|=) ?(?:\[ ?[^{\] ]|["$])/i
+/** What gives one: the words `add` and `set`, `setpath(`, `+=`, `+ [`, and a plain list, a value (its quotes lost in a quoted `$(…)`) or a `(` under `labels` or `labels[0]`. */
+const GIVES = /\b(?:add|set)\b|\bsetpath ?\(|\+=|\+ ?[[$"]|labels"?\]? ?(?:\[ ?\d+ ?\] ?)?(?:[:=]|\|=) ?(?:\[ ?[^{\] ]|["$(]|nature)/i
 
 /** A text with its JSON escapes read, one space where it has several, and one `"` for any run of quotes and backslashes. */
 const plain = (text: string): string =>
@@ -177,12 +174,12 @@ export interface ClientCall {
   placeholders: readonly string[]
 }
 
-/** The placeholders of the `xargs` a command is written behind: `-I{}`, `-I {}`, `-J %`, `-i` and `--replace`, which mean `{}` alone. */
+/** The placeholders of the `xargs` a command is written behind: `-I{}`, `-I {}`, `-J %`, `-0I%`, `-i` and `--replace`, which mean `{}` alone. */
 export function placeholdersOf(written: readonly string[]): string[] {
   return written.flatMap((word, index) => {
-    const [, option, attached] = /^(-[IJi]|--replace)(?:=?)(.*)$/s.exec(word) ?? []
+    const [, option, attached] = /^(-[0oprtx]*[IJi]|--replace)(?:=?)(.*)$/s.exec(word) ?? []
     if (option === undefined) return []
-    const value = attached || (option === '-I' || option === '-J' ? written[index + 1] : '{}')
+    const value = attached || (/[IJ]$/.test(option) ? written[index + 1] : '{}')
     return value ? [value] : []
   })
 }
@@ -293,7 +290,7 @@ export function acliGivesNature(call: ClientCall): boolean {
 
 const LABEL_ANYWHERE = new RegExp(LABEL, 'i')
 
-/** Whether a text names one of the labels at all: what the guard falls back on when the line is too long for the reading above, or when the reading fails. */
+/** Whether a text names one of the labels at all: what the guard falls back on when the reading above fails. */
 export const namesNatureLabel = (text: string): boolean => LABEL_ANYWHERE.test(plain(text))
 
 /** Whether `--nature` is given a value that is the developer's to choose, or one the line does not say. */
