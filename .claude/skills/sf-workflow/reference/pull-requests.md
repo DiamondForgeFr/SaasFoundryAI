@@ -44,8 +44,8 @@ read content instead: ancestry, then patch identity (`git cherry`). A guard refu
 
 ## The review listener
 
-`.github/workflows/pr-review-sync.yml` listens to `ready_for_review` (and to `opened` / `reopened` when it is not a draft) and calls `workflow-cli.sh sync-pr-review <PR>`. The button is the
-developer's approval to enter review; the guards still run.
+`.github/workflows/pr-review-sync.yml` listens to `ready_for_review` (and `opened` / `reopened` when it is not a draft) and calls `workflow-cli.sh sync-pr-review <PR>`. The button is the developer's
+approval; the guards still run.
 
 - A click before the ticket awaits review (in AI testing with Human testing required, or earlier) moves nothing and leaves a notice, not a failing check.
 - A pull request merged into the PR target or a line moves its ticket to Done through the guards (closing the issue, rolling an Epic up); a ticket not yet In Review stays put.
