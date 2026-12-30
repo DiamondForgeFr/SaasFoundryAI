@@ -609,8 +609,18 @@ repository that got `.github/workflows/pr-review-sync.yml`:
    ```bash
    gh secret set ATLASSIAN_EMAIL
    gh secret set ATLASSIAN_API_TOKEN
-   gh secret set ATLASSIAN_CLOUD_ID   # a scoped token
-   gh secret set ATLASSIAN_SITE       # instead of the cloud id, for a classic token: your-domain.atlassian.net
+   ```
+
+   For a scoped token:
+
+   ```bash
+   gh secret set ATLASSIAN_CLOUD_ID
+   ```
+
+   For a classic token, the site instead of the cloud id, such as `your-domain.atlassian.net`:
+
+   ```bash
+   gh secret set ATLASSIAN_SITE
    ```
 
 3. **Commit the file** and bring it to the branch your pull requests target.
@@ -630,7 +640,7 @@ The secrets reach the one step that moves the ticket. The token of GitHub in tha
   [an option of each linked repository](https://support.atlassian.com/jira-cloud-administration/docs/enable-smart-commits/).
 
 We read these in the pages of Atlassian and did not try them. The sign to look for is always the same: a ticket that moved with no record of the workflow. The job then refuses to move it and names
-both statuses. Turn off what moved it, then run `update-status` to the status the ticket has, which accepts it.
+both statuses. Turn off what moved it, then do what the run prints: it depends on where the ticket stood in the workflow. A ticket sent to Done before its tests goes back, and follows the workflow.
 
 | The run says                              | What to do                                                                                                                         |
 | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -641,7 +651,7 @@ both statuses. Turn off what moved it, then run `update-status` to the status th
 | Nothing: there is no run                  | The pull request has a conflict, or the file is not on the branch it targets                                                       |
 | The job is skipped                        | The pull request is a draft, comes from a fork or from Dependabot, which get no secret, or was closed without a merge              |
 
-Every failed run ends with the command that finishes the move by hand.
+The lines of a failed run say what became of the ticket and what to do. Follow them, then run the job again.
 
 **To do without a Jira token in GitHub**, delete the file: no command puts it back. Then run `workflow-cli.sh update-status <ticket> "In review"` once the pull request has left draft, and
 `workflow-cli.sh update-status <ticket> "Done"` after the merge. Delete the secrets, and revoke the token in Atlassian.

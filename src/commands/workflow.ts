@@ -398,7 +398,8 @@ async function useTemplate(manifest: SaaSFoundryManifest, args: string[]) {
   const rehearse = async (key: TicketKeyStyle): Promise<void> => {
     await applyTicketKey(process.cwd(), key, { also: applyTemplateWith(undefined), dryRun: true })
   }
-  const jiraSetup = appliedTemplate.tool === 'jira' ? await setUpJira({ root: process.cwd(), manifest, templateName, options: options.jira, workflowWith, rehearse }) : undefined
+  const jiraSetup =
+    appliedTemplate.tool === 'jira' ? await setUpJira({ root: process.cwd(), manifest, templateName, options: options.jira, prListener: options.prListener, workflowWith, rehearse }) : undefined
   // Said, with its exit code, by the setup: nothing is written
   if (appliedTemplate.tool === 'jira' && jiraSetup === undefined) return
 

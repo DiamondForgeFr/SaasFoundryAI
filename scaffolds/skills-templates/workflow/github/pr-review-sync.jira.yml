@@ -47,7 +47,6 @@ jobs:
           ATLASSIAN_API_TOKEN: ${{ secrets.ATLASSIAN_API_TOKEN }}
           ATLASSIAN_CLOUD_ID: ${{ secrets.ATLASSIAN_CLOUD_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          TARGET_STATUS: ${{ github.event.action == 'closed' && 'Done' || 'In review' }}
         shell: bash
         run: |
           missing=""
@@ -63,6 +62,6 @@ jobs:
           code=0
           bash .claude/skills/sf-workflow/workflow-cli.sh sync-pr-review "$PR_NUMBER" || code=$?
           if [[ "$code" -ne 0 ]]; then
-            echo "::error::The ticket of pull request #$PR_NUMBER may not have moved: the lines above say why. Once that is settled, run this job again, or run: workflow-cli.sh update-status <ticket> \"$TARGET_STATUS\""
+            echo "::error::The ticket of pull request #$PR_NUMBER may not have moved: the lines above say why, and what to do. Follow them, then run this job again."
           fi
           exit "$code"

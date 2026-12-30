@@ -23,12 +23,12 @@ const LABEL_REMOVED = new RegExp(`remove"? ?: ?\\[? ?"? ?${LABEL}`, 'gi')
 /** The label handed to `jq --arg` or to a `%s` of `printf` inside a quoted `$(…)`, which the tokeniser leaves as one word. */
 const LABEL_ARGUMENT = new RegExp(`(?:--arg \\w+|%s[^%\\s]*) "?${LABEL}(?![\\w-])`, 'i')
 /** `labels` as the key of a JSON text or of a `jq` program: `"labels":`, `labels:`, `.labels +=`, `.labels[0] =`, `setpath(…)`. JQL writes `labels =`, which is none of them. */
-const LABELS_KEY = /labels"?\]? ?(?::|\+=|\|=|\[ ?\d+ ?\] ?\|?=(?!=))|\bsetpath ?\(/i
+const LABELS_KEY = /labels"?\]? ?(?::|\+=|\|=|\[ ?-?\d+ ?\] ?\|?=(?!=))|\bsetpath ?\(/i
 
 /** What takes a label away: `remove:`, and in a `jq` program `-=`, `- [`, `!=` and `del(`. */
 const REMOVES = /remove"? ?:|-=|- ?[[$]|!=|\bdel ?\(/i
 /** What gives one: the words `add` and `set`, `setpath(`, `+=`, `+ [`, and a plain list, a value (its quotes lost in a quoted `$(…)`) or a `(` under `labels` or `labels[0]`. */
-const GIVES = /\b(?:add|set)\b|\bsetpath ?\(|\+=|\+ ?[[$"]|labels"?\]? ?(?:\[ ?\d+ ?\] ?)?(?:[:=]|\|=) ?(?:\[ ?[^{\] ]|["$(]|nature)/i
+const GIVES = /\b(?:add|set)\b|\bsetpath ?\(|\+=|\+ ?[[$"]|labels"?\]? ?(?:\[ ?-?\d+ ?\] ?)?(?:[:=]|\|=) ?(?:\[ ?[^{\] ]|["$(]|nature)/i
 
 /** A text with its JSON escapes read, one space where it has several, and one `"` for any run of quotes and backslashes. */
 const plain = (text: string): string =>

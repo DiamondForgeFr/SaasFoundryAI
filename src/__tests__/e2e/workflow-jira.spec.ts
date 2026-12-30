@@ -136,11 +136,10 @@ function pullRequest(git: (...args: string[]) => string, merged: boolean): Recor
 async function listen(folder: string, event: Record<string, string>): Promise<Run> {
   const { jobs } = load(readFileSync(at(folder, LISTENER), 'utf8')) as { jobs: { 'sync-review': { steps: { env?: Record<string, string>; run?: string }[] } } }
   const { env: declared = {}, run = '' } = jobs['sync-review'].steps[1]
-  const { action, number } = JSON.parse(readFileSync(event.GITHUB_EVENT_PATH, 'utf8')) as { action: string; number: number }
+  const { number } = JSON.parse(readFileSync(event.GITHUB_EVENT_PATH, 'utf8')) as { number: number }
   const values: Record<string, string> = {
     'github.token': 'gh-token',
     'github.event.pull_request.number': String(number),
-    "github.event.action == 'closed' && 'Done' || 'In review'": action === 'closed' ? 'Done' : 'In review',
     // A secret that is not set is an empty text
     'secrets.ATLASSIAN_CLOUD_ID': '',
     ...Object.fromEntries(Object.entries(CLASSIC).map(([name, value]) => [`secrets.${name}`, value]))
@@ -220,6 +219,20 @@ describe.each([
     expect([created.code, created.code === 0 ? '' : created.text]).toEqual([0, ''])
     expect(calls()).toMatch(new RegExp(`^gh pr create .*${TICKET}.*Sample ticket`, 'm'))
     expect(calls()).toContain(`Resolves ${TICKET}`)
+    if (followed === 'by the syncs') {
+      // An automation of Jira saw the merge first and took the ticket to Done: nothing the run says may confirm that move, which skips the tests and the review
+      const github = readFileSync(path.join(s.dir, 'gh.json'), 'utf8')
+      const from = site.issues[TICKET].status
+      site.issues[TICKET].status = MAPPING.statuses['Done'].id
+      const refused = await listen(folder, pullRequest(git, true))
+      expect([refused.code === 0, held()]).toEqual([false, [MAPPING.statuses['Done'].id, 'In Progress']])
+      expect(refused.text).toContain('was moved outside the workflow')
+      expect(refused.text).toMatch(/update-status PROJ-\d+ "In Progress"/i)
+      expect(refused.text).not.toMatch(/update-status \S+ "?Done/i)
+      expect(refused.text).toContain('Follow them, then run this job again.')
+      site.issues[TICKET].status = from
+      writeFileSync(path.join(s.dir, 'gh.json'), github)
+    }
     await move('AI testing', 'AI Testing')
     const reported = await cli(['comment', TICKET, '-'], {}, '## Test report\n\n- unit: green\n')
     expect([reported.code, site.issues[TICKET].comments?.length]).toEqual([0, 1])
@@ -240,7 +253,7 @@ describe.each([
         site.answers = {}
         expect([failed.code === 0, held()]).toEqual([false, before])
         expect(failed.text).toContain(`::error::The ticket of pull request #100 may not have moved`)
-        expect(failed.text).toContain(`update-status <ticket> "${target}"`)
+        expect(failed.text).toContain('Follow them, then run this job again.')
         const synced = await listen(folder, event)
         expect([synced.code, held(), synced.code === 0 ? '' : synced.text]).toEqual([0, [MAPPING.statuses[status].id, status], ''])
         for (const run of [failed, synced]) expect(run.text).not.toMatch(/Sample ticket|gh-token/)

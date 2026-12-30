@@ -54,6 +54,8 @@ export interface SetUpInput {
   manifest: SaaSFoundryManifest
   templateName: string
   options: JiraUseOptions
+  /** `--pr-listener` was given: the commands printed to run next keep it. */
+  prListener?: boolean
   /** The workflow block the command writes with this mapping. */
   workflowWith: (jira: JiraMappingBlock | undefined) => WorkflowConfig
   /** Throws when the project would refuse this key, or cannot be written. It writes nothing. */
@@ -93,13 +95,13 @@ export async function refuseInApp(root: string, manifest: SaaSFoundryManifest): 
 }
 
 /** The mapping of a project that exists, checked by Jira. */
-export async function mapJiraProject({ root, manifest, templateName, options, workflowWith }: SetUpInput): Promise<JiraSetup> {
+export async function mapJiraProject({ root, manifest, templateName, options, prListener, workflowWith }: SetUpInput): Promise<JiraSetup> {
   const onTerminal = Boolean(process.stdin.isTTY)
   const projectKey = await projectKeyOf(manifest, options, onTerminal)
   const key = { style: 'key' as const, projectKey }
   const account = manifest.skillsAccounts
   const candidateWith = (jira: JiraMappingBlock | undefined): JiraCandidate => candidateOf(workflowWith(jira), key, account)
-  const again = `sf workflow use ${templateName} --project-key ${projectKey} --mapping <file>`
+  const again = `sf workflow use ${templateName} --project-key ${projectKey} --mapping <file>${prListener ? ' --pr-listener' : ''}`
 
   const jira = options.mapping === undefined ? await collect() : await mappingFromFile(options.mapping)
   const candidate = candidateWith(jira)
