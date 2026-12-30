@@ -15,6 +15,7 @@ import {
   type Sandbox,
   SCOPED,
   type Site,
+  type SiteAnswer,
   siteOf
 } from '../../helpers/jira-site-stub'
 
@@ -36,6 +37,8 @@ const CHECKS = [
   'transition-rules',
   'required-fields',
   'fix-versions',
+  'one-release',
+  'release-rights',
   'board-columns'
 ]
 const WORKFLOW_CHECKS = ['workflow-statuses', 'transitions', 'initial-status', 'done-category', 'transition-rules']
@@ -97,9 +100,12 @@ describe('a project that carries the workflow', () => {
     expect(report.mapping?.statuses[0]).toEqual({ logical: 'Backlog', id: '10001', name: 'Wishes', category: 'TODO' })
     expect(report.mapping?.types).toContainEqual({ logical: 'sf-epic', id: '10010', level: 1 })
     expect(report.mapping?.types).toContainEqual({ logical: 'subtaskType', id: '10014', level: -1 })
-    expect(requests.filter((request) => request.startsWith('POST'))).toEqual(['POST /rest/api/3/workflows/preview'])
+    expect(requests.filter((request) => request.startsWith('POST'))).toEqual(['POST /rest/api/3/search/jql', 'POST /rest/api/3/workflows/preview'])
     expect(requests.some((request) => request.endsWith('/features'))).toBe(kind === 'team-managed')
-    expect(bodies).toEqual([JSON.stringify(JSON.stringify({ projectId: '10100', issueTypeIds: ['10010', '10011', '10012', '10013', '10014'] }))])
+    expect(bodies.map((body) => JSON.parse(JSON.parse(body) as string) as unknown)).toEqual([
+      { jql: 'project = "PROJ" AND fixVersion is not EMPTY AND statusCategory != Done ORDER BY key', fields: ['status', 'fixVersions'], maxResults: 100 },
+      { projectId: '10100', issueTypeIds: ['10010', '10011', '10012', '10013', '10014'] }
+    ])
   })
 
   it('warns that the write scope of a scoped token cannot be read, and still exits 0', async () => {
@@ -139,8 +145,11 @@ const ownWorkflow = (site: Site, id: string) => {
   return (site.workflows.own = JSON.parse(JSON.stringify(site.workflows.main)) as Site['workflows'][string])
 }
 const block = (manifest: Manifest) => manifest.workflow.jira!
-const AFTER_MAPPING = CHECKS.filter((name) => !['mapping', 'project', 'permissions', 'token-scopes', 'board-columns'].includes(name))
-const AFTER_PROJECT = CHECKS.filter((name) => !['mapping', 'project', 'token-scopes', 'optional-types', 'board-columns'].includes(name))
+/** They only warn, and need no mapping. */
+const RELEASE_CHECKS = ['one-release', 'release-rights']
+const AFTER_MAPPING = CHECKS.filter((name) => !['mapping', 'project', 'permissions', 'token-scopes', ...RELEASE_CHECKS, 'board-columns'].includes(name))
+const AFTER_PROJECT = CHECKS.filter((name) => !['mapping', 'project', 'token-scopes', 'optional-types', ...RELEASE_CHECKS, 'board-columns'].includes(name))
+const NO_PROJECT = { ...all(AFTER_PROJECT, 'fail blocked'), ...all([...RELEASE_CHECKS, 'board-columns'], 'warn blocked') }
 
 const ROWS: Row[] = [
   [
@@ -158,20 +167,28 @@ const ROWS: Row[] = [
   [
     'no project key',
     (_site, manifest) => delete manifest.workflow.ticketKey,
-    { mapping: 'fail invalid', project: 'fail blocked', ...all(AFTER_PROJECT, 'fail blocked'), 'board-columns': 'warn blocked' },
+    { mapping: 'fail invalid', project: 'fail blocked', ...NO_PROJECT },
     ['holds no Jira project key\nRun `sf workflow set-ticket-key <KEY>`.']
   ],
-  [
-    'a key that is a path',
-    (_site, manifest) => (manifest.workflow.ticketKey!.projectKey = 'PROJ/../../myself'),
-    { mapping: 'fail invalid', project: 'fail blocked', ...all(AFTER_PROJECT, 'fail blocked'), 'board-columns': 'warn blocked' }
-  ],
-  ['an archived project', (site) => (site.archived = true), { project: 'fail wrong' }, ['is archived']],
+  ['a key that is a path', (_site, manifest) => (manifest.workflow.ticketKey!.projectKey = 'PROJ/../../myself'), { mapping: 'fail invalid', project: 'fail blocked', ...NO_PROJECT }],
+  ['an archived project', (site) => (site.archived = true), { project: 'fail wrong', 'one-release': 'warn blocked' }, ['is archived']],
   ...['BROWSE_PROJECTS', 'CREATE_ISSUES', 'EDIT_ISSUES', 'TRANSITION_ISSUES', 'ADD_COMMENTS'].map(
-    (name): Row => [`no ${name}`, (site) => (site.permissions[name] = false), { permissions: 'fail missing' }, [`Give the account of the token: ${name} on PROJ.`]]
+    (name): Row => [
+      `no ${name}`,
+      (site) => (site.permissions[name] = false),
+      // An account that cannot browse is given no ticket: an empty answer proves nothing
+      { permissions: 'fail missing', ...(name === 'BROWSE_PROJECTS' ? { 'one-release': 'warn blocked' } : {}) },
+      [`Give the account of the token: ${name} on PROJ.`]
+    ]
   ),
-  ['the Epic type at level 0', (site) => (type(site, '10010').level = 0), { types: 'fail wrong', 'fix-versions': 'fail missing' }, ['sf-epic is mapped to the issue type 10010, at level 0 and not 1']],
-  ['the sub-task type at level 0', (site) => (dropField(site, '10014', 'parent'), (type(site, '10014').level = 0)), { types: 'fail wrong', 'fix-versions': 'fail missing' }, ['subtaskType']],
+  [
+    'neither ADMINISTER_PROJECTS nor ADMINISTER',
+    (site) => (site.permissions.ADMINISTER_PROJECTS = false),
+    { 'release-rights': 'warn missing' },
+    ['the account administers neither the project nor the site, so it cannot create a version, link the SRS page of one or acknowledge its open work', 'the Administer projects permission on PROJ']
+  ],
+  ['the Epic type at level 0', (site) => (type(site, '10010').level = 0), { types: 'fail wrong' }, ['sf-epic is mapped to the issue type 10010, at level 0 and not 1']],
+  ['the sub-task type at level 0', (site) => (dropField(site, '10014', 'parent'), (type(site, '10014').level = 0)), { types: 'fail wrong' }, ['subtaskType']],
   ['a story at level 1', (site) => (type(site, '10011').level = 1), { types: 'fail wrong' }, ['Map sf-story to one of 10012, 10013.']],
   [
     'a type the project does not have',
@@ -250,15 +267,23 @@ const ROWS: Row[] = [
   ],
   ['required labels, which are not always sent', (site) => (type(site, '10011').fields.find(({ fieldId }) => fieldId === 'labels')!.required = true), { 'required-fields': 'fail wrong' }],
   ['no labels on a screen', (site) => dropField(site, '10010', 'labels'), { 'required-fields': 'warn missing' }, ['labels is not on the create screen of sf-epic']],
-  ['no fixVersions, with a milestone', (site) => dropField(site, '10011', 'fixVersions'), { 'fix-versions': 'fail missing' }, ['Add Fix versions to the create screen of sf-story.']],
-  ['no fixVersions, with archived milestones only', (site) => (dropField(site, '10011', 'fixVersions'), (site.versions[0].archived = true)), { 'fix-versions': 'warn missing' }],
   [
-    'Releases off, with a milestone',
-    (site) => (['10011', '10012', '10013'].forEach((id) => dropField(site, id, 'fixVersions')), (site.releases = 'DISABLED')),
+    'no fixVersions, with a milestone',
+    (site) => dropField(site, '10011', 'fixVersions'),
     { 'fix-versions': 'fail missing' },
-    ['Turn on Releases in the features of the project.'],
-    'team-managed'
+    ['Add Fix versions to the create screen of sf-story.'],
+    'company-managed'
   ],
+  ['no fixVersions, with archived milestones only', (site) => (dropField(site, '10011', 'fixVersions'), (site.versions[0].archived = true)), { 'fix-versions': 'warn missing' }, [], 'company-managed'],
+  [
+    'no fixVersions for the sub-task type alone, with a milestone',
+    (site) => dropField(site, '10014', 'fixVersions'),
+    { 'fix-versions': 'warn missing' },
+    ['not on the create screen of subtaskType, so a sub-task cannot be created in the release of its parent', 'Add Fix versions to the create screen of subtaskType.'],
+    'company-managed'
+  ],
+  ['no fixVersions for the Epic type', (site) => dropField(site, '10010', 'fixVersions'), {}, [], 'company-managed'],
+  ['Releases off, with a milestone', (site) => (site.releases = 'DISABLED'), { 'fix-versions': 'fail missing' }, ['Turn on Releases in the features of the project.'], 'team-managed'],
   [
     'Releases in a state that is neither on nor off',
     (site) => (site.releases = 'COMING_SOON'),
@@ -414,8 +439,9 @@ describe('one change makes its own check answer, and leaves the others alone (AC
 
 describe('a fact that cannot be read is never a pass (AC-4)', () => {
   const FACTS: [string, string, Record<string, string>, Kind?][] = [
-    ['the project', 'GET /rest/api/3/project/PROJ', { project: 'fail unreadable', ...all(AFTER_PROJECT, 'fail blocked'), 'board-columns': 'warn blocked' }],
-    ['the permissions', 'GET /rest/api/3/mypermissions?projectKey', { permissions: 'fail unreadable' }],
+    ['the project', 'GET /rest/api/3/project/PROJ', { project: 'fail unreadable', ...NO_PROJECT }],
+    ['the permissions', 'GET /rest/api/3/mypermissions?projectKey', { permissions: 'fail unreadable', 'one-release': 'warn blocked', 'release-rights': 'warn unreadable' }],
+    ['the tickets with a Fix version', 'POST /rest/api/3/search/jql', { 'one-release': 'warn unreadable' }],
     ['the workflows', 'POST /rest/api/3/workflows/preview', all(WORKFLOW_CHECKS, 'fail unreadable')],
     ['the create fields', 'GET /rest/api/3/issue/createmeta/PROJ/issuetypes/10013', { 'required-fields': 'fail unreadable', 'fix-versions': 'fail unreadable' }],
     ['the features', 'GET /rest/api/3/project/PROJ/features', { 'fix-versions': 'fail unreadable' }, 'team-managed'],
@@ -553,7 +579,26 @@ describe('a fact that cannot be read is never a pass (AC-4)', () => {
     const site = siteOf('team-managed', 'solo')
     const held = Object.fromEntries(['BROWSE_PROJECTS', 'CREATE_ISSUES', 'EDIT_ISSUES', 'ADD_COMMENTS'].map((name) => [name, { havePermission: true }]))
     site.answers = { 'GET /rest/api/3/mypermissions?projectKey': { body: { permissions: held } } }
-    expect(verdicts((await verify(site, manifestOf('solo'))).report)).toEqual({ permissions: 'fail unreadable' })
+    expect(verdicts((await verify(site, manifestOf('solo'))).report)).toEqual({ permissions: 'fail unreadable', 'one-release': 'warn blocked', 'release-rights': 'warn unreadable' })
+  })
+
+  // The right on the project, then on the site: either is enough, and one that is not said is never a no
+  it.each<[unknown, unknown, string | undefined]>([
+    [true, true, undefined],
+    [true, false, undefined],
+    [false, true, undefined],
+    [false, false, 'warn missing'],
+    [true, undefined, undefined],
+    [undefined, true, undefined],
+    [false, undefined, 'warn unreadable'],
+    [undefined, false, 'warn unreadable'],
+    ['yes', false, 'warn unreadable']
+  ])('administers the project: %j, the site: %j', async (project, whole, verdict) => {
+    const site = siteOf('company-managed', 'solo')
+    const held = Object.fromEntries(['BROWSE_PROJECTS', 'CREATE_ISSUES', 'EDIT_ISSUES', 'TRANSITION_ISSUES', 'ADD_COMMENTS'].map((name) => [name, { havePermission: true }]))
+    const right = (name: string, havePermission: unknown) => (havePermission === undefined ? {} : { [name]: { havePermission } })
+    site.answers = { 'GET /rest/api/3/mypermissions?projectKey': { body: { permissions: { ...held, ...right('ADMINISTER_PROJECTS', project), ...right('ADMINISTER', whole) } } } }
+    expect(verdicts((await verify(site, manifestOf('solo'))).report)).toEqual(verdict ? { 'release-rights': verdict } : {})
   })
 
   it.each([7.5, -1, 1e30])('only warns of a board whose id is %d', async (id) => {
@@ -562,6 +607,98 @@ describe('a fact that cannot be read is never a pass (AC-4)', () => {
     const { report, requests } = await verify(site, manifestOf('solo'))
     expect(verdicts(report)).toEqual({ 'board-columns': 'warn unreadable' })
     expect(requests.filter((request) => request.includes('/configuration'))).toEqual([])
+  })
+})
+
+describe('the open tickets with several Fix versions (#1580, AC-2)', () => {
+  const DOING = '10003'
+  const DONE = '10007'
+  /** Versions 1 and 2 are live, 8 and 9 archived. */
+  const siteWith = (tickets: [versions: string[], status?: string][]): Site => {
+    const site = siteOf('company-managed', 'solo')
+    site.versions = ['1', '2', '8', '9'].map((id) => ({ id, archived: Number(id) > 2 }))
+    tickets.forEach(([fixVersions, at = DOING], index) => {
+      site.issues[`PROJ-${index + 1}`] = { summary: `Dummy summary ${index + 1}`, status: at, type: '10011', labels: [], fixVersions, properties: {} }
+    })
+    return site
+  }
+  const several = (count: number) => siteWith(Array.from({ length: count }, () => [['1', '2']]))
+  const read = async (site: Site) => {
+    const { report, requests, stdout, code } = await verify(site, manifestOf('solo'))
+    // A warning, whatever it says
+    expect(code).toBe(0)
+    expect(stdout).not.toMatch(/Dummy summary|v0\.0\./)
+    return { found: check(report, 'one-release'), searches: requests.filter((request) => request.endsWith('/search/jql')).length }
+  }
+
+  it.each<[string, string[], boolean]>([
+    ['none', [], false],
+    ['one', ['1'], false],
+    ['one archived', ['8'], false],
+    ['one, beside archived ones', ['1', '8', '9'], false],
+    ['two', ['1', '2'], true],
+    ['two, beside an archived one', ['1', '2', '8'], true],
+    ['several, all archived', ['8', '9'], true]
+  ])('%s', async (_name, versions, pair) => {
+    const { found } = await read(siteWith([[versions]]))
+    expect(found.status).toBe(pair ? 'warn' : 'pass')
+    expect(found.details).toEqual(pair ? ['1 open ticket has several Fix versions: PROJ-1. A command that needs the release of such a ticket refuses it'] : [])
+    if (pair) expect(found).toMatchObject({ reason: 'wrong', remediation: expect.stringContaining('leave on each one version that is not archived') })
+  })
+
+  it('leaves out a finished ticket, also when the search still gives it', async () => {
+    const site = siteWith([[['1', '2'], DONE], [['1', '2']]])
+    expect((await read(site)).found.details[0]).toContain('1 open ticket has several Fix versions: PROJ-2.')
+    site.onSearch = ({ answer }) => {
+      const page = (answer() as { body: { issues: { key: string; fields: { status: unknown } }[] } }).body
+      page.issues[0].fields.status = { id: DONE, statusCategory: { key: 'done' } }
+      return { body: page }
+    }
+    expect((await read(site)).found.status).toBe('pass')
+  })
+
+  it('names the first 20, in order, and counts the others', async () => {
+    const keys = Array.from({ length: 20 }, (_, index) => `PROJ-${index + 1}`).join(', ')
+    expect((await read(several(20))).found.details).toEqual([`20 open tickets have several Fix versions: ${keys}. A command that needs the release of such a ticket refuses it`])
+    expect((await read(several(23))).found.details).toEqual([`23 open tickets have several Fix versions: ${keys} and 3 more. A command that needs the release of such a ticket refuses it`])
+  })
+
+  it('reads the tickets of the pages after the first', async () => {
+    const site = siteWith([[['1']], [['1']], [['1', '2']]])
+    site.searchPageSize = 2
+    expect(await read(site)).toMatchObject({ searches: 2, found: { details: [expect.stringContaining('PROJ-3')] } })
+  })
+
+  it('reads 10 pages at most, and then says how many tickets were read, with or without a pair', async () => {
+    const CUT = 'not every open ticket that has a Fix version was read: only the first 1,000 were read'
+    const site = siteWith(Array.from({ length: 1001 }, (_, index) => [index === 1000 ? ['1', '2'] : ['1']]))
+    expect(await read(site)).toMatchObject({ searches: 10, found: { status: 'warn', reason: 'unreadable', details: [CUT] } })
+    site.issues['PROJ-7'].fixVersions = ['1', '2']
+    expect((await read(site)).found.details).toEqual([expect.stringContaining('1 open ticket has several Fix versions: PROJ-7.'), CUT])
+
+    // Exactly 10 pages is all of them
+    const whole = siteWith(Array.from({ length: 19 }, () => [['1']]))
+    whole.searchPageSize = 2
+    expect(await read(whole)).toMatchObject({ searches: 10, found: { status: 'pass' } })
+  })
+
+  it.each<[string, SiteAnswer | 'same']>([
+    ['is refused', 400],
+    ['is of another shape', { body: { ok: true } }],
+    ['holds a ticket without the field', { body: { isLast: true, issues: [{ id: '1', key: 'PROJ-9', fields: { status: { id: '10003' } } }] } }],
+    ['comes with a warning of Jira', { body: { isLast: true, issues: [], warnings: ['Message localise'] } }],
+    ['is not JSON', { raw: '<html>' }],
+    ['is the one before', 'same']
+  ])('says that it could not read them when the second page %s, although the first one had a pair', async (_name, second) => {
+    const site = several(3)
+    site.searchPageSize = 2
+    let first: SiteAnswer
+    site.onSearch = ({ asked, answer }) => {
+      if (asked?.nextPageToken === undefined) return (first = answer())
+      return second === 'same' ? first : second
+    }
+    const { found } = await read(site)
+    expect(found).toMatchObject({ status: 'warn', reason: 'unreadable', details: [expect.stringMatching(/^the open tickets that have a Fix version could not be read \(HTTP \d+/)] })
   })
 })
 
@@ -585,7 +722,7 @@ describe('what stops verify before its checks exits 1, with nothing on stdout', 
     const result = await run(['verify', '--json'], CLASSIC, undefined, { ...site, answers: { 'POST /rest/api/3/workflows/preview': 503 } })
     expect(result).toMatchObject({ code: 1, stdout: '' })
     expect(result.stderr).not.toContain('may have been applied')
-    expect(result.requests.filter((request) => request.startsWith('POST'))).toHaveLength(4)
+    expect(result.requests.filter((request) => request.endsWith('/workflows/preview'))).toHaveLength(4)
   })
 
   it.each([
@@ -647,11 +784,11 @@ describe('--manifest and the text report', () => {
         'fail  permissions (missing)',
         '      the account lacks ADD_COMMENTS',
         '      -> Give the account of the token: ADD_COMMENTS on PROJ.',
-        ...CHECKS.slice(3, 13).map((name) => `pass  ${name}`),
+        ...CHECKS.slice(3, -1).map((name) => `pass  ${name}`),
         'warn  board-columns (missing)',
         '      the project has no board',
         '      -> Create a board in Jira to see the tickets move.',
-        '14 checks: 12 passed, 1 to look at, 1 failed, 0 not checked',
+        '16 checks: 14 passed, 1 to look at, 1 failed, 0 not checked',
         ''
       ].join('\n')
     )
@@ -679,7 +816,7 @@ describe('--manifest and the text report', () => {
     expect(lines.filter((line) => line.startsWith('fail') || line.startsWith('warn'))).toEqual(['fail  mapping (invalid)'])
     expect(lines.filter((line) => line.includes('not checked'))).toEqual([
       `not checked  ${[...AFTER_MAPPING, 'board-columns'].join(', ')} (fix mapping first)`,
-      '14 checks: 3 passed, 0 to look at, 1 failed, 10 not checked'
+      '16 checks: 5 passed, 0 to look at, 1 failed, 10 not checked'
     ])
     expect(lines.filter((line) => line.includes('->'))).toHaveLength(1)
   })

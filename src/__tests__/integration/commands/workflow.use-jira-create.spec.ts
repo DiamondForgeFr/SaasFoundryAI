@@ -211,9 +211,8 @@ describe('a person who says yes', () => {
     expect(said()).toContain('- Create project PROJ')
     const left = said().slice(said().indexOf('Left to do in Jira'))
     expect(left).toContain('A spike has no type')
-    expect(left).toContain('Jira takes up to a minute')
-    // The check gives no other advice for what is told here
-    expect(said()).not.toMatch(/Add Fix versions to the create screen|to workflow\.jira\.types/)
+    // The check gives no other advice for what is told here, and none for a field no create screen of such a project lists
+    expect(said()).not.toMatch(/Fix versions to the create screen|to workflow\.jira\.types/)
     expect(left).toMatch(/Make these columns, in this order.*1\. Backlog, 2\. In Progress, 3\. AI Testing, 4\. In Review, 5\. Done\.\n\n {3}The mapping command/)
   })
 

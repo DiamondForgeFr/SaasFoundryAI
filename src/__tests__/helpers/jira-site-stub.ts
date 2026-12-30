@@ -315,7 +315,8 @@ export function siteOf(kind: Kind, preset: Preset): Site {
         field('description'),
         field('labels'),
         field('parent', level === -1),
-        ...(level === 0 ? [field('fixVersions')] : [])
+        // Never on a team-managed project, which takes the field all the same (live check L3 of #1580)
+        ...(kind === 'company-managed' ? [field('fixVersions')] : [])
       ]
     })),
     statuses,
@@ -326,7 +327,8 @@ export function siteOf(kind: Kind, preset: Preset): Site {
       EDIT_ISSUES: true,
       TRANSITION_ISSUES: true,
       ADD_COMMENTS: true,
-      ADMINISTER_PROJECTS: false,
+      ADMINISTER_PROJECTS: true,
+      ADMINISTER: false,
       VIEW_READONLY_WORKFLOW: true
     },
     releases: 'ENABLED',
@@ -515,7 +517,7 @@ const only = (from: Record<string, unknown>, wanted: string[]): Record<string, u
 
 /** What the adapter may send to the search, and nothing else: another JQL, or a list of ids Jira does not take, is refused. */
 const JQL =
-  /^(?:parent = "([A-Z]+-\d+)"|parent in \(("[A-Z]+-\d+"(?:,"[A-Z]+-\d+"){0,49})\)|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m"| AND \((text ~ "\\"FR-[A-Z0-9-]+\\""(?: OR text ~ "\\"FR-[A-Z0-9-]+\\"")*)\)| AND fixVersion = (\d+|"[^"]+"))?(?: AND issuetype in \((\d+(?:,\d+)*)\))?(?: AND updated >= "-(\d+)m")?)(?: ORDER BY key| ORDER BY created DESC)?$/
+  /^(?:parent = "([A-Z]+-\d+)"|parent in \(("[A-Z]+-\d+"(?:,"[A-Z]+-\d+"){0,49})\)|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m"| AND \((text ~ "\\"FR-[A-Z0-9-]+\\""(?: OR text ~ "\\"FR-[A-Z0-9-]+\\"")*)\)| AND fixVersion = (\d+|"[^"]+")| AND fixVersion is not EMPTY AND statusCategory != Done)?(?: AND issuetype in \((\d+(?:,\d+)*)\))?(?: AND updated >= "-(\d+)m")?)(?: ORDER BY key| ORDER BY created DESC)?$/
 /** The words of an ADF document a reader sees. The address a link leads to is not one: Atlassian does not say that its search knows it. */
 export const wordsOf = (node: unknown): string => {
   const { text = '', content = [] } = (node ?? {}) as { text?: string; content?: unknown[] }
@@ -559,6 +561,7 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
             : key.startsWith(`${project}-`) &&
               (status === undefined || issue.status === status) &&
               (version === undefined || (issue.fixVersions ?? []).includes(version)) &&
+              (!asked.jql.includes('is not EMPTY') || ((issue.fixVersions ?? []).length > 0 && site.statuses.find(({ id }) => id === issue.status)?.category !== 'DONE')) &&
               (types === undefined || types.split(',').includes(issue.type)) &&
               (minutes === undefined || Date.now() - Date.parse((issue.updated ?? issue.created ?? NOW).replace(/(\d\d)$/, ':$1')) <= Number(minutes) * 60_000) &&
               // A phrase is made of whole words: FR-A-1 is not in FR-A-12
@@ -1044,7 +1047,7 @@ async function publish(s: Sandbox, site: Site): Promise<void> {
   const permission = (names: string[]): unknown => ({
     permissions: Object.fromEntries(names.map((key) => [key, { id: '1', key, name: 'Droit factice', type: 'PROJECT', havePermission: site.permissions[key] }]))
   })
-  const needed = ['BROWSE_PROJECTS', 'CREATE_ISSUES', 'EDIT_ISSUES', 'TRANSITION_ISSUES', 'ADD_COMMENTS']
+  const needed = ['BROWSE_PROJECTS', 'CREATE_ISSUES', 'EDIT_ISSUES', 'TRANSITION_ISSUES', 'ADD_COMMENTS', 'ADMINISTER_PROJECTS', 'ADMINISTER']
   const access = ['ADMINISTER_PROJECTS', 'VIEW_READONLY_WORKFLOW']
   answer('GET /rest/api/3/myself', PERSONAL)
   answer('GET /rest/api/3/project/PROJ', projectAnswer(site))

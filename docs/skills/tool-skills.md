@@ -298,8 +298,17 @@ Done is the status of the workflow named `Done`, or the last one when none has t
 `Cancelled`, may be in that category or not.
 
 `verify` checks the permissions of the account, the issue types and their level, that every mapped status is in the workflow of every mapped type, that every move of the workflow has a transition, the
-start status, the Done category, the required fields, Fix versions and the board columns. Each check passes, warns or fails, and says what to change in Jira. A fact Jira refuses to give is a failure.
-It exits `0` when no check fails, `2` when one does and `1` when it could not run.
+start status, the Done category, the required fields, Fix versions and the board columns. Each check passes, warns or fails, and says what to change in Jira. A fact Jira refuses to give is never a
+pass. It exits `0` when no check fails, `2` when one does and `1` when it could not run.
+
+About releases, `verify` also warns, and does not fail, when:
+
+- an open ticket has several Fix versions that are not archived, or several that all are. It names 20 tickets at most. It reads the first 1,000 open tickets that have a Fix version, and says when
+  there are more;
+- in a company-managed project, the create screen of the sub-task type lacks `fixVersions`. A team-managed project never lists that field and accepts it, so only its Releases feature is checked;
+- the account has neither the **Administer projects** permission, nor **Administer Jira**. Creating a version, linking its SRS page and acknowledging its open work need one of the two.
+
+`verify` never turns the Releases feature on.
 
 It needs more access than `whoami`:
 

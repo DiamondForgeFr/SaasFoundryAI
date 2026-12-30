@@ -8,7 +8,7 @@ import { KEY_HELD, type LiveRequest, type Site, type SiteAnswer, siteOf } from '
  * - the references of a preview change with each answer, which Atlassian documents;
  * - the first update of the workflow gives a task, and is only made once that task was read as COMPLETE;
  * - the statuses that left the workflow and belong to the project stay attached to it until they are deleted;
- * - the board keeps the columns of the template; Fix versions comes to the create screens some time after Releases is turned on;
+ * - the board keeps the columns of the template; no create screen lists Fix versions, though a creation takes it (live check L3 of #1580);
  * - a project in the trash is 404 by id and by key, a second deletion too, its statuses still answer, and its key stays held.
  *
  * What Jira would do and must never be asked (a status of the site created, renamed or deleted, a permanent deletion) is done, as Jira would, and noted in
@@ -46,8 +46,6 @@ export interface World {
   /** How many tickets the project holds. */
   tickets: number
   releases: string
-  /** Whether Fix versions reached the create screens. */
-  screensFollowed: boolean
   columns: string[][]
   /** The scope Jira gives for a status, by id, when not its own. */
   scopes?: Record<string, unknown>
@@ -96,7 +94,6 @@ export function newSite(change: (world: World) => void = () => undefined): NewSi
     flow: { versionNumber: 0, statuses: [], transitions: [] },
     tickets: 0,
     releases: 'DISABLED',
-    screensFollowed: false,
     columns: [],
     taskReads: 1,
     harm: [],
@@ -303,7 +300,7 @@ export function newSite(change: (world: World) => void = () => undefined): NewSi
   })
 
   function createScreen(): SiteAnswer {
-    const fields = ['summary', 'issuetype', 'project', 'description', 'labels', 'parent', ...(world.releases === 'ENABLED' && world.screensFollowed ? ['fixVersions'] : [])]
+    const fields = ['summary', 'issuetype', 'project', 'description', 'labels', 'parent']
     return {
       body: {
         startAt: 0,
@@ -331,6 +328,8 @@ export function newSite(change: (world: World) => void = () => undefined): NewSi
     }
     if (request === 'POST search/jql') {
       const { jql } = body as { jql: string }
+      // What verify asks of a project whose tickets have no version
+      if (/^project = "[A-Z]+" AND fixVersion is not EMPTY AND statusCategory != Done ORDER BY key$/.test(jql)) return { body: { issues: [], isLast: true } }
       must(jql === `project = ${NEW_ID}`, `the search is ${jql}`)
       return { body: { issues: world.tickets > 0 ? [{ id: '20001' }] : [], isLast: world.tickets < 2, ...(world.tickets < 2 ? {} : { nextPageToken: 'dummy' }) } }
     }

@@ -367,14 +367,11 @@ async function finish(root: string, candidate: JiraCandidate, { warnings }: Jira
   const verify = '.claude/skills/sf-tool-jira/jira-cli.sh verify'
   const recorded = `The Jira project ${key} was created, and .saasfoundry.json names it. Do not create another one.`
   console.log(chalk.blue(`🔎 Checking the Jira project ${key} with the daily account. Nothing is written in Jira.\n`))
-  let late = false
   try {
     const run = await runJiraAdapter(root, 'verify', candidate, heldElsewhere)
     const { checks, ok } = reportOf(run)
     const left = (name: string): boolean => warnings.some((warning) => warning.name === name)
-    // Jira shows Fix versions some seconds to a minute after Releases is turned on: nothing is to be added by hand
-    late = !left('releases') && checks.some(({ name, status }) => name === 'fix-versions' && status === 'warn')
-    const told = [...(left(BOARD_COLUMNS) ? [BOARD_COLUMNS] : []), ...(late ? ['fix-versions'] : [])]
+    const told = left(BOARD_COLUMNS) ? [BOARD_COLUMNS] : []
     if (checks.some(({ name, details }) => name === 'optional-types' && details.every((detail) => detail.startsWith('"sf-spike"')))) told.push('optional-types')
     for (const line of reportLines(checks, told)) console.log(line)
     if (run.code !== 0 || !ok) {
@@ -392,12 +389,7 @@ async function finish(root: string, candidate: JiraCandidate, { warnings }: Jira
   console.log(chalk.yellow('\n📌 Left to do in Jira, by hand:'))
   // The columns last: they are what a person goes and does next
   const rows = [...warnings].sort((one, other) => Number(one.name === BOARD_COLUMNS) - Number(other.name === BOARD_COLUMNS))
-  const items = [
-    'The project is open to everybody on the Jira site. To change that: Space settings, Access.',
-    ...(late ? [`Nothing for Fix versions: Jira takes up to a minute to show it on the create screens. Then check again: ${verify}`] : []),
-    SPIKES,
-    ...rows.map(({ detail, remediation }) => `${detail}. ${remediation}`)
-  ]
+  const items = ['The project is open to everybody on the Jira site. To change that: Space settings, Access.', SPIKES, ...rows.map(({ detail, remediation }) => `${detail}. ${remediation}`)]
   for (const item of items) console.log(`  - ${item}`)
   console.log(chalk.gray(`\n   The mapping command: ${mapIt}\n`))
 }
