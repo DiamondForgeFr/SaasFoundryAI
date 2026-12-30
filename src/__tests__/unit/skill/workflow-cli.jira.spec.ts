@@ -6,6 +6,7 @@ import {
   allowCreations,
   allowEdits,
   allowMoves,
+  allowReleases,
   allowUi,
   buildSandbox,
   CLASSIC,
@@ -80,23 +81,70 @@ async function run(site: Site, scenario: Partial<Scenario>, workflow: Record<str
 }
 const cli = (site: Site, ...argv: string[]): Promise<Run> => run(site, { argv })
 
-describe('what Jira has no command for yet is refused by name, and nothing is sent', () => {
-  it.each<[string, string[]]>([
-    ['milestone', ['milestone', 'list']],
-    ['milestone', ['milestone', 'create', 'v1.0.0']],
-    ['milestone', ['milestone', 'assign', '42', 'v1.0.0']],
-    ['milestone', ['milestone', 'of', '42']],
-    // Its other ways are followed to their ends in workflow-cli.jira-spike.spec.ts
-    ['milestone', ['decide', '42', 'park', '--reason', 'Sample', '--until-milestone', 'v1.0.0', '--from', '1']],
-    ['milestone', ['ticket-facts', '42']]
-  ])('%s: %j', async (missing, argv) => {
-    const spikes = { issueTypes: [...WORKFLOW.issueTypes, { name: 'sf-spike' }] }
+// #1580: what the declaration of `milestone` turns on in the workflow. The one command Jira still lacks, `spike convert`, is in workflow-cli.jira-spike.spec.ts
+describe('the releases of the project, through workflow-cli.sh', () => {
+  const released = (fixVersions: string[] = [], held = 'In Progress'): Site => {
+    const site = siteAt(held, held, { fixVersions })
+    site.versions = [
+      { id: '101', name: 'v1.6.0', archived: false },
+      { id: '102', name: 'v1.7.0', archived: false },
+      { id: '104', name: 'v1.4.0', archived: true }
+    ]
+    return allowReleases(site, [TICKET])
+  }
 
-    const refused = await run(siteAt('In Progress', 'In Progress'), { argv }, spikes)
+  it('one is created, given a ticket, read, and refused while a ticket is open', async () => {
+    const site = released()
 
-    expect(refused.text).toMatch(/The 'jira' adapter does not (implement|declare|read) /)
-    expect(refused.text).toContain(`'${missing}'`)
-    expect([refused.code, refused.requests]).toEqual([2, []])
+    expect(await cli(site, 'milestone', 'create', 'v1.8.0')).toMatchObject({ code: 0, text: expect.stringContaining('✓ Milestone "v1.8.0" created') })
+    expect((await cli(site, 'milestone', 'create', 'V1.8.0')).code).toBe(2)
+    expect(await cli(site, 'milestone', 'assign', '42', 'v1.8.0')).toMatchObject({ code: 0, text: expect.stringContaining(`✓ ${TICKET} → milestone "v1.8.0"`) })
+    expect(site.issues[TICKET].fixVersions).toEqual(['201'])
+    expect((await cli(site, 'milestone', 'of', '42')).text).toMatch(/^v1\.8\.0$/m)
+    expect((await cli(site, 'milestone', 'open-tickets', 'v1.8.0', '--json')).text).toContain(`"ticket":"${TICKET}"`)
+    expect((await cli(site, 'milestone', 'readiness', 'v1.8.0')).code).toBe(2)
+    expect((await cli(site, 'milestone', 'readiness', 'v1.8.0', '--acknowledge', 'It can wait')).code).toBe(0)
+    expect((await cli(site, 'milestone', 'associate', 'v1.8.0', 'docs/v1.8.0.md')).code).toBe(0)
+  })
+
+  // Exit 2 with the words of an adapter that has no milestones is the one answer that lets a gate pass
+  it('a list that cannot be read is exit 1, and never the words of a tool with no milestones', async () => {
+    for (const argv of [
+      ['milestone', 'list', '--state', 'open', '--json'],
+      ['milestone', 'open-tickets', 'v1.6.0', '--json']
+    ]) {
+      const site = released()
+      site.before = () => ({ gives: 401 })
+      const failed = await cli(site, ...argv)
+      expect(failed.code).toBe(1)
+      expect(failed.text).not.toContain('does not implement')
+    }
+  })
+
+  it('ticket-facts gives the milestone of the ticket, and none of an archived one beside it', async () => {
+    const facts = await cli(released(['104', '101']), 'ticket-facts', '42')
+
+    expect(facts.code).toBe(0)
+    expect(facts.text).toMatch(/"milestone":\s*"v1\.6\.0"/)
+  })
+
+  it('a ticket in two releases has no line: ticket-facts and base-branch exit 2, and name them', async () => {
+    for (const command of ['ticket-facts', 'base-branch']) {
+      const refused = await cli(released(['101', '102']), command, '42')
+      expect([command, refused.code]).toEqual([command, 2])
+      expect(refused.text).toContain('has several Fix versions: "v1.6.0", "v1.7.0"')
+    }
+  })
+
+  it('a child takes the milestone of its parent, and one that is archived is said', async () => {
+    const child = ['create-subtask', '42', 'Sample', '--type', 'issue']
+    const taken = allowComments(allowCreations(released(['101'])), 'PROJ-43')
+    expect(await cli(taken, ...child)).toMatchObject({ code: 0, text: expect.stringContaining(`✓ PROJ-43 → milestone "v1.6.0" (inherited from ${TICKET})`) })
+    expect(taken.issues['PROJ-43'].fixVersions).toEqual(['101'])
+
+    const none = allowComments(allowCreations(released(['104'])), 'PROJ-43')
+    expect(await cli(none, ...child)).toMatchObject({ code: 0, text: expect.stringContaining('the milestone "v1.4.0" is archived') })
+    expect(none.issues['PROJ-43'].fixVersions).toBeUndefined()
   })
 })
 
@@ -410,6 +458,7 @@ describe('a ticket created through workflow-cli.sh', () => {
     }
     const onJira = async (argv: string[], option: string): Promise<string> => {
       const site = allowComments(siteFor('10010'), 'PROJ-43')
+      site.versions = [{ id: '1', archived: false, name: 'v1.0.0' }]
       const { writes } = await run(site, { argv })
       const made = site.issues['PROJ-43']
       expect(writes.length > 0).toBe(made !== undefined)
@@ -418,14 +467,11 @@ describe('a ticket created through workflow-cli.sh', () => {
     }
 
     it.each<[string, string[], Record<string, string>]>([
-      // Not there yet on Jira, so refused, never left out in silence
-      ['create-ticket', ['create-ticket', 'task', 'Sample'], { '--milestone v1.0.0': 'an option, sf-task is refused' }],
+      ['create-ticket', ['create-ticket', 'task', 'Sample'], {}],
       [
         'create-subtask',
         ['create-subtask', '42', 'Sample', '--type', 'task'],
         {
-          '--milestone v1.0.0': 'an option, sf-task is refused',
-          '--milestone=v1.0.0': 'an option, sf-task is refused',
           // One text too many: GitHub leaves it out, Jira refuses
           '--body-file README.md': 'a text, sf-task is refused',
           '--complexity low': 'a text, sf-task is refused',

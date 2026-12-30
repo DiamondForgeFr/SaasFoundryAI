@@ -591,13 +591,6 @@ describe('milestone progress: said at each quarter, silent on any doubt, and nev
 })
 
 describe('the word milestone', () => {
-  it.each(['create', 'assign', 'associate', 'readiness'])('%s is not there yet: exit 2, and nothing is sent', async (sub) => {
-    const run = await jira(siteWith(), [sub, 'PROJ-12', 'v1.6.0'])
-
-    expect([run.code, run.stdout, run.requests]).toEqual([2, '', []])
-    expect(run.stderr).toContain('is not there yet on Jira')
-  })
-
   it('an unknown subcommand exits 2 with the words the lines look for', async () => {
     const run = await jira(siteWith(), ['frobnicate'])
 
@@ -605,11 +598,21 @@ describe('the word milestone', () => {
     expect(run.stderr).toContain('Unknown milestone subcommand: frobnicate')
   })
 
-  it('is not declared, and the help says that the workflow does not use it yet', async () => {
+  // The declaration promises every subcommand workflow-cli.sh sends: one that answered "unknown" would be read as a tool with no milestones
+  it('is declared, and every subcommand of the GitHub adapter is known and in the help', async () => {
     const run = (args: string[]): Promise<Run> => runOnSite(sandbox, siteWith(), manifestOf('solo'), args)
+    const github = readFileSync(path.resolve(__dirname, '../../../../scaffolds/skills-templates/tools/github-projects/github-projects-cli.sh'), 'utf8')
+    const subcommands = [...(/^cmd_milestone\(\) \{[\s\S]*?^\}/m.exec(github)?.[0] ?? '').matchAll(/^ {4}([a-z][a-z-]*)\)$/gm)].map(([, name]) => name)
+    expect(subcommands).toEqual(expect.arrayContaining(['create', 'list', 'show', 'scope', 'assign', 'associate', 'of', 'open-tickets', 'readiness', 'progress']))
 
-    expect((await run(['capabilities'])).stdout).not.toContain('milestone')
-    expect((await run(['help'])).stdout).toContain('the workflow does not use them yet, and workflow-cli.sh refuses `milestone`')
+    expect((JSON.parse((await run(['capabilities'])).stdout) as { optional: object }).optional).toMatchObject({ milestone: ['milestone'] })
+    const help = (await run(['help'])).stdout
+    for (const sub of subcommands) {
+      expect(help).toContain(`  milestone ${sub} `)
+      const { code, stderr } = await jira(siteWith(), [sub])
+      expect([sub, code]).toEqual([sub, ['list', 'progress'].includes(sub) ? 0 : 1])
+      expect(stderr).not.toMatch(/unknown/i)
+    }
   })
 
   it('no name of a version is in an argument of a command', async () => {

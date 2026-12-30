@@ -887,16 +887,13 @@ const DECLARED = {
     close: ['close-ticket'],
     // Together or not at all: a marker with no record to read would hold a ticket for good
     ui: ['set-ui', 'clear-ui', 'record-ui-validation', 'get-ui-validation'],
-    label: ['ensure-label']
+    label: ['ensure-label'],
+    // One word for every subcommand, which `ready-pr` and the lines rely on: declared once each of them answers (#1580)
+    milestone: ['milestone']
   }
 }
 /** Answered, and no command of a board: the connection, the check of the project, its creation, and the help. */
 const APART = ['capabilities', 'whoami', 'credentials', 'verify', 'describe', 'provision', 'help']
-/**
- * Answered when it is run directly, and not declared: it only reads for now (#1580, slice C). Declared, `ready-pr`, `create-subtask` and `ticket-facts` would
- * use it. The slice that adds its writes moves it to DECLARED.
- */
-const NOT_DECLARED = ['milestone']
 
 describe('the contract of the adapter (#1503, #1578)', () => {
   it('declares what it implements, and Jira can be selected', async () => {
@@ -933,12 +930,11 @@ describe('the contract of the adapter (#1503, #1578)', () => {
     const declared = [...DECLARED.commands, ...Object.values(DECLARED.optional).flat()]
     const router = readFileSync(s.cli, 'utf8').split('case "$COMMAND" in\n')[1].split('\n  *)')[0]
     const routed = [...router.matchAll(/^ {2}([a-z][a-z-]*)(?: \| [a-z-]+)*\)/gm)].map((match) => match[1])
-    expect(routed.filter((command) => !APART.includes(command) && command !== 'transition').sort()).toEqual([...declared, ...NOT_DECLARED].sort())
-    expect(NOT_DECLARED.filter((command) => declared.includes(command))).toEqual([])
+    expect(routed.filter((command) => !APART.includes(command) && command !== 'transition').sort()).toEqual([...declared].sort())
 
     const { stdout } = await run(s, ['no-such-command'])
-    expect(/Available commands: (.*)/.exec(stdout)?.[1].split(', ').sort()).toEqual([...declared, ...NOT_DECLARED, ...APART].sort())
+    expect(/Available commands: (.*)/.exec(stdout)?.[1].split(', ').sort()).toEqual([...declared, ...APART].sort())
     const help = (await run(s, ['help'])).stdout
-    expect([...declared, ...NOT_DECLARED].filter((command) => !new RegExp(`^ {2}${command} `, 'm').test(help))).toEqual([])
+    expect(declared.filter((command) => !new RegExp(`^ {2}${command} `, 'm').test(help))).toEqual([])
   })
 })

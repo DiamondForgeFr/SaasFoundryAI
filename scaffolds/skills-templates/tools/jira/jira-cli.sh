@@ -139,9 +139,11 @@ Reads of several tickets. They write nothing, and exit 1 with nothing on stdout 
 Creations. Run them through workflow-cli.sh, which has the rules: refused (exit 2) otherwise. A ticket is sent once, and its key is printed as soon as
 Jira gives it. Exit 2: refused, and no ticket was sent. Exit 1, and the message says which: a wrong usage, a parent that is not found or a refusal of Jira
 (nothing was created); a lost answer (a ticket may exist, and no key is printed); a ticket that exists and is not whole (its key is printed):
-  create-ticket <story|task|issue> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--ui] [--internal] [--drafting <new|update>] [--json]
-  create-subtask <parent> <title> [body] [--type <story|task|issue>] [--ui] [--internal] [--drafting <new|update>] [--json]
-             under an Epic, a ticket of that type; under any other ticket, a Jira sub-task; under a sub-task, refused
+  create-ticket <story|task|issue> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--milestone <name>] [--ui] [--internal]
+             [--drafting <new|update>] [--json]
+  create-subtask <parent> <title> [body] [--type <story|task|issue>] [--milestone <name>] [--ui] [--internal] [--drafting <new|update>] [--json]
+             under an Epic, a ticket of that type; under any other ticket, a Jira sub-task; under a sub-task, refused. Without --milestone, it takes the one of
+             its parent; when that one cannot be used, the ticket is created without it, and a notice says so. One that is named must be there, and not archived
   create-epic <title> [body] [--json]
   add-to-project <ticket> [--json]   the status the ticket has: a Jira ticket is always in its project. Writes nothing
 
@@ -170,13 +172,19 @@ The mockup of a ticket that changes the user interface. The guard of the review 
   get-ui-validation <ticket>           the record as one line of JSON, and nothing when there is none. Exits 1 when it could not be read
   ensure-label <name>                  already: Jira makes a label when a ticket takes it. Exits 2 for a label with a space or over 255 characters. Calls nothing
 
-The releases of the project. A milestone is a version of Jira, and a ticket is in it by its Fix version. These only read, and only when jira-cli.sh is run
-directly: the workflow does not use them yet, and workflow-cli.sh refuses `milestone`. A version is open until it is released or archived:
+The releases of the project. A milestone is a version of Jira, and a ticket is in it by its Fix version. A version is open until it is released or archived.
+Creating one, linking its page and recording a reason take the permission Administer projects, or Administer Jira, and manage:jira-project with a scoped token:
+  milestone create <name> [--description <text>] [--due <YYYY-MM-DD>] [--version <page>]
+             exits 2 with nothing created when the name is taken, whatever its capitals. --version links an SRS page, as associate does
+  milestone assign <ticket> <name>    set the Fix version of a ticket. Exits 2 with nothing changed when it has several, or when the version is archived
+  milestone associate <name> <page>   link an SRS page to the version. A page linked already is left as it is
+  milestone readiness <name> [--acknowledge <reason>]   what is finished, what is open, and how the scope moved. Exits 0 when all is closed, 2 when a ticket is
+             open or there is none. With a reason, exits 0 once it is recorded and 1 when it is not. It does not pass the gate of a line
   milestone list [--state open|closed|all] [--json]   the open ones without --state; with --json [{"id","title","state","dueOn"}]. Never exits 2
   milestone show <name>               state, date, SRS pages, description, and the progress as Jira counts it, which can be late
   milestone scope <name>              KEY, open or closed, title: every ticket of the version
   milestone open-tickets <name> [--json]   the ones outside the Done category; with --json [{"ticket","title","url","parent"}], url always null. Exits 1 with
-             nothing on stdout when one could be missing, also when Jira counts more tickets than it lists. Never exits 2
+             nothing on stdout when one could be missing: Jira counts more tickets than it lists, or a creation of this clone got no answer. Never exits 2
   milestone of <ticket>               the version of a ticket, and nothing when it has none. An archived one counts only when there is no other. Exits 2 when there are several
   milestone progress <ticket>         one line when the release of a finished ticket is complete or passed a quarter. Silent otherwise. Always exits 0
 
@@ -186,8 +194,7 @@ Credentials, first source that holds a token (never a mix of two):
   3. the entry `sf tools add atlassian <account>` writes, mode 0600
   4. a .env at the project root, only when Git ignores it
 
-Not there yet: milestones in the workflow (creating one, putting a ticket in one, the release lines), turning a ticket into a spike. workflow-cli.sh refuses
-  them, and sends nothing to Jira.
+Not there yet: turning a ticket into a spike. workflow-cli.sh refuses it, and sends nothing to Jira.
   `capabilities` prints what is there, as JSON: it reads no credentials and calls nothing.
 HELP
 }
@@ -216,7 +223,8 @@ cmd_capabilities() {
     "close": ["close-ticket"],
     "complexity": ["set-complexity", "get-complexity"],
     "ui": ["set-ui", "clear-ui", "record-ui-validation", "get-ui-validation"],
-    "label": ["ensure-label"]
+    "label": ["ensure-label"],
+    "milestone": ["milestone"]
   }
 }
 JSON
@@ -324,7 +332,6 @@ case "$COMMAND" in
   record-ui-validation) jira_record_ui "$@" ;;
   get-ui-validation) jira_show_ui "$@" ;;
   ensure-label) jira_ensure_label "$@" ;;
-  # Not in cmd_capabilities: the word stands for every subcommand, the writes too, and `ready-pr` reads the releases of a tool that declares it (#1580)
   milestone) jira_milestone "$@" ;;
   help | --help | -h)
     show_help

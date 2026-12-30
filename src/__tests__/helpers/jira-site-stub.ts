@@ -82,16 +82,6 @@ export interface SiteVersion {
   releaseDate?: string
   description?: string
 }
-/** A version of the project, which is a milestone of the workflow. */
-export interface SiteVersion {
-  id: string
-  archived: boolean
-  released?: boolean
-  name?: string
-  /** YYYY-MM-DD. Left out of the answers without one, as the description. */
-  releaseDate?: string
-  description?: string
-}
 export interface SiteIssue {
   /** Made from its key without one. */
   id?: string
@@ -802,9 +792,73 @@ export function allowEdits(site: Site, key: string, { also = [], change }: { als
   return site
 }
 
+/** Whether Jira puts a ticket in these versions: they exist, and none is archived (live check of #1580). */
+const takesVersions = (site: Site, asked: { id: string }[]): boolean => asked.every(({ id }) => site.versions.some((version) => version.id === id && !version.archived))
+
+/**
+ * The writes of a release, and nothing else: a body that holds anything more throws, which fails the run. A version is created by who administers the project,
+ * under a name no other one has, whatever its capitals. The Fix versions of the tickets `keys` are set as a whole, and Jira keeps an archived one with a 204.
+ * The record of a version is a property of the project.
+ */
+export function allowReleases(site: Site, keys: string[] = ['PROJ-12']): Site {
+  const administers = site.permissions
+  administers.ADMINISTER_PROJECTS = true
+  site.writes['POST /rest/api/3/version'] = (body, current) => {
+    const { projectId, name, description, releaseDate } = body as { projectId: number; name: string; description?: string; releaseDate?: string }
+    if (!/^projectId,name(,description)?(,releaseDate)?$/.test(keysOf(body)) || projectId !== Number(PROJECT_ID)) throw new Error(`a version is created with ${keysOf(body)}`)
+    if (!administers.ADMINISTER_PROJECTS) return 404
+    const plain = (text: string): string => text.trim().toLowerCase()
+    const held = current.versions.some((version) => plain(versionName(version)) === plain(name))
+    if (held || name.length > 255 || name !== name.trim()) return { status: 400, body: { ...PERSONAL, errors: { name: 'Message localise' } } }
+    const version = {
+      id: String(Math.max(200, ...current.versions.map(({ id }) => Number(id))) + 1),
+      archived: false,
+      name,
+      ...(description ? { description } : {}),
+      ...(releaseDate ? { releaseDate } : {})
+    }
+    current.versions.push(version)
+    // Every person the site names is private, and so is the address
+    return { status: 201, body: { ...PERSONAL, driver: PERSONAL.accountId, ...versionAnswer(version) } }
+  }
+  for (const key of keys) {
+    const other = site.writes[`PUT /rest/api/3/issue/${key}`]
+    site.writes[`PUT /rest/api/3/issue/${key}`] = (body, current) => {
+      const { fields } = body as { fields: { fixVersions: { id: string }[] } }
+      if (other && !fields?.fixVersions) return other(body, current)
+      if (JSON.stringify(body) !== JSON.stringify({ fields: { fixVersions: [{ id: fields?.fixVersions?.[0]?.id }] } })) throw new Error('the Fix versions are set to one version, by its id')
+      if (!takesVersions(current, fields.fixVersions)) return { status: 400, body: { ...PERSONAL, errors: { fixVersions: 'Message localise' } } }
+      const issue = current.issues[key]
+      const kept = (issue.fixVersions ?? []).filter((held) => current.versions.find(({ id }) => id === held)?.archived)
+      issue.fixVersions = [...kept, ...fields.fixVersions.map(({ id }) => id)]
+      return { status: 204, body: undefined }
+    }
+  }
+  for (const { id } of [...site.versions, { id: '201' }]) {
+    site.writes[`PUT /rest/api/3/project/PROJ/properties/sf.milestone.${id}`] = (body, current) => {
+      const { pages, framed, acknowledged } = body as { pages: unknown[]; framed: number | null; acknowledged: object[] }
+      if (!Array.isArray(pages) || !(framed === null || framed > 0) || !Array.isArray(acknowledged)) throw new Error('a record has its pages, its size and its reasons')
+      if (!administers.ADMINISTER_PROJECTS) return 404
+      if (JSON.stringify(body).length > 32768) return { status: 400, body: PERSONAL }
+      const known = `sf.milestone.${id}` in (current.projectProperties ?? {})
+      current.projectProperties = { ...current.projectProperties, [`sf.milestone.${id}`]: body }
+      return known ? 200 : 201
+    }
+  }
+  return site
+}
+
 /** The body of a creation, as the adapter sent it. */
 export interface CreationBody {
-  fields: { project: { key: string }; issuetype: { id: string }; summary: string; description: { version: number; type: string; content: unknown[] }; parent?: { key: string }; labels?: string[] }
+  fields: {
+    project: { key: string }
+    issuetype: { id: string }
+    summary: string
+    description: { version: number; type: string; content: unknown[] }
+    parent?: { key: string }
+    labels?: string[]
+    fixVersions?: { id: string }[]
+  }
   properties: { key: string; value: unknown }[]
 }
 /** The key the next creation of a site takes. */
@@ -813,11 +867,13 @@ export const nextKey = ({ issues }: Site): string => `PROJ-${Math.max(0, ...Obje
 /**
  * The creation of an issue, and nothing else. A body with anything more than what a creation sends throws, which fails the run; what Jira itself refuses gets
  * its 400, with the names of the fields. `late` is an index that does not know the new issue yet. `change` is what Jira makes of it otherwise than asked.
+ * `offScreen` is a create screen without the Fix versions.
  */
-export function allowCreations(site: Site, { late = true, change }: { late?: boolean; change?: (issue: SiteIssue) => void } = {}): Site {
+export function allowCreations(site: Site, { late = true, change, offScreen = false }: { late?: boolean; change?: (issue: SiteIssue) => void; offScreen?: boolean } = {}): Site {
   site.writes['POST /rest/api/3/issue'] = (sent, current) => {
     const { fields, properties } = sent as CreationBody
-    const known = ['project', 'issuetype', 'summary', 'description', 'parent', 'labels']
+    const known = ['project', 'issuetype', 'summary', 'description', 'parent', 'labels', 'fixVersions']
+    if (fields.fixVersions && (fields.fixVersions.length !== 1 || keysOf(fields.fixVersions[0]) !== 'id')) throw new Error('a ticket is created in one version, by its id')
     if (keysOf(sent) !== 'fields,properties' || !Object.keys(fields).every((name) => known.includes(name))) throw new Error('a creation holds its fields and its two properties, and nothing else')
     if (fields.description?.version !== 1 || fields.description.type !== 'doc' || !Array.isArray(fields.description.content)) throw new Error('a description is an ADF document')
     if (properties.map((property) => `${property.key}:${keysOf(property)}`).join() !== 'sf:key,value,sf.workflow:key,value') throw new Error('the properties are sf and sf.workflow')
@@ -830,6 +886,7 @@ export function allowCreations(site: Site, { late = true, change }: { late?: boo
       ...(fields.summary.trim() === '' || fields.summary.length > 255 || /[\r\n]/.test(fields.summary) ? ['summary'] : []),
       ...(JSON.stringify(fields.description).length > 32767 ? ['description'] : []),
       ...((fields.labels ?? []).some((label) => label === '' || /\s/.test(label) || label.length > 255) ? ['labels'] : []),
+      ...(fields.fixVersions && (offScreen || !takesVersions(current, fields.fixVersions)) ? ['fixVersions'] : []),
       // A sub-task has a parent of level 0, a ticket of level 0 an Epic or none, an Epic none
       ...((type?.level === -1 ? parentLevel === 0 : fields.parent === undefined || (type?.level === 0 && parentLevel === 1)) ? [] : ['parent'])
     ]
@@ -844,6 +901,7 @@ export function allowCreations(site: Site, { late = true, change }: { late?: boo
       labels: fields.labels ?? [],
       created: new Date().toISOString().replace('Z', '+0000'),
       ...(fields.parent ? { parent: fields.parent.key } : {}),
+      ...(fields.fixVersions ? { fixVersions: fields.fixVersions.map(({ id }) => id) } : {}),
       properties: Object.fromEntries(properties.map((property) => [property.key, property.value]))
     }
     change?.(issue)

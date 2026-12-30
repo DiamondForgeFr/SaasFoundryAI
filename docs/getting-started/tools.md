@@ -76,12 +76,12 @@ In a SaaSFoundry project, prefer `sf-*` procedures over generic global skills. T
 
 The workflow core delegates ticket operations to a board adapter.
 
-| Board           | v1 level                                                                                                         |
-| --------------- | ---------------------------------------------------------------------------------------------------------------- |
-| GitHub Projects | Complete: issues, native children, statuses, milestones, PR and merge guards                                     |
-| Jira            | In part: [tickets go through the workflow, without milestones yet](/skills/tool-skills#what-works-on-jira-today) |
-| Linear          | Experimental adapter                                                                                             |
-| Notion          | Not a complete workflow tracker in v1                                                                            |
+| Board           | v1 level                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------- |
+| GitHub Projects | Complete: issues, native children, statuses, milestones, PR and merge guards                                  |
+| Jira            | In part: [tickets go through the workflow, milestones included](/skills/tool-skills#what-works-on-jira-today) |
+| Linear          | Experimental adapter                                                                                          |
+| Notion          | Not a complete workflow tracker in v1                                                                         |
 
 GitHub authentication comes from the `gh` CLI and, for some Project V2 operations, the configured token. Credentials are never committed to `.saasfoundry.json`.
 

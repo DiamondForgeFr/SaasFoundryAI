@@ -271,8 +271,8 @@ export function scriptBoard(options: ScriptBoardOptions): TicketBoard {
         // A bug (`issue`, `--complexity bug`) is exempt from the SRS ticket gate by the project's own rule: no `--bypass-srs`, ever.
         const args = ['create-ticket', 'issue', title, '--body-file', file, '--complexity', 'bug']
         if (key.style === 'key') args.push('--json')
-        // no key tool takes a milestone yet (#1580)
-        else if (milestone !== null && MILESTONE_NAME.test(milestone)) args.push('--milestone', milestone)
+        // an adapter older than #1580 takes no milestone, and does not declare it
+        if (milestone !== null && MILESTONE_NAME.test(milestone) && (key.style === 'number' || declared?.has('milestone'))) args.push('--milestone', milestone)
         const outcome = await run(workflow, args, key.style === 'key' ? KEY_CREATE_TIMEOUT_MS : WRITE_TIMEOUT_MS)
         // the ticket is printed as soon as it exists: a step after it (milestone, label, board) that fails leaves a ticket, and a second one must not follow
         const ticket = outcome.kind === 'exit' ? createdTicket(outcome.stdout, key) : undefined

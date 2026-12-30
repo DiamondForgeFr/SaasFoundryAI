@@ -961,12 +961,12 @@ that finds a line that is done reports which one and lets the developer decide. 
 
 ## Tool support
 
-| Adapter         | v1 contract                                                                                                                                              |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Projects | Complete: issues, native children, status fields, milestones, PR guards and merge evidence                                                               |
-| Jira            | In part: tickets are created and go through the statuses with their guards; [milestones are not there yet](/skills/tool-skills#what-works-on-jira-today) |
-| Linear          | Experimental: issue operations exist, full contract parity is not guaranteed                                                                             |
-| Notion          | SRS/documentation backend, not a complete v1 workflow tracker                                                                                            |
+| Adapter         | v1 contract                                                                                                                                  |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Projects | Complete: issues, native children, status fields, milestones, PR guards and merge evidence                                                   |
+| Jira            | In part: tickets are created and go through the statuses with their guards; [what works today](/skills/tool-skills#what-works-on-jira-today) |
+| Linear          | Experimental: issue operations exist, full contract parity is not guaranteed                                                                 |
+| Notion          | SRS/documentation backend, not a complete v1 workflow tracker                                                                                |
 
 Run `sf status --agent-friendly --no-network` to inspect declared configuration without claiming that credentials or network access work. Use an explicit connection check only when the task needs the
 external service.

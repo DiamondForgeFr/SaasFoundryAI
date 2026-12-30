@@ -131,15 +131,15 @@ jira_sent_once() {
   return 1
 }
 
-# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Four never are, since the first one may have been
+# Whether a request answered 503 may be sent again. A write is only when Jira asks for it (DS-BRD-010). Some never are, since the first one may have been
 # applied: a ticket or a comment would be there twice (lib/tickets.sh looks for the ticket instead), and Jira refuses the second move, which would read as
-# "not made" (lib/move.sh reads the ticket instead).
+# "not made" (lib/move.sh reads the ticket instead), or the second version of one name, which would read as "there before" (lib/milestones.sh reads them again).
 jira_may_resend() {
   jira_only_reads "$1" "$2" && return 0
   jira_sent_once "$1" "$2" && return 1
   [[ -z "$JIRA_ONCE" ]] || return 1
   case "$2" in
-    /rest/api/3/issue | /rest/api/3/issue\?* | */comment | */transitions) return 1 ;;
+    /rest/api/3/issue | /rest/api/3/issue\?* | /rest/api/3/version | */comment | */transitions) return 1 ;;
   esac
   jira_header Retry-After >/dev/null
 }

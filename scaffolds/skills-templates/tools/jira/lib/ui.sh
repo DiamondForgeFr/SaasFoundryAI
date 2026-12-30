@@ -58,12 +58,12 @@ JIRA_UI_COMMENT_JQ='
      else "- Kind: supplied by the developer\n- Supplied: \(.supplied)\n- Recorded on: \(.date)" end)
   + "\n\nThis comment is for reading. `workflow-cli.sh update-status` reads the property `sf.ui-validation` of the ticket."'
 
-# jira_ui_put <key> <what follows it in the path> <body> <what is said when Jira refused it>: one PUT. Ends the script when nothing was changed for sure, and
-# returns when it was, or when that is not known. Sets _cause.
-jira_ui_put() {
+# jira_put_once <path> <what is read again> <body> <what is said when Jira refused it>: one PUT, for lib/milestones.sh too. Ends the script when nothing was
+# changed for sure, and returns when it was, or when that is not known. Sets _cause.
+jira_put_once() {
   # Sent again after a 503, a refusal of the second one would say nothing of the first
   JIRA_ONCE=yes
-  jira_try PUT "/rest/api/3/issue/$1$2" "$3"
+  jira_try PUT "$1" "$3"
   JIRA_ONCE=''
   _cause="${JIRA_CAUSE:-HTTP $JIRA_STATUS}"
   case "$JIRA_STATUS:$_cause" in
@@ -77,7 +77,7 @@ jira_ui_put() {
       jira_fail_status
       ;;
   esac
-  printf 'Notice: Jira did not confirm it (%s). %s is read again.\n' "$_cause" "$1" >&2
+  printf 'Notice: Jira did not confirm it (%s). %s is read again.\n' "$_cause" "$2" >&2
 }
 
 jira_mark_ui() {
@@ -100,7 +100,7 @@ jira_mark_ui() {
     jira_may_have_written "$unknown"
     JIRA_DIE_NOTE="The command below reads $_ticket first, so running it again is safe."
     JIRA_DIE_NEEDS="The account needs the Edit issues permission, and a scoped token the scope write:jira-work."
-    jira_ui_put "$_ticket" '' "$JIRA_ANSWER" "$refused"
+    jira_put_once "/rest/api/3/issue/$_ticket" "$_ticket" "$JIRA_ANSWER" "$refused"
     jira_issue "$_ticket" labels '' "$filter"
     [[ -z "$JIRA_ANSWER" ]] || jira_die "Jira was sent the change ($_cause), and the labels of $_ticket do not show it"
     trap - HUP INT TERM
@@ -165,7 +165,7 @@ jira_record_ui() {
   JIRA_DIE_NOTE="No comment was sent, and running the command again is safe."
   JIRA_DIE_AGAIN="run the command again."
   JIRA_DIE_NEEDS="The account needs the Edit issues permission, and a scoped token the scope write:jira-work."
-  jira_ui_put "$ticket" "/properties/$JIRA_UI_PROPERTY" "$record" "the validation was not recorded on $ticket."
+  jira_put_once "/rest/api/3/issue/$ticket/properties/$JIRA_UI_PROPERTY" "$ticket" "$record" "the validation was not recorded on $ticket."
   jira_issue "$ticket" '' "$JIRA_UI_PROPERTY" "$JIRA_UI_READ_JQ"
   [[ "$JIRA_ANSWER" == "$record" ]] || jira_die "Jira was sent the record ($_cause), and $ticket does not hold it"
 

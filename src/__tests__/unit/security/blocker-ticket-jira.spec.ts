@@ -328,11 +328,15 @@ describe('the board on the scripts of a Jira project', () => {
     expect(await failure(board.status('PROJ-1'))).toEqual([expect.anything(), {}])
   })
 
-  it('never sends a milestone to Jira', async () => {
+  it('creates the ticket in the milestone being prepared, and sends none to an adapter that does not declare them', async () => {
     const site = siteFor()
+    site.versions = [{ id: '101', archived: false, name: 'v1.6.0' }]
     const board = await boardOn(site)
 
-    expect(await board.create({ title: 'Shared', body: 'Body.\n', milestone: 'v1.6.0' })).toEqual({ ticket: 'PROJ-1', complete: true })
-    expect(seen(s).argv.join('\n')).not.toContain('v1.6.0')
+    expect(await board.create({ title: 'Before', body: 'Body.\n', milestone: 'v1.6.0' })).toEqual({ ticket: 'PROJ-1', complete: true })
+    await board.capabilities()
+    expect(await board.create({ title: 'Shared', body: 'Body.\n', milestone: 'v1.6.0' })).toEqual({ ticket: 'PROJ-2', complete: true })
+
+    expect([site.issues['PROJ-1'].fixVersions, site.issues['PROJ-2'].fixVersions]).toEqual([undefined, ['101']])
   })
 })

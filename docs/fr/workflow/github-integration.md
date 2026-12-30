@@ -4,8 +4,9 @@ La compétence `sf-tool-github-projects` est l'adaptateur de référence du work
 Issues.
 
 GitHub Projects est le seul adaptateur qui couvre aujourd'hui tout le workflow v1. Le [contrat d'adaptateur](#le-contrat-d-adaptateur) dit quelles commandes un adaptateur possède, et les scripts du
-workflow l'exigent. Jira déclare le sien et peut être choisi : les tickets suivent le workflow, et [les jalons viendront plus tard](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui).
-L'adaptateur Linear reste expérimental et ne peut pas encore être sélectionné. Notion fournit un backend SRS complet, mais pas encore un adaptateur complet de suivi des tickets.
+workflow l'exigent. Jira déclare le sien et peut être choisi : les tickets suivent le workflow, jalons compris (voir
+[ce qui marche aujourd'hui](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui)). L'adaptateur Linear reste expérimental et ne peut pas encore être sélectionné. Notion fournit un backend SRS
+complet, mais pas encore un adaptateur complet de suivi des tickets.
 
 ## Modèle de données
 
@@ -583,7 +584,7 @@ pas. Désormais :
   : sans `get-labels`, `base-branch` et `create-pr` (sauf si vous donnez `--base`) sont refusés au lieu d'être dirigés vers la branche de travail, et `ticket-facts` sans `get-ticket` dit que l'outil
   ne sait pas faire, et non qu'une lecture a échoué ;
 - une commande que l'adaptateur ne déclare pas (une commande de ticket, un jalon, un label, un marqueur ui, une commande de pull request) sort en `2`, pour elle seule, et dit que l'adaptateur ne
-  l'implémente pas (`The 'jira' adapter does not implement milestones yet`) ;
+  l'implémente pas (`The 'linear' adapter does not implement milestones yet`) ;
 - une commande que l'adaptateur déclare et qui échoue, parce que vous êtes hors ligne ou que l'API a répondu une erreur, se comporte comme avant : les gardes interactives laissent passer, les chemins
   privilégiés refusent. Le [garde-fou de maquette UI](/fr/guide/workflow-system#le-garde-fou-de-maquette-ui) fait exception : il refuse l'entrée en relecture quand les labels sont illisibles ;
 - une commande que l'adaptateur déclare et à laquelle il **refuse de répondre** (code `2` : le projet n'est pas configuré comme il le lui faut, une correspondance qui ne tient pas par exemple) arrête
