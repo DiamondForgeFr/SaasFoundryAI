@@ -569,7 +569,8 @@ and the guards let a failed read through so that being offline never blocks a mo
   `create-pr` (unless you give `--base`) are refused rather than aimed at the working branch, and `ticket-facts` without `get-ticket` says that the tool cannot, rather than that a read failed;
 - a command the adapter does not declare (a ticket command, a milestone, a label, a ui marker, a pull request command) exits `2` for that command alone and says that the adapter does not implement it
   (`The 'jira' adapter does not implement milestones yet`);
-- a command the adapter declares and that fails, because you are offline or the API answered an error, behaves as before: the interactive guards let it through, the privileged paths refuse;
+- a command the adapter declares and that fails, because you are offline or the API answered an error, behaves as before: the interactive guards let it through, the privileged paths refuse. The
+  [UI mockup gate](/guide/workflow-system#the-ui-mockup-gate) is the exception: it refuses the move to the review when the labels cannot be read;
 - a command the adapter declares and that it **refuses to answer** (exit `2`: the project is not set up as it needs, a mapping that does not hold for example) stops the move, or the pull request
   command, and gives the reason. It would refuse every time, so letting it through would switch the guard off. The same goes for the milestone of a ticket (`milestone of`): `base-branch`, `create-pr`,
   `ticket-facts` and the move to Done of a ticket merged into a line stop. Only `create-subtask` goes on when the milestone of the parent is refused: the child is created without one, and a notice

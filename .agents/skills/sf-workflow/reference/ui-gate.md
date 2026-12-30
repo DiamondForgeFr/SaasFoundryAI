@@ -22,7 +22,7 @@ All commands run through `workflow-cli.sh`:
   property of the ticket, and the comment only shows it.
 - **UI mockup guard** (enforced by `update-status`): a `ui` ticket with no complete record is refused on its way to the developer's review, and the refusal names the `record-ui-validation` command to
   run. The move is `→ In review` under Solo (no Human testing status), and `→ Human testing` (also `→ In review` for a ticket that skips it) on a workflow that declares Human testing. A ticket without
-  the marker passes as before. The guard fails open when the labels cannot be read, and closed when the ticket carries the marker and its record cannot be read. Escape hatch: the developer's (see
+  the marker passes as before. The guard fails closed when the labels, or the record of a ticket that carries the marker, cannot be read. Escape hatch: the developer's (see
   [escape-hatches.md](../escape-hatches.md)); the guard hook refuses an agent that sets it.
 - The GitHub Projects and Jira adapters carry both. Any other refuses these commands with exit code `2`.
 

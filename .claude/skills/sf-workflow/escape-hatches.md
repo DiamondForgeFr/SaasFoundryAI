@@ -179,8 +179,8 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
   its mockup is recorded on it: the mockup's link or path, who approved it and when, or the visuals the developer supplied themselves (their own mockup, an exact target screenshot). The record is
   written by `record-ui-validation` and read back by the guard (`get-ui-validation`). A ticket without the `ui` label is not read any further. The marker is not a nature label: the session sets it,
   and so does the developer.
-- **Applies to:** `update-status <ticket> "In review"` under Solo; `"Human testing"`, and `"In review"` for a ticket that skips it, on a workflow that declares Human testing. Fails open when the
-  labels cannot be read (offline, auth); fails closed when the ticket carries the label and its record cannot be read, because "no record" must never be read from a failure.
+- **Applies to:** `update-status <ticket> "In review"` under Solo; `"Human testing"`, and `"In review"` for a ticket that skips it, on a workflow that declares Human testing. Fails closed when the
+  labels, or the record of a ticket that carries `ui`, cannot be read: "no marker" and "no record" must never be read from a failure.
 - **Legitimate:** the developer's approval exists but the record cannot be written (the comment is refused, an outage) and you can show the approval. Normally the session asks the developer to
   validate a mockup, or to supply the visuals, and records it: no hatch is needed.
 - **Illegitimate:** skipping the validation because the implementation is done, the mockup is "obvious" or the deadline is close; clearing the marker (`clear-ui`) of a ticket that does change the

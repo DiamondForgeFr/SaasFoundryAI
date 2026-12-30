@@ -155,6 +155,32 @@ describe('a ticket that changes the user interface, on its way to the review', (
     expect(refused.text).toContain('Retry once the ticket can be read.')
   })
 
+  const LABELS_READ = '?fields=labels,project&'
+  const LABELS_UNREAD = /The labels of ticket PROJ-42 could not be read.*\n.*Retry once the ticket can be read\./
+
+  // #1633: a ticket whose labels were not read may carry the marker
+  it.each([401, 503])('is refused when its labels cannot be read (%i), whole as it is', async (status) => {
+    const site = waiting(HELD)
+    site.before = (_call, _site, request) => (request.includes(LABELS_READ) ? { gives: status } : undefined)
+
+    const refused = await toReview(site)
+
+    expect([refused.code, refused.writes, now(site)[1]]).toEqual([2, [], 'AI Testing'])
+    expect(refused.text).toMatch(LABELS_UNREAD)
+  })
+
+  // Each guard reads the labels for itself, the mockup guard fourth. A 401, since the adapter sends a call again after a 503
+  it.each([1, 2, 3, 4, 5])('with no record, is refused when read %i of its labels fails alone', async (rank) => {
+    const site = waiting()
+    let read = 0
+    site.before = (_call, _site, request) => (request.includes(LABELS_READ) && ++read === rank ? { gives: 401 } : undefined)
+
+    const refused = await toReview(site)
+
+    expect([refused.code, refused.writes, now(site)[1]]).toEqual([2, [], 'AI Testing'])
+    expect(refused.text).toMatch(rank === 4 ? LABELS_UNREAD : /has no mockup validation record/)
+  })
+
   it('takes the marker away, and puts it back', async () => {
     const site = waiting(undefined, 'UI')
 
