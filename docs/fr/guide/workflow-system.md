@@ -462,16 +462,16 @@ sf workflow line gate release --json                  # la ligne de release ; le
 **Comment elle décide.** Elle demande une fois à l’outil de tickets les milestones ouvertes, prend celle qui porte le titre de la version, et ne demande les tickets ouverts que de cette milestone.
 Elle ne modifie rien.
 
-| Raison                    | Verdict   | Quand                                                                                                                                                                                                           |
-| ------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no-milestones`           | `pass`    | l’outil de tickets n’a pas de milestones, ou le projet n’a pas de skill de workflow : rien à attendre                                                                                                           |
-| `no-milestone`            | `pass`    | aucune milestone ouverte ne porte le titre de la version (une release livrée en a une fermée), ou la branche de travail n’a pas de milestone active : la ligne n’est liée à aucune milestone                    |
-| `milestone-clear`         | `pass`    | la milestone ne contient aucun ticket ouvert, le ticket de release et ce qui le porte mis à part (`excluded` les nomme)                                                                                         |
-| `open-tickets`            | `refused` | la milestone contient encore des tickets ouverts : ils sont listés, avec quoi en faire                                                                                                                          |
-| `milestone-duplicate`     | `refused` | deux milestones ouvertes portent le titre de la version : on ne peut pas dire laquelle part                                                                                                                     |
-| `milestones-unreadable`   | `unknown` | les milestones n’ont pas pu être lues : un appel en échec, un appel sans réponse dans `--timeout`, une réponse qui n’est pas ce que l’adaptateur promet, un adaptateur qui ne peut pas dire ce qu’il implémente |
-| `open-tickets-unreadable` | `unknown` | les tickets ouverts n’ont pas pu être lus, ou la liste est incomplète : l’index d’issues de GitHub a du retard sur une milestone, et une liste plus courte que le compte de la milestone est refusée            |
-| `lines-unreadable`        | `unknown` | aucune version ni branche n’a été nommée et git ne peut pas être lu pour trouver la ligne                                                                                                                       |
+| Raison                    | Verdict   | Quand                                                                                                                                                                                                               |
+| ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-milestones`           | `pass`    | l’outil de tickets n’a pas de milestones, ou le projet n’a pas de skill de workflow : rien à attendre                                                                                                               |
+| `no-milestone`            | `pass`    | aucune milestone ouverte ne porte le titre de la version (une release livrée en a une fermée), ou la branche de travail n’a pas de milestone active : la ligne n’est liée à aucune milestone                        |
+| `milestone-clear`         | `pass`    | la milestone ne contient aucun ticket ouvert, le ticket de release et ce qui le porte mis à part (`excluded` les nomme)                                                                                             |
+| `open-tickets`            | `refused` | la milestone contient encore des tickets ouverts : ils sont listés, avec quoi en faire                                                                                                                              |
+| `milestone-duplicate`     | `refused` | deux milestones ouvertes portent le titre de la version : on ne peut pas dire laquelle part                                                                                                                         |
+| `milestones-unreadable`   | `unknown` | les milestones n’ont pas pu être lues : un appel en échec, un appel sans réponse dans `--timeout`, une réponse qui n’est pas ce que l’adaptateur promet, un adaptateur qui ne peut pas dire ce qu’il implémente     |
+| `open-tickets-unreadable` | `unknown` | les tickets ouverts n’ont pas pu être lus, ou la liste est incomplète : l’index de recherche de GitHub ou de Jira a du retard sur une milestone, et une liste plus courte que le compte de la milestone est refusée |
+| `lines-unreadable`        | `unknown` | aucune version ni branche n’a été nommée et git ne peut pas être lu pour trouver la ligne                                                                                                                           |
 
 Un projet qui a des milestones et une porte qui ne peut pas trancher est refusé, jamais accepté : ne pas savoir, c’est refuser. Un projet sans milestone à attendre passe.
 
@@ -585,11 +585,12 @@ cette exécution seulement. Chaque étape est idempotente : la même commande re
 ligne de release même quand il n’a pas pu la protéger, et le dit ; il imprime la version gelée dans la commande à relancer, parce qu’une fois la ligne de release ouverte la milestone active est la
 suivante. La branche d’une milestone ou d’un stream est poussée d’abord puis protégée, un gel dans l’autre sens.
 
-**Un stream.** Trois choses accompagnent la branche. Le label est créé par l’outil de tickets, avec `workflow-cli.sh label ensure <label>` (GitHub Projects : `github-projects-cli.sh ensure-label`), et
-un outil dont l’adaptateur ne peut pas créer de label répond par le code de sortie 2 : le label vous est alors laissé et la commande avertit. Le stream est ajouté à `workflow.lines.streams` de
-`.saasfoundry.json` dans **ce checkout**, sous la forme `{ name, label }`, et **jamais commité** : c’est une modification du projet comme une autre, elle passe donc par une pull request vers la
-branche de travail. La commande l’imprime. Chaque ligne porte sa propre copie du manifeste : l’entrée atteint une ligne quand sa branche est mise à jour depuis la branche de travail, et tant qu’elle
-n’a pas atteint la branche, un ticket n’est pas routé vers le stream. Le fichier est réécrit en JSON simple à deux espaces : passez-lui le formateur du projet avant de le commiter.
+**Un stream.** Trois choses accompagnent la branche. Le label est créé par l’outil de tickets, avec `workflow-cli.sh label ensure <label>` (GitHub Projects : `github-projects-cli.sh ensure-label` ;
+Jira crée un label quand un ticket le reçoit, il n’y a donc rien à créer), et un outil dont l’adaptateur ne peut pas créer de label répond par le code de sortie 2 : le label vous est alors laissé et
+la commande avertit. Le stream est ajouté à `workflow.lines.streams` de `.saasfoundry.json` dans **ce checkout**, sous la forme `{ name, label }`, et **jamais commité** : c’est une modification du
+projet comme une autre, elle passe donc par une pull request vers la branche de travail. La commande l’imprime. Chaque ligne porte sa propre copie du manifeste : l’entrée atteint une ligne quand sa
+branche est mise à jour depuis la branche de travail, et tant qu’elle n’a pas atteint la branche, un ticket n’est pas routé vers le stream. Le fichier est réécrit en JSON simple à deux espaces :
+passez-lui le formateur du projet avant de le commiter.
 
 | Code | Sens                                                                                                                                                                                                            |
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -649,8 +650,8 @@ attend. Une tête est laissée telle quelle, et listée **à la main** dans le p
 
 Une ligne déjà à jour (`already`) dont les branches de tickets ont été coupées depuis les commits qu’elle avait avant d’être réécrite déplace ces branches sur elle et ne pousse qu’elles (`restacked`)
 : ce clone les retrouve dans le reflog de `origin/<line>`, c’est donc le clone qui a lancé la synchronisation, ou récupéré la ligne réécrite, qui le sait. La liste des pull requests ouvertes se lit
-par `gh pr list` : un projet dont l’outil de tickets n’est pas GitHub, un appel qui échoue, ou un dépôt de plus de 500 pull requests ouvertes (la liste serait coupée) refuse un rebase (code de
-sortie 1) plutôt que de laisser les tickets derrière.
+par `gh pr list` : un projet dont le code n’est pas sur GitHub, un appel qui échoue, ou un dépôt de plus de 500 pull requests ouvertes (la liste serait coupée) refuse un rebase (code de sortie 1)
+plutôt que de laisser les tickets derrière.
 
 **Le plan.** Rien n’est modifié avant que le plan soit imprimé, et `--dry-run` s’arrête là. La commande récupère origin (ce qui ne déplace que les branches de suivi distantes de ce clone), lit les
 lignes, les milestones, les pull requests ouvertes et, sur GitHub, les rulesets du dépôt, puis imprime une rangée par ligne (`release line, never rewritten`, `working branch, never rewritten`,
@@ -789,6 +790,9 @@ jamais déplacé), jamais avec `--force`, et jamais vers une ligne, la branche d
   L’adaptateur rouvre une issue fermée dès que le statut visé n’est pas Done, et la commande relit l’issue : une étape qui la laisse fermée a échoué. Une branche locale de ce nom que ce clone a déjà
   n’est utilisée que si elle est au commit poussé, et n’est jamais déplacée. Un refus de cette transition laisse le travail, la milestone et le commentaire en place, et est rapporté avec la commande à
   lancer à la main : relancez le déplacement, il termine le reste.
+- Sur Jira, un ticket est rouvert par son seul passage en AI testing, et rien n’est demandé aux issues de GitHub. Quand le workflow Jira n’a pas de transition de Done vers AI testing, le ticket y va
+  en passant par Backlog et In progress. Si Jira l’arrête en chemin, le rapport dit à quel statut il est : reprenez-le de là avec `update-status`, car le ticket est de nouveau ouvert et une relance le
+  laisse où il est.
 - Les enfants ouverts qui atterrissent sur la branche du ticket (`nature:bundled-pr`) changent de milestone avec lui. Les autres enfants gardent la leur et sont listés : chacun a sa propre ligne.
 - Un commentaire sur le ticket consigne le déplacement. C’est au mieux : un commentaire qui ne peut pas être posté est un avertissement, pas un échec.
 

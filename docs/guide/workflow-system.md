@@ -457,7 +457,7 @@ sf workflow line gate release --json                  # the release line; the ve
 | `open-tickets`            | `refused` | the milestone still holds open tickets: they are listed, with what to do                                                                                                                       |
 | `milestone-duplicate`     | `refused` | two open milestones are titled for the version, so it cannot be told which one ships                                                                                                           |
 | `milestones-unreadable`   | `unknown` | the milestones could not be read: a failed call, a call that did not answer within `--timeout`, an answer that is not what the adapter promises, an adapter that cannot say what it implements |
-| `open-tickets-unreadable` | `unknown` | the open tickets could not be read, or the list is incomplete: GitHub's issue index lags behind a milestone, and a list shorter than the milestone's own count is refused                      |
+| `open-tickets-unreadable` | `unknown` | the open tickets could not be read, or the list is incomplete: the search index of GitHub or of Jira lags behind a milestone, and a list shorter than the count of the milestone is refused    |
 | `lines-unreadable`        | `unknown` | no version or branch was named and git cannot be read to find the line                                                                                                                         |
 
 A project that has milestones and a gate that cannot tell is refused, never passed: not knowing refuses. A project with no milestone to wait for passes.
@@ -569,11 +569,11 @@ run only. Every step is idempotent, so the same command run again finishes the r
 when it could not protect it, and says so; it prints the version it froze in the command to run again, because once the release line is open the active milestone is the next one. The branch of a
 milestone or a stream is pushed first and protected after, a freeze the other way round.
 
-**A stream.** Three things go with the branch. The label is made through the ticket tool, by `workflow-cli.sh label ensure <label>` (GitHub Projects: `github-projects-cli.sh ensure-label`), and a tool
-whose adapter cannot make a label answers with exit status 2: the label is then left to you and the command warns. The stream is added to `workflow.lines.streams` of `.saasfoundry.json` in **this
-checkout**, as `{ name, label }`, and **never committed**: it is a change of the project like any other, so it goes through a pull request into the working branch. The command prints that. Each line
-carries its own copy of the manifest, so the entry reaches a line when its branch is updated from the working branch, and until the entry reaches the branch a ticket is not routed to the stream. The
-file is written back as plain two-space JSON, so run the formatter of the project on it before committing.
+**A stream.** Three things go with the branch. The label is made through the ticket tool, by `workflow-cli.sh label ensure <label>` (GitHub Projects: `github-projects-cli.sh ensure-label`; Jira makes
+a label when a ticket first takes it, so there is nothing to create), and a tool whose adapter cannot make a label answers with exit status 2: the label is then left to you and the command warns. The
+stream is added to `workflow.lines.streams` of `.saasfoundry.json` in **this checkout**, as `{ name, label }`, and **never committed**: it is a change of the project like any other, so it goes through
+a pull request into the working branch. The command prints that. Each line carries its own copy of the manifest, so the entry reaches a line when its branch is updated from the working branch, and
+until the entry reaches the branch a ticket is not routed to the stream. The file is written back as plain two-space JSON, so run the formatter of the project on it before committing.
 
 | Code | Meaning                                                                                                                                                                                  |
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -630,8 +630,8 @@ plan, when:
 - it is a branch that is never rewritten.
 
 A line that is `already` current, whose ticket branches were cut from the commits it had before it was rewritten, moves those branches onto it and pushes only them (`restacked`): this clone finds them
-in the reflog of `origin/<line>`, so it is the clone that ran the sync, or fetched the rewritten line, that knows. The list of the open pull requests is read through `gh pr list`: a project whose
-ticket tool is not GitHub, a call that fails, or a repository with more than 500 open pull requests (the list would be cut) refuses a rebase (exit status 1) instead of leaving the tickets behind.
+in the reflog of `origin/<line>`, so it is the clone that ran the sync, or fetched the rewritten line, that knows. The list of the open pull requests is read through `gh pr list`: a project whose code
+is not on GitHub, a call that fails, or a repository with more than 500 open pull requests (the list would be cut) refuses a rebase (exit status 1) instead of leaving the tickets behind.
 
 **The plan.** Nothing is changed before the plan is printed, and `--dry-run` stops there. The command fetches origin (which moves only the remote-tracking branches of this clone), reads the lines, the
 milestones, the open pull requests and, on GitHub, the rulesets of the repository, then prints one row per line (`release line, never rewritten`, `working branch, never rewritten`,
@@ -766,6 +766,9 @@ this checkout, its branch and its files are not touched.
   run on (from this checkout they would find the merged head next to the new branch, or another ticket's branch, and refuse). The adapter reopens a closed issue whenever the status it moves to is not
   Done, and the command reads the issue back: a step that leaves it closed has failed. A local branch of that name that this clone already has is used only when it is at the pushed commit, and is
   never moved. A refusal of that transition leaves the work, the milestone and the comment in place, and is reported with the command to run by hand: run the move again and it finishes the rest.
+- On Jira, a ticket is reopened by its move to AI testing alone, and nothing is asked of GitHub issues. When the Jira workflow has no transition from Done to AI testing, the ticket goes there through
+  Backlog and In progress. If Jira stops it on the way, the report says at which status it is: take it from there with `update-status`, since the ticket is open again and a new run leaves it where it
+  is.
 - The open children that land on the branch of the ticket (`nature:bundled-pr`) change milestone with it. The other children keep theirs and are listed: each has its own line.
 - A comment on the ticket records the move. It is best effort: a comment that cannot be posted is a warning, not a failure.
 

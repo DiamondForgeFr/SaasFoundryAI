@@ -137,7 +137,7 @@ jira_send_move() {
 
 # jira_steps <target id>: sets _steps to the ids a ticket may go through on its way there: In progress, then the first status of the workflow. Only the end of
 # a spike and its revival ask for it: a company-managed project offers no move from Backlog to Done, nor from Done to In progress, and update-status takes a
-# decided spike nowhere, so it would be left where it is for good (#1579).
+# decided spike nowhere, so it would be left where it is for good (#1579). So does `sf workflow line move`, which takes a finished ticket to AI Testing (#1580).
 jira_steps() {
   _steps="$(printf '%s' "$JIRA_MAPPING" | jq -c --arg target "$1" '[(.statuses[] | select((.logical | ascii_downcase) == "in progress")), .statuses[0] | .id | select(. != $target)] | reduce .[] as $id ([]; if index($id) then . else . + [$id] end)' 2>/dev/null)" \
     && [[ "$_steps" == '['*']' ]] || jira_die "the statuses of the workflow could not be read (jq failed). Nothing was sent."

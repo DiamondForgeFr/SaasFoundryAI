@@ -362,6 +362,9 @@ The rules, the fields of the report, every issue code and what to do about it ar
 The workflow CLI reads this report to branch a ticket from its line and to open its pull request against it (`workflow-cli.sh base-branch <ticket>`, and `create-pr`). What it decides and when it
 refuses are in [Branching a ticket from its line](/guide/workflow-system#branching-a-ticket-from-its-line).
 
+**On Jira**, the `line` commands work as on GitHub Projects. A milestone is a version of the Jira project: its release date is the due date, and it is closed once it is released or archived. A ticket
+is written as its key (`PROJ-12`). The branches and the pull requests stay on GitHub. Before a release, read what [the search of Jira can miss](/skills/tool-skills#reading-the-releases).
+
 ### The milestone gate (`line gate`)
 
 ```bash
@@ -448,10 +451,11 @@ branches are never touched. What is never pushed to, how a conflict is reported 
 sf workflow line move <ticket> <milestone> [--dry-run] [--timeout <s>]
 ```
 
-Move a ticket to the line of another milestone, with its work. `<ticket>` is the number of the issue, `<milestone>` the version of an open milestone (`1.8.0` or `v1.8.0`). An open pull request is
-retargeted to the line of the milestone, its base read back from the forge, when the pull request there shows the commits of the ticket only. Work that was merged as one squash commit on a later line
-is cherry-picked onto a new branch of the earlier one, with a new draft pull request; the ticket goes back to AI testing if it was closed or Done. Work that would ship earlier than its milestone says
-is refused. It prints its plan before it acts, and `--dry-run` stops there. The command never rewrites a branch: a rebase that a move needs is printed for you to run.
+Move a ticket to the line of another milestone, with its work. `<ticket>` is the number of the issue, or its key on Jira (`PROJ-12`), `<milestone>` the version of an open milestone (`1.8.0` or
+`v1.8.0`). An open pull request is retargeted to the line of the milestone, its base read back from the forge, when the pull request there shows the commits of the ticket only. Work that was merged as
+one squash commit on a later line is cherry-picked onto a new branch of the earlier one, with a new draft pull request; the ticket goes back to AI testing if it was closed or Done. Work that would
+ship earlier than its milestone says is refused. It prints its plan before it acts, and `--dry-run` stops there. The command never rewrites a branch: a rebase that a move needs is printed for you to
+run.
 
 | Option      | Effect                                                                                                                                                       |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |

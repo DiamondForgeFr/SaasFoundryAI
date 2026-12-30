@@ -368,6 +368,10 @@ Les règles, les champs du rapport, chaque code de problème et quoi faire sont 
 La CLI du workflow lit ce rapport pour créer la branche d'un ticket depuis sa ligne et ouvrir sa pull request vers elle (`workflow-cli.sh base-branch <ticket>`, et `create-pr`). Ce qu'elle décide et
 quand elle refuse sont dans [Créer la branche d'un ticket depuis sa ligne](/fr/guide/workflow-system#creer-la-branche-d-un-ticket-depuis-sa-ligne).
 
+**Sur Jira**, les commandes `line` fonctionnent comme sur GitHub Projects. Une milestone est une version du projet Jira : sa date de sortie est l'échéance, et elle est fermée une fois sortie ou
+archivée. Un ticket s'écrit par sa clé (`PROJ-12`). Les branches et les pull requests restent sur GitHub. Avant une release, lisez ce que
+[la recherche de Jira peut manquer](/fr/skills/tool-skills#lire-les-versions).
+
 GitHub Projects fournit le workflow V1 complet. L'adaptateur Jira en couvre [une partie](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui), et celui de Linear est expérimental ; Notion est
 le backend SRS V1 complet, et non un gestionnaire de workflow complet.
 
@@ -461,11 +465,11 @@ ses branches locales ne sont jamais touchés. Ce qui n'est jamais poussé, comme
 sf workflow line move <ticket> <milestone> [--dry-run] [--timeout <s>]
 ```
 
-Déplacer un ticket vers la ligne d'une autre milestone, avec son travail. `<ticket>` est le numéro de l'issue, `<milestone>` la version d'une milestone ouverte (`1.8.0` ou `v1.8.0`). Une pull request
-ouverte est retargetée vers la ligne de la milestone, sa base relue sur la forge, quand la pull request y montre les commits du ticket et rien d'autre. Un travail fusionné en un seul commit de squash
-sur une ligne suivante est cherry-pické sur une nouvelle branche de la ligne précédente, avec une nouvelle pull request brouillon ; le ticket repasse en AI testing s'il était fermé ou en Done. Un
-travail qui serait livré plus tôt que ne le dit sa milestone est refusé. Elle imprime son plan avant d'agir, et `--dry-run` s'arrête là. La commande ne réécrit jamais une branche : un rebase dont un
-déplacement a besoin est imprimé pour que vous le lanciez.
+Déplacer un ticket vers la ligne d'une autre milestone, avec son travail. `<ticket>` est le numéro de l'issue, ou sa clé sur Jira (`PROJ-12`), `<milestone>` la version d'une milestone ouverte (`1.8.0`
+ou `v1.8.0`). Une pull request ouverte est retargetée vers la ligne de la milestone, sa base relue sur la forge, quand la pull request y montre les commits du ticket et rien d'autre. Un travail
+fusionné en un seul commit de squash sur une ligne suivante est cherry-pické sur une nouvelle branche de la ligne précédente, avec une nouvelle pull request brouillon ; le ticket repasse en AI testing
+s'il était fermé ou en Done. Un travail qui serait livré plus tôt que ne le dit sa milestone est refusé. Elle imprime son plan avant d'agir, et `--dry-run` s'arrête là. La commande ne réécrit jamais
+une branche : un rebase dont un déplacement a besoin est imprimé pour que vous le lanciez.
 
 | Option      | Effet                                                                                                                                                             |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
