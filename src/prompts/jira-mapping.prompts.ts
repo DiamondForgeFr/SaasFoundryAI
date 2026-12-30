@@ -126,6 +126,14 @@ export async function promptMapExisting(project: string): Promise<boolean> {
   return answers?.mapExisting ?? false
 }
 
+/** Whether pull requests move the tickets by themselves, once the risk was said. The end of input is a No. */
+export async function promptPullRequestListener(): Promise<boolean> {
+  const answers = await untilEndOfInput(
+    inquirer.prompt<{ prListener: boolean }>([{ type: 'confirm', name: 'prListener', message: 'Install the job, and put a Jira token in the secrets of GitHub?', default: false }])
+  )
+  return answers?.prListener ?? false
+}
+
 /** Whether to keep what the manifest already maps, and ask only for the rest. */
 export async function promptKeepMapping(): Promise<boolean> {
   const { keep } = await inquirer.prompt([{ type: 'confirm', name: 'keep', message: 'Keep the ids the manifest already maps, and choose only the others?', default: true }])

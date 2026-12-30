@@ -230,25 +230,25 @@ The Jira adapter connects to a Jira Cloud project. Jira can be the workflow tool
 
 A ticket goes through the whole workflow, from its creation to Done, with the same guards as on GitHub Projects. The code stays on GitHub.
 
-| What you do                                                                 | On Jira                                                                                                              |
-| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| Read and list tickets, comment, set the complexity                          | Works: `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                    |
-| Move a ticket, with its guards, and roll its parent up                      | Works: `update-status`                                                                                               |
-| Open the pull request of a ticket and take it out of draft                  | Works: `create-pr`, `ready-pr`                                                                                       |
-| See that a ticket was dragged in Jira                                       | Works: `status` and `next` say so                                                                                    |
-| Create a ticket, a sub-task or an Epic                                      | Works: `create-ticket`, `create-subtask`, `create-epic`. See [creating a ticket](#creating-a-ticket)                 |
-| Create the Epic and the Stories of an SRS version (`sf srs spawn`)          | Works, without `--milestone`. See [Stories from the SRS](#stories-from-the-srs)                                      |
-| Put a ticket under an Epic, or take it out                                  | Works: `link-subtask`, `unlink-subtask`. See [the parent of a ticket](#the-parent-of-a-ticket)                       |
-| Edit the title or the description of a ticket                               | Works: `edit-ticket`. See [editing a ticket](#editing-a-ticket)                                                      |
-| Read the releases of the project and their open tickets                     | Works with `jira-cli.sh milestone`, run directly. See [reading the releases](#reading-the-releases)                  |
-| Create a milestone, put a ticket in it, release lines that wait for one     | Not yet: use the Fix versions of Jira by hand                                                                        |
-| Rewrite a Story after its FR changed (`sf srs resync-story`)                | Works. A Story whose description holds an image, a mention or a panel gets a comment instead                         |
-| Spikes: `create-ticket spike`, `spike`, `decide`                            | Works, once the project has a type for them. See [spikes on Jira](#spikes-on-jira)                                   |
-| File a shared dependency blocker (`sf security ticket`), and follow its fix | Works. See [what differs on Jira](/cli/sf-security#on-jira)                                                          |
-| Turn a ticket into a spike (`spike convert`)                                | Not yet: open a spike that links to it                                                                               |
-| Mark a ticket `ui` and record the validation of its mockup                  | Works: `--ui`, `set-ui`, `clear-ui`, `record-ui-validation`. See [the mockup of a ticket](#the-mockup-of-a-ticket)   |
-| Make a label (`label ensure`)                                               | Works: Jira makes a label when a ticket first takes it, so the answer is `already`                                   |
-| Move a ticket by itself when its pull request leaves draft or is merged     | Not yet: the job on GitHub does not sign in to Jira. Run `update-status` once the review starts, and after the merge |
+| What you do                                                                 | On Jira                                                                                                                                  |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Read and list tickets, comment, set the complexity                          | Works: `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                                        |
+| Move a ticket, with its guards, and roll its parent up                      | Works: `update-status`                                                                                                                   |
+| Open the pull request of a ticket and take it out of draft                  | Works: `create-pr`, `ready-pr`                                                                                                           |
+| See that a ticket was dragged in Jira                                       | Works: `status` and `next` say so                                                                                                        |
+| Create a ticket, a sub-task or an Epic                                      | Works: `create-ticket`, `create-subtask`, `create-epic`. See [creating a ticket](#creating-a-ticket)                                     |
+| Create the Epic and the Stories of an SRS version (`sf srs spawn`)          | Works, without `--milestone`. See [Stories from the SRS](#stories-from-the-srs)                                                          |
+| Put a ticket under an Epic, or take it out                                  | Works: `link-subtask`, `unlink-subtask`. See [the parent of a ticket](#the-parent-of-a-ticket)                                           |
+| Edit the title or the description of a ticket                               | Works: `edit-ticket`. See [editing a ticket](#editing-a-ticket)                                                                          |
+| Read the releases of the project and their open tickets                     | Works with `jira-cli.sh milestone`, run directly. See [reading the releases](#reading-the-releases)                                      |
+| Create a milestone, put a ticket in it, release lines that wait for one     | Not yet: use the Fix versions of Jira by hand                                                                                            |
+| Rewrite a Story after its FR changed (`sf srs resync-story`)                | Works. A Story whose description holds an image, a mention or a panel gets a comment instead                                             |
+| Spikes: `create-ticket spike`, `spike`, `decide`                            | Works, once the project has a type for them. See [spikes on Jira](#spikes-on-jira)                                                       |
+| File a shared dependency blocker (`sf security ticket`), and follow its fix | Works. See [what differs on Jira](/cli/sf-security#on-jira)                                                                              |
+| Turn a ticket into a spike (`spike convert`)                                | Not yet: open a spike that links to it                                                                                                   |
+| Mark a ticket `ui` and record the validation of its mockup                  | Works: `--ui`, `set-ui`, `clear-ui`, `record-ui-validation`. See [the mockup of a ticket](#the-mockup-of-a-ticket)                       |
+| Make a label (`label ensure`)                                               | Works: Jira makes a label when a ticket first takes it, so the answer is `already`                                                       |
+| Move a ticket by itself when its pull request leaves draft or is merged     | Works once you install the job. See [pull requests that move tickets](#pull-requests-that-move-tickets). Without it, run `update-status` |
 
 `workflow-cli.sh` refuses a command that is not there yet with exit `2`, names what is missing, and sends nothing to Jira.
 
@@ -575,6 +575,67 @@ Anyone who can edit the issue can edit that property. It shows accidents and aut
 An error says first what became of the ticket, then why, then the command to run next. Running it again is safe: it reads the ticket first. If Jira refuses the record each time (403), the account
 lacks _Edit issues_, or the status forbids every edit (its workflow property `jira.issue.editable`): the ticket is where you moved it, and it reads as moved outside the workflow until that is fixed in
 Jira.
+
+### Pull requests that move tickets
+
+A job on GitHub can move the ticket for you: to In review when its pull request leaves draft, to Done when it is merged. It runs `workflow-cli.sh sync-pr-review`, so the guards run too. It is not
+installed unless you ask, because it needs a Jira token in the secrets of GitHub.
+
+::: warning Anybody who can push a branch can read that token
+
+GitHub gives [everybody with write access to a repository](https://docs.github.com/en/actions/reference/security/secure-use) read access to the secrets of its Actions: a branch with a changed workflow
+is enough. GitHub hides a secret in the logs, but does not guarantee it. Install the job only if you would give that token to everybody who can push.
+
+:::
+
+**To install it**, run `sf workflow use <template>` on a terminal and answer the question it ends with, or add [`--pr-listener`](/cli/sf-workflow#the-job-that-follows-pull-requests). Then, in each
+repository that got `.github/workflows/pr-review-sync.yml`:
+
+1. **Take the right token.** Create an [API token with scopes](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/) for Jira: `read:jira-user`,
+   `read:jira-work` and `write:jira-work`, and no other. Create it with an account made for this, which may browse, edit and move the tickets of this project only: a token can do what its account can.
+   A classic token opens everything its owner can do in Jira and Confluence, so avoid it. A
+   [service account](https://support.atlassian.com/user-management/docs/manage-api-tokens-for-service-accounts/) can hold a scoped token too; we have not tried one here.
+2. **Set the secrets.** Each command asks for the value. Never type a token on a command line, where the history of the shell keeps it.
+
+   ```bash
+   gh secret set ATLASSIAN_EMAIL
+   gh secret set ATLASSIAN_API_TOKEN
+   gh secret set ATLASSIAN_CLOUD_ID   # a scoped token
+   gh secret set ATLASSIAN_SITE       # instead of the cloud id, for a classic token: your-domain.atlassian.net
+   ```
+
+3. **Commit the file** and bring it to the branch your pull requests target.
+4. **Note the end of the token.** It lasts a year at most. Atlassian also revokes a personal token that is
+   [not used for 90 days](https://support.atlassian.com/atlassian-account/docs/what-happens-to-inactive-api-tokens/). Create a new one, then set the secret again.
+
+The secrets reach the one step that moves the ticket. The token of GitHub in that job only reads. The job prints no secret and no ticket title.
+
+**What to turn off in Jira.** Two robots must not move the same ticket. Look for these three, and turn off the ones that change a status:
+
+- **An automation rule** (or flow) started by [a pull request, a branch or a commit](https://support.atlassian.com/cloud-automation/docs/jira-automation-triggers/). Turn it off in the list of the
+  rules.
+- **A trigger on a transition** of the workflow, such as "Pull request merged". It exists in
+  [company-managed projects only](https://support.atlassian.com/jira-cloud-administration/docs/configure-workflow-triggers/), and
+  [ignores the conditions and the permissions](https://support.atlassian.com/jira-cloud-administration/docs/understand-workflow-triggers/) of the transition.
+- **[Smart Commits](https://support.atlassian.com/jira-software-cloud/docs/process-issues-with-smart-commits/)**: `PROJ-12 #done` in a commit message moves the ticket. It is
+  [an option of each linked repository](https://support.atlassian.com/jira-cloud-administration/docs/enable-smart-commits/).
+
+We read these in the pages of Atlassian and did not try them. The sign to look for is always the same: a ticket that moved with no record of the workflow. The job then refuses to move it and names
+both statuses. Turn off what moved it, then run `update-status` to the status the ticket has, which accepts it.
+
+| The run says                              | What to do                                                                                                                         |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| These Actions secrets are not set         | Set the ones it names, then run the job again                                                                                      |
+| The token expired or lacks a scope (401)  | It ended, was revoked, lacks one of the three scopes, or does not go with the email. Create one, set the secret, run the job again |
+| Jira refused the move or the record (403) | Give the account the permissions of [a move](#moving-a-ticket). A scoped token needs `write:jira-work`                             |
+| The ticket was moved outside the workflow | See above                                                                                                                          |
+| Nothing: there is no run                  | The pull request has a conflict, or the file is not on the branch it targets                                                       |
+| The job is skipped                        | The pull request is a draft, comes from a fork or from Dependabot, which get no secret, or was closed without a merge              |
+
+Every failed run ends with the command that finishes the move by hand.
+
+**To do without a Jira token in GitHub**, delete the file: no command puts it back. Then run `workflow-cli.sh update-status <ticket> "In review"` once the pull request has left draft, and
+`workflow-cli.sh update-status <ticket> "Done"` after the merge. Delete the secrets, and revoke the token in Atlassian.
 
 ### The complexity labels
 

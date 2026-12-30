@@ -184,11 +184,11 @@ Dans un monorepo, la copie du skill et de l'adaptateur que contient chaque appli
 finir est terminée par la suivante. L'adaptateur Jira reste dans `.claude/skills/sf-tool-jira`, et vous pouvez le supprimer.
 
 Dans un projet dont SaaSFoundryAI gère le harness, les commandes de l'adaptateur Jira qui ne font que lire sont ajoutées aux permissions de `.claude/settings.json` ; celles qui écrivent demandent
-toujours. En quittant GitHub Projects, la commande nomme `.github/workflows/pr-review-sync.yml` s'il est là : ce job ne déplace les tickets que sur GitHub Projects, il échouerait donc à chaque pull
-request. Supprimez le fichier vous-même ; la commande ne le fait jamais.
+toujours.
 
 | Option                | Effet                                                                                                                                  |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `--pr-listener`       | Installe [le job qui suit les pull requests](#le-job-qui-suit-les-pull-requests), sans rien demander à son sujet.                      |
 | `--project-key <KEY>` | La clé du projet Jira. Elle remplace celle du manifeste, et la correspondance de l'ancien projet est alors laissée de côté.            |
 | `--mapping <fichier>` | Un fichier JSON qui contient le bloc `workflow.jira` : `statuses`, `types` et `subtaskType`. Rien n'est demandé sur la correspondance. |
 
@@ -198,10 +198,31 @@ proposer, sur stderr les choix pour chaque identifiant vide et la commande à la
 La commande sort en `0` quand le workflow est appliqué, en `2` quand quelque chose manque, est refusé ou n'est pas confirmé, ou quand un contrôle échoue, et en `1` quand Jira n'a pas pu être contrôlé
 (pas d'identifiants, jeton refusé, pas de réseau) ou quand les options sont fausses. Elle sort aussi en `1` quand l'étape 5 a échoué : la correspondance est alors déjà écrite, et la sortie nomme ce
 qui reste à faire. Un dossier d'application qui est lui-même un lien laisse `0`, comme une application absente, car il appartient à un autre dépôt local ; un lien à l'intérieur d'une application est
-un échec. `--project-url` et `--create-board` sont refusées pour Jira, et les deux options ci-dessus pour tout autre outil.
+un échec. `--project-url` et `--create-board` sont refusées pour Jira, et les options ci-dessus pour tout autre outil.
 
 La commande ne demande jamais le site Jira, l'e-mail ni le jeton, et n'en écrit aucun. L'adaptateur les lit dans l'environnement, le trousseau du système, l'entrée de `sf tools add atlassian` ou un
 `.env` ignoré par Git : voir [Se connecter à Jira](/fr/skills/tool-skills#se-connecter-a-jira).
+
+### Le job qui suit les pull requests
+
+Une fois un workflow sur Jira écrit, la commande demande, dans un terminal, si les pull requests doivent déplacer les tickets toutes seules. La réponse est Non tant que vous ne tapez pas oui : il faut
+à ce job un jeton Jira dans les secrets de GitHub, que toute personne qui peut pousser une branche peut lire. Lisez
+[Les pull requests qui déplacent les tickets](/fr/skills/tool-skills#les-pull-requests-qui-deplacent-les-tickets) avant de répondre : la page dit quel jeton prendre et ce qu'il faut couper dans Jira.
+
+Le job est `.github/workflows/pr-review-sync.yml`, dans chaque dépôt du projet :
+
+| Le fichier aujourd'hui                  | Vous répondez Oui, ou donnez `--pr-listener`               | Vous répondez Non                     | Ni terminal, ni option                 |
+| --------------------------------------- | ---------------------------------------------------------- | ------------------------------------- | -------------------------------------- |
+| Aucun                                   | Écrit                                                      | Rien                                  | Rien : une ligne nomme `--pr-listener` |
+| Celui de GitHub Projects, tel que livré | Remplacé par celui de Jira                                 | Supprimé, car il échouerait avec Jira | Gardé, avec un avertissement           |
+| Un fichier que vous avez modifié        | Gardé, avec celui de Jira dans `<fichier>.saasfoundry.new` | Gardé, avec un avertissement          | Gardé, avec un avertissement           |
+| Celui de Jira                           | Gardé. La question n'est pas reposée                       |                                       | Gardé                                  |
+
+Un Non n'est enregistré nulle part : l'exécution suivante demande de nouveau. Ctrl-D vaut Non, et Ctrl-C s'arrête à la question : dans les deux cas, le workflow est appliqué. Quand le job a été
+demandé et n'a pas pu être écrit, la commande nomme le fichier et sort en `1`. Un agent de code ne donne `--pr-listener` que si le développeur a dit oui.
+
+De retour sur GitHub Projects, un dépôt reçoit le job de GitHub Projects à la place de celui de Jira, avec les mêmes règles, et rien n'est demandé. Un projet déjà sur GitHub Projects qui a supprimé
+son job ne le reçoit pas de nouveau. `sf new` avec un workflow Jira n'installe aucun job et ne demande rien : lancez `sf workflow use <modèle> --pr-listener` dans le projet.
 
 ### Créer le projet Jira (`use --create-project`)
 

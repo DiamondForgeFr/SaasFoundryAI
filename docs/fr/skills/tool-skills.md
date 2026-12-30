@@ -237,25 +237,25 @@ L'adaptateur Jira se connecte à un projet Jira Cloud. Jira peut être l'outil d
 
 Un ticket suit tout le workflow, de sa création à Done, avec les mêmes garde-fous que sur GitHub Projects. Le code reste sur GitHub.
 
-| Ce que vous faites                                                                        | Avec Jira                                                                                                                   |
-| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Lire et lister les tickets, commenter, fixer la complexité                                | Marche : `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                         |
-| Déplacer un ticket, avec ses garde-fous, et faire suivre son parent                       | Marche : `update-status`                                                                                                    |
-| Ouvrir la pull request d'un ticket et la sortir du brouillon                              | Marche : `create-pr`, `ready-pr`                                                                                            |
-| Voir qu'un ticket a été déplacé à la main dans Jira                                       | Marche : `status` et `next` le disent                                                                                       |
-| Créer un ticket, une sous-tâche ou un Epic                                                | Marche : `create-ticket`, `create-subtask`, `create-epic`. Voir [créer un ticket](#creer-un-ticket)                         |
-| Créer l'Epic et les Stories d'une version du SRS (`sf srs spawn`)                         | Marche, sans `--milestone`. Voir [les Stories du SRS](#les-stories-du-srs)                                                  |
-| Mettre un ticket sous un Epic, ou l'en retirer                                            | Marche : `link-subtask`, `unlink-subtask`. Voir [le parent d'un ticket](#le-parent-d-un-ticket)                             |
-| Modifier le titre ou la description d'un ticket                                           | Marche : `edit-ticket`. Voir [modifier un ticket](#modifier-un-ticket)                                                      |
-| Lire les versions du projet et leurs tickets ouverts                                      | Marche avec `jira-cli.sh milestone`, lancée directement. Voir [lire les versions](#lire-les-versions)                       |
-| Créer un jalon, y mettre un ticket, les lignes de version qui en attendent un             | Pas encore : utilisez à la main les versions de correction de Jira                                                          |
-| Réécrire une Story après la modification de sa FR (`sf srs resync-story`)                 | Marche. Une Story dont la description contient une image, une mention ou un panneau reçoit un commentaire à la place        |
-| Les spikes : `create-ticket spike`, `spike`, `decide`                                     | Marche, dès que le projet a un type pour eux. Voir [les spikes dans Jira](#les-spikes-dans-jira)                            |
-| Déposer un blocage de dépendances partagé (`sf security ticket`), et suivre son correctif | Marche. Voir [ce qui change avec Jira](/fr/cli/sf-security#avec-jira)                                                       |
-| Transformer un ticket en spike (`spike convert`)                                          | Pas encore : ouvrez un spike qui renvoie vers lui                                                                           |
-| Marquer un ticket `ui` et consigner la validation de sa maquette                          | Marche : `--ui`, `set-ui`, `clear-ui`, `record-ui-validation`. Voir [la maquette d'un ticket](#la-maquette-d-un-ticket)     |
-| Créer un label (`label ensure`)                                                           | Marche : Jira crée un label quand un ticket le reçoit, donc la réponse est `already`                                        |
-| Déplacer seul un ticket quand sa pull request sort du brouillon ou est fusionnée          | Pas encore : le job sur GitHub ne se connecte pas à Jira. Lancez `update-status` au début de la revue, puis après la fusion |
+| Ce que vous faites                                                                        | Avec Jira                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Lire et lister les tickets, commenter, fixer la complexité                                | Marche : `status`, `next`, `get-ticket`, `list`, `comment`, `retag`                                                                                                 |
+| Déplacer un ticket, avec ses garde-fous, et faire suivre son parent                       | Marche : `update-status`                                                                                                                                            |
+| Ouvrir la pull request d'un ticket et la sortir du brouillon                              | Marche : `create-pr`, `ready-pr`                                                                                                                                    |
+| Voir qu'un ticket a été déplacé à la main dans Jira                                       | Marche : `status` et `next` le disent                                                                                                                               |
+| Créer un ticket, une sous-tâche ou un Epic                                                | Marche : `create-ticket`, `create-subtask`, `create-epic`. Voir [créer un ticket](#creer-un-ticket)                                                                 |
+| Créer l'Epic et les Stories d'une version du SRS (`sf srs spawn`)                         | Marche, sans `--milestone`. Voir [les Stories du SRS](#les-stories-du-srs)                                                                                          |
+| Mettre un ticket sous un Epic, ou l'en retirer                                            | Marche : `link-subtask`, `unlink-subtask`. Voir [le parent d'un ticket](#le-parent-d-un-ticket)                                                                     |
+| Modifier le titre ou la description d'un ticket                                           | Marche : `edit-ticket`. Voir [modifier un ticket](#modifier-un-ticket)                                                                                              |
+| Lire les versions du projet et leurs tickets ouverts                                      | Marche avec `jira-cli.sh milestone`, lancée directement. Voir [lire les versions](#lire-les-versions)                                                               |
+| Créer un jalon, y mettre un ticket, les lignes de version qui en attendent un             | Pas encore : utilisez à la main les versions de correction de Jira                                                                                                  |
+| Réécrire une Story après la modification de sa FR (`sf srs resync-story`)                 | Marche. Une Story dont la description contient une image, une mention ou un panneau reçoit un commentaire à la place                                                |
+| Les spikes : `create-ticket spike`, `spike`, `decide`                                     | Marche, dès que le projet a un type pour eux. Voir [les spikes dans Jira](#les-spikes-dans-jira)                                                                    |
+| Déposer un blocage de dépendances partagé (`sf security ticket`), et suivre son correctif | Marche. Voir [ce qui change avec Jira](/fr/cli/sf-security#avec-jira)                                                                                               |
+| Transformer un ticket en spike (`spike convert`)                                          | Pas encore : ouvrez un spike qui renvoie vers lui                                                                                                                   |
+| Marquer un ticket `ui` et consigner la validation de sa maquette                          | Marche : `--ui`, `set-ui`, `clear-ui`, `record-ui-validation`. Voir [la maquette d'un ticket](#la-maquette-d-un-ticket)                                             |
+| Créer un label (`label ensure`)                                                           | Marche : Jira crée un label quand un ticket le reçoit, donc la réponse est `already`                                                                                |
+| Déplacer seul un ticket quand sa pull request sort du brouillon ou est fusionnée          | Marche une fois le job installé. Voir [les pull requests qui déplacent les tickets](#les-pull-requests-qui-deplacent-les-tickets). Sans lui, lancez `update-status` |
 
 `workflow-cli.sh` refuse avec le code `2` une commande qui n'existe pas encore, nomme ce qui manque et n'envoie rien à Jira.
 
@@ -596,6 +596,67 @@ Toute personne qui peut modifier le ticket peut modifier cette propriété. Elle
 Une erreur dit d'abord ce qu'il est advenu du ticket, puis pourquoi, puis la commande à lancer. La relancer est sans risque : elle commence par lire le ticket. Si Jira refuse l'enregistrement à chaque
 fois (403), il manque la permission _Edit issues_ au compte, ou le statut interdit toute modification (sa propriété de workflow `jira.issue.editable`) : le ticket est bien là où vous l'avez déplacé,
 et il apparaît comme déplacé hors du workflow tant que ce n'est pas corrigé dans Jira.
+
+### Les pull requests qui déplacent les tickets
+
+Un job sur GitHub peut déplacer le ticket à votre place : vers In review quand sa pull request sort du brouillon, vers Done quand elle est fusionnée. Il lance `workflow-cli.sh sync-pr-review`, donc
+les garde-fous s'exécutent aussi. Il n'est installé que si vous le demandez, car il lui faut un jeton Jira dans les secrets de GitHub.
+
+::: warning Toute personne qui peut pousser une branche peut lire ce jeton
+
+GitHub donne à [toute personne qui a un accès en écriture au dépôt](https://docs.github.com/en/actions/reference/security/secure-use) la lecture des secrets de ses Actions : une branche avec un
+workflow modifié suffit. GitHub masque un secret dans les journaux, mais ne le garantit pas. N'installez le job que si vous donneriez ce jeton à toutes les personnes qui peuvent pousser.
+
+:::
+
+**Pour l'installer**, lancez `sf workflow use <modèle>` dans un terminal et répondez à la question qui la termine, ou ajoutez [`--pr-listener`](/fr/cli/sf-workflow#le-job-qui-suit-les-pull-requests).
+Puis, dans chaque dépôt qui a reçu `.github/workflows/pr-review-sync.yml` :
+
+1. **Prenez le bon jeton.** Créez un [jeton API avec portées](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/) pour Jira : `read:jira-user`,
+   `read:jira-work` et `write:jira-work`, et aucune autre. Créez-le avec un compte fait pour cela, qui ne peut parcourir, modifier et déplacer que les tickets de ce projet : un jeton peut ce que peut
+   son compte. Un jeton classique ouvre tout ce que son propriétaire peut faire dans Jira et Confluence : évitez-le. Un
+   [compte de service](https://support.atlassian.com/user-management/docs/manage-api-tokens-for-service-accounts/) peut aussi porter un jeton avec portées ; nous n'en avons pas essayé ici.
+2. **Enregistrez les secrets.** Chaque commande demande la valeur. Ne tapez jamais un jeton dans une ligne de commande : l'historique du shell le garde.
+
+   ```bash
+   gh secret set ATLASSIAN_EMAIL
+   gh secret set ATLASSIAN_API_TOKEN
+   gh secret set ATLASSIAN_CLOUD_ID   # un jeton avec portées
+   gh secret set ATLASSIAN_SITE       # au lieu du cloud id, pour un jeton classique : your-domain.atlassian.net
+   ```
+
+3. **Commitez le fichier** et amenez-le sur la branche que visent vos pull requests.
+4. **Notez la fin du jeton.** Il dure un an au plus. Atlassian révoque aussi un jeton personnel
+   [qui ne sert pas pendant 90 jours](https://support.atlassian.com/atlassian-account/docs/what-happens-to-inactive-api-tokens/). Créez-en un nouveau, puis enregistrez de nouveau le secret.
+
+Les secrets n'arrivent qu'à l'étape qui déplace le ticket. Le jeton GitHub de ce job ne fait que lire. Le job n'affiche ni secret, ni titre de ticket.
+
+**Ce qu'il faut couper dans Jira.** Deux robots ne doivent pas déplacer le même ticket. Cherchez ces trois-là, et coupez ceux qui changent un statut :
+
+- **Une règle d'automatisation** (ou un flux) lancée par [une pull request, une branche ou un commit](https://support.atlassian.com/cloud-automation/docs/jira-automation-triggers/). Désactivez-la dans
+  la liste des règles.
+- **Un déclencheur sur une transition** du workflow, comme « Pull request merged ». Il n'existe que dans les
+  [projets gérés par l'entreprise](https://support.atlassian.com/jira-cloud-administration/docs/configure-workflow-triggers/), et
+  [ignore les conditions et les permissions](https://support.atlassian.com/jira-cloud-administration/docs/understand-workflow-triggers/) de la transition.
+- **[Les Smart Commits](https://support.atlassian.com/jira-software-cloud/docs/process-issues-with-smart-commits/)** : `PROJ-12 #done` dans un message de commit déplace le ticket. C'est
+  [une option de chaque dépôt relié](https://support.atlassian.com/jira-cloud-administration/docs/enable-smart-commits/).
+
+Nous avons lu cela dans les pages d'Atlassian, sans l'essayer. Le signe à chercher est toujours le même : un ticket qui a bougé sans enregistrement du workflow. Le job refuse alors de le déplacer et
+nomme les deux statuts. Coupez ce qui l'a déplacé, puis lancez `update-status` vers le statut qu'a le ticket, ce qui l'accepte.
+
+| L'exécution dit                                      | Que faire                                                                                                                                 |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| These Actions secrets are not set                    | Enregistrez ceux qu'elle nomme, puis relancez le job                                                                                      |
+| Le jeton a expiré ou il lui manque une portée (401)  | Il est arrivé à sa fin, a été révoqué, n'a pas les trois portées ou ne va pas avec l'e-mail. Créez-en un, enregistrez le secret, relancez |
+| Jira refuse le déplacement ou l'enregistrement (403) | Donnez au compte les permissions d'[un déplacement](#deplacer-un-ticket). Un jeton avec portées a besoin de `write:jira-work`             |
+| Le ticket a été déplacé hors du workflow             | Voir ci-dessus                                                                                                                            |
+| Rien : il n'y a pas d'exécution                      | La pull request a un conflit, ou le fichier n'est pas sur la branche qu'elle vise                                                         |
+| Le job est ignoré (_skipped_)                        | La pull request est un brouillon, vient d'un fork ou de Dependabot, qui n'ont aucun secret, ou a été fermée sans fusion                   |
+
+Chaque exécution en échec finit par la commande qui termine le déplacement à la main.
+
+**Pour vous passer d'un jeton Jira dans GitHub**, supprimez le fichier : aucune commande ne le remet. Lancez ensuite `workflow-cli.sh update-status <ticket> "In review"` une fois la pull request
+sortie du brouillon, et `workflow-cli.sh update-status <ticket> "Done"` après la fusion. Supprimez les secrets, et révoquez le jeton chez Atlassian.
 
 ### Les labels de complexité
 

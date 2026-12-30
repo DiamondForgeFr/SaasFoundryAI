@@ -59,7 +59,7 @@ const SPIKES =
 /** One word of a printed command, quoted when a shell would read it as anything else. */
 const word = (value: string): string => (/^[A-Za-z0-9_./=:-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`)
 /** Both ends: a plan nobody sees is no plan a person agreed to. */
-const personThere = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY)
+export const personThere = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY)
 
 /** The mapping to write, or undefined when there is none: a plan was shown, or the setup stopped, with its reason printed and its exit code set. */
 export async function setUpJira(input: SetUpInput): Promise<JiraSetup | undefined> {

@@ -816,6 +816,36 @@ describe('a change of tool', () => {
     expect(read(listener)).toBe('name: PR review sync\n')
   })
 
+  it('installs the job that moves Jira tickets with --pr-listener only, and gives the one of GitHub Projects back', async () => {
+    const listener = '.github/workflows/pr-review-sync.yml'
+    projectWith()
+    const args = ['solo', '--project-key', 'PROJ', '--mapping', mappingFile(mapping('solo'))]
+    expect((await use(siteOf('team-managed', 'solo'), args)).code).toBe(0)
+    expect(said()).toContain('`sf workflow use solo --pr-listener`')
+    expect(existsSync(at(listener))).toBe(false)
+
+    expect((await use(siteOf('team-managed', 'solo'), [...args, '--pr-listener'])).code).toBe(0)
+    expect(read(listener)).toContain('secrets.ATLASSIAN_API_TOKEN')
+    expect(said().trimEnd().split('\n').pop()).toContain('No Jira token in GitHub after all?')
+
+    template('github-projects')
+    expect((await use(siteOf('team-managed', 'solo'), ['with-github-projects'])).code).toBe(0)
+    expect(read(listener)).toContain('secrets.SF_PROJECTS_TOKEN')
+    // A job the project deletes is not put back
+    rmSync(at(listener))
+    expect((await use(siteOf('team-managed', 'solo'), ['with-github-projects'])).code).toBe(0)
+    expect(existsSync(at(listener))).toBe(false)
+  })
+
+  it('exits 1 when the job cannot be written, with the workflow applied', async () => {
+    projectWith()
+    write('.github', 'a file\n')
+    const { code } = await use(siteOf('team-managed', 'solo'), ['solo', '--project-key', 'PROJ', '--mapping', mappingFile(mapping('solo')), '--pr-listener'])
+    expect(saved().workflow).toHaveProperty('jira')
+    expect(said()).toMatch(/pr-review-sync\.yml was not written|is not settled/)
+    expect(code).toBe(1)
+  })
+
   it('from Jira to GitHub Projects: the mapping and the key go, and Jira is not read', async () => {
     projectWith({ ...manifestOf('solo').workflow })
     template('github-projects')
@@ -838,6 +868,8 @@ describe('a change of tool', () => {
       expect(said()).toContain('--project-key and --mapping set up a Jira project, and this workflow uses github-projects.')
       expect(requests).toEqual([])
     }
+    expect((await refused(siteOf('team-managed', 'solo'), ['solo', '--pr-listener'])).code).toBe(1)
+    expect(said()).toContain('--pr-listener installs the job that moves Jira tickets, and this workflow uses github-projects.')
   })
 
   it('shows neither the value of an unknown option nor an argument that can be private', async () => {
