@@ -29,6 +29,13 @@ const TERMINAL_MODULE = /(?:^|[^A-Za-z])(?:pty|openpty|forkpty|ptyprocess|pexpec
 const EXPECT_MODULE = /(?:^-[A-Za-z]*M|(?:^|[^A-Za-z])(?:use|require)\s)\s*Expect(?![A-Za-z])/
 /** They print their words and run none. */
 const PRINTERS = new Set(['echo', 'printf'])
+/** They search, show or store the text they are given, and start none of it. */
+const TEXT_PROGRAMS = new Set([...PRINTERS, 'grep', 'egrep', 'fgrep', 'cat', 'head', 'tail', 'wc'])
+/** These do too, for these commands only: `git rebase -x`, `git grep -O` and `gh alias` run a text. */
+const TEXT_COMMANDS = new Map([
+  ['git', new Set(['commit', 'log'])],
+  ['gh', new Set(['issue', 'pr'])]
+])
 
 const basename = (word: string): string => word.slice(word.lastIndexOf('/') + 1)
 
@@ -61,6 +68,12 @@ function namesUse({ words, bodies }: ReadCommand): boolean {
   return [...words, ...bodies].some((text) => text.includes('workflow') && afterUse(text.split(/[^A-Za-z0-9_-]+/).filter(Boolean)) !== undefined)
 }
 
+/** A command that takes `workflow use` as a text, if it holds it at all. As words of their own, they are a command to start. */
+function onlyText({ words }: ReadCommand): boolean {
+  const program = basename(words[0] ?? '')
+  return (TEXT_PROGRAMS.has(program) || TEXT_COMMANDS.get(program)?.has(words[1] ?? '') === true) && afterUse(words) === undefined
+}
+
 /** `wrappers` are the programs that start another one: what they start can be any word after them. */
 function makesTerminal({ words, bodies }: ReadCommand, wrappers: ReadonlySet<string>): boolean {
   const program = basename(words[0] ?? '')
@@ -75,6 +88,8 @@ export function jiraProjectCreation(commands: readonly ReadCommand[], wrappers: 
   // Text that is printed creates nothing, as long as nothing else on the line can run it
   if (commands.length === 1 && PRINTERS.has(basename(commands[0].words[0] ?? ''))) return undefined
   if (commands.some(createsProject)) return 'creation'
+  // The call asks for a terminal, and no command of the line starts what its text names (#1582)
+  if (onTerminal && commands.every(onlyText)) return undefined
   return commands.some(namesUse) && (onTerminal || commands.some((command) => makesTerminal(command, wrappers))) ? 'terminal' : undefined
 }
 

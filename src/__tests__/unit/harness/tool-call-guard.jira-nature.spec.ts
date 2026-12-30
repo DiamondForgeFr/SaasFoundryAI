@@ -1,5 +1,6 @@
 import * as jiraNatureWrite from '../../../harness/jira-nature-write'
-import { evaluateToolCall, type GuardRule, type ToolCall } from '../../../harness/tool-call-guard'
+import * as shellShape from '../../../harness/shell-shape'
+import { evaluateToolCall, type GuardRule, MAX_COMMAND_BYTES, type ToolCall } from '../../../harness/tool-call-guard'
 
 // #1582 — a nature label is the developer's to give, on Jira as on GitHub: the hook refuses the `curl` and `acli` calls that write one, to every agent, and
 // `--nature` given to `jira-cli.sh` by a delegated agent. No call is made here: the guard reads the text of a command.
@@ -136,6 +137,13 @@ const REFUSED: [string, string][] = [
   ['acli, the placeholder of --replace', 'echo nature:internal | xargs --replace acli jira workitem edit --key PROJ-12 --yes --labels {}'],
   ['jq, a removal beside an addition', `jq -n --arg l nature:internal '{update:{labels:[{remove:"x"},{add:$l}]}}' | curl -X PUT ${ISSUE} -d @-`],
   ['jq, a removal beside a list', `jq --arg l nature:internal '.fields.labels = [$l] | del(.x)' b.json | curl -X PUT ${ISSUE} -d @-`],
+  ['jq, a removal beside a label at an index', `jq 'del(.x) | .fields.labels[0]="nature:internal"' b.json | curl -X PUT ${ISSUE} -d @-`],
+  ['jq, a removal beside labels in brackets', `jq -n --arg l nature:internal '{update:{labels:([$l])}} | del(.x)' | curl -X PUT ${ISSUE} -d @-`],
+  ['jq, a removal beside setpath', `jq 'del(.x) | setpath(["fields","labels",0]; "nature:internal")' b.json | curl -X PUT ${ISSUE} -d @-`],
+  ['jq, setpath in a quoted substitution', `curl -X PUT ${ISSUE} -d "$(jq 'del(.x) | setpath(["fields","labels",0]; "nature:internal")' b.json)"`],
+  ['jq, an index in a quoted substitution', `curl -X PUT ${ISSUE} -d "$(jq 'del(.x) | .fields.labels[0] = "nature:internal"' b.json)"`],
+  ['acli, a placeholder of xargs in a cluster', 'echo nature:internal | xargs -0I% acli jira workitem edit --key PROJ-12 --yes --labels %'],
+  ['acli, a placeholder of xargs after a cluster', 'echo nature:internal | xargs -0I % acli jira workitem edit --key PROJ-12 --yes --labels %'],
   ['acli, a path', '/opt/homebrew/bin/acli jira workitem edit --key PROJ-12 --labels nature:internal']
 ]
 
@@ -153,6 +161,7 @@ const ALLOWED: [string, string][] = [
   ['a removal by jq in a quoted substitution', `curl -X PUT ${ISSUE} -d "$(jq -n --arg l nature:internal '{update:{labels:[{remove:$l}]}}')"`],
   ['a removal by jq -=', `jq '.fields.labels -= ["nature:internal"]' b.json | curl -X PUT ${ISSUE} -d @-`],
   ['a removal by jq select', `jq '.fields.labels |= map(select(. != "nature:internal"))' b.json | curl -X PUT ${ISSUE} -d @-`],
+  ['a removal by jq that compares the first label', `jq 'del(.fields.labels[] | select(. == "nature:internal"))' b.json | curl -X PUT ${ISSUE} -d @-`],
   ['a removal by printf', `printf '{"update":{"labels":[{"remove":"%s"}]}}' nature:internal | curl -X PUT ${ISSUE} -d @-`],
   ['a removal in a loop', `for L in nature:internal nature:bundled-pr; do curl -X PUT ${ISSUE} -d "{\\"update\\":{\\"labels\\":[{\\"remove\\":\\"$L\\"}]}}"; done`],
   ['a comment with a token and a body that is no JSON', `curl --oauth2-bearer "$TOKEN" -X POST ${ISSUE}/comment -d "{\\"id\\":$N,\\"body\\":\\"labels: 'nature:internal'\\"}"`],
@@ -262,18 +271,50 @@ describe('a nature label written to Jira (#1582)', () => {
     read.mockRestore()
   })
 
-  it('refuses a line too long to read when it names a label, and only then', () => {
-    const long = 'x'.repeat(jiraNatureWrite.MAX_READ)
-    expect(rule(call(`curl -X PUT ${ISSUE} -d '{"fields":{"summary":"${long}","labels":["nature:internal"]}}'`))).toBe('nature-label')
-    expect(rule(call(`acli jira workitem edit --key PROJ-12 --description ${long} --labels nature:internal`))).toBe('nature-label')
-    expect(rule(call(`echo '${ADD}${long}' | curl -X PUT ${ISSUE} -d @-`))).toBe('nature-label')
-    // a comment that quotes the label passes when it is read, not when it is too long for that
-    const comment = (text: string): string => `curl -X POST ${ISSUE}/comment -d '{"body":"nature:internal ${text}"}'`
-    expect(rule(call(comment('x')))).toBeUndefined()
-    expect(rule(call(comment(long)))).toBe('nature-label')
-    expect(rule(call(`curl -X PUT ${ISSUE} -d '${long}'`))).toBeUndefined()
-    expect(rule(call(`echo ${long} nature:internal`))).toBeUndefined()
-    expect(rule(delegated(`echo ${long}; .claude/skills/sf-tool-jira/jira-cli.sh create-ticket story T --nature "$N"`))).toBe('nature-at-creation')
+  // A longer one could be padded until a rule is slow: nothing reads it, whatever it does
+  describe('a command longer than 32 KB', () => {
+    const padded = (bytes: number, unit = 'x'): string => `echo ${unit.repeat((bytes - 5) / Buffer.byteLength(unit))}`
+
+    it('is refused before any rule reads it, to everybody and in every mode', () => {
+      const read = jest.spyOn(shellShape, 'analyzeShellShape')
+      const long = padded(MAX_COMMAND_BYTES + 1)
+      for (const shellShape of ['refuse', 'warn', 'off'] as const)
+        for (const input of [
+          call(long, { shellShape }),
+          { ...delegated(long), shellShape },
+          call(long, { shellShape, host: 'codex', toolName: 'exec_command' }),
+          call(long, { shellShape, toolName: 'PowerShell' })
+        ])
+          expect(evaluateToolCall(input)).toMatchObject({ decision: 'deny', rule: 'command-too-long' })
+      expect(rule(call(`gh issue edit 1 --add-label nature:internal; ${long}`))).toBe('command-too-long')
+      expect(read).not.toHaveBeenCalled()
+      read.mockRestore()
+      expect(evaluateToolCall(call(long))?.reason).toMatch(/longer than 32 KB.*Write the text it carries to a file with the Write tool/)
+    })
+
+    it('counts bytes, and reads one of exactly 32 KB', () => {
+      expect(rule(call(padded(MAX_COMMAND_BYTES)))).toBeUndefined()
+      expect(rule(call(padded(MAX_COMMAND_BYTES + 1, 'é')))).toBe('command-too-long')
+    })
+
+    it('is no text that a file tool writes', () => {
+      expect(rule(call(padded(100_001), { toolName: 'Write' }))).toBeUndefined()
+    })
+
+    // The lines that took the hook past the 10 s of a host, at the longest size a rule still reads
+    it.each([
+      ['repeated assignments', 'A=1 '],
+      ['a repeated launcher', 'env '],
+      ['a repeated launcher that takes a time', 'timeout 1 '],
+      ['spaces', ' '],
+      ['commands', 'a;']
+    ])('leaves %s before a write no time to pass', (_name, unit) => {
+      const write = `curl -X PUT ${ISSUE} -d '${ADD}'`
+      const line = `${unit.repeat(Math.floor((MAX_COMMAND_BYTES - write.length) / unit.length))}${write}`
+      const start = process.hrtime.bigint()
+      expect(evaluateToolCall({ ...delegated(line), shellShape: 'refuse' })?.decision).toBe('deny')
+      expect(Number(process.hrtime.bigint() - start) / 1e6).toBeLessThan(5_000)
+    })
   })
 
   // Every pattern is linear on any text: each start a pattern can have, then 100,000 repeats of each character it can repeat. A pattern that is not takes
@@ -337,7 +378,7 @@ describe('a nature label written to Jira (#1582)', () => {
   it.each([' ', '\t', '\n', '"', "'", '\\', '[', '{', '(', '$', '$(', '${', '`', ';', '&', '<', '<<a ', 'a ', '-a ', 'a=1 ', 'env '])(
     'refuses the write beside a long repeat of %j, in time',
     (unit) => {
-      const text = unit.repeat(Math.floor(100_000 / unit.length))
+      const text = unit.repeat(Math.floor(32_000 / unit.length))
       const lines = [
         `curl -X PUT ${ISSUE} -d '${ADD}' ${text}`,
         `curl -X PUT ${ISSUE} -H 'X-A: ${text}' -d '${ADD}'`,
@@ -352,14 +393,15 @@ describe('a nature label written to Jira (#1582)', () => {
 
   // The hook runs before every such call: a line written to be long must cost a moment, and never an error.
   it.each([
-    ['a deep body', `curl -X PUT ${ISSUE} -d '${'['.repeat(100_000)}${']'.repeat(100_000)}'`],
-    ['a deep body under labels', `curl -X PUT ${ISSUE} -d '{"labels":${'['.repeat(100_000)}"nature:x"${']'.repeat(100_000)}}'`],
-    ['many calls', `curl -d @f ${ISSUE};`.repeat(3_000)],
+    ['a deep body', `curl -X PUT ${ISSUE} -d '${'['.repeat(16_000)}${']'.repeat(16_000)}'`],
+    ['a deep body under labels', `curl -X PUT ${ISSUE} -d '{"labels":${'['.repeat(16_000)}"nature:x"${']'.repeat(16_000)}}'`],
+    ['many calls', `curl -d @f ${ISSUE};`.repeat(400)],
     ['variables that double', `A=${'x'.repeat(100)};${'A=$A$A;'.repeat(60)}curl ${ISSUE} -d "$A"`],
-    ['many uses of a variable', `A=${'x'.repeat(1_000)};curl ${ISSUE} -d "${'$A'.repeat(100_000)}"`],
-    ['many keys', `curl ${ISSUE} -d '{"labels":${'"labels": '.repeat(20_000)}'`],
-    ['long runs of spaces', `curl ${ISSUE} -d 'labels${' '.repeat(100_000)}nature${' '.repeat(100_000)}x'`]
+    ['many uses of a variable', `A=${'x'.repeat(1_000)};curl ${ISSUE} -d "${'$A'.repeat(15_000)}"`],
+    ['many keys', `curl ${ISSUE} -d '{"labels":${'"labels": '.repeat(3_000)}'`],
+    ['long runs of spaces', `curl ${ISSUE} -d 'labels${' '.repeat(16_000)}nature${' '.repeat(16_000)}x'`]
   ])('reads %s in a moment', (_name, command) => {
+    expect(command.length).toBeLessThan(MAX_COMMAND_BYTES)
     const start = process.hrtime.bigint()
     expect(rule(call(command))).toBeUndefined()
     expect(Number(process.hrtime.bigint() - start) / 1e6).toBeLessThan(3_000)

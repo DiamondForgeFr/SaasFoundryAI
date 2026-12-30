@@ -1198,6 +1198,12 @@ Les mêmes appels depuis le checkout principal sont permis : la session et le d�
 `bash -c '…'`, `eval`, `env`, heredocs et here-strings sont examinés, sur trois niveaux. La commande que lance `sf ci queue run -- <commande>` est lue aussi, comme une commande à part entière
 ([plus bas](#ce-que-la-file-lance-est-lu-aussi)). Elle ne développe ni `$(…)` dans une chaîne, ni une variable.
 
+### Une commande de plus de 32 Ko
+
+La garde la refuse à tout agent, avant qu'une autre règle la lise, quel que soit le mode de la [règle sur la forme des commandes](#une-ligne-de-shell-qui-n-est-pas-une-commande-simple). Un hôte laisse
+passer un appel quand sa garde met trop de temps : une ligne remplie d'espaces ou d'affectations était donc un moyen de contourner toutes les règles. L'agent écrit le texte dans un fichier avec son
+outil de fichiers, qui n'a pas cette limite, puis donne ce fichier à une commande courte.
+
 ### La création d'un projet Jira
 
 [`sf workflow use <modèle> --create-project`](./sf-workflow.md#creer-le-projet-jira-use-create-project) crée un projet Jira une fois qu'une personne en a tapé la clé dans son terminal. La garde refuse

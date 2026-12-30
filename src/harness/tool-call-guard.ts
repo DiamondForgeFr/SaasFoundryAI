@@ -20,13 +20,14 @@ import type { LineBranch, LineBranchReader } from '../lines/line-branches'
 import { getSkillDirectory, type HookProvider } from './agent-registry'
 import type { CheckoutKind } from './checkout-kind'
 import { pushRewrites, type PushContext, type PushRewrite } from './git-push'
-import { acliGivesNature, curlGivesNature, isReservedNature, MAX_READ, namesNatureLabel, placeholdersOf, readLine, type LineReading } from './jira-nature-write'
+import { acliGivesNature, curlGivesNature, isReservedNature, namesNatureLabel, placeholdersOf, readLine, type LineReading } from './jira-nature-write'
 import { analyzeShellShape, queuedInner, readAnsiCString, SHELLS, squash, unwrap, WRAPPERS, type ShapeAnalysis, type ShapeFinding, type ShapeKind } from './shell-shape'
 
 /** The hosts whose hooks the harness installs: the agents whose profile declares `capabilities.hooks`. */
 export type GuardHost = HookProvider
 
 export type GuardRule =
+  | 'command-too-long'
   | 'bypass-variable'
   | 'routing-marker'
   | 'skip-local-ci'
@@ -546,7 +547,7 @@ function writesNatureThroughApi(gh: GhCall, command: SimpleCommand): boolean {
 // ───────────────────────────────────────────────────────────────────────────
 
 /** The rules of the escape hatches and of the developer's own decisions (R1 to R9); the line rewrite, the primary checkout and the shell shape rules have their own reasons. */
-type HatchRule = Exclude<GuardRule, `shell-${string}` | 'primary-checkout' | 'line-rewrite' | 'jira-project-creation'>
+type HatchRule = Exclude<GuardRule, `shell-${string}` | 'primary-checkout' | 'line-rewrite' | 'jira-project-creation' | 'command-too-long'>
 
 interface Finding {
   rule: HatchRule
@@ -629,7 +630,7 @@ function skipLocalCi(command: SimpleCommand): Finding | undefined {
 
 /** What the Jira rules read of the whole line, each once and only when one of them needs it. */
 interface Line {
-  /** Its commands with the variables it sets replaced. Throws on a line too long to read (`MAX_READ`). */
+  /** Its commands with the variables it sets replaced. */
   reading: () => LineReading
   /** Whether it names one of the labels, wherever: the answer when the reading fails. */
   named: () => boolean
@@ -644,21 +645,19 @@ const SILENT_PROGRAMS = new Set(['curl', 'acli', 'gh', 'git', 'grep', 'egrep', '
 /** The name of a program, without the case and the `.exe` a file system does not tell apart. */
 const plainName = (program: string | undefined): string => (program ?? '').toLowerCase().replace(/\.exe$/, '')
 
-function lineOf(text: string, commands: readonly SimpleCommand[]): Line {
+function lineOf(commands: readonly SimpleCommand[]): Line {
   let reading: LineReading | undefined
   let named: boolean | undefined
   return {
-    reading: () => {
-      if (text.length > MAX_READ) throw new RangeError('the line is too long to read')
-      return (reading ??= readLine(
+    reading: () =>
+      (reading ??= readLine(
         commands.map((command) => ({
           words: command.words,
           bodies: command.bodies,
           assignments: assignmentWords(command),
           silent: SILENT_PROGRAMS.has(plainName(programOf(command.words)?.program)) || nestedScripts(command).length > 0
         }))
-      ))
-    },
+      )),
     named: () => (named ??= commands.some((command) => command.words.some(namesNatureLabel) || command.bodies.some(namesNatureLabel)))
   }
 }
@@ -693,7 +692,7 @@ function writesNatureToJira(command: SimpleCommand, index: number, line: Line): 
     }
     return program === 'curl' ? curlGivesNature(call) : acliGivesNature(call)
   } catch {
-    // too long to read, or an error, which must not end the hook: refused when the line names a label
+    // an error must not end the hook: refused when the line names a label
     return line.named()
   }
 }
@@ -1577,6 +1576,18 @@ export function guardHookOutput(decision: GuardDecision): { hookSpecificOutput: 
   }
 }
 
+/**
+ * The longest command the guard reads (#1582). A host lets a call through when the hook passes its time limit, so a line padded until one of the rules is slow
+ * was a way past all of them. The longest of 114,404 commands agents ran in this repository held 10,588 characters. A file written by a file tool is no command.
+ */
+export const MAX_COMMAND_BYTES = 32 * 1024
+
+const tooLongDecision = (host: GuardHost): GuardDecision => ({
+  decision: 'deny',
+  rule: 'command-too-long',
+  reason: `${HEAD} this command is longer than 32 KB, too long to be checked in time. Write the text it carries to a file with ${shapeTools(host).write}, then run a short command that reads the file (\`git commit -F <file>\`, \`--body-file <file>\`, \`curl -d @<file>\`, \`bash <file>\`).`
+})
+
 /** The creation of a Jira project (#1581, `jira-project-guard.ts`), refused to every agent. It reads the line as a whole: what makes a terminal can stand in another command. */
 function jiraProjectDecision(call: ToolCall, commands: SimpleCommand[]): GuardDecision | undefined {
   const found = jiraProjectCreation(
@@ -1616,6 +1627,8 @@ function shellShapeDecision(call: ToolCall, mode: 'refuse' | 'warn'): GuardDecis
  * `sf ci queue limit`. The line rewrite rule (#1473) is of that kind too: a `git push` of a delegated agent that rewrites or deletes a line
  * (`lineRewriteDecision`) comes right after them, with the same reading of the line.
  *
+ * A command longer than `MAX_COMMAND_BYTES` is refused before any rule reads it (#1582), whoever runs it and whatever the shell shape mode is.
+ *
  * Every rule reads each command of the line, and the commands a command starts: behind a wrapper (`env -u FOO`, `timeout -s KILL 600`), `npx`,
  * `npm exec` and `sf ci queue run [options] -- <command>`. What the queue starts is a command of its own, marked `queued`: it is the one place a
  * full test run is allowed, and every other rule reads it as it reads the same command written alone (`flatten`).
@@ -1633,6 +1646,7 @@ function shellShapeDecision(call: ToolCall, mode: 'refuse' | 'warn'): GuardDecis
  */
 export function evaluateToolCall(call: ToolCall): GuardDecision | undefined {
   if (!GUARDED_TOOLS[call.host].includes(call.toolName) || !call.command.trim()) return undefined
+  if (Buffer.byteLength(call.command) > MAX_COMMAND_BYTES) return tooLongDecision(call.host)
   const commands = flatten(call.command)
   const delegated =
     (typeof call.agentId === 'string' && call.agentId !== '') ||
@@ -1660,7 +1674,7 @@ export function evaluateToolCall(call: ToolCall): GuardDecision | undefined {
 
 /** The decision of the Jira rules (#1582), the last ones asked. */
 function jiraNatureDecision(call: ToolCall, commands: SimpleCommand[], delegated: boolean): GuardDecision | undefined {
-  const line = lineOf(call.command, commands)
+  const line = lineOf(commands)
   const rules: LineRule[] = delegated ? [jiraNatureLabel, jiraNatureAtCreation] : [jiraNatureLabel]
   for (const [index, command] of commands.entries()) {
     for (const rule of rules) {

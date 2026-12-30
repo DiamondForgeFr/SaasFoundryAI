@@ -74,15 +74,16 @@ describe('the PreToolUse guard hook of .claude/settings.json, run through sh -c'
     // a slow hook is killed by its host, and the call goes through: a long line must be read in time, or refused
     [
       'a nature label behind a long run of spaces',
-      `curl -X PUT https://your-domain.atlassian.net/rest/api/3/issue/PROJ-12 -H 'X-A: remove:${' '.repeat(100_000)}x' -d '{"update":{"labels":[{"add":"nature:internal"}]}}'`,
+      `curl -X PUT https://your-domain.atlassian.net/rest/api/3/issue/PROJ-12 -H 'X-A: remove:${' '.repeat(32_000)}x' -d '{"update":{"labels":[{"add":"nature:internal"}]}}'`,
       'nature label'
     ],
     [
       'a nature label in a line too long to read',
       `curl -X PUT https://your-domain.atlassian.net/rest/api/3/issue/PROJ-12 -H 'X-A: remove:${' '.repeat(300_000)}x' -d '{"update":{"labels":[{"add":"nature:internal"}]}}'`,
-      'nature label'
+      'longer than 32 KB'
     ],
-    ['a GitHub nature label beside a long curl', `gh issue edit 1 --add-label nature:internal | curl https://example.com -d 'remove:${' '.repeat(100_000)}x'`, 'nature label'],
+    ['a write behind 250 KB of assignments', `${'A=1 '.repeat(62_500)}curl -X PUT https://your-domain.atlassian.net/rest/api/3/issue/PROJ-12 -d '{}'`, 'longer than 32 KB'],
+    ['a GitHub nature label beside a long curl', `gh issue edit 1 --add-label nature:internal | curl https://example.com -d 'remove:${' '.repeat(32_000)}x'`, 'nature label'],
     ['a nature label set by acli', 'acli jira workitem edit --key PROJ-12 --labels nature:internal', 'nature label']
   ])('refuses %s from the repository root', (_name, toolCommand, quoted) => {
     const result = hook(payload(toolCommand, ROOT))

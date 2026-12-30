@@ -143,6 +143,8 @@ const TRANSPARENT = new Set(['!', 'time', 'then', 'do', 'else', 'elif', 'coproc'
 const COMPOUND_WORDS = new Set(['for', 'while', 'until', 'if', 'case', 'select', 'function', '{'])
 /** Options of a wrapper that take the next word as their value. */
 const WRAPPER_VALUE_FLAGS = new Set(['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '-u', '-g', '-C', '-k', '-c', '-S', '-D', '-sdk', '--sdk', '-toolchain', '--toolchain'])
+/** An option of `xargs` that takes the next word, behind others that take none: `xargs -0I % …`. */
+const XARGS_VALUE_CLUSTER = /^-[0oprtx]+[EIJLnPRsS]$/
 const DURATION = /^\d+(\.\d+)?[smhd]?$/
 const WRITE_OPERATORS = new Set(['>', '>>', '>|', '&>', '&>>'])
 const DEVICE = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/
@@ -196,12 +198,13 @@ export function unwrap(words: string[], throughQueue = false, depth = 0): { prog
   skip()
   while (i < words.length && WRAPPERS.has(basename(words[i]))) {
     const typescript = basename(words[i]) === 'script'
+    const xargs = basename(words[i]) === 'xargs'
     i++
     while (i < words.length) {
       const word = words[i]
       if (ASSIGNMENT.test(word)) i++
       // the value of an option is a word, never another option (`sudo -n -u me`: `-n` takes none here); a negative number is a value (`nice -n -5`)
-      else if (WRAPPER_VALUE_FLAGS.has(word)) i += /^-[^\d]/.test(words[i + 1] ?? '') ? 1 : 2
+      else if (WRAPPER_VALUE_FLAGS.has(word) || (xargs && XARGS_VALUE_CLUSTER.test(word))) i += /^-[^\d]/.test(words[i + 1] ?? '') ? 1 : 2
       else if (word.length > 1 && word.startsWith('-')) i++
       else if (DURATION.test(word)) i++
       else break

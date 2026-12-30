@@ -1116,6 +1116,12 @@ The same calls from the primary checkout are allowed: the session and the develo
 `env`, heredocs and here-strings are looked into, to three levels. The command that `sf ci queue run -- <command>` starts is read too, as a command of its own
 ([below](#what-the-queue-starts-is-read-too)). It does not expand `$(…)` in a string or a variable.
 
+### A command longer than 32 KB
+
+The hook refuses it to every agent, before any other rule reads it, whatever the mode of the [shell shape rule](#a-shell-line-that-is-not-one-plain-command). A host lets a call through when its hook
+takes too long, so a line padded with spaces or assignments was a way past every rule. The agent writes the text to a file with its file tool, which has no such limit, then passes the file to a short
+command.
+
 ### The creation of a Jira project
 
 [`sf workflow use <template> --create-project`](./sf-workflow.md#creating-the-jira-project-use-create-project) creates a Jira project once a person typed its key on their terminal. The hook refuses to
