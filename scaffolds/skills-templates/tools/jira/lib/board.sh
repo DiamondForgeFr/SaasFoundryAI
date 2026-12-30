@@ -49,6 +49,11 @@ JIRA_ISSUE_JQ='
   # A ticket inside a list. It is finished in the Done category only: one whose category cannot be read is open.
   def child: {id: (.id | id), key: (.key | ticket), title: (.fields.summary | text), status: (.fields.status.id | id),
     open: ([.fields.status.statusCategory | objects | .key] != ["done"])};
+  # A version of the project, on a ticket or in a list. One whose name nobody can see is told by its id
+  def fix_version: (.id | id) as $id | {id: $id,
+    name: (.name | text | if test("\\A[\\s\\x{ad}\\x{200c}\\x{200d}\\x{2060}]*\\z") then "version \($id)" else . end),
+    archived: (.archived | shape("boolean")), released: (.released | shape("boolean")),
+    due: (.releaseDate | if . == null or (shape("string") | test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}\\z")) then . else error("shape") end)};
   def is_level: IN("complexity: bug", "complexity: low", "complexity: medium", "complexity: complex");
   def issue_field($name):
     if $name == "parent" then .parent | if . == null then null else {key: (.key | ticket), title: (.fields.summary | text)} end
@@ -61,6 +66,8 @@ JIRA_ISSUE_JQ='
     elif $name == "issuetype" then .issuetype.id | id
     # An ADF document, null for none: lib/text.sh makes Markdown of it
     elif $name == "description" then .description | if . == null then . else shape("object") end
+    # Empty with none, and never left out (seen on a real site)
+    elif $name == "fixVersions" then [.fixVersions | shape("array")[] | fix_version]
     elif $name == "subtasks" then [.subtasks | shape("array")[] | child]
     else error("unknown field") end;
   # What a transition asks for: no field when it has no screen, nothing said when the screen came without its fields

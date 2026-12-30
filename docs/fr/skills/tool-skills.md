@@ -247,7 +247,8 @@ Un ticket suit tout le workflow, de sa création à Done, avec les mêmes garde-
 | Créer l'Epic et les Stories d'une version du SRS (`sf srs spawn`)                         | Marche, sans `--milestone`. Voir [les Stories du SRS](#les-stories-du-srs)                                                  |
 | Mettre un ticket sous un Epic, ou l'en retirer                                            | Marche : `link-subtask`, `unlink-subtask`. Voir [le parent d'un ticket](#le-parent-d-un-ticket)                             |
 | Modifier le titre ou la description d'un ticket                                           | Marche : `edit-ticket`. Voir [modifier un ticket](#modifier-un-ticket)                                                      |
-| Les jalons, et les lignes de version qui en attendent un                                  | Pas encore : utilisez à la main les versions de correction de Jira                                                          |
+| Lire les versions du projet et leurs tickets ouverts                                      | Marche avec `jira-cli.sh milestone`, lancée directement. Voir [lire les versions](#lire-les-versions)                       |
+| Créer un jalon, y mettre un ticket, les lignes de version qui en attendent un             | Pas encore : utilisez à la main les versions de correction de Jira                                                          |
 | Réécrire une Story après la modification de sa FR (`sf srs resync-story`)                 | Marche. Une Story dont la description contient une image, une mention ou un panneau reçoit un commentaire à la place        |
 | Les spikes : `create-ticket spike`, `spike`, `decide`                                     | Marche, dès que le projet a un type pour eux. Voir [les spikes dans Jira](#les-spikes-dans-jira)                            |
 | Déposer un blocage de dépendances partagé (`sf security ticket`), et suivre son correctif | Marche. Voir [ce qui change avec Jira](/fr/cli/sf-security#avec-jira)                                                       |
@@ -440,6 +441,33 @@ la recherche de Jira laisse de côté les projets archivés.
 
 Quand une page de la recherche ne peut pas être lue en entier, les deux commandes sortent avec `1` et n'affichent aucune liste, pas même la partie déjà lue. Elles s'arrêtent après 50 pages, soit
 environ 5 000 tickets : donnez un statut à `list` dans un projet plus grand.
+
+### Lire les versions
+
+Un jalon est une version du projet Jira, et un ticket en fait partie par sa version de correction. Vous pouvez les lire. Le workflow ne les utilise pas encore : `workflow-cli.sh milestone` est
+refusée, et c'est dans Jira que vous créez une version ou que vous en donnez une à un ticket.
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh milestone list                    # les versions ouvertes ; --state closed ou all, --json
+.claude/skills/sf-tool-jira/jira-cli.sh milestone show v1.6.0             # état, avancement, date, description
+.claude/skills/sf-tool-jira/jira-cli.sh milestone scope v1.6.0            # tous les tickets, ouverts ou fermés
+.claude/skills/sf-tool-jira/jira-cli.sh milestone open-tickets v1.6.0     # les tickets qui ne sont pas terminés ; --json
+.claude/skills/sf-tool-jira/jira-cli.sh milestone of PROJ-12              # la version d'un ticket, et rien s'il n'en a pas
+```
+
+Une version est ouverte tant qu'elle n'est ni publiée ni archivée. Un ticket est ouvert tant que son statut est hors de la catégorie Terminé, quelle que soit sa résolution. Écrivez un nom comme dans
+Jira, majuscules comprises.
+
+**Une version par ticket.** `milestone of` sort avec `2` et les nomme quand un ticket en a plusieurs : gardez-en une dans Jira. Une version archivée ne compte pas à côté d'une autre, car Jira la
+laisse sur le ticket tant qu'elle est archivée.
+
+**`open-tickets` donne toute la liste, ou aucune.** La recherche de Jira peut avoir du retard : chaque ticket est donc relu, de même que chaque ticket que ce clone a créé dans la dernière heure. La
+commande demande ensuite à Jira combien de tickets contient la version. S'il en compte plus qu'elle n'en a trouvé, elle sort avec `1` et n'affiche aucune liste : un ticket vient d'être ajouté, ou
+votre compte ne peut pas le voir. Réessayez une minute plus tard, puis utilisez un compte qui voit tout le projet.
+
+**Ce qu'elle peut manquer.** Seul ce nombre signale un ticket que quelqu'un vient de mettre dans la version depuis une autre machine, ou dans Jira. Si le nombre a lui aussi du retard, le ticket peut
+manquer pendant quelques minutes, sans avertissement. Avant de publier une version, attendez quelques minutes après la dernière modification et relancez la commande. L'avancement qu'affichent `list`
+et `show` est ce que Jira compte, et peut aussi avoir du retard.
 
 ### Créer un ticket
 

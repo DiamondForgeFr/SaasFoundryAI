@@ -72,6 +72,26 @@ export interface SiteField {
   required: boolean
   hasDefaultValue: boolean
 }
+/** A version of the project, which is a milestone of the workflow. */
+export interface SiteVersion {
+  id: string
+  archived: boolean
+  released?: boolean
+  name?: string
+  /** YYYY-MM-DD. Left out of the answers without one, as the description. */
+  releaseDate?: string
+  description?: string
+}
+/** A version of the project, which is a milestone of the workflow. */
+export interface SiteVersion {
+  id: string
+  archived: boolean
+  released?: boolean
+  name?: string
+  /** YYYY-MM-DD. Left out of the answers without one, as the description. */
+  releaseDate?: string
+  description?: string
+}
 export interface SiteIssue {
   /** Made from its key without one. */
   id?: string
@@ -83,6 +103,8 @@ export interface SiteIssue {
   /** The key of another issue of the site. A sub-task may have none, as in Jira. */
   parent?: string
   project?: string
+  /** The ids of its versions. An archived one can stay beside another: Jira does not take it away. */
+  fixVersions?: string[]
   properties: Record<string, unknown>
   /** The fields Jira fails to load. */
   failing?: string[]
@@ -147,7 +169,12 @@ export interface Site {
   writes: Record<string, (body: unknown, site: Site) => SiteAnswer>
   kind: Kind
   archived?: boolean
-  versions: { id: string; archived: boolean }[]
+  versions: SiteVersion[]
+  /** What Jira counts in a version, by its id, when that is not what the site holds: late, or with a ticket the account cannot see. */
+  counted?: Record<string, number>
+  /** The most versions one page holds, whatever is asked. */
+  versionPageSize?: number
+  projectProperties?: Record<string, unknown>
   types: { id: string; name?: string; level: number; workflow: string; fields: SiteField[] }[]
   /** `name` is what a French user sees. */
   statuses: { id: string; name: string; rawName?: string; category: string }[]
@@ -351,7 +378,51 @@ function projectAnswer(site: Site): unknown {
     style: site.kind === 'team-managed' ? 'next-gen' : 'classic',
     ...(site.archived === undefined ? {} : { archived: site.archived }),
     issueTypes: site.types.map(({ id, level, name }) => ({ id, name: name ?? `Type français ${id}`, hierarchyLevel: level, subtask: level === -1 })),
-    versions: site.versions
+    versions: site.versions.map(versionAnswer)
+  }
+}
+
+const versionName = ({ id, name }: SiteVersion): string => name ?? `v0.0.${id}`
+/** A version as Jira gives it, in a list or on a ticket. */
+function versionAnswer(version: SiteVersion): Record<string, unknown> {
+  const { id, archived, released = false, releaseDate, description } = version
+  return {
+    self: PERSONAL.self,
+    id,
+    name: versionName(version),
+    archived,
+    released,
+    projectId: Number(PROJECT_ID),
+    ...(description === undefined ? {} : { description, driver: PERSONAL.accountId }),
+    ...(releaseDate === undefined ? {} : { releaseDate, userReleaseDate: '31/Dec/26' })
+  }
+}
+
+/** The versions of the project and what Jira says of them (live checks L1, L4, L5 and L6 of #1580). Undefined for another address. */
+function versionsPage(site: Site, { pathname, searchParams }: URL): SiteAnswer | undefined {
+  const holding = (wanted: string): SiteIssue[] => Object.values(site.issues).filter(({ fixVersions = [] }) => fixVersions.includes(wanted))
+  const whole = (version: SiteVersion): unknown => {
+    const inCategory = (category: string): number => holding(version.id).filter(({ status }) => site.statuses.find(({ id }) => id === status)?.category === category).length
+    const tally = { unmapped: 0, toDo: inCategory('TODO'), inProgress: inCategory('IN_PROGRESS'), done: inCategory('DONE') }
+    return { ...versionAnswer(version), ...(searchParams.get('expand') === 'issuesstatus' ? { issuesStatusForFixVersion: tally } : {}) }
+  }
+  if (pathname === '/rest/api/3/project/PROJ/versions') return { body: site.versions.map(versionAnswer) }
+  if (pathname === '/rest/api/3/project/PROJ/version') {
+    const startAt = Number(searchParams.get('startAt'))
+    const maxResults = Math.min(Number(searchParams.get('maxResults')), site.versionPageSize ?? 50)
+    const total = site.versions.length
+    return { body: { self: PERSONAL.self, startAt, maxResults, total, isLast: startAt + maxResults >= total, values: site.versions.slice(startAt, startAt + maxResults).map(whole) } }
+  }
+  const property = /^\/rest\/api\/3\/project\/PROJ\/properties\/([^/]+)$/.exec(pathname)?.[1]
+  if (property !== undefined) return site.projectProperties && property in site.projectProperties ? { body: { key: property, value: site.projectProperties[property] } } : 404
+  const [, asked, counts] = /^\/rest\/api\/3\/version\/(\d+)(\/relatedIssueCounts)?$/.exec(pathname) ?? []
+  if (asked === undefined) return undefined
+  const version = site.versions.find(({ id }) => id === asked)
+  if (!version) return 404
+  return {
+    body: counts
+      ? { self: PERSONAL.self, issuesFixedCount: site.counted?.[asked] ?? holding(asked).length, issuesAffectedCount: 0, issueCountWithCustomFieldsShowingVersion: 0, customFieldUsage: [] }
+      : whole(version)
   }
 }
 
@@ -427,6 +498,8 @@ function fieldsOf(site: Site, key: string, issue: SiteIssue): Record<string, unk
     description: issue.description ?? null,
     status: statusOf(site, issue.status),
     labels: issue.labels,
+    // Always there, empty with none, whether Releases is on or not
+    fixVersions: (issue.fixVersions ?? []).map((id) => versionAnswer(site.versions.find((version) => version.id === id) as SiteVersion)),
     issuetype: { self: PERSONAL.self, id: issue.type, name: 'Type factice', subtask: isSubtask(site, issue) },
     ...(issue.parent !== undefined && site.issues[issue.parent] ? { parent: linked(site, issue.parent) } : {}),
     subtasks: Object.keys(site.issues)
@@ -442,7 +515,7 @@ const only = (from: Record<string, unknown>, wanted: string[]): Record<string, u
 
 /** What the adapter may send to the search, and nothing else: another JQL, or a list of ids Jira does not take, is refused. */
 const JQL =
-  /^(?:parent = "([A-Z]+-\d+)"|parent in \(("[A-Z]+-\d+"(?:,"[A-Z]+-\d+"){0,49})\)|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m"| AND \((text ~ "\\"FR-[A-Z0-9-]+\\""(?: OR text ~ "\\"FR-[A-Z0-9-]+\\"")*)\))?(?: AND issuetype in \((\d+(?:,\d+)*)\))?(?: AND updated >= "-(\d+)m")?)(?: ORDER BY key| ORDER BY created DESC)?$/
+  /^(?:parent = "([A-Z]+-\d+)"|parent in \(("[A-Z]+-\d+"(?:,"[A-Z]+-\d+"){0,49})\)|id in \((\d+(?:,\d+)*)\)|project = "([A-Z]+)"(?: AND status = (\d+)| AND created >= "-15m"| AND \((text ~ "\\"FR-[A-Z0-9-]+\\""(?: OR text ~ "\\"FR-[A-Z0-9-]+\\"")*)\)| AND fixVersion = (\d+|"[^"]+"))?(?: AND issuetype in \((\d+(?:,\d+)*)\))?(?: AND updated >= "-(\d+)m")?)(?: ORDER BY key| ORDER BY created DESC)?$/
 /** The words of an ADF document a reader sees. The address a link leads to is not one: Atlassian does not say that its search knows it. */
 export const wordsOf = (node: unknown): string => {
   const { text = '', content = [] } = (node ?? {}) as { text?: string; content?: unknown[] }
@@ -457,7 +530,11 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
   const jql = JQL.exec(asked?.jql ?? '')
   const known = asked?.reconcileIssues ?? []
   if (!asked || !jql || known.length > 50 || known.some((id) => !Number.isInteger(id))) return 400
-  const [, parent, parents, ids, project, status, phrases, types, minutes] = jql
+  const [, parent, parents, ids, project, status, phrases, release, types, minutes] = jql
+  // Bare digits are an id. Between quotes they are a name first: another version can be named with the id of this one (live check L9 of #1580)
+  const named = site.versions.find((version) => `"${versionName(version)}"` === release)
+  const version = named?.id ?? release?.replaceAll('"', '')
+  if (release !== undefined && !site.versions.some(({ id }) => id === version)) return 400
   const wanted = [...(phrases ?? '').matchAll(/\\"(FR-[A-Z0-9-]+)\\"/g)].map(([, id]) => id.toLowerCase())
   // As documented, `text` is the title, the description and the comments
   const says = ({ summary, description, comments = [] }: SiteIssue): string => [summary, wordsOf(description), ...comments.map(({ body }) => wordsOf(body))].join(' ').toLowerCase()
@@ -481,6 +558,7 @@ function searchPage(site: Site, asked: SearchBody | undefined): SiteAnswer {
             ? ids.split(',').includes(id)
             : key.startsWith(`${project}-`) &&
               (status === undefined || issue.status === status) &&
+              (version === undefined || (issue.fixVersions ?? []).includes(version)) &&
               (types === undefined || types.split(',').includes(issue.type)) &&
               (minutes === undefined || Date.now() - Date.parse((issue.updated ?? issue.created ?? NOW).replace(/(\d\d)$/, ':$1')) <= Number(minutes) * 60_000) &&
               // A phrase is made of whole words: FR-A-1 is not in FR-A-12
@@ -840,6 +918,8 @@ function answerRequest(site: Site, method: string, at: string, body: string, ref
   const url = new URL(at, 'http://localhost')
   const judged = validation(site, url)
   if (judged !== undefined) return judged
+  const released = versionsPage(site, url)
+  if (released !== undefined) return released
   const commented = /^\/rest\/api\/3\/issue\/([^/]+)\/comment$/.exec(url.pathname)?.[1]
   if (commented !== undefined) return commentPage(site, commented, url.searchParams)
   const key = /^\/rest\/api\/3\/issue\/([^/]+)$/.exec(url.pathname)?.[1]

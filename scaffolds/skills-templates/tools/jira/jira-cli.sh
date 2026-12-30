@@ -80,6 +80,8 @@ JIRA_LIB_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd
 . "$JIRA_LIB_DIR/find.sh" || jira_die "lib/find.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/ui.sh
 . "$JIRA_LIB_DIR/ui.sh" || jira_die "lib/ui.sh is missing next to jira-cli.sh: run sf update"
+# shellcheck source=lib/milestones.sh
+. "$JIRA_LIB_DIR/milestones.sh" || jira_die "lib/milestones.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/provision.sh
 . "$JIRA_LIB_DIR/provision.sh" || jira_die "lib/provision.sh is missing next to jira-cli.sh: run sf update"
 # shellcheck source=lib/provision-create.sh
@@ -168,13 +170,24 @@ The mockup of a ticket that changes the user interface. The guard of the review 
   get-ui-validation <ticket>           the record as one line of JSON, and nothing when there is none. Exits 1 when it could not be read
   ensure-label <name>                  already: Jira makes a label when a ticket takes it. Exits 2 for a label with a space or over 255 characters. Calls nothing
 
+The releases of the project. A milestone is a version of Jira, and a ticket is in it by its Fix version. These only read, and only when jira-cli.sh is run
+directly: the workflow does not use them yet, and workflow-cli.sh refuses `milestone`. A version is open until it is released or archived:
+  milestone list [--state open|closed|all] [--json]   the open ones without --state; with --json [{"id","title","state","dueOn"}]. Never exits 2
+  milestone show <name>               state, date, SRS pages, description, and the progress as Jira counts it, which can be late
+  milestone scope <name>              KEY, open or closed, title: every ticket of the version
+  milestone open-tickets <name> [--json]   the ones outside the Done category; with --json [{"ticket","title","url","parent"}], url always null. Exits 1 with
+             nothing on stdout when one could be missing, also when Jira counts more tickets than it lists. Never exits 2
+  milestone of <ticket>               the version of a ticket, and nothing when it has none. An archived one counts only when there is no other. Exits 2 when there are several
+  milestone progress <ticket>         one line when the release of a finished ticket is complete or passed a quarter. Silent otherwise. Always exits 0
+
 Credentials, first source that holds a token (never a mix of two):
   1. environment: ATLASSIAN_SITE, ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN, ATLASSIAN_CLOUD_ID (scoped token)
   2. OS keychain: service saasfoundry-jira, account = skillsAccounts.jira of .saasfoundry.json
   3. the entry `sf tools add atlassian <account>` writes, mode 0600
   4. a .env at the project root, only when Git ignores it
 
-Not there yet: milestones, turning a ticket into a spike. workflow-cli.sh refuses them, and sends nothing to Jira.
+Not there yet: milestones in the workflow (creating one, putting a ticket in one, the release lines), turning a ticket into a spike. workflow-cli.sh refuses
+  them, and sends nothing to Jira.
   `capabilities` prints what is there, as JSON: it reads no credentials and calls nothing.
 HELP
 }
@@ -311,6 +324,8 @@ case "$COMMAND" in
   record-ui-validation) jira_record_ui "$@" ;;
   get-ui-validation) jira_show_ui "$@" ;;
   ensure-label) jira_ensure_label "$@" ;;
+  # Not in cmd_capabilities: the word stands for every subcommand, the writes too, and `ready-pr` reads the releases of a tool that declares it (#1580)
+  milestone) jira_milestone "$@" ;;
   help | --help | -h)
     show_help
     ;;
@@ -324,7 +339,7 @@ case "$COMMAND" in
     ;;
   *)
     printf '%b%s%b\n' "$RED" "Error: Unknown command '${COMMAND}'" "$NC"
-    echo "Available commands: capabilities, whoami, credentials, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, find-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, close-ticket, close-duplicate, set-complexity, set-ui, clear-ui, record-ui-validation, get-ui-validation, ensure-label, help"
+    echo "Available commands: capabilities, whoami, credentials, verify, describe, provision, status, get-labels, get-complexity, get-issue-type, get-parent, get-ticket, edit-ticket, comment, normal-text, list-incomplete-children, list-children, inspect-srs-tickets, find-tickets, list, link-subtask, unlink-subtask, create-ticket, create-subtask, create-epic, add-to-project, update-status, close-ticket, close-duplicate, set-complexity, set-ui, clear-ui, record-ui-validation, get-ui-validation, ensure-label, milestone, help"
     exit 1
     ;;
 esac

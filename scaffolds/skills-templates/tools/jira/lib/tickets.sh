@@ -3,7 +3,7 @@
 #   jira_create_command <argument...>   `create-ticket`, `create-subtask` and `create-epic`: every check, then one POST, then one read
 #   jira_add_to_project <key>           `add-to-project`: a Jira ticket is always on its board, so it is read and never written
 #   jira_link_command <parent> <child>  `link-subtask` and `unlink-subtask`: read, then one PUT, then read back
-#   jira_recent_ids                     sets _recent_ids to the ids of the issues this clone created in the last hour, 50 on a line, and _recent_keys to
+#   jira_recent_ids                     sets _recent_ids to the ids of the issues this clone created or put in a release in the last hour, 50 on a line, and _recent_keys to
 #                                       ` <id>:<key>` for each; returns 1, with the reason in _recent_why, when one could be missing
 #   jira_sent_settle                    looks for the tickets this clone sent and got no answer for; returns 1, with the reason in _sent_why, when one is not
 #                                       found
@@ -264,19 +264,19 @@ jira_recent_add() {
 # that cannot be used may name an open child, and a guard shows no notice, so it is a failure. A time in the future is used: the clock was set back since.
 jira_recent_ids() {
   local id key at rest now size text count=0 cut='' LC_ALL=C
-  _recent_ids='' _recent_keys=' ' _recent_why="Git does not open this clone, so the list of the tickets it just created cannot be read. Run: git status"
+  _recent_ids='' _recent_keys=' ' _recent_why="Git does not open this clone, so the list of the tickets it just created or put in a release cannot be read. Run: git status"
   jira_recent_file
   case $? in
     0) ;;
     1) return 0 ;;
     *) return 1 ;;
   esac
-  _recent_why="the list of the tickets this clone just created cannot be read: $_recent"
+  _recent_why="the list of the tickets this clone just created or put in a release cannot be read: $_recent"
   [[ ! -e "${_recent%/*}" || -x "${_recent%/*}" ]] || return 1
   [[ -e "$_recent" || -L "$_recent" ]] || return 0
   now="$(date +%s)" && [[ "$now" =~ ^[0-9]+$ && -f "$_recent" && -r "$_recent" ]] || return 1
   size="$(wc -c <"$_recent" 2>/dev/null)" && { text="$(tail -c "$JIRA_RECENT_BYTES" "$_recent")"; } 2>/dev/null || return 1
-  _recent_why="a line of $_recent is not \"<id> <key> <time>\", so a ticket created in the last hour could be missing. Look in Jira for it, then remove that line"
+  _recent_why="a line of $_recent is not \"<id> <key> <time>\", so a ticket created or put in a release in the last hour could be missing. Look in Jira for it, then remove that line"
   if [[ "$size" -gt "$JIRA_RECENT_BYTES" ]]; then
     [[ "$text" == *$'\n'* ]] || return 1
     cut=yes
