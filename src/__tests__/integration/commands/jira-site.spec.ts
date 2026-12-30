@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { stripVTControlCharacters } from 'util'
 
 import inquirer from 'inquirer'
 
@@ -118,11 +119,12 @@ describe('the site of a Jira project (#1577)', () => {
     mockedPrompt.mockReset()
     mockedRefusal.mockImplementation(jest.requireActual('../../../utils/board-adapter-contract').boardToolRefusal)
     written = []
-    const print = (...parts: unknown[]) => void written.push(parts.join(' '))
+    // The local CI sets FORCE_COLOR, which chalk honours: the specs read the text without its escape codes
+    const print = (...parts: unknown[]) => void written.push(stripVTControlCharacters(parts.join(' ')))
     spies = [
       ...(['log', 'error', 'warn'] as const).map((method) => jest.spyOn(console, method).mockImplementation(print)),
       jest.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
-        written.push(String(chunk))
+        written.push(stripVTControlCharacters(String(chunk)))
         return true
       }) as never),
       jest.spyOn(process, 'exit').mockImplementation(((code?: number) => {
@@ -323,7 +325,7 @@ describe('the site of a Jira project (#1577)', () => {
       await writeFile('spec.json', '[]')
       await writeFile('patch.json', '{}')
       written = []
-      spies.push(jest.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => written.push(String(chunk)) > 0) as never))
+      spies.push(jest.spyOn(process.stderr, 'write').mockImplementation(((chunk: string | Uint8Array) => written.push(stripVTControlCharacters(String(chunk))) > 0) as never))
       await script().catch((error: Error) => written.push(error.message))
       expect(output()).toMatch(/failed to parse \S*\.saasfoundry\.json as JSON/)
       expect(output()).not.toMatch(/your|Unexpected token/)

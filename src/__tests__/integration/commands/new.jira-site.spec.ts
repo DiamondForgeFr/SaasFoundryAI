@@ -1,6 +1,7 @@
 import { mkdir, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { stripVTControlCharacters } from 'util'
 
 const execSync = jest.fn()
 jest.mock('child_process', () => ({ ...jest.requireActual('child_process'), execSync: (...args: unknown[]) => execSync(...args) }))
@@ -36,7 +37,8 @@ describe('sf new and the board address', () => {
     process.chdir(tempDir)
     execSync.mockReset()
     lines = []
-    const print = (...parts: unknown[]) => void lines.push(parts.join(' '))
+    // The local CI sets FORCE_COLOR, which chalk honours: the specs read the text without its escape codes
+    const print = (...parts: unknown[]) => void lines.push(stripVTControlCharacters(parts.join(' ')))
     spies = (['log', 'warn', 'error'] as const).map((method) => jest.spyOn(console, method).mockImplementation(print))
   })
 
