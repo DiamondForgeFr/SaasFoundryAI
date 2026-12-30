@@ -128,6 +128,15 @@ describe('a project that is on Jira now', () => {
     expect(read(LISTENER)).toBe(JIRA)
   })
 
+  it.each([true, false])('keeps an edit made while the question waits (answer: %s)', async (prListener) => {
+    project('jira')
+    write(LISTENER, GITHUB)
+    mockedPrompt.mockReset()
+    mockedPrompt.mockImplementation(async () => (write(LISTENER, EDITED_GITHUB), { prListener }))
+    await settleJiraListener({ root: dir, manifest: manifest(), templateName: 'solo', requested: false, personThere: true })
+    expect([asked(), read(LISTENER)]).toEqual([1, EDITED_GITHUB])
+  })
+
   it('never replaces a proposal that is under way', async () => {
     project('jira')
     write(LISTENER, EDITED_GITHUB)
