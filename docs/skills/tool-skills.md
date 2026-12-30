@@ -650,8 +650,18 @@ both statuses. Turn off what moved it, then do what the run prints: it depends o
 | The ticket was moved outside the workflow | See above                                                                                                                          |
 | Nothing: there is no run                  | The pull request has a conflict, or the file is not on the branch it targets                                                       |
 | The job is skipped                        | The pull request is a draft, comes from a fork or from Dependabot, which get no secret, or was closed without a merge              |
+| Could not reach Jira, or gave up          | Look at the ticket in Jira, then run the job again                                                                                 |
+| No verified closing association           | Write `Resolves PROJ-12`, alone on its line, in the text of the pull request, then run the job again                               |
+| The branch names no single ticket         | Move the ticket yourself: the job finds it by the name of the branch                                                               |
+| Children are not Done                     | Finish them, then run the job again                                                                                                |
+| No transition, or one that asks a field   | Run `jira-cli.sh verify`, correct the workflow in Jira, then run the job again                                                     |
+| Jira did not confirm its record           | Run the command the message gives, on your machine: it writes the record only. The job itself would refuse the ticket              |
+| Green, `Part of PROJ-12`                  | Nothing: this pull request delivers a part of the ticket, which stays where it is                                                  |
+| Green, the ticket is not In review        | Nothing moved, since a merge does not replace the review. You decide what comes next                                               |
+| Green, the Epic could not be rolled up    | The ticket is Done and its Epic is not. Run `workflow-cli.sh update-status <epic> "Done"`                                          |
 
-The lines of a failed run say what became of the ticket and what to do. Follow them, then run the job again.
+The lines of a failed run say what became of the ticket and what to do. Follow them, then run the job again. This table comes from the code of the job and its tests: no pull request of a real project
+went through it yet.
 
 **To do without a Jira token in GitHub**, delete the file: no command puts it back. Then run `workflow-cli.sh update-status <ticket> "In review"` once the pull request has left draft, and
 `workflow-cli.sh update-status <ticket> "Done"` after the merge. Delete the secrets, and revoke the token in Atlassian.

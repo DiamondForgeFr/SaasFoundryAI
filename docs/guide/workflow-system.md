@@ -111,6 +111,8 @@ $WORKFLOW update-status 42 "In review"
 $WORKFLOW update-status 42 Done
 ```
 
+The review listener comes with GitHub Projects. On Jira it is [installed only when you ask](/skills/tool-skills#pull-requests-that-move-tickets).
+
 Without Human testing (the Solo preset, or a `nature:internal` ticket), the agent also opens the draft during AI testing, and marks it ready itself with `ready-pr` at the end of AI testing: In review
 is then the human gate.
 

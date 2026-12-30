@@ -115,6 +115,8 @@ $WORKFLOW update-status 42 "In review"
 $WORKFLOW update-status 42 Done
 ```
 
+L'écouteur de revue vient avec GitHub Projects. Avec Jira, il n'est [installé que si vous le demandez](/fr/skills/tool-skills#les-pull-requests-qui-deplacent-les-tickets).
+
 Sans `Human testing` (preset Solo, ou ticket `nature:internal`), l'agent ouvre aussi la PR en brouillon pendant `AI testing`, puis la rend prête lui-même avec `ready-pr` à la fin d'`AI testing` :
 `In review` est alors la barrière humaine.
 

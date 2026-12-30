@@ -180,7 +180,8 @@ On a workflow whose tool is Jira, `sf workflow use <template>` also maps the wor
 In a monorepo, the copy of the skill and of the adapter that each app holds follows too. Leaving Jira for GitHub Projects updates the same files, and a run that could not finish is finished by the
 next one. The Jira adapter stays in `.claude/skills/sf-tool-jira`, and you can delete it.
 
-On a project whose harness SaaSFoundryAI manages, the commands of the Jira adapter that only read are added to the permissions of `.claude/settings.json`; the ones that write still ask.
+On a project whose harness SaaSFoundryAI manages, the commands of the Jira adapter that only read are added to the permissions of `.claude/settings.json`; the ones that write still ask. So do
+`provision`, and `normal-text`, which prints the file it is given.
 
 | Option                | Effect                                                                                                                       |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
