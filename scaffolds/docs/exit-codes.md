@@ -89,6 +89,12 @@ tool that gives none (GitHub).
 A time in the future is no fault. `workflow-cli.sh update-status <ticket> Done` then exits `2`: run `jira-cli.sh list-incomplete-children <ticket>` to see the reason. In two cases a child can be
 missed for some minutes with no notice: a ticket made in another clone or by hand is not in that list, and a clock set forward by more than an hour after a creation makes its line read as old.
 
+`jira-cli.sh milestone` (#1580) reads the releases of the project and is not in the declaration yet, so `workflow-cli.sh` still refuses `milestone` on Jira. `milestone list` and
+`milestone open-tickets` exit `0` or `1`, never `2`, whatever fails: a missing key, a broken mapping and a wrong usage included, since a caller could read `2` as a tool with no milestones and let a
+release out. They print nothing on stdout then. `open-tickets` also exits `1` when Jira counts more tickets in the version than it lists. `milestone of` exits `2` for a ticket with several Fix
+versions, archived ones left out when there is another, and `1` when it could not be read; no milestone is exit `0` with nothing on stdout. `show` and `scope` exit `2` when two versions read as the
+same name, and `1` for a name that is not found. `progress` always exits `0`. An unknown subcommand, and one that is not there yet (`create`, `assign`, `associate`, `readiness`), exit `2`.
+
 `inspect-srs-tickets` on Jira exits `1` the same way, with nothing on stdout, and `sf srs spawn` then exits `10` and creates nothing. It has one more reason: a creation of this clone got no answer (a
 file of `saasfoundry/jira-sent` in its Git folder, written before each creation and removed once its outcome is known) and the search does not show the ticket yet. After 14 minutes the search is
 believed. `sf srs spawn` also exits `10`, with any ticket tool, while another spawn of the clone holds `saasfoundry/srs-spawn.lock` in its Git folder. `link-subtask` and `unlink-subtask` exit `2` when

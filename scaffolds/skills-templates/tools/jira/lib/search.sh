@@ -93,7 +93,7 @@ jira_read_alone() {
       key="the ticket with the id $id, which the search of Jira still lists,"
       if [[ "$_recent_keys" == *" $id:"* ]]; then
         key="${_recent_keys#* "$id":}"
-        key="${key%% *}, which this clone just created,"
+        key="${key%% *}, which this clone just created or put in a release,"
       fi
       printf 'Notice: %s is not found: it was deleted, or your account cannot see it. It is not counted.\n' "$key" >&2
       continue
@@ -128,7 +128,7 @@ jira_show_children() {
     else
       # One of them, deleted for example, would otherwise keep every parent of the project open for an hour (live check of #1579)
       _refusable=''
-      printf 'Notice: Jira refused a search that names the tickets this clone just created. Each one is read by itself.\n' >&2
+      printf 'Notice: Jira refused a search that names the tickets this clone just created or put in a release. Each one is read by itself.\n' >&2
       jira_read_alone "$ids" summary,status,parent "$JIRA_CHILD_JQ"
     fi
     _refusable=''

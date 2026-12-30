@@ -240,7 +240,8 @@ A ticket goes through the whole workflow, from its creation to Done, with the sa
 | Create the Epic and the Stories of an SRS version (`sf srs spawn`)          | Works, without `--milestone`. See [Stories from the SRS](#stories-from-the-srs)                                      |
 | Put a ticket under an Epic, or take it out                                  | Works: `link-subtask`, `unlink-subtask`. See [the parent of a ticket](#the-parent-of-a-ticket)                       |
 | Edit the title or the description of a ticket                               | Works: `edit-ticket`. See [editing a ticket](#editing-a-ticket)                                                      |
-| Milestones and release lines that wait for one                              | Not yet: use the Fix versions of Jira by hand                                                                        |
+| Read the releases of the project and their open tickets                     | Works with `jira-cli.sh milestone`, run directly. See [reading the releases](#reading-the-releases)                  |
+| Create a milestone, put a ticket in it, release lines that wait for one     | Not yet: use the Fix versions of Jira by hand                                                                        |
 | Rewrite a Story after its FR changed (`sf srs resync-story`)                | Works. A Story whose description holds an image, a mention or a panel gets a comment instead                         |
 | Spikes: `create-ticket spike`, `spike`, `decide`                            | Works, once the project has a type for them. See [spikes on Jira](#spikes-on-jira)                                   |
 | File a shared dependency blocker (`sf security ticket`), and follow its fix | Works. See [what differs on Jira](/cli/sf-security#on-jira)                                                          |
@@ -425,6 +426,31 @@ the list with the status the parent gives, until it is finished. An open child i
 
 When a page of the search cannot be read whole, both commands exit `1` and print no list, not even the part that was read. They stop after 50 pages, which is about 5,000 tickets: name a status to
 `list` in a larger project.
+
+### Reading the releases
+
+A milestone is a version of the Jira project, and a ticket is in it by its Fix version. You can read them. The workflow does not use them yet: `workflow-cli.sh milestone` is refused, and you create a
+version, or give one to a ticket, in Jira.
+
+```bash
+.claude/skills/sf-tool-jira/jira-cli.sh milestone list                    # the open versions; --state closed or all, --json
+.claude/skills/sf-tool-jira/jira-cli.sh milestone show v1.6.0             # state, progress, date, description
+.claude/skills/sf-tool-jira/jira-cli.sh milestone scope v1.6.0            # every ticket, open or closed
+.claude/skills/sf-tool-jira/jira-cli.sh milestone open-tickets v1.6.0     # the tickets that are not finished; --json
+.claude/skills/sf-tool-jira/jira-cli.sh milestone of PROJ-12              # the version of a ticket, and nothing when it has none
+```
+
+A version is open until it is released or archived. A ticket is open while its status is outside the Done category, whatever its resolution. Write a name as Jira has it, capitals included.
+
+**One version per ticket.** `milestone of` exits `2` and names them when a ticket has several: keep one in Jira. An archived version does not count beside another one, since Jira keeps it on the
+ticket until it is no longer archived.
+
+**`open-tickets` gives the whole list or none.** The search of Jira can be late, so each ticket is read again, and so is each one this clone created in the last hour. The command then asks Jira how
+many tickets the version has. When that is more than it found, it exits `1` and prints no list: a ticket was just added, or your account cannot see it. Try again in a minute, then use an account that
+sees the whole project.
+
+**What it can miss.** Only that count tells of a ticket somebody put in the version from another machine, or in Jira, a moment ago. If the count is late too, the ticket can be missing for some
+minutes, with no notice. Before a release, wait a few minutes after the last change and run the command again. The progress `list` and `show` print is what Jira counts, and can be late as well.
 
 ### Creating a ticket
 

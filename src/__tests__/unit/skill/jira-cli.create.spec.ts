@@ -781,7 +781,7 @@ describe('the tickets this clone created are read as they are', () => {
     const run = await children(siteWith())
 
     expect([run.code, run.stdout]).toEqual([1, ''])
-    expect(run.stderr).toMatch(/the list of the tickets this clone just created cannot be read: \S*jira-created/)
+    expect(run.stderr).toMatch(/the list of the tickets this clone just created or put in a release cannot be read: \S*jira-created/)
     expect(run.stderr).toContain('This is a failure, not an empty list.')
   })
 
@@ -817,8 +817,8 @@ describe('the tickets this clone created are read as they are', () => {
       const run = await children(site)
 
       expect(open(run)).toEqual(['PROJ-5', 'PROJ-13'])
-      const gone = (key: string): string => `Notice: ${key}, which this clone just created, is not found: it was deleted, or your account cannot see it. It is not counted.\n`
-      expect(run.stderr).toBe(`Notice: Jira refused a search that names the tickets this clone just created. Each one is read by itself.\n${gone('PROJ-100')}${gone('PROJ-101')}`)
+      const gone = (key: string): string => `Notice: ${key}, which this clone just created or put in a release, is not found: it was deleted, or your account cannot see it. It is not counted.\n`
+      expect(run.stderr).toBe(`Notice: Jira refused a search that names the tickets this clone just created or put in a release. Each one is read by itself.\n${gone('PROJ-100')}${gone('PROJ-101')}`)
       // The token is checked once, not once for each ticket that is gone
       expect(run.requests.slice(1)).toEqual([SEARCH, ALONE(20013), ALONE(20014), ALONE(20006), ALONE(30001), 'GET /rest/api/3/myself', ALONE(30002), SEARCH, SEARCH])
       expect(bodyOf<SearchBody>(run, 1)).not.toHaveProperty('reconcileIssues')
