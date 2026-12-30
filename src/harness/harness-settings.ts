@@ -102,15 +102,35 @@ export const HARNESS_ALLOWED_COMMANDS: readonly string[] = [
 ]
 
 const JIRA_CLI = '.claude/skills/sf-tool-jira/jira-cli.sh'
+/** The reads of the releases, by their second word. `milestone` alone is never allowed: `create`, `assign`, `associate` and `readiness` are under it, and they ask. */
+const JIRA_MILESTONE_READS = ['list', 'show', 'scope', 'of', 'open-tickets', 'progress'].map((command) => `milestone ${command}`)
 /**
- * The same for the board of a Jira project (#1578), which alone gets them: what reads a ticket, and what reads the Jira project and writes nothing. `update-status`,
- * `set-complexity`, `comment` and the creations write, so they ask.
+ * The same for the board of a Jira project (#1578, #1582), which alone gets them: what reads tickets, releases or the Jira project, and writes nothing in Jira.
+ * `find-tickets` and `inspect-srs-tickets` also tidy the notes this clone keeps in `.git/saasfoundry` of the tickets it sent. What writes asks, and so do
+ * `provision` and `normal-text`: that one prints the file it is given, so allowed it would read any file of the machine without a prompt.
+ * A spec sorts every command of `jira-cli.sh help` into allowed or asks, so a new one cannot be forgotten.
  */
 export const JIRA_ALLOWED_COMMANDS: readonly string[] = [
-  ...['help', 'capabilities', 'whoami', 'verify', 'describe', 'list'].map((command) => `Bash(${JIRA_CLI} ${command})`),
-  ...['capabilities', 'verify', 'describe', 'list', 'status', 'get-ticket', 'get-labels', 'get-complexity', 'get-parent', 'get-issue-type', 'list-incomplete-children'].map(
-    (command) => `Bash(${JIRA_CLI} ${command} *)`
-  )
+  ...['help', 'capabilities', 'whoami', 'verify', 'describe', 'list', 'credentials', 'milestone list'].map((command) => `Bash(${JIRA_CLI} ${command})`),
+  ...[
+    'capabilities',
+    'verify',
+    'describe',
+    'list',
+    'status',
+    'get-ticket',
+    'get-labels',
+    'get-complexity',
+    'get-parent',
+    'get-issue-type',
+    'list-incomplete-children',
+    'list-children',
+    'inspect-srs-tickets',
+    'find-tickets',
+    'get-ui-validation',
+    'credentials',
+    ...JIRA_MILESTONE_READS
+  ].map((command) => `Bash(${JIRA_CLI} ${command} *)`)
 ]
 
 const allowedCommandsOf = (tool: string | undefined): readonly string[] => (tool === 'jira' ? [...HARNESS_ALLOWED_COMMANDS, ...JIRA_ALLOWED_COMMANDS] : HARNESS_ALLOWED_COMMANDS)

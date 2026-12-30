@@ -158,6 +158,10 @@ même ticket sur deux lignes `Resolves` est refusé.
 Une fusion ne saute jamais la revue. Quand le ticket d'une pull request fusionnée n'est pas In review, rien ne bouge et la vérification reste verte, avec un avertissement sur l'exécution qui donne le
 statut du ticket. Il ne donne aucune commande : la suite est la décision du développeur.
 
+Avec GitHub Projects, le job qui la lance, `.github/workflows/pr-review-sync.yml`, vient avec le workflow. Avec Jira, il n'est installé que si vous le demandez, car il lui faut un jeton Jira dans les
+secrets de GitHub : voir [Les pull requests qui déplacent les tickets](/fr/skills/tool-skills#les-pull-requests-qui-deplacent-les-tickets), qui dit aussi ce que chaque résultat d'une exécution vous
+demande. Sans le job, déplacez les tickets avec `update-status`.
+
 Sur un board qui garde une trace des passages contrôlés, comme Jira, la synchronisation refuse un ticket que quelqu'un d'autre a déplacé. Quand le ticket est déjà là où elle le mène et que seule sa
 trace est en retard (elle porte encore le statut précédent), une autre exécution du workflow est peut-être en train de le déplacer : la synchronisation le relit pendant environ 7 secondes avant de
 refuser. Dans le journal d'une vérification de pull request, que tout le monde peut lire dans un dépôt public, les enfants qui gardent un parent ouvert sont nommés par leur clé et leur statut, sans

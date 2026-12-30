@@ -164,6 +164,10 @@ cannot move one of them, it still moves the others and ends with one line per ti
 A merge never skips the review. When the ticket of a merged pull request is not In review, nothing moves and the check stays green, with a warning on the run that gives the status of the ticket. It
 names no command: the developer decides what comes next.
 
+With GitHub Projects, the job that runs it, `.github/workflows/pr-review-sync.yml`, comes with the workflow. With Jira it is installed only when you ask, because it needs a Jira token in the secrets
+of GitHub: see [Pull requests that move tickets](/skills/tool-skills#pull-requests-that-move-tickets), which also says what each result of a run asks of you. Without the job, move the tickets with
+`update-status`.
+
 On a board that keeps a record of the guarded moves, such as Jira, the sync refuses a ticket that somebody else moved. When the ticket is already where the sync takes it and only its record is late
 (it still holds the status before), another run of the workflow may be moving it: the sync reads it again for about 7 seconds before it refuses. In the log of a pull request check, which anybody can
 read in a public repository, the children that keep a parent open are named by their key and their status, without their title, unless the board is GitHub Projects. The keys and the names of the

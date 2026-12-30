@@ -674,8 +674,18 @@ revient en arrière, et suit le workflow.
 | Le ticket a été déplacé hors du workflow             | Voir ci-dessus                                                                                                                            |
 | Rien : il n'y a pas d'exécution                      | La pull request a un conflit, ou le fichier n'est pas sur la branche qu'elle vise                                                         |
 | Le job est ignoré (_skipped_)                        | La pull request est un brouillon, vient d'un fork ou de Dependabot, qui n'ont aucun secret, ou a été fermée sans fusion                   |
+| Jira n'a pas pu être joint, ou le job a renoncé      | Regardez le ticket dans Jira, puis relancez le job                                                                                        |
+| No verified closing association                      | Écrivez `Resolves PROJ-12`, seul sur sa ligne, dans le texte de la pull request, puis relancez le job                                     |
+| La branche ne nomme pas un seul ticket               | Déplacez le ticket vous-même : le job le trouve par le nom de la branche                                                                  |
+| Des enfants ne sont pas Done                         | Terminez-les, puis relancez le job                                                                                                        |
+| Aucune transition, ou une qui demande un champ       | Lancez `jira-cli.sh verify`, corrigez le workflow dans Jira, puis relancez le job                                                         |
+| Jira n'a pas confirmé l'enregistrement               | Lancez sur votre machine la commande que donne le message : elle écrit seulement l'enregistrement. Le job, lui, refuserait le ticket      |
+| Vert, `Part of PROJ-12`                              | Rien : cette pull request livre une partie du ticket, qui reste où il est                                                                 |
+| Vert, le ticket n'est pas In review                  | Rien n'a bougé, car une fusion ne remplace pas la revue. La suite est votre décision                                                      |
+| Vert, l'Epic n'a pas pu suivre                       | Le ticket est Done et son Epic ne l'est pas. Lancez `workflow-cli.sh update-status <epic> "Done"`                                         |
 
-Les lignes d'une exécution en échec disent ce qu'est devenu le ticket et ce qu'il faut faire. Suivez-les, puis relancez le job.
+Les lignes d'une exécution en échec disent ce qu'est devenu le ticket et ce qu'il faut faire. Suivez-les, puis relancez le job. Ce tableau vient du code du job et de ses tests : aucune pull request
+d'un vrai projet n'y est encore passée.
 
 **Pour vous passer d'un jeton Jira dans GitHub**, supprimez le fichier : aucune commande ne le remet. Lancez ensuite `workflow-cli.sh update-status <ticket> "In review"` une fois la pull request
 sortie du brouillon, et `workflow-cli.sh update-status <ticket> "Done"` après la fusion. Supprimez les secrets, et révoquez le jeton chez Atlassian.
