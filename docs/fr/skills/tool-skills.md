@@ -309,7 +309,18 @@ Le statut Done est celui du workflow qui s'appelle `Done`, ou le dernier si aucu
 
 `verify` contrôle les permissions du compte, les types de tickets et leur niveau, la présence de chaque statut associé dans le workflow de chaque type associé, l'existence d'une transition pour chaque
 passage du workflow, le statut de départ, la catégorie Terminé, les champs obligatoires, les versions de correction et les colonnes du tableau. Chaque contrôle réussit, avertit ou échoue, et dit quoi
-changer dans Jira. Une information que Jira refuse de donner est un échec. La commande sort avec `0` si aucun contrôle n'échoue, `2` si l'un d'eux échoue et `1` si elle n'a pas pu s'exécuter.
+changer dans Jira. Une information que Jira refuse de donner n'est jamais une réussite. La commande sort avec `0` si aucun contrôle n'échoue, `2` si l'un d'eux échoue et `1` si elle n'a pas pu
+s'exécuter.
+
+Au sujet des versions, `verify` avertit aussi, sans échouer, quand :
+
+- un ticket ouvert a plusieurs versions de correction non archivées, ou plusieurs qui le sont toutes. Il nomme 20 tickets au plus. Il lit les 1 000 premiers tickets ouverts qui ont une version de
+  correction, et le dit quand il y en a d'autres ;
+- dans un projet géré par l'entreprise, l'écran de création du type des sous-tâches n'a pas `fixVersions`. Un projet géré par l'équipe ne liste jamais ce champ et l'accepte : seule sa fonctionnalité
+  Releases est contrôlée ;
+- le compte n'a ni la permission **Administer projects**, ni **Administer Jira**. Il faut l'une des deux pour créer une version, lier sa page SRS et prendre acte de son travail encore ouvert.
+
+`verify` n'active jamais la fonctionnalité Releases.
 
 Elle demande plus d'accès que `whoami` :
 

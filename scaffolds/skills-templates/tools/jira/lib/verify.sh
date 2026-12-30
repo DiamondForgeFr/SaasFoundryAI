@@ -91,7 +91,7 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
     def check_permissions:
       on_project(
         if $facts.permissions.data == null then unreadable("fail"; $facts.permissions; $token; "the permissions of the account"; "`read:jira-work`")
-        else [$facts.permissions.data | to_entries[] | select(.value | not) | .key] | select(length > 0) | join(", ")
+        else [$facts.permissions.data | del(.ADMINISTER_PROJECTS, .ADMINISTER) | to_entries[] | select(.value | not) | .key] | select(length > 0) | join(", ")
           | finding("fail"; "missing"; "the account lacks " + .; "Give the account of the token: " + . + " on " + $facts.key + ".")
         end);
 
@@ -183,9 +183,42 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
           if $project.kind == "team-managed" and $facts.features.data == null then unreadable("fail"; $facts.features; $token; "the features of the project"; "`read:jira-work`")
           elif $project.kind == "team-managed" and ($facts.features.data.releases | not)
           then finding($level; "missing"; "the Releases feature is off, so a ticket takes no milestone"; "Turn on Releases in the features of the project.")
-          else [screens | select(.level == 0) | select(.fields | map(.id) | index("fixVersions") | not)] | select(length > 0) | named
-            | finding($level; "missing"; "fixVersions is not on the create screen of " + . + ", so they take no milestone"; "Add Fix versions to the create screen of " + . + ".")
+          # A team-managed project never lists the field, and takes it all the same (live check L3 of #1580): only the feature tells
+          elif $project.kind == "team-managed" then empty
+          else [screens | select(.fields | map(.id) | index("fixVersions") | not)]
+            | (map(select(.level == 0)) | select(length > 0) | named
+                | finding($level; "missing"; "fixVersions is not on the create screen of " + . + ", so they take no milestone"; "Add Fix versions to the create screen of " + . + ".")),
+              (map(select(.level == -1)) | select(length > 0) | named
+                | finding("warn"; "missing"; "fixVersions is not on the create screen of " + . + ", so a sub-task cannot be created in the release of its parent"; "Add Fix versions to the create screen of " + . + "."))
           end);
+
+    # Said and never a failure: a team that backports has such tickets, and only the commands that need the release of one refuse it
+    def check_one_release:
+      if $project == null or $project.archived then blocked("warn"; "project")
+      # An account that cannot browse gets an empty answer, which is no proof
+      elif $facts.permissions.data.BROWSE_PROJECTS != true then blocked("warn"; "permissions")
+      elif $facts.several.data == null then unreadable("warn"; $facts.several; $token; "the open tickets that have a Fix version"; "`read:jira-work`")
+      else $facts.several.data
+        | (.keys | select(length > 0)
+            | finding("warn"; "wrong";
+                "\(length) open " + (if length == 1 then "ticket has" else "tickets have" end) + " several Fix versions: " + (.[:20] | join(", ")) + (if length > 20 then " and \(length - 20) more" else "" end)
+                  + ". A command that needs the release of such a ticket refuses it";
+                "In Jira, leave on each one version that is not archived, the one it ships in. An archived version beside it may stay.")),
+          (select(.cut)
+            | finding("warn"; "unreadable"; "not every open ticket that has a Fix version was read: only the first " + (.read | tostring | if length > 3 then .[:-3] + "," + .[-3:] else . end) + " were read";
+                "For another ticket, run `jira-cli.sh milestone of <ticket>`: it says when there are several."))
+      end;
+
+    def check_release_rights:
+      if $project == null then blocked("warn"; "project")
+      # Either right is enough: an administrator of the site who has no role in the project can do the three (seen on a real site)
+      else ($facts.permissions.data | [.ADMINISTER_PROJECTS, .ADMINISTER]) as $rights
+        | if any($rights[]; . == true) then empty
+          elif any($rights[]; . == null) then unreadable("warn"; $facts.permissions; $token; "whether the account administers the project or the site"; "`read:jira-work`")
+          else finding("warn"; "missing"; "the account administers neither the project nor the site, so it cannot create a version, link the SRS page of one or acknowledge its open work";
+            "Give the account of the token the Administer projects permission on " + $facts.key + ", or have an administrator do these three.")
+          end
+      end;
 
     def check_board_columns:
       if $mapping == null then blocked("warn"; "mapping")
@@ -224,6 +257,8 @@ JIRA_CHECKS_JQ="$JIRA_FINDINGS_JQ $JIRA_MOVES_JQ"'
       result("transition-rules"; check_transition_rules),
       result("required-fields"; check_required_fields),
       result("fix-versions"; check_fix_versions),
+      result("one-release"; check_one_release),
+      result("release-rights"; check_release_rights),
       result("board-columns"; check_board_columns)
     ] as $checks
     | {
@@ -273,6 +308,40 @@ jira_read_fields() {
   JIRA_FIELDS_FACT="{\"status\":200,\"data\":$all}"
 }
 
+# The open tickets that have several Fix versions, by the rule of lib/milestones.sh. The search reads the first 10 pages, and says when there are more. One page
+# that cannot be read is enough: the fact has no data. The status is judged again here, on what the ticket holds.
+jira_read_several() {
+  local next=null seen=$'\n' pages=0 cut=false page read='' data
+  while :; do
+    pages=$((pages + 1))
+    # shellcheck disable=SC2016
+    jira_fact "$JIRA_PAGE_JQ $JIRA_MILESTONES_JQ"'
+      page({
+        key: (.key | ticket),
+        open: ([.fields.status.statusCategory | objects | .key] != ["done"]),
+        several: ([.fields.fixVersions | shape("array")[] | {archived: (.archived | shape("boolean"))}] | milestones | length > 1)
+      })
+      | {next, read: (.issues | length), keys: [.issues[] | select(.open and .several) | .key]}' POST /rest/api/3/search/jql \
+      "{\"jql\":\"project = \\\"$1\\\" AND fixVersion is not EMPTY AND statusCategory != Done ORDER BY key\",\"fields\":[\"status\",\"fixVersions\"],\"maxResults\":100$([[ "$next" == null ]] || printf ',"nextPageToken":%s' "$next")}"
+    page="$(printf '%s' "$JIRA_FACT" | jq -r '.data | objects | (.next | tojson), tojson' 2>/dev/null)" || page=''
+    next="${page%%$'\n'*}"
+    # Without the page, or with a token already seen, what was read is not the whole answer
+    if [[ -z "$page" || "$seen" == *$'\n'"$next"$'\n'* ]]; then
+      JIRA_SEVERAL_FACT="{\"status\":$JIRA_STATUS}"
+      return 0
+    fi
+    read+=",${page#*$'\n'}"
+    seen+="$next"$'\n'
+    [[ "$next" != null ]] || break
+    if [[ "$pages" -ge 10 ]]; then
+      cut=true
+      break
+    fi
+  done
+  data="$(printf '%s' "[${read#,}]" | jq -c --argjson cut "$cut" '{cut: $cut, read: (map(.read) | add), keys: (map(.keys) | add | unique | sort_by(split("-")[1] | tonumber))}' 2>/dev/null)" || data=''
+  JIRA_SEVERAL_FACT="{\"status\":200,\"data\":${data:-null}}"
+}
+
 jira_read_board() {
   local board
   jira_fact '{board: (.values | shape("array") | if length == 0 then null else .[0].id | shape("number") end)}' GET "/rest/agile/1.0/board?projectKeyOrId=$1"
@@ -291,7 +360,7 @@ jira_read_board() {
 jira_verify() {
   local json="$1" key ids='[]' facts report
   local project=null permissions=null fields=null features=null board=null
-  JIRA_WORKFLOWS_FACT=null JIRA_ACCESS_FACT=null
+  JIRA_WORKFLOWS_FACT=null JIRA_ACCESS_FACT=null JIRA_SEVERAL_FACT=null
   jira_manifest_readable
   jira_mapping_read "$JIRA_MANIFEST"
   key="$(jira_declared_key)"
@@ -305,10 +374,14 @@ jira_verify() {
     project="$JIRA_PROJECT_FACT"
   fi
   if [[ -n "$key" && -n "$JIRA_PROJECT_ID" ]]; then
+    # The last two are only warned of, so an answer without them still tells the others
+    # shellcheck disable=SC2016
     jira_fact '.permissions | shape("object") | . as $has
-      | reduce ("BROWSE_PROJECTS", "CREATE_ISSUES", "EDIT_ISSUES", "TRANSITION_ISSUES", "ADD_COMMENTS") as $name ({}; .[$name] = ($has[$name].havePermission | shape("boolean")))' \
-      GET "/rest/api/3/mypermissions?projectKey=$key&permissions=BROWSE_PROJECTS,CREATE_ISSUES,EDIT_ISSUES,TRANSITION_ISSUES,ADD_COMMENTS"
+      | reduce ("BROWSE_PROJECTS", "CREATE_ISSUES", "EDIT_ISSUES", "TRANSITION_ISSUES", "ADD_COMMENTS") as $name ({}; .[$name] = ($has[$name].havePermission | shape("boolean")))
+      | reduce ("ADMINISTER_PROJECTS", "ADMINISTER") as $name (.; .[$name] = ([$has[$name].havePermission? | booleans][0]))' \
+      GET "/rest/api/3/mypermissions?projectKey=$key&permissions=BROWSE_PROJECTS,CREATE_ISSUES,EDIT_ISSUES,TRANSITION_ISSUES,ADD_COMMENTS,ADMINISTER_PROJECTS,ADMINISTER"
     permissions="$JIRA_FACT"
+    jira_read_several "$key"
     if [[ "$JIRA_MAPPING_STATE" == ok ]]; then
       # The mapped types the project has: Jira refuses a whole read for one it does not know
       # shellcheck disable=SC2016
@@ -331,7 +404,7 @@ jira_verify() {
   facts+=",\"token\":\"$_jira_kind\",\"alwaysSent\":$JIRA_ALWAYS_SENT"
   facts+=",\"mapping\":{\"state\":\"$JIRA_MAPPING_STATE\",\"faults\":$JIRA_MAPPING_FAULTS,\"mapping\":${JIRA_MAPPING:-null}}"
   facts+=",\"project\":$project,\"permissions\":$permissions,\"workflows\":$JIRA_WORKFLOWS_FACT,\"access\":$JIRA_ACCESS_FACT"
-  facts+=",\"fields\":$fields,\"features\":$features,\"board\":$board}"
+  facts+=",\"several\":$JIRA_SEVERAL_FACT,\"fields\":$fields,\"features\":$features,\"board\":$board}"
   report="$(printf '%s' "$facts" | jq "$JIRA_CHECKS_JQ" 2>/dev/null)"
   [[ -n "$report" ]] || jira_die "verify could not judge the facts it read: report it with \`sf feedback bug\`"
 

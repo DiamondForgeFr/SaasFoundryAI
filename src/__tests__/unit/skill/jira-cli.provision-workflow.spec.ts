@@ -114,11 +114,8 @@ describe('a project with the workflow of the preset (AC-1)', () => {
     const verified = await runOnSite(sandbox, site, mapped, ['verify', '--json'], {})
     const report = JSON.parse(verified.stdout) as { ok: boolean; checks: { name: string; status: string }[] }
     expect([verified.code, report.ok]).toEqual([0, true])
-    // Fix versions reaches the create screens some time later, and the columns are set by hand
-    expect(report.checks.filter(({ status }) => status !== 'pass').map(({ name, status }) => [name, status])).toEqual([
-      ['fix-versions', 'warn'],
-      ['board-columns', 'warn']
-    ])
+    // The columns are set by hand
+    expect(report.checks.filter(({ status }) => status !== 'pass').map(({ name, status }) => [name, status])).toEqual([['board-columns', 'warn']])
     expect(verified.signed.every((request) => request.startsWith('daily '))).toBe(true)
   })
 

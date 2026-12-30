@@ -333,7 +333,6 @@ jira_provision_build() {
   else
     count="$(printf '[%s]' "$_made" | jq -r 'length' 2>/dev/null)"
     printf '✓ Project %s, "%s", was created, with its %s statuses and its workflow.\n' "$_key" "$_name" "$count"
-    printf '  Jira can take a minute to put Fix versions on the create screens, and jira-cli.sh verify warns until then.\n'
     printf '  A new project may be open to everybody on the site: check Space settings, Access.\n'
     printf '  Next: sf workflow use <template> --project-key %s\n' "$_key"
   fi 2>/dev/null || printf 'Notice: nobody reads stdout. Project %s was created.\n' "$_key" >&2
