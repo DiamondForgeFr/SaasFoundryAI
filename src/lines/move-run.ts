@@ -258,11 +258,11 @@ interface StepsContext {
   rerun: string
 }
 
-/** What the workflow CLI says on a failure, one line: the first line of what it printed on its error output, else of its standard output. */
+/** What the workflow CLI says on a failure, one line: the first line of what it printed on its error output that is no notice, else of its standard output. */
 const said = (outcome: Awaited<ReturnType<typeof runWorkflowCli>>): string => {
   if (outcome.kind === 'timeout') return 'the call did not answer in time'
   if (outcome.kind === 'error') return firstLine(outcome.message)
-  return firstLine(outcome.stderr) || firstLine(outcome.stdout) || `the call exited with status ${outcome.code ?? 'unknown'}`
+  return firstLine(outcome.stderr.replace(/^Notice: .*$/gm, '')) || firstLine(outcome.stderr) || firstLine(outcome.stdout) || `the call exited with status ${outcome.code ?? 'unknown'}`
 }
 
 async function runSteps(context: StepsContext): Promise<number> {
@@ -272,8 +272,10 @@ async function runSteps(context: StepsContext): Promise<number> {
   const script = path.join(projectRoot, WORKFLOW_SKILL_DIR, 'workflow-cli.sh')
   // `milestone assign` warns when a pull request still goes into the line of the old milestone: this command moves it, and says what it did itself
   const callEnv = { ...env, SF_WORKFLOW_LINE_MOVE: '1' }
-  const call = (args: string[], cwd: string = projectRoot, bound: number = Math.max(timeoutMs, PRESENCE_TIMEOUT_MS)) =>
-    runWorkflowCli(script, args, { cwd, env: callEnv, timeoutMs: bound, what: `workflow-cli.sh ${args[0]}` })
+  const call = (args: string[], cwd: string = projectRoot, extra: NodeJS.ProcessEnv = {}) =>
+    runWorkflowCli(script, args, { cwd, env: { ...callEnv, ...extra }, timeoutMs: Math.max(timeoutMs, PRESENCE_TIMEOUT_MS), what: `workflow-cli.sh ${args[0]}` })
+  // A company-managed Jira project offers no move from Done to AI testing: the adapter goes there by the statuses in between, once the guards let the ticket through (#1580)
+  const reopenFrom = (cwd?: string) => call(['update-status', ticket, plan.reopenStatus], cwd, { SF_WORKFLOW_MOVE_BY_STEPS: 'yes' })
 
   const results: MoveStepResult[] = []
   const warnings: string[] = [...plan.warnings]
@@ -368,9 +370,7 @@ async function runSteps(context: StepsContext): Promise<number> {
       return { id: 'ticket', state: 'failed', detail: `${branchName} is not a commit this clone knows: fetch origin, then run the command again` }
     }
     const made =
-      branchName !== null && sha !== null
-        ? await withBranchWorktree(projectRoot, branchName, sha, (dir) => call(['update-status', ticket, plan.reopenStatus], dir), { env, tempRoot: deps.tempRoot })
-        : { ok: true as const, value: await call(['update-status', ticket, plan.reopenStatus]) }
+      branchName !== null && sha !== null ? await withBranchWorktree(projectRoot, branchName, sha, reopenFrom, { env, tempRoot: deps.tempRoot }) : { ok: true as const, value: await reopenFrom() }
     if (!made.ok) {
       byHand()
       return { id: 'ticket', state: 'failed', detail: `no checkout of ${branchName} to move the ticket from: ${made.error}` }
