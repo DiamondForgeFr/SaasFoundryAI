@@ -55,11 +55,11 @@ an adapter that lacks a core command every move of a ticket reads (`update-statu
 lacks are a `warn`.
 
 The Jira adapter (#1578, #1579, #1580) declares the core, the creations, `add-to-project`, `get-ticket`, `edit-ticket`, `comment`, `list`, `set-complexity`, `get-complexity`, `link-subtask`,
-`unlink-subtask`, `list-children`, `inspect-srs-tickets`, `find-tickets`, `close-ticket`, `ensure-label`, the four commands of the `ui` marker, and `normal-text` (the capability `text`: a tool that
-declares none gives a text back as it is). So these exit `2` on a Jira project, with nothing sent to Jira: `milestone`, `ticket-facts`, `spike convert` and `decide park --until-milestone`.
-`close-ticket` exits `2` without the marker `workflow-cli.sh` sets, and `1` when the ticket is not read back as closed for that reason. `find-tickets` exits `0` with `complete: false` when a ticket
-could be missing. `jira-cli.sh whoami`, `credentials`, `verify`, `describe`, `provision` and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira
-adapter is older than that has one with no `capabilities`: it is refused whole until `sf update` refreshes it.
+`unlink-subtask`, `list-children`, `inspect-srs-tickets`, `find-tickets`, `close-ticket`, `ensure-label`, the four commands of the `ui` marker, `milestone`, and `normal-text` (the capability `text`: a
+tool that declares none gives a text back as it is). So `spike convert` exits `2` on a Jira project, with nothing sent to Jira. `close-ticket` exits `2` without the marker `workflow-cli.sh` sets, and
+`1` when the ticket is not read back as closed for that reason. `find-tickets` exits `0` with `complete: false` when a ticket could be missing. `jira-cli.sh whoami`, `credentials`, `verify`,
+`describe`, `provision` and `capabilities` are its own: they are run directly and are not in the declaration. A project whose Jira adapter is older than that has one with no `capabilities`: it is
+refused whole until `sf update` refreshes it.
 
 On Jira, `label ensure` exits `2` for a label Jira cannot hold (a space, more than 255 characters). `get-ui-validation` exits `0` with nothing on stdout when there is no whole record, and `1` when it
 could not be read, which the mockup guard refuses. `record-ui-validation` exits `0` once the record is read back, even when its comment could not be confirmed, and `2` where customers could read a
@@ -67,7 +67,8 @@ comment.
 
 A creation on Jira exits `0` when the ticket was read back as it was asked, and `2` when it was refused before the ticket was sent. Exit `1` is one of three things, which its message names: nothing
 was created (a wrong usage, a parent that is not found, a refusal of Jira), a ticket may exist (the answer was lost and the ticket was not found by its random number: no key is printed, so look in
-Jira), or the ticket exists and is not whole. Only in the last case is its key on stdout, and the message says what finishes it. The adapter sends none of them again.
+Jira), or the ticket exists and is not whole. Only in the last case is its key on stdout, and the message says what finishes it. The adapter sends none of them again. A `--milestone` that names no
+version, two, or an archived one exits `2` with nothing created. The milestone a child would inherit is left out in the same cases, with a notice, and the exit is `0`.
 
 `edit-ticket` on Jira exits `0` when the ticket was read back with its new text, or held it already, and `2` when nothing was sent: the text is empty or too long, the description holds what a rewrite
 would destroy, or the ticket is no longer at the `--if-revision` given. Exit `1` is a wrong usage, a ticket that cannot be read, a refusal of Jira, or an outcome that is not known; the message says
@@ -89,11 +90,15 @@ tool that gives none (GitHub).
 A time in the future is no fault. `workflow-cli.sh update-status <ticket> Done` then exits `2`: run `jira-cli.sh list-incomplete-children <ticket>` to see the reason. In two cases a child can be
 missed for some minutes with no notice: a ticket made in another clone or by hand is not in that list, and a clock set forward by more than an hour after a creation makes its line read as old.
 
-`jira-cli.sh milestone` (#1580) reads the releases of the project and is not in the declaration yet, so `workflow-cli.sh` still refuses `milestone` on Jira. `milestone list` and
-`milestone open-tickets` exit `0` or `1`, never `2`, whatever fails: a missing key, a broken mapping and a wrong usage included, since a caller could read `2` as a tool with no milestones and let a
-release out. They print nothing on stdout then. `open-tickets` also exits `1` when Jira counts more tickets in the version than it lists. `milestone of` exits `2` for a ticket with several Fix
-versions, archived ones left out when there is another, and `1` when it could not be read; no milestone is exit `0` with nothing on stdout. `show` and `scope` exit `2` when two versions read as the
-same name, and `1` for a name that is not found. `progress` always exits `0`. An unknown subcommand, and one that is not there yet (`create`, `assign`, `associate`, `readiness`), exit `2`.
+On Jira (#1580), `milestone list` and `milestone open-tickets` exit `0` or `1`, never `2`, whatever fails: a missing key, a broken mapping and a wrong usage included, since a caller could read `2` as
+a tool with no milestones and let a release out. They print nothing on stdout then. `open-tickets` also exits `1` when Jira counts more tickets in the version than it lists, and for up to 15 minutes
+while a creation this clone sent got no answer and was not found; `scope` and `readiness` do too. `milestone of` exits `2` for a ticket with several Fix versions, archived ones left out when there is
+another, and `1` when it could not be read; no milestone is exit `0` with nothing on stdout. `show` and `scope` exit `2` when two versions read as the same name, and `1` for a name that is not found.
+`progress` always exits `0`. An unknown subcommand exits `2`.
+
+Its writes are sent once, and exit `0` only when what Jira then holds was read back. `create` exits `2` when the name exists already, differs by its capitals or spaces only, or passes a limit.
+`assign` exits `2` for an archived version, a name two versions share, and a ticket with several. `readiness` exits `2` while a ticket is open or the milestone is empty, and `0` with `--acknowledge`
+once the reason is recorded. Exit `1` is a name that is not found, a wrong usage, a refusal of Jira, or an outcome that is not known; the message says which.
 
 `inspect-srs-tickets` on Jira exits `1` the same way, with nothing on stdout, and `sf srs spawn` then exits `10` and creates nothing. It has one more reason: a creation of this clone got no answer (a
 file of `saasfoundry/jira-sent` in its Git folder, written before each creation and removed once its outcome is known) and the search does not show the ticket yet. After 14 minutes the search is

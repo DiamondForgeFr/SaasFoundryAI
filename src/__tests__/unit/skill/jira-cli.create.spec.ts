@@ -192,13 +192,13 @@ describe('the Jira type of a child is chosen by the mapped ids (AC-1, section 3.
 describe('what is refused before any call (AC-4)', () => {
   const long = 'x'.repeat(256)
   it.each<[string, string[], string]>([
-    ['--milestone', [...TASK, '--milestone', 'v1.0.0'], 'no milestones yet'],
-    ['--milestone=', ['create-subtask', 'PROJ-4', 'Sample', '--milestone=v1.0.0'], 'no milestones yet'],
+    ['--milestone with no name', [...TASK, '--milestone'], '--milestone takes a value'],
+    ['--milestone= with no name', ['create-subtask', 'PROJ-4', 'Sample', '--milestone='], '--milestone takes a value'],
     // The rules read these as the text of an Epic
     ['--ui on an Epic', ['create-epic', 'Sample', '--ui'], 'an Epic takes no --ui'],
-    ['--milestone on an Epic', ['create-epic', 'Sample', '--milestone', 'v1.0.0'], 'no milestones yet'],
-    ['--milestone alone on an Epic', ['create-epic', 'Sample', '--milestone'], 'no milestones yet'],
-    ['--milestone= on an Epic', ['create-epic', 'Sample', '--milestone=v1 beta'], 'no milestones yet'],
+    ['--milestone on an Epic', ['create-epic', 'Sample', '--milestone', 'v1.0.0'], 'create-epic takes no --milestone'],
+    ['--milestone alone on an Epic', ['create-epic', 'Sample', '--milestone'], 'create-epic takes no --milestone'],
+    ['--milestone= on an Epic', ['create-epic', 'Sample', '--milestone=v1 beta'], 'milestone assign <epic> <name>'],
     ['an Epic under a ticket', ['create-subtask', 'PROJ-4', 'Sample', '--type', 'epic'], 'an Epic has no parent in Jira'],
     ['a type that is none', ['create-ticket', 'bug', 'Sample'], 'not a type of ticket'],
     ['a type with no Jira type', ['create-ticket', 'spike', 'Sample'], 'maps no Jira type for this ticket. Nothing was created.\nsf-spike is not mapped.'],

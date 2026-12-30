@@ -154,6 +154,27 @@ describe('the life of a spike, each state with its way out', () => {
     expect((await cli('spike', 'search', 'offline', 'trains')).stdout).toContain(`Led to: ${LED}`)
     expect(Object.keys(site.issues)).toEqual([SPIKE, LED])
   })
+
+  it('waits for a release that is to come, and for none that is over or not there (#1580)', async () => {
+    const site = await started()
+    site.versions = [
+      { id: '101', archived: false, name: 'v1.6.0' },
+      { id: '103', archived: false, released: true, name: 'v1.5.0' }
+    ]
+    const park = async (name: string): Promise<Run> => run(site, [...PARK, '--until-milestone', name, '--from', await tokenOf(site)])
+
+    for (const [name, said] of [
+      ['v1.5.0', "The milestone 'v1.5.0' is closed"],
+      ['v9', "There is no milestone 'v9'"]
+    ]) {
+      const refused = await park(name)
+      expect([refused.code, refused.writes]).toEqual([1, []])
+      expect(refused.text).toContain(said)
+    }
+    expect((await park('v1.6.0')).code).toBe(0)
+    expect(at(site)[0]).toBe('Backlog')
+    expect(JSON.stringify(comments(site))).toContain('milestone v1.6.0')
+  })
 })
 
 describe('a decision that was interrupted', () => {

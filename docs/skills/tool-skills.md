@@ -205,7 +205,7 @@ One workflow tool skill is installed per project, chosen at `sf new` time:
 
 ::: info What ships today
 
-`sf-tool-github-projects` is the reference implementation of the complete delivery workflow. Jira creates tickets and moves them through it, without milestones yet. Linear remains experimental: its
+`sf-tool-github-projects` is the reference implementation of the complete delivery workflow. Jira creates tickets and moves them through it, milestones included. Linear remains experimental: its
 adapter does not declare its [contract](/workflow/github-integration#the-adapter-contract) yet, so `sf workflow use` and `sf new --tracker` refuse it. Notion is production-ready for the SRS lifecycle,
 but that does not make it a complete status-board adapter.
 
@@ -237,11 +237,11 @@ A ticket goes through the whole workflow, from its creation to Done, with the sa
 | Open the pull request of a ticket and take it out of draft                  | Works: `create-pr`, `ready-pr`                                                                                                           |
 | See that a ticket was dragged in Jira                                       | Works: `status` and `next` say so                                                                                                        |
 | Create a ticket, a sub-task or an Epic                                      | Works: `create-ticket`, `create-subtask`, `create-epic`. See [creating a ticket](#creating-a-ticket)                                     |
-| Create the Epic and the Stories of an SRS version (`sf srs spawn`)          | Works, without `--milestone`. See [Stories from the SRS](#stories-from-the-srs)                                                          |
+| Create the Epic and the Stories of an SRS version (`sf srs spawn`)          | Works, `--milestone` included. See [Stories from the SRS](#stories-from-the-srs)                                                         |
 | Put a ticket under an Epic, or take it out                                  | Works: `link-subtask`, `unlink-subtask`. See [the parent of a ticket](#the-parent-of-a-ticket)                                           |
 | Edit the title or the description of a ticket                               | Works: `edit-ticket`. See [editing a ticket](#editing-a-ticket)                                                                          |
-| Read the releases of the project and their open tickets                     | Works with `jira-cli.sh milestone`, run directly. See [reading the releases](#reading-the-releases)                                      |
-| Create a milestone, put a ticket in it, release lines that wait for one     | Not yet: use the Fix versions of Jira by hand                                                                                            |
+| Read the releases of the project and their open tickets                     | Works: `milestone list`, `show`, `scope`, `open-tickets`, `of`. See [reading the releases](#reading-the-releases)                        |
+| Create a milestone, put a ticket in it, release lines that wait for one     | Works: `milestone create`, `assign`, `associate`, `readiness`, and `--milestone` at a creation                                           |
 | Rewrite a Story after its FR changed (`sf srs resync-story`)                | Works. A Story whose description holds an image, a mention or a panel gets a comment instead                                             |
 | Spikes: `create-ticket spike`, `spike`, `decide`                            | Works, once the project has a type for them. See [spikes on Jira](#spikes-on-jira)                                                       |
 | File a shared dependency blocker (`sf security ticket`), and follow its fix | Works. See [what differs on Jira](/cli/sf-security#on-jira)                                                                              |
@@ -414,7 +414,7 @@ Anyone may type words in a comment or a description, in the editor of Jira. If t
 spike, the commands stop and say which line to put back. They never take it for another decision, nor create a second ticket. A line break or bold inside that last line changes nothing: the ticket is
 still recognised.
 
-`decide park --until-milestone` is refused, since milestones are not there yet: use `--until` or `--until-ticket`. The title of a ticket holds 255 characters, one less than on GitHub.
+The title of a ticket holds 255 characters, one less than on GitHub.
 
 ### Listing tickets
 
@@ -438,16 +438,20 @@ When a page of the search cannot be read whole, both commands exit `1` and print
 
 ### Reading the releases
 
-A milestone is a version of the Jira project, and a ticket is in it by its Fix version. You can read them. The workflow does not use them yet: `workflow-cli.sh milestone` is refused, and you create a
-version, or give one to a ticket, in Jira.
+A milestone is a version of the Jira project, and a ticket is in it by its Fix version.
 
 ```bash
-.claude/skills/sf-tool-jira/jira-cli.sh milestone list                    # the open versions; --state closed or all, --json
-.claude/skills/sf-tool-jira/jira-cli.sh milestone show v1.6.0             # state, progress, date, description
-.claude/skills/sf-tool-jira/jira-cli.sh milestone scope v1.6.0            # every ticket, open or closed
-.claude/skills/sf-tool-jira/jira-cli.sh milestone open-tickets v1.6.0     # the tickets that are not finished; --json
-.claude/skills/sf-tool-jira/jira-cli.sh milestone of PROJ-12              # the version of a ticket, and nothing when it has none
+.claude/skills/sf-workflow/workflow-cli.sh milestone list                    # the open versions; --state closed or all, --json
+.claude/skills/sf-workflow/workflow-cli.sh milestone show v1.6.0             # state, progress, date, description
+.claude/skills/sf-workflow/workflow-cli.sh milestone scope v1.6.0            # every ticket, open or closed
+.claude/skills/sf-workflow/workflow-cli.sh milestone open-tickets v1.6.0     # the tickets that are not finished; --json
+.claude/skills/sf-workflow/workflow-cli.sh milestone of PROJ-12              # the version of a ticket, and nothing when it has none
+.claude/skills/sf-workflow/workflow-cli.sh milestone create v1.6.0           # --description, --due, --version <page>
+.claude/skills/sf-workflow/workflow-cli.sh milestone assign PROJ-12 v1.6.0   # moves it from the version it has
 ```
+
+`create`, `associate` and `readiness --acknowledge` need the _Administer projects_ permission, or _Administer Jira_, and the scope `manage:jira-project` for a scoped token. The SRS pages and the
+acknowledgements are kept in a property of the project, which Jira shows nowhere. Release and archive a version in Jira itself.
 
 A version is open until it is released or archived. A ticket is open while its status is outside the Done category, whatever its resolution. Write a name as Jira has it, capitals included.
 
@@ -456,7 +460,7 @@ ticket until it is no longer archived.
 
 **`open-tickets` gives the whole list or none.** The search of Jira can be late, so each ticket is read again, and so is each one this clone created in the last hour. The command then asks Jira how
 many tickets the version has. When that is more than it found, it exits `1` and prints no list: a ticket was just added, or your account cannot see it. Try again in a minute, then use an account that
-sees the whole project.
+sees the whole project. It also waits, for up to 15 minutes, while a ticket this clone sent may exist and was not found.
 
 **What it can miss.** Only that count tells of a ticket somebody put in the version from another machine, or in Jira, a moment ago. If the count is late too, the ticket can be missing for some
 minutes, with no notice. Before a release, wait a few minutes after the last change and run the command again. The progress `list` and `show` print is what Jira counts, and can be late as well.
@@ -485,7 +489,8 @@ then reads the ticket back.
 | What happens                                                                                             | What the command does                                                                                                 |
 | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | The title is empty or passes 255 characters, the text passes 32,767 once converted, a type is not mapped | Exits `2`. Nothing was sent                                                                                           |
-| `--milestone`, or `--ui` on an Epic                                                                      | Exits `2`: Jira has no milestones yet, and an Epic goes to no review. Create the ticket without it                    |
+| `--milestone` or `--ui` on an Epic                                                                       | Exits `2`: put the Epic in a milestone once it exists, with `milestone assign`. An Epic goes to no review             |
+| `--milestone` names no version of the project, or an archived one                                        | Exits `2`. Nothing was created                                                                                        |
 | The parent is not found, or the command is not well written                                              | Exits `1`. Nothing was created                                                                                        |
 | Jira refuses it, for a field the project requires for example                                            | Exits `1`, names the fields, and says that nothing was created                                                        |
 | Jira's answer is lost (network, timeout, 409, 5xx)                                                       | Never sends the ticket again. It looks for it by its random number for about 30 seconds, and goes on when it finds it |
@@ -525,8 +530,8 @@ Whoever may edit a ticket in Jira can write that property too, as whoever may co
 
 ### Stories from the SRS
 
-`sf srs spawn` works as on GitHub, `--milestone` aside: it creates the Epic of a version and one Story for each FR, and a second run creates only what is missing. Before it creates anything, it
-converts every text for Jira. A text that Jira cannot hold stops the run with exit `2`, and the FR is named.
+`sf srs spawn` works as on GitHub: it creates the Epic of a version and one Story for each FR, and a second run creates only what is missing. Before it creates anything, it converts every text for
+Jira. A text that Jira cannot hold stops the run with exit `2`, and the FR is named.
 
 **A run never creates a ticket twice**, even when the first run was cut or an answer was lost. The search of Jira knows a new ticket only after some time, so the clone keeps two notes in
 `.git/saasfoundry`: the tickets it created (`jira-created`), and the ones it sent and got no answer for (`jira-sent`, one file for each, which holds only the time).

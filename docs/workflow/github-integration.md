@@ -4,7 +4,7 @@ The `sf-tool-github-projects` skill is the reference adapter for the SaaSFoundry
 Issues.
 
 GitHub Projects is currently the only adapter that covers the complete v1 delivery workflow. The [adapter contract](#the-adapter-contract) says which commands an adapter has, and the workflow scripts
-require it. Jira declares its own and can be selected: tickets go through the workflow, and [milestones are not there yet](/skills/tool-skills#what-works-on-jira-today). The Linear adapter is
+require it. Jira declares its own and can be selected: tickets and milestones go through the workflow, see [what works today](/skills/tool-skills#what-works-on-jira-today). The Linear adapter is
 experimental and cannot be selected yet. Notion provides the complete v1 SRS backend, not a complete ticket-workflow adapter.
 
 ## Data model
@@ -572,7 +572,7 @@ and the guards let a failed read through so that being offline never blocks a mo
   guard is never skipped because a command is missing: the move stops instead. The same goes for the base of a ticket, which is found through its labels: without `get-labels`, `base-branch` and
   `create-pr` (unless you give `--base`) are refused rather than aimed at the working branch, and `ticket-facts` without `get-ticket` says that the tool cannot, rather than that a read failed;
 - a command the adapter does not declare (a ticket command, a milestone, a label, a ui marker, a pull request command) exits `2` for that command alone and says that the adapter does not implement it
-  (`The 'jira' adapter does not implement milestones yet`);
+  (`The 'linear' adapter does not implement milestones yet`);
 - a command the adapter declares and that fails, because you are offline or the API answered an error, behaves as before: the interactive guards let it through, the privileged paths refuse. The
   [UI mockup gate](/guide/workflow-system#the-ui-mockup-gate) is the exception: it refuses the move to the review when the labels cannot be read;
 - a command the adapter declares and that it **refuses to answer** (exit `2`: the project is not set up as it needs, a mapping that does not hold for example) stops the move, or the pull request

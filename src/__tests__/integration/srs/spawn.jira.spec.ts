@@ -15,6 +15,7 @@ import {
   allowCreations,
   allowLinks,
   allowMoves,
+  allowReleases,
   buildSandbox,
   expectNoPrivate,
   manifestOf,
@@ -48,6 +49,8 @@ beforeAll(async () => {
   s = await buildSandbox()
   cpSync(path.join(ROOT, 'scaffolds/skills-templates/workflow'), path.join(s.project, '.claude/skills/sf-workflow'), { recursive: true })
   execFileSync('git', ['init', '--quiet', s.project])
+  // `milestone assign` looks for the open pull requests of the ticket: there is none
+  writeFileSync(path.join(s.bin, 'gh'), `#!/bin/bash\n[[ "$1 $2" == 'pr list' ]] && echo '[]'\n`, { mode: 0o755 })
 })
 afterAll(() => removeSandbox(s))
 
@@ -377,11 +380,35 @@ describe('spawn on Jira', () => {
     expect(existsSync(lock)).toBe(false)
   })
 
-  it('a milestone, which Jira has no command for yet, stops the run before anything is created', async () => {
+  it('--milestone creates the version, puts every ticket in it and links the page; a second run finds it all there', async () => {
+    allowReleases(site, ['PROJ-1', 'PROJ-2', 'PROJ-3'])
+
+    const first = await spawn('--milestone', 'v1.0.0')
+
+    expect([first.code, first.sent]).toEqual([0, 3])
+    expect(first.text).toContain('✓ milestone « v1.0.0 » created')
+    expect(site.versions.map(({ id: version, name }) => [version, name])).toEqual([
+      ['1', undefined],
+      ['201', 'v1.0.0']
+    ])
+    expect(Object.values(site.issues).map(({ fixVersions }) => fixVersions)).toEqual([['201'], ['201'], ['201']])
+    const record = { pages: [`https://www.notion.so/${id('b')}`], framed: null, acknowledged: [] }
+    expect(site.projectProperties).toEqual({ 'sf.milestone.201': record })
+
+    catchUp()
+    const second = await spawn('--milestone', 'v1.0.0')
+    expect([second.code, second.sent, site.versions.length, site.projectProperties]).toEqual([0, 0, 2, { 'sf.milestone.201': record }])
+    expect(second.text).toContain('✓ milestone « v1.0.0 » reused')
+  })
+
+  it('a version Jira does not let the account create stops the run before anything is created', async () => {
+    allowReleases(site, [])
+    site.permissions.ADMINISTER_PROJECTS = false
+
     const run = await spawn('--milestone', 'v1.0.0')
 
     expect([run.code, run.sent, site.issues]).toEqual([8, 0, {}])
-    expect(run.text).toContain("'milestone'")
+    expect(run.text).toContain('That takes the Jira permission Administer projects on PROJ, or Administer Jira')
   })
 
   it('an amendment is made for a ticket with a key, once', async () => {

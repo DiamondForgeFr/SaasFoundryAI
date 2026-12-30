@@ -38,11 +38,6 @@ jira_refuse_creation() {
   jira_die "$1. $JIRA_NOT_DONE" 2
 }
 
-# What the adapter cannot put on a ticket yet, for #1580 to replace
-jira_refuse_milestone() {
-  jira_refuse_creation "the Jira adapter has no milestones yet, so it takes no --milestone" "Create the ticket without it, then set its Fix version in Jira."
-}
-
 # ── The default texts ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 # The ones of github-projects-cli.sh, word for word: jira-cli.create.spec.ts compares them.
 
@@ -370,15 +365,15 @@ jira_routed_creation() {
 # `=`. Anything else is a title or a body there, `--drafting=new` for example, so it must be one here too: an option only this side saw would escape rule 8.
 jira_read_creation() {
   local alone next equal name value usage words=()
-  _json='' _type='' _title='' _body='' _file='' _parent='' _drafting='' _reason='' _labels=()
+  _json='' _type='' _title='' _body='' _file='' _parent='' _drafting='' _reason='' _milestone='' _labels=()
   case "$COMMAND" in
     create-ticket)
       alone='--json --ui --internal' next='--milestone --bypass-srs --drafting --body-file --complexity --nature' equal='--bypass-srs'
-      usage='create-ticket <story|task|issue|spike> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--ui] [--internal] [--drafting <new|update>] [--json]'
+      usage='create-ticket <story|task|issue|spike> <title> [--body-file <file>] [--complexity <level>] [--nature <nature>] [--milestone <name>] [--ui] [--internal] [--drafting <new|update>] [--json]'
       ;;
     create-subtask)
       alone='--json --ui --internal' next='--milestone --bypass-srs --drafting --type' equal='--milestone --bypass-srs --type'
-      usage='create-subtask <parent> <title> [body] [--type <story|task|issue>] [--ui] [--internal] [--drafting <new|update>] [--json]'
+      usage='create-subtask <parent> <title> [body] [--type <story|task|issue>] [--milestone <name>] [--ui] [--internal] [--drafting <new|update>] [--json]'
       _type=story
       ;;
     *)
@@ -400,7 +395,7 @@ jira_read_creation() {
       # The rules read these as a text where the command has no such option: said, never left in a ticket as a text
       case "$name" in
         --ui) jira_refuse_creation "an Epic takes no --ui, since it goes to no review" "Mark the tickets under it." ;;
-        --milestone | --milestone=*) jira_refuse_milestone ;;
+        --milestone | --milestone=*) jira_refuse_creation "create-epic takes no --milestone" "Create the Epic, then run: $JIRA_WORKFLOW_CLI milestone assign <epic> <name>" ;;
       esac
       words+=("$1")
       shift
@@ -411,7 +406,7 @@ jira_read_creation() {
       --json) _json=yes ;;
       --internal) _labels+=(internal) ;;
       --ui) _labels+=(ui) ;;
-      --milestone) jira_refuse_milestone ;;
+      --milestone) _milestone="$value" ;;
       --bypass-srs) _reason="$value" ;;
       --drafting) _drafting="srs:$value" _labels+=("srs:$value") ;;
       --body-file) _file="$value" ;;
@@ -494,7 +489,8 @@ JIRA_CREATION_JQ='
       parent: (if $in.parent == null then null else {key: $in.parent} end)} as $values
   | ($in.sent.all + (if $in.typeId == $in.subtaskType then $in.sent.subtask elif $in.parent != null then ["parent"] else [] end)) as $names
   | {
-      fields: (([$names[] | {key: ., value: ($values[.] // error("no value"))}] | from_entries) + (if $in.labels == [] then {} else {labels: $in.labels} end)),
+      fields: (([$names[] | {key: ., value: ($values[.] // error("no value"))}] | from_entries) + (if $in.labels == [] then {} else {labels: $in.labels} end)
+        + (if $in.version == null then {} else {fixVersions: [{id: $in.version}]} end)),
       properties: [{key: "sf", value: {type: $in.type, create: $in.create}}, {key: "sf.workflow", value: {status: $in.status, at: $in.at, by: "workflow-cli"}}]
     }'
 
@@ -532,7 +528,8 @@ jira_level() {
   printf '%s' "$JIRA_MAPPING" | jq -r --arg id "$1" 'if .subtaskType == $id then "subtask" else [.types[] | select(.id == $id) | .logical] | if index("sf-epic") then "epic" elif length > 0 then "ticket" else "none" end end'
 }
 
-# What differs between the ticket Jira holds and the one that was asked, a word on each line after the kind of project and the type it reads as.
+# What differs between the ticket Jira holds and the one that was asked, a word on each line after the kind of project and the type it reads as. $version is the
+# id of its milestone, or null, and `milestones` comes from lib/milestones.sh.
 # shellcheck disable=SC2016
 JIRA_CREATED_JQ="$JIRA_DRIFT_JQ"'
   . as $issue
@@ -544,7 +541,8 @@ JIRA_CREATED_JQ="$JIRA_DRIFT_JQ"'
       (if .parent.key != $want.parent then "parent" else empty end),
       (if logical_status(.status.id) != $want.status then "status" else empty end),
       (if $record == null or $record.status != $want.status then "record" else empty end),
-      ($want.labels - [$issue.storedLabels[].stored] | .[] | "label " + .) ]
+      ($want.labels - [$issue.storedLabels[].stored] | .[] | "label " + .),
+      (if $version != null and (.fixVersions | milestones | map(.id)) != [$version] then "milestone" else empty end) ]
   | join("\n")'
 
 # Why the ticket has no SRS page, as a comment on it, as on GitHub. The ticket is there whatever becomes of it, so a failure is a notice.
@@ -563,7 +561,40 @@ jira_note_creation() {
   printf 'Notice: Jira did not confirm the comment that says why %s has no SRS page. If it is not on the ticket, add it by hand.\n' "$_key" >&2
 }
 
+# jira_no_inherited <why>
+jira_no_inherited() {
+  printf 'Notice: the new ticket takes no milestone from its parent %s: %s\nOnce it is there, put it in one with: %s milestone assign <ticket> <name>\n' "$_parent" "$1" "$JIRA_WORKFLOW_CLI" >&2
+}
+
+# Sets _version_id to the milestone of the ticket, or leaves it empty. One that was named and cannot be used ends the script. Nobody named the one of the parent
+# (SF_TICKET_MILESTONE, which ticket-rules.sh read): when it cannot be used the ticket is created without it, and that is said.
+jira_creation_version() {
+  local answer _absent_code=2
+  if [[ "$COMMAND" == create-subtask && -z "$_milestone" && -n "${SF_TICKET_MILESTONE:-}" ]]; then
+    _inherited=yes
+    answer="$(
+      exec 2>&1
+      ERR_RED='' ERR_NC=''
+      jira_usable_version "$SF_TICKET_MILESTONE"
+      printf '\n=%s\n%s\n%s' "$_version_id" "$_version_state" "$_version_name"
+    )" || true
+    if [[ "$answer" != *$'\n='[1-9]*$'\n'*$'\n'?* ]]; then
+      jira_no_inherited "${answer#Error: }"
+      return 0
+    fi
+    answer="${answer##*$'\n='}"
+    _version_id="${answer%%$'\n'*}" _version_name="${answer##*$'\n'}"
+    [[ "$answer" != *$'\nclosed\n'* ]] || _version_state=closed
+  elif [[ -n "$_milestone" ]]; then
+    JIRA_DIE_OUTCOME="Nothing was created."
+    jira_usable_version "$_milestone"
+    JIRA_DIE_OUTCOME=''
+  fi
+  [[ "$_version_state" != closed ]] || printf 'Notice: "%s" is released already.\n' "$_version_name" >&2
+}
+
 jira_create_command() {
+  local _milestone _inherited='' _versions _version_id='' _version_name='' _version_state='' _version_archived version=null late='' also='' _cause
   local _json _type _title _body _file _parent _drafting _reason _labels _title_json _way _at _id='' _key='' _recent _sent=''
   local logical type_id subtask first at number read_as facts request said labels='' word answer note='' cause kind wrong=() lost=() steps='' unheld=''
   jira_routed_creation
@@ -620,8 +651,11 @@ jira_create_command() {
     | jq -r "$JIRA_MAPPING as \$mapping | $JIRA_DECLARED as \$declared | $JIRA_TYPE_JQ" | jq -r .name)" || read_as=''
   [[ "$read_as" == "$logical" ]] || jira_refuse_creation "the ticket would be read as ${read_as:-another type}, not as $logical" "Add $logical to workflow.issueTypes of .saasfoundry.json."
 
+  jira_creation_version
+  [[ -z "$_version_id" ]] || version="\"$_version_id\""
+
   facts="\"type\":\"$logical\",\"typeId\":\"$type_id\",\"parent\":$([[ -n "$_parent" ]] && printf '"%s"' "$_parent" || printf null),\"status\":$first,\"labels\":[${labels#,}]"
-  request="$(printf '%s' "{$facts,\"project\":\"$JIRA_KEY\",\"subtaskType\":\"$subtask\",\"sent\":$JIRA_ALWAYS_SENT,\"title\":$_title_json,\"description\":$_body,\"create\":\"$number\",\"at\":\"$at\"}" \
+  request="$(printf '%s' "{$facts,\"version\":$version,\"project\":\"$JIRA_KEY\",\"subtaskType\":\"$subtask\",\"sent\":$JIRA_ALWAYS_SENT,\"title\":$_title_json,\"description\":$_body,\"create\":\"$number\",\"at\":\"$at\"}" \
     | jq -c "$JIRA_CREATION_JQ" 2>/dev/null)" && [[ "$request" == '{"fields":'* ]] || jira_refuse_creation "the creation could not be prepared (jq failed)"
 
   # A signal waits for the answer that is on its way: it may hold a key
@@ -632,6 +666,16 @@ jira_create_command() {
   JIRA_DIE_NEEDS="The account needs the Create issues permission, and a scoped token the scope write:jira-work. A field Jira names and the workflow does not send is required by the project: $JIRA_SELF verify says what to do."
   jira_sent_add "$number"
   jira_try POST /rest/api/3/issue "$request"
+  # The create screen of a company-managed project may lack the field. A 400 created nothing, so the ticket can be sent without the milestone nobody named
+  if [[ "$JIRA_STATUS" == 400 && "$version" != null ]] && printf '%s' "$JIRA_BODY" | jq -e '(.errors | objects | keys) == ["fixVersions"]' >/dev/null 2>&1; then
+    if [[ -z "$_inherited" ]]; then
+      JIRA_DIE_NOTE="Jira takes no milestone in a creation here. Create the ticket without --milestone, then run: $JIRA_WORKFLOW_CLI milestone assign <ticket> <name>"
+      JIRA_DIE_AGAIN=''
+    elif [[ -z "$JIRA_STOPPED" ]] && answer="$(printf '%s' "$request" | jq -c 'del(.fields.fixVersions)' 2>/dev/null)" && [[ "$answer" == '{"fields":'* ]]; then
+      version=null late=yes
+      jira_try POST /rest/api/3/issue "$answer"
+    fi
+  fi
   cause="${JIRA_CAUSE:-HTTP $JIRA_STATUS came back without the key of a ticket}"
   if [[ "$JIRA_STATUS" == 201 ]]; then
     answer="$(printf '%s' "$JIRA_BODY" | jq -rs "$JIRA_FACT_JQ $JIRA_ISSUE_JQ"'if length == 1 then .[0] | "\(.id | id) \(.key | ticket)" else error("shape") end' 2>/dev/null)" || answer=''
@@ -693,7 +737,9 @@ jira_create_command() {
   [[ -z "$JIRA_STOPPED" ]] || jira_die "interrupted"
   trap 'jira_die "interrupted"' HUP INT TERM
 
-  jira_issue "$_key" issuetype,parent,status,labels sf,sf.workflow "$JIRA_MAPPING as \$mapping | $JIRA_DECLARED as \$declared | {$facts} as \$want | $JIRA_CREATED_JQ"
+  [[ "$version" == null ]] || also=,fixVersions
+  jira_issue "$_key" "issuetype,parent,status,labels$also" sf,sf.workflow \
+    "$JIRA_MILESTONES_JQ $JIRA_MAPPING as \$mapping | $JIRA_DECLARED as \$declared | {$facts} as \$want | $version as \$version | $JIRA_CREATED_JQ"
   { IFS= read -r kind; IFS= read -r read_as; } < <(printf '%s\n' "$JIRA_ANSWER")
   while IFS= read -r word; do
     case "$word" in
@@ -706,8 +752,24 @@ jira_create_command() {
       # A nature decides which guards a ticket goes through
       'label nature:'*) wrong+=("it lacks the label ${word#label }") steps+="Ask the developer to add the label ${word#label } in Jira."$'\n' ;;
       'label '*) wrong+=("it lacks the label ${word#label }") steps+="Add the label ${word#label } in Jira."$'\n' ;;
+      milestone)
+        version=null
+        wrong+=("it is not in the milestone \"$_version_name\"") steps+="Run: $JIRA_WORKFLOW_CLI milestone assign $_key <name>"$'\n'
+        ;;
     esac
   done < <(printf '%s\n' "$JIRA_ANSWER" | tail -n +3)
+  if [[ -n "$late" ]]; then
+    if (
+      exec >/dev/null 2>&1
+      jira_put_in_version "$_key"
+    ); then
+      version="$_version_id"
+    else
+      jira_no_inherited "Jira took $_key without \"$_version_name\", and did not confirm it afterwards."
+    fi
+  fi
+  # With --json, stdout is the ticket alone
+  [[ "$version" == null || -n "$_json" ]] || printf '%b✓ %s → milestone "%s"%s%b\n' "$GREEN" "$_key" "$_version_name" "${_inherited:+ (inherited from $_parent)}" "$NC" 2>/dev/null || :
   jira_note_creation "$note" "$kind"
   trap - HUP INT TERM PIPE
   [[ ${#wrong[@]} -gt 0 ]] || return 0
