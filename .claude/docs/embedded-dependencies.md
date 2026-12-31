@@ -62,6 +62,10 @@ The generated API currently needs five transitive security overrides. They live 
 | `@prisma/config`           | `effect` `3.22.1`      | `@prisma/config` 7.10.1 pins `effect` to exactly `3.20.0` (GHSA-7589-6fvf-x4pw, ReDoS in `Schema.TemplateLiteral`, `effect <= 3.22.0`, fixed in 3.22.1, #1299).   | A supported Prisma 7 release whose `@prisma/config` declares `effect >= 3.22.1` itself. **Not met** (checked 2026-11-21).                                               |
 | `prisma`                   | `mysql2` `3.25.0`      | `prisma` 7.10.1 pins its MySQL driver to exactly `3.24.4` (GHSA-f763-mv98-7rv9, SQL injection, `mysql2 <= 3.24.6`, fixed in 3.25.0, #1491), even with PostgreSQL. | A supported Prisma 7 release declares `mysql2 >= 3.25.0` itself. **Not met** (checked 2026-12-22).                                                                      |
 
+The monorepo root carries a sixth override, for its development tree only: `orval` → `js-yaml` `4.3.3`. The pinned `orval` 8.47.0 and the latest 8.57.0 both pin `js-yaml` to exactly `4.3.2`
+(GHSA-2xrw-5p2q-h55j, high, memory exhaustion on aliases inside complex keys, fixed in 3.15.3 and 4.3.3, #1646), so no `orval` bump reaches the patched release. Remove it when the pinned `orval`
+declares `js-yaml >= 4.3.3` itself. **Not met** (checked 2026-12-31).
+
 Two of the five removal conditions are met (js-yaml and deepmerge-ts), and both overrides were **kept on purpose** in the 2026-11 refresh (#1110): the lock guard and its tests assert them at both
 install roots. Removing them is a follow-up that drops them from both `package.json` files, updates `SECURITY_OVERRIDES` in the lock guard, regenerates both locks and repeats the production audit. The
 multer override stays until `@nestjs/platform-express` declares `multer >= 2.5.0`, the effect override (added after that refresh, #1299) until `@prisma/config` declares `effect >= 3.22.1`, and the
@@ -80,7 +84,8 @@ and run the generated production audit. The committed lock guard (`src/__tests__
 - on the API: `cross-spawn >= 7.1.0`, `fast-uri >= 3.1.9`, `handlebars >= 4.7.10`, `qs >= 6.16.0`, the js-yaml copy that `@nestjs/swagger` loads at `5.5.0`, and every exact override target above;
 - on the web app: `cross-spawn >= 7.1.0`, `fast-uri >= 3.1.9`, `source-map-js >= 1.2.2`, and the pinned `vite` (`>= 8.2.4`, the first release without the 8.2.0 to 8.2.3 advisories), the same in both
   web overlays;
-- on the monorepo: all of the above in its one lock, plus `@vitest/mocker >= 4.1.12` and the js-yaml copy `orval` loads at `4.3.2`.
+- on the monorepo: all of the above in its one lock, plus `@vitest/mocker >= 4.1.12` and the js-yaml copy `orval` loads at `4.3.3`;
+- in every committed lock, the CLI root and `tests/docker/runtime` included: no js-yaml 3.x below `3.15.3` and no 4.x below `4.3.3`.
 
 ### Scaffold lockfiles and their refresh
 
@@ -118,8 +123,9 @@ Recheck this list whenever a lock is regenerated: on 2026-11-08, on a monorepo a
 monorepo; the web app of a multirepo reported nothing), and `npm audit` with the development tree listed only `deepmerge`, `glob` and `minimatch`.
 
 The monorepo's development tree carries packages the multirepo locks do not, and a parent pinned exactly brings its own (`vitest` pins `@vitest/mocker`, `orval` pins its own `js-yaml`). Those are
-in-major bumps for a dependency-upgrade ticket, not overrides: #1110 cleared both with `vitest` 4.1.12 (`@vitest/mocker` 4.1.12) and `orval` 8.47.0 (`js-yaml` 4.3.2). The lock guard asserts those two
-versions as floors on the monorepo templates and their resolutions in the monorepo lock (#1405), so neither a downgrade nor a lock refresh can bring the advisories back unnoticed.
+in-major bumps for a dependency-upgrade ticket, not overrides, as long as a release of the parent carries the fix: #1110 cleared both with `vitest` 4.1.12 (`@vitest/mocker` 4.1.12) and `orval` 8.47.0
+(`js-yaml` 4.3.2). No `orval` release carries `js-yaml` 4.3.3 yet, hence the scoped override above (#1646). The lock guard asserts those two versions as floors on the monorepo templates and their
+resolutions in the monorepo lock (#1405), so neither a downgrade nor a lock refresh can bring the advisories back unnoticed.
 
 ## Dependabot
 
