@@ -45,6 +45,16 @@ const VITE_PATCHED_FLOOR = '8.2.4'
 // both; the template pins stay floors, so a lock refresh cannot bring the advisories back either.
 const VITEST_PATCHED_FLOOR = '4.1.12'
 const ORVAL_PATCHED_FLOOR = '8.31.0'
+// GHSA-2xrw-5p2q-h55j (high, js-yaml >= 3.0.0 < 3.15.3 and >= 4.0.0 < 4.3.3): one patched floor per affected major, 5.x is not affected.
+const JS_YAML_PATCHED_FLOORS: Record<string, string> = { '3': '3.15.3', '4': '4.3.3' }
+/** Every npm lock the repository commits: the CLI root, the lifecycle runtime and the three scaffold locks. */
+const COMMITTED_LOCKS = [
+  'package-lock.json',
+  'tests/docker/runtime/package-lock.json',
+  'scaffolds/overlays/multirepo/api/package-lock.json',
+  'scaffolds/overlays/multirepo/web/package-lock.json',
+  'scaffolds/overlays/monorepo/root/package-lock.json'
+]
 const SECURITY_OVERRIDES = {
   '@nestjs/platform-express': { multer: '2.5.0' },
   '@nestjs/swagger': { 'js-yaml': '5.5.0' },
@@ -141,6 +151,30 @@ function resolutionFrom(lock: PackageLock, parent: string, dependency: string, v
   return hoisted?.version === version ? [] : [`${parent} -> ${dependency}: expected ${version}, received ${hoisted?.version ?? 'nothing'}`]
 }
 
+/** The js-yaml copies of a lock that sit in a range GHSA-2xrw-5p2q-h55j affects. */
+function vulnerableJsYaml(lock: PackageLock): string[] {
+  return versionsOf(lock, 'js-yaml').filter((version) => {
+    const floor = JS_YAML_PATCHED_FLOORS[version.split('.')[0]]
+    return floor !== undefined && !isAtLeast(version, floor)
+  })
+}
+
+describe('js-yaml in every committed lockfile (GHSA-2xrw-5p2q-h55j)', () => {
+  it.each(COMMITTED_LOCKS)('%s resolves only patched copies', (path) => {
+    const lock = readJson<PackageLock>(join(ROOT, path))
+    expect(versionsOf(lock, 'js-yaml')).not.toEqual([])
+    expect(vulnerableJsYaml(lock)).toEqual([])
+  })
+
+  it('fails on a vulnerable 3.x or 4.x copy, even beside patched ones', () => {
+    const lock = structuredClone(readJson<PackageLock>(join(ROOT, 'package-lock.json')))
+    lock.packages['node_modules/first/node_modules/js-yaml'] = { version: '3.15.2' }
+    lock.packages['node_modules/second/node_modules/js-yaml'] = { version: '4.3.2' }
+    lock.packages['node_modules/third/node_modules/js-yaml'] = { version: '5.5.0' }
+    expect(vulnerableJsYaml(lock)).toEqual(['3.15.2', '4.3.2'])
+  })
+})
+
 describe('committed multirepo lockfiles', () => {
   const fixtures = ['api', 'web'].map((app) => {
     const directory = join(MULTIREPO, app)
@@ -160,7 +194,8 @@ describe('committed multirepo lockfiles', () => {
     const monorepoRoot = readJson<PackageManifest>(MONOREPO_ROOT)
     expect(api).toBeDefined()
     expect(api?.manifest.overrides).toEqual(SECURITY_OVERRIDES)
-    expect(monorepoRoot.overrides).toEqual(SECURITY_OVERRIDES)
+    // Only the monorepo carries orval, which pins js-yaml to exactly 4.3.2 (GHSA-2xrw-5p2q-h55j, fixed in 4.3.3).
+    expect(monorepoRoot.overrides).toEqual({ ...SECURITY_OVERRIDES, orval: { 'js-yaml': '4.3.3' } })
 
     expect(resolutionDrift(api!.lock, { multer: '2.5.0', 'deepmerge-ts': '8.0.2', effect: '3.22.1', mysql2: '3.25.0' })).toEqual([])
     expect(resolutionFrom(api!.lock, '@prisma/config', 'effect', '3.22.1')).toEqual([])
@@ -310,7 +345,7 @@ describe('committed monorepo lockfile', () => {
 
   it('resolves the patched @vitest/mocker and the js-yaml orval loads', () => {
     expect(minimumResolutionDrift(lock, { '@vitest/mocker': VITEST_PATCHED_FLOOR })).toEqual([])
-    expect(resolutionFrom(lock, 'orval', 'js-yaml', '4.3.2')).toEqual([])
+    expect(resolutionFrom(lock, 'orval', 'js-yaml', '4.3.3')).toEqual([])
   })
 
   it('names its workspaces with the placeholder the builder substitutes', () => {

@@ -85,6 +85,9 @@
       "deepmerge-ts": "8.0.2",
       "effect": "3.22.1"
     },
+    "orval": {
+      "js-yaml": "4.3.3"
+    },
     "prisma": {
       "mysql2": "3.25.0"
     }
