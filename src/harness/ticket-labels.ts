@@ -13,8 +13,8 @@ import { showTicket, type TicketRef } from '../workflow/ticket-key'
  * the records then said "unknown". The command now asks the ticket, and says so when it cannot.
  *
  * The labels come from the tool CLI the workflow itself uses (`.claude/skills/sf-tool-<tool>/<tool>-cli.sh
- * get-labels <n>`, one label per line), so the project has one way to read a ticket. Only the GitHub Projects CLI
- * has that command today; the others answer "unknown", as the workflow's own complexity guard does.
+ * get-labels <n>`, one label per line), so the project has one way to read a ticket. The GitHub Projects and
+ * Jira CLIs have that command; a tool without it answers "unknown", as the workflow's own complexity guard does.
  */
 const COMPLEXITY_LABEL = /^complexity: (bug|low|medium|complex)$/
 const NATURE_LABEL = /^nature:(user-facing|internal|bundled-pr)$/

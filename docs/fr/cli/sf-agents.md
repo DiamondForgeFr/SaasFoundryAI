@@ -787,9 +787,9 @@ interrogé. La sortie texte dit d'où vient chaque valeur (`Ticket #1105: comple
 la dernière), et `--json` ajoute `complexity`, `complexitySource`, `nature` et `natureSource` (`flag`, `label` ou `null`).
 
 La lecture ne retient jamais une délégation. Elle a lieu avant la prise du verrou du registre, dure dix secondes au plus et échoue en laissant passer : un outil dont le CLI n'a pas de `get-labels`
-(seul GitHub Projects en a un aujourd'hui), l'absence de CLI d'outil, un `gh` hors ligne, un délai dépassé ou un ticket sans étiquette de complexité n'enregistrent aucune complexité et le disent une
-fois sur stderr, en nommant la cause et l'option à passer : `Warning: the complexity of #1105 could not be read (<why>): the route record carries none; pass --complexity <level>`. Un ticket sans
-étiquette `nature:` est le ticket par défaut (user-facing), pas une lacune, et n'est pas signalé. Rien n'est lu sans `--ticket`.
+(GitHub Projects et Jira en ont un), l'absence de CLI d'outil, un `gh` hors ligne, un délai dépassé ou un ticket sans étiquette de complexité n'enregistrent aucune complexité et le disent une fois sur
+stderr, en nommant la cause et l'option à passer : `Warning: the complexity of #1105 could not be read (<why>): the route record carries none; pass --complexity <level>`. Un ticket sans étiquette
+`nature:` est le ticket par défaut (user-facing), pas une lacune, et n'est pas signalé. Rien n'est lu sans `--ticket`.
 
 ### Ce que rapporte le délégué
 

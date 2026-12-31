@@ -732,7 +732,7 @@ project), and records them. An explicit flag wins, and a ticket whose complexity
 (`Ticket #1105: complexity medium (from the ticket label), nature internal (from the ticket label).`, above the route line, which stays the last line), and `--json` adds `complexity`,
 `complexitySource`, `nature` and `natureSource` (`flag`, `label` or `null`).
 
-The read never holds up a delegation. It runs before the ledger lock is taken, is bounded to ten seconds, and fails open: a tool whose CLI has no `get-labels` (only GitHub Projects has it today), no
+The read never holds up a delegation. It runs before the ledger lock is taken, is bounded to ten seconds, and fails open: a tool whose CLI has no `get-labels` (GitHub Projects and Jira have it), no
 tool CLI, a `gh` that is offline, a timeout or a ticket without a complexity label records no complexity, and says so once on stderr, naming the cause and the flag to pass:
 `Warning: the complexity of #1105 could not be read (<why>): the route record carries none; pass --complexity <level>`. A ticket with no `nature:` label is the default one (user-facing), not a gap,
 and is not reported. Nothing is read without `--ticket`.
