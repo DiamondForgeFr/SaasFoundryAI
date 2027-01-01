@@ -1,10 +1,85 @@
 #!/usr/bin/env bash
+# Tracing goes off before anything is read, and stays off: under `bash -x` the token would be printed (#1585).
+{ set +x +v; } 2>/dev/null
+# The credentials stay variables of this script: no process it starts receives them.
+set +a
+export -n FIGMA_API_TOKEN
+
 # Figma CLI wrapper — replaces MCP with direct REST API calls
 # Usage: figma-cli.sh <action> [args...]
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# --- Credentials as data (#1585): begin ---
+# The same block is in atlassian-cli.sh, figma-cli.sh, notion-cli.sh and linear-cli.sh, each deposited on its own. Change the four together.
+
+# credential_value <text after the =>: sets _cred_value to what the shell would read there (quotes, escapes, a comment at the end), but expands and
+# runs nothing: $NAME, $(...) and backticks stay as written. Returns 1 when the text is not one value.
+credential_value() {
+  local _cred_rest="$1" _cred_char _cred_quote='' _cred_ended=''
+  _cred_value=''
+  while [[ -n "$_cred_rest" ]]; do
+    _cred_char="${_cred_rest:0:1}"
+    _cred_rest="${_cred_rest:1}"
+    if [[ -z "$_cred_quote" && "$_cred_char" == [[:space:]] ]]; then
+      _cred_ended=yes
+    elif [[ -n "$_cred_ended" ]]; then
+      if [[ "$_cred_char" == '#' ]]; then return 0; fi
+      return 1
+    elif [[ -z "$_cred_quote" && "$_cred_char" == ';' && ( -z "$_cred_rest" || "$_cred_rest" == [[:space:]]* ) ]]; then
+      return 1
+    elif [[ "$_cred_char" == "\\" && -n "$_cred_rest" && ( -z "$_cred_quote" || ( "$_cred_quote" == '"' && "$_cred_rest" == [\"\\\$\`]* ) ) ]]; then
+      _cred_value+="${_cred_rest:0:1}"
+      _cred_rest="${_cred_rest:1}"
+    elif [[ -n "$_cred_quote" && "$_cred_char" == "$_cred_quote" ]]; then
+      _cred_quote=''
+    elif [[ -z "$_cred_quote" && ( "$_cred_char" == '"' || "$_cred_char" == "'" ) ]]; then
+      _cred_quote="$_cred_char"
+    else
+      _cred_value+="$_cred_char"
+    fi
+  done
+  [[ -z "$_cred_quote" ]]
+}
+
+# read_credentials <file> <name>...: gives these variables the values of the file, `NAME=value` or `export NAME=value` lines. The file is read, never
+# run, and its other lines are left alone. An error names the variable, never the value.
+read_credentials() {
+  local _cred_file="$1" _cred_line _cred_name _cred_value
+  shift
+  while IFS= read -r _cred_line || [[ -n "$_cred_line" ]]; do
+    _cred_line="${_cred_line#"${_cred_line%%[![:space:]]*}"}"
+    if [[ "$_cred_line" == export[[:space:]]* ]]; then
+      _cred_line="${_cred_line#export}"
+      _cred_line="${_cred_line#"${_cred_line%%[![:space:]]*}"}"
+    fi
+    for _cred_name in "$@"; do
+      [[ "$_cred_line" == "$_cred_name="* ]] || continue
+      if ! credential_value "${_cred_line#*=}"; then
+        echo "Error: cannot read $_cred_name in $_cred_file: write one NAME=value per line, and quote a value that holds spaces or quotes" >&2
+        exit 1
+      fi
+      printf -v "$_cred_name" '%s' "$_cred_value"
+    done
+  done < "$_cred_file"
+}
+
+# curl_with_secret <option> <value> <curl argument>...: curl with one more option, `user` or `header`, written to its stdin and never to its arguments,
+# which every process of the machine can read.
+curl_with_secret() {
+  local _cred_option="$1" _cred_value="$2"
+  shift 2
+  # A new line would end the option and start another one.
+  if [[ "$_cred_value" == *[[:cntrl:]]* ]]; then
+    echo "Error: the credentials hold a control character, so nothing was sent" >&2
+    return 1
+  fi
+  _cred_value="$(printf '%s' "$_cred_value" | LC_ALL=C sed 's/[\\"]/\\&/g')" || return 1
+  printf '%s = "%s"\n' "$_cred_option" "$_cred_value" | curl -K - "$@"
+}
+# --- Credentials as data (#1585): end ---
 
 # --- Multi-Account Credentials Support ---
 # Load credentials from centralized location if project is configured
@@ -30,7 +105,7 @@ except: pass
     if [[ -n "$ACCOUNT_NAME" ]]; then
       CREDENTIALS_FILE="$CREDENTIALS_DIR/$ACCOUNT_NAME.env"
       if [[ -f "$CREDENTIALS_FILE" ]]; then
-        source "$CREDENTIALS_FILE"
+        read_credentials "$CREDENTIALS_FILE" FIGMA_API_TOKEN
         return
       else
         echo "Error: Account '$ACCOUNT_NAME' configured but credentials not found at $CREDENTIALS_FILE" >&2
@@ -42,7 +117,7 @@ except: pass
 
   # Fallback to local .env file
   if [[ -f "$SCRIPT_DIR/.env" ]]; then
-    source "$SCRIPT_DIR/.env"
+    read_credentials "$SCRIPT_DIR/.env" FIGMA_API_TOKEN
   else
     echo "Error: No credentials found. Either:" >&2
     echo "  1. Run 'sf tools add $TOOL_NAME <account>' and 'sf tools use $TOOL_NAME <account>'" >&2
@@ -55,7 +130,8 @@ load_credentials
 
 BASE="https://api.figma.com/v1"
 
-figma_get() { curl -s -H "X-Figma-Token: $FIGMA_API_TOKEN" "$BASE$1"; }
+figma_curl() { curl_with_secret header "X-Figma-Token: $FIGMA_API_TOKEN" -s "$@"; }
+figma_get() { figma_curl "$BASE$1"; }
 
 usage() {
   cat <<'EOF'
@@ -225,7 +301,7 @@ for c in d.get('comments',[]):
 
   add-comment)
     [[ $# -lt 2 ]] && echo "Usage: figma-cli.sh add-comment <FILE_KEY> \"<MESSAGE>\"" && exit 1
-    curl -s -H "X-Figma-Token: $FIGMA_API_TOKEN" -H "Content-Type: application/json" \
+    figma_curl -H "Content-Type: application/json" \
       -X POST -d "{\"message\":\"$2\"}" "$BASE/files/$1/comments"
     ;;
 
