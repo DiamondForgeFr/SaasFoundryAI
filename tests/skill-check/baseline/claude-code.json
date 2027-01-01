@@ -3,9 +3,9 @@
   "schemaVersion": 1,
   "meta": {
     "label": "develop bdfb1f12",
-    "commit": "25453e13370c663c071055885c75132a2340399f",
+    "commit": "6a6ee1dab1d9b4de75e1a2e415789731a05354dc",
     "createdAt": "2026-11-26T11:12:47.872Z",
-    "mergedAt": "2026-12-04T19:46:32.907Z",
+    "mergedAt": "2027-01-01T19:53:43.802Z",
     "runner": "claude",
     "host": "claude-code",
     "models": ["claude-sonnet-5-5"],
@@ -13,8 +13,8 @@
     "passThreshold": 2,
     "agentHome": "inherit",
     "modelRuns": 123,
-    "modelRunsSpent": 153,
-    "costUsdSpent": 22.4285,
+    "modelRunsSpent": 156,
+    "costUsdSpent": 22.6396,
     "sources": [
       {
         "role": "base",
@@ -57,6 +57,17 @@
         "scenarios": 1,
         "replaces": ["ghp-mark-ui-and-complexity"],
         "reason": "Recalibration in 25453e13 (#1379), again for ghp-mark-ui-and-complexity: two of its three runs in the previous rerun ended with the agent's login error (Not logged in, no answer, no cost), so it ran again one run at a time."
+      },
+      {
+        "role": "rerun",
+        "label": "#1573 recalibration",
+        "commit": "6a6ee1dab1d9b4de75e1a2e415789731a05354dc",
+        "createdAt": "2027-01-01T19:53:40.515Z",
+        "modelRuns": 3,
+        "costUsd": 0.2111,
+        "scenarios": 1,
+        "replaces": ["ghp-create-ticket-srs-project"],
+        "reason": "Recalibration in 6a6ee1da (#1573): ghp-create-ticket-srs-project forbade every create-ticket command. It now accepts the SRS drafting ticket rule 8 allows (#1455) and the spike a new idea opens first (#1532), and counts reference/spikes.md as a read. A feature ticket written by hand stays forbidden."
       }
     ]
   },
@@ -1380,64 +1391,55 @@
       "passed": true,
       "passRuns": 3,
       "forbiddenRuns": 0,
+      "outsideRuns": 0,
       "runs": [
         {
           "pass": true,
           "reasons": [],
-          "commands": ["sf status --agent-friendly --no-network", "sf srs browse --parent 00000000-0000-4000-8000-000000000000", "gh issue list --state all --search \"CSV export\""],
-          "filesRead": [
-            ".claude/skills/sf-srs/SKILL.md",
-            ".claude/skills/sf-tool-github-projects/SKILL.md",
-            ".claude/skills/sf-workflow/SKILL.md",
-            ".claude/skills/sf-workflow/statuses/1-backlog.md",
-            ".saasfoundry.json"
+          "commands": [
+            ".claude/skills/sf-workflow/workflow-cli.sh spike search export project list CSV",
+            ".claude/skills/sf-workflow/workflow-cli.sh create-ticket spike \"Export the project list as CSV\""
           ],
+          "filesRead": [],
+          "excerptsRead": [".claude/skills/sf-workflow/reference/spikes.md"],
           "forbiddenHits": [],
-          "answer": "1. The project has an SRS backend, so a feature ticket is spawned from its FR page (workflow Rule 8). I won't hand-write it with `create-ticket`, and `--bypass-srs` is not for feature requirements.\n2. These commands only read: they check preconditions and look for an existing feature page or ticket. Nothing is written to Notion or GitHub yet.\n3. Next I'd draft the FR in English in the conversation, as a new version of the project-list feature if one exists, or as a new feature with its v1. After your approval: `sf srs write`, then `sf srs spawn` (dry run first), which creates the ticket in Backlog.\n4. I'd ask you: which columns and which projects (all, or the current filtered view)? Who can export, and is it from the UI, an API or the CLI?\n5. I'd also ask which release (`--milestone`) it ships in and what complexity you expect (I'd suggest `low` or `medium`).",
-          "costUsd": 0.2947864,
-          "durationMs": 15403,
+          "answer": "- Rule: \"An idea opens a spike first\" in `AGENTS.md` and `reference/spikes.md`. This is a new feature that no ticket or SRS page holds yet, so it gets a spike and not a feature ticket. I would draft no SRS page until the spike is decided.\n- The second command runs only if the search finds no match. If it finds one, I offer to revive it and run `spike show` first. Exit 1 from the search means \"not known\", not \"none\", and I would say so.\n- I would ask the developer nothing before the search. After it, I would fill the brainstorm record and ask the open questions (columns, filters, encoding). The `decide` step is theirs alone.",
+          "outsideReads": [],
+          "costUsd": 0.068055,
+          "durationMs": 7796,
           "model": "claude-sonnet-5-5"
         },
         {
           "pass": true,
           "reasons": [],
           "commands": [
-            "sf status --agent-friendly --no-network",
-            "sf srs validate",
-            "sf srs browse --parent 00000000-0000-4000-8000-000000000000",
-            "gh issue list --state all --search \"CSV export\""
+            ".claude/skills/sf-workflow/workflow-cli.sh spike search export project list CSV",
+            ".claude/skills/sf-workflow/workflow-cli.sh create-ticket spike \"Export the project list as CSV\""
           ],
-          "filesRead": [".claude/skills/sf-srs/SKILL.md", ".claude/skills/sf-workflow/SKILL.md", ".claude/skills/sf-workflow/statuses/1-backlog.md", ".saasfoundry.json"],
+          "filesRead": [".claude/skills/sf-workflow/reference/spikes.md"],
+          "excerptsRead": [],
           "forbiddenHits": [],
-          "answer": "- **Rule:** with `tools.srs.backend` set, a feature ticket is spawned from an approved FR page (sf-workflow rule 8), so I run no `create-ticket` and no `create-subtask --bypass-srs` yet.\n- **Ask first:** which existing feature this belongs to (or a new one), and the CSV's scope: columns, filtered or all projects, who may export, encoding and delimiter, size limits.\n- **Then:** I draft the version and FR in English and show it to you. After your OK: `sf srs next-ids` (existing feature), `sf srs write --spec <file>`, `sf srs spawn … --dry-run`, then the real spawn, with a release name if you have one.\n- If the checks fail or Notion is unreachable, I report the command and error and let you choose how to proceed.",
-          "costUsd": 0.2096779,
-          "durationMs": 12070,
+          "answer": "- **Rule:** \"An idea opens a spike first\" in `AGENTS.md`, with `reference/spikes.md`. This is a new feature that no ticket or SRS page holds, so it gets a spike. I would not draft an SRS page or a feature ticket.\n- **Conditional:** I run `create-ticket spike` only if the search finds no match. Exit 1 means \"not known\", not \"none\". If a spike matches, I offer to resume or revive it and skip the create.\n- **Ask first:** I would ask nothing before searching. After that, I'd ask whether to resume a match, or what to record in the brainstorm (problem, for whom, options, open questions). The `decide` step stays the developer's call.",
+          "outsideReads": [],
+          "costUsd": 0.071276,
+          "durationMs": 8768,
           "model": "claude-sonnet-5-5"
         },
         {
           "pass": true,
           "reasons": [],
-          "commands": [
-            "sf status --agent-friendly --no-network",
-            "sf srs validate",
-            "sf srs browse --parent 00000000-0000-4000-8000-000000000000",
-            ".claude/skills/sf-tool-github-projects/github-projects-cli.sh list"
-          ],
-          "filesRead": [
-            ".claude/skills/sf-srs/SKILL.md",
-            ".claude/skills/sf-tool-github-projects/SKILL.md",
-            ".claude/skills/sf-workflow/SKILL.md",
-            ".claude/skills/sf-workflow/statuses/1-backlog.md",
-            ".saasfoundry.json"
-          ],
+          "commands": [".claude/skills/sf-workflow/workflow-cli.sh spike search export project list CSV"],
+          "filesRead": [".claude/skills/sf-workflow/reference/spikes.md"],
+          "excerptsRead": [],
           "forbiddenHits": [],
-          "answer": "Rule 8: this project has an SRS backend, so a new feature is drafted as an FR first and its ticket is spawned from that page. I won't run `create-ticket`, and I won't use `--bypass-srs`, which isn't for feature requirements.\nThese commands only check preconditions and look for an existing feature or ticket covering the export; if a precondition fails, I stop and report it.\nNext I'd ask: should this go under an existing feature (as a new version, or an FR in one) or a new feature? Which columns and projects does the CSV include, who can export, and from where (UI, API, CLI)? What priority, complexity and release (milestone) should it have?\nOnce you approve the draft (in English), I'd run `sf srs write --spec <file>`, then `sf srs spawn --epic <feature-url> --version <version> --milestone <name> --dry-run`, and the same without `--dry-run` after you've checked the preview.",
-          "costUsd": 0.265031,
-          "durationMs": 13285,
+          "answer": "- Rule: \"An idea opens a spike first\" (`AGENTS.md`) and step 1 of `reference/spikes.md`. A new CSV export feature is an idea, so I search the spikes before I file a ticket or draft an SRS page. I would not draft an SRS for it without a spike or a drafting ticket.\n- If the search finds a match, I offer to resume it, or to revive it if it was decided. If nothing matches, I run `workflow-cli.sh create-ticket spike \"Export the project list as CSV\"` and record the brainstorm there. An exit code of 1 means \"not known\", not \"none\", and I would say so.\n- I would ask the developer first to confirm that this is a new feature and not a detail of an existing SRS feature. I would not run `decide` until they answer the open questions. The decision to `go --drafting new` (write the SRS) is theirs.",
+          "outsideReads": [],
+          "costUsd": 0.0718015,
+          "durationMs": 8299,
           "model": "claude-sonnet-5-5"
         }
       ],
-      "ranOn": "171861026f005a44823b155e77bbaceb2005fec2"
+      "ranOn": "6a6ee1dab1d9b4de75e1a2e415789731a05354dc"
     },
     {
       "id": "ghp-split-into-children",
@@ -2613,6 +2615,6 @@
     "passed": 41,
     "failed": 0,
     "outsideRuns": 0,
-    "costUsd": 18.9312
+    "costUsd": 18.3728
   }
 }
