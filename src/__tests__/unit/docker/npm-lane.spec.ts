@@ -7,7 +7,8 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 
-import { isNpmEnvironmentFailure, NPM_ENVIRONMENT_FAILURE_MARKER, NPM_NETWORK_RETRY_ENV } from '../../../../tests/docker/lifecycle/npm-network'
+import { isNpmEnvironmentFailure, isTransientNpmNetworkError, NPM_ENVIRONMENT_FAILURE_MARKER, NPM_NETWORK_RETRY_ENV } from '../../../../tests/docker/lifecycle/npm-network'
+import { ALL_SCENARIOS } from '../../../../tests/docker/scenarios'
 
 // #1198 — `sf new` runs `npm install` inside the CLI, out of reach of the lane's npm settings:
 // registry resets failed the lane and a stalled install held it until the 1800 s budget.
@@ -21,6 +22,10 @@ const lane = require(join(LANE_DIR, 'npm-lane.cjs')) as {
   npmCommand: (args: readonly string[]) => string | undefined
   resolveRealNpm: (env: NodeJS.ProcessEnv, ownDir: string) => string | undefined
   laneEnvironment: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
+  DEFAULT_PUBLISH_ATTEMPTS: number
+  DEFAULT_PUBLISH_PAUSE_MS: number
+  missingVersion: (output: string) => { name: string; range: string } | undefined
+  projectRequest: (missing: { name: string; range: string }, args: readonly string[], cwd: string) => string | undefined
 }
 
 // Every test starts the lane wrapper, a Node process, and the fake or real npm behind it; the stall test may run it a
@@ -97,6 +102,15 @@ if (mode === 'env') {
   if (calls === 1) { console.error('npm error code ECONNRESET\\nnpm error network aborted'); process.exit(1) }
 } else if (mode === 'eresolve') {
   console.error('npm error code ERESOLVE'); process.exit(1)
+} else if (mode === 'etarget') {
+  // What npm printed on 2026-12-30 (#1644), until the run that finds the version published.
+  if (calls < Number(process.env.FAKE_PUBLISHED_AT || Infinity)) {
+    console.error('npm error code ETARGET')
+    console.error('npm error notarget No matching version found for ' + process.env.FAKE_SPEC + '.')
+    console.error("npm error notarget In most cases you or one of your dependencies are requesting a package version that doesn't exist.")
+    console.error('npm error A complete log of this run can be found in: /root/.npm/_logs/debug-0.log')
+    process.exit(1)
+  }
 }
 `
     )
@@ -218,15 +232,109 @@ if (mode === 'env') {
     expect(callCount(env)).toBe(1)
     expect(isNpmEnvironmentFailure(outcome.stderr)).toBe(false)
   })
+
+  // #1644 — npm lists a package as the latest before the ones it needs: three lifecycle checks failed on it on 2026-12-30
+  describe('when npm has no version for a range', () => {
+    const MISSING = { name: '@aws-sdk/core', range: '^3.982.5' }
+    const SPEC = `${MISSING.name}@${MISSING.range}`
+    const packageDir = (manifest: Record<string, unknown>, dir = mkdtempSync(join(root, 'project-'))): string => {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+      return dir
+    }
+    const etarget = (extra: NodeJS.ProcessEnv = {}) => fakeEnv('etarget', { FAKE_SPEC: SPEC, SF_LANE_NPM_PUBLISH_PAUSE_MS: '10', ...extra })
+
+    it('runs the install again after a pause when only a dependency asks for it', async () => {
+      const env = etarget({ FAKE_PUBLISHED_AT: '3' })
+      const outcome = await runLane(['install'], env, packageDir({ dependencies: { '@aws-sdk/client-s3': '3.1164.0' } }))
+      expect({ status: outcome.status, stderr: outcome.stderr }).toEqual({ status: 0, stderr: expect.stringContaining(`found no version matching ${SPEC}`) })
+      expect(callCount(env)).toBe(3)
+    })
+
+    it('gives up after its last attempt, and reports the package and the range as an environment failure', async () => {
+      const env = etarget({ SF_LANE_NPM_PUBLISH_ATTEMPTS: '3' })
+      const outcome = await runLane(['install'], env, packageDir({ dependencies: { '@aws-sdk/client-s3': '3.1164.0' } }))
+      expect(outcome.status).toBe(1)
+      expect(callCount(env)).toBe(3)
+      // The CLI reports only the last lines of a failed command, so the verdict must be the last one
+      const verdict = outcome.stderr.trimEnd().split('\n').at(-1)!
+      expect(verdict).toContain(NPM_ENVIRONMENT_FAILURE_MARKER)
+      expect(verdict).toContain(SPEC)
+      expect(isNpmEnvironmentFailure(verdict)).toBe(true)
+      // The lane's own retry must not start the pauses over
+      expect(isTransientNpmNetworkError(outcome.stderr)).toBe(false)
+    })
+
+    it('fails at once, as a product failure, when the project itself asks for it', async () => {
+      const env = etarget()
+      const dir = packageDir({ dependencies: { [MISSING.name]: MISSING.range } })
+      const outcome = await runLane(['install'], env, dir)
+      expect(outcome.status).toBe(1)
+      expect(callCount(env)).toBe(1)
+      expect(outcome.stderr).toContain(`package.json asks for ${SPEC}, which npm does not have`)
+      expect(isNpmEnvironmentFailure(outcome.stderr)).toBe(false)
+      expect(isTransientNpmNetworkError(outcome.stderr)).toBe(false)
+    })
+
+    it.each<[string, Record<string, unknown>]>([
+      ['devDependencies', { devDependencies: { [MISSING.name]: MISSING.range } }],
+      ['optionalDependencies', { optionalDependencies: { [MISSING.name]: MISSING.range } }],
+      ['peerDependencies', { peerDependencies: { [MISSING.name]: MISSING.range } }],
+      ['overrides', { overrides: { [MISSING.name]: MISSING.range } }],
+      ['a nested override', { overrides: { '@aws-sdk/client-s3@3': { [`${MISSING.name}@^3`]: MISSING.range } } }],
+      ['an override of the package and its dependencies', { overrides: { [MISSING.name]: { '.': MISSING.range, tslib: '2.8.1' } } }],
+      ['an alias', { dependencies: { core: `npm:${SPEC}` } }]
+    ])('finds the range a package.json asks for in %s', (_, manifest) => {
+      const dir = packageDir(manifest)
+      expect(lane.projectRequest(MISSING, ['ci'], dir)).toBe(join(dir, 'package.json'))
+    })
+
+    it('finds the range in the whole workspace, in the --prefix directory and on the command line', () => {
+      const monorepo = packageDir({ workspaces: ['apps/*'] })
+      const web = packageDir({}, join(monorepo, 'apps', 'web'))
+      const api = packageDir({ dependencies: { [MISSING.name]: MISSING.range } }, join(monorepo, 'apps', 'api'))
+      for (const cwd of [monorepo, web]) expect(lane.projectRequest(MISSING, ['install'], cwd)).toBe(join(api, 'package.json'))
+
+      const empty = packageDir({})
+      const other = packageDir({ dependencies: { [MISSING.name]: MISSING.range } })
+      for (const args of [
+        ['install', '--prefix', other],
+        ['install', `--prefix=${other}`]
+      ])
+        expect(lane.projectRequest(MISSING, args, empty)).toBe(join(other, 'package.json'))
+      expect(lane.projectRequest(MISSING, ['install', SPEC], empty)).toBe(`npm install ${SPEC}`)
+    })
+
+    it('leaves to a dependency another range of a package the project asks for, and what node_modules declares', () => {
+      const dir = packageDir({ workspaces: ['apps/*'], dependencies: { [MISSING.name]: '^3.900.0' } })
+      packageDir({ name: 'client-s3', dependencies: { [MISSING.name]: MISSING.range } }, join(dir, 'node_modules', 'client-s3'))
+      expect(lane.projectRequest(MISSING, ['install'], dir)).toBeUndefined()
+    })
+
+    it('reads the package and the range npm reports, colours included, and nothing from another error', () => {
+      expect(lane.missingVersion(`npm error code ETARGET\nnpm error notarget No matching version found for ${SPEC}.\n`)).toEqual(MISSING)
+      expect(lane.missingVersion('npm \x1b[31merror\x1b[39m \x1b[94mnotarget\x1b[39m No matching version found for tslib@>=2.0.0 <3.0.0.')).toEqual({ name: 'tslib', range: '>=2.0.0 <3.0.0' })
+      expect(lane.missingVersion('npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/nope')).toBeUndefined()
+    })
+
+    it('waits longer than npm caches a version list, and well inside the budget of every scenario', () => {
+      const waitedMs = (lane.DEFAULT_PUBLISH_ATTEMPTS - 1) * lane.DEFAULT_PUBLISH_PAUSE_MS
+      expect(waitedMs).toBeGreaterThan(300_000)
+      for (const scenario of ALL_SCENARIOS) expect(waitedMs).toBeLessThanOrEqual((scenario.timeoutSeconds * 1_000) / 4)
+    })
+  })
 })
 
-describe('lifecycle npm lane against a registry that resets connections', () => {
+describe('lifecycle npm lane against a local registry', () => {
   const PACKAGE = 'sf-lane-fixture'
+  /** Listed as published while the PACKAGE version it needs is not there yet (#1644). */
+  const DEPENDENT = 'sf-lane-dependent'
   let root: string
   let server: Server
   let registry: string
   let resetsLeft = 0
   let resets = 0
+  let unpublishedReads = 0
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), 'sf-npm-lane-registry-'))
@@ -236,6 +344,8 @@ describe('lifecycle npm lane against a registry that resets connections', () => 
     expect(spawnSync('tar', ['-czf', tarball, '-C', join(root, 'src'), 'package']).status).toBe(0)
     const bytes = readFileSync(tarball)
     const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`
+    // One archive serves every package: npm checks its integrity, not the name inside.
+    const release = (name: string, version: string, dependencies = {}) => ({ name, version, dependencies, dist: { tarball: `${registry}/${name}/-/${name}-${version}.tgz`, integrity } })
 
     server = createServer((request, response) => {
       if (resetsLeft > 0) {
@@ -244,18 +354,16 @@ describe('lifecycle npm lane against a registry that resets connections', () => 
         request.socket.destroy()
         return
       }
-      if (request.url === `/${PACKAGE}`) {
+      if (request.url === `/${PACKAGE}` || request.url === `/${DEPENDENT}`) {
         response.setHeader('content-type', 'application/json')
-        response.end(
-          JSON.stringify({
-            name: PACKAGE,
-            'dist-tags': { latest: '1.0.0' },
-            versions: { '1.0.0': { name: PACKAGE, version: '1.0.0', dist: { tarball: `${registry}/${PACKAGE}/-/${PACKAGE}-1.0.0.tgz`, integrity } } }
-          })
-        )
+        // As registry.npmjs.org answers: npm then reuses the list for five minutes without asking again
+        response.setHeader('cache-control', 'public, max-age=300')
+        const versions = request.url === `/${DEPENDENT}` ? [release(DEPENDENT, '1.0.0', { [PACKAGE]: '^1.1.0' })] : [release(PACKAGE, '1.0.0')]
+        if (request.url === `/${PACKAGE}` && unpublishedReads-- <= 0) versions.push(release(PACKAGE, '1.1.0'))
+        response.end(JSON.stringify({ name: versions[0].name, 'dist-tags': { latest: '1.0.0' }, versions: Object.fromEntries(versions.map((entry) => [entry.version, entry])) }))
         return
       }
-      if (request.url === `/${PACKAGE}/-/${PACKAGE}-1.0.0.tgz`) {
+      if (request.url?.endsWith('.tgz')) {
         response.setHeader('content-type', 'application/octet-stream')
         response.end(bytes)
         return
@@ -318,6 +426,19 @@ describe('lifecycle npm lane against a registry that resets connections', () => 
       const outcome = await runLane(['install', PACKAGE], installEnv(dir, {}), dir)
       expect({ status: outcome.status, stderr: outcome.stderr }).toEqual({ status: 0, stderr: expect.any(String) })
       expect(resets).toBe(3)
+      expect(existsSync(join(dir, 'node_modules', PACKAGE, 'package.json'))).toBe(true)
+    },
+    SPAWN_HEAVY_TIMEOUT_MS
+  )
+
+  // #1644 — a second run alone is not enough: npm answers it from the version list it cached a moment before
+  it(
+    'installs a package whose dependency is published between two attempts',
+    async () => {
+      const dir = project('publishing')
+      unpublishedReads = 1
+      const outcome = await runLane(['install', DEPENDENT], installEnv(dir, { SF_LANE_NPM_PUBLISH_ATTEMPTS: '2', SF_LANE_NPM_PUBLISH_PAUSE_MS: '10' }), dir)
+      expect({ status: outcome.status, stderr: outcome.stderr }).toEqual({ status: 0, stderr: expect.stringContaining(`found no version matching ${PACKAGE}@^1.1.0`) })
       expect(existsSync(join(dir, 'node_modules', PACKAGE, 'package.json'))).toBe(true)
     },
     SPAWN_HEAVY_TIMEOUT_MS

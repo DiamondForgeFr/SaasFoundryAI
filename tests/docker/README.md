@@ -46,6 +46,8 @@ Every `npm` the container runs goes through the lane's wrapper, `lifecycle/npm-l
 | `SF_SKIP_PLAYWRIGHT_INSTALL`        | `1`      | the generated web postinstall skips `npx playwright install --with-deps` (183 MiB from Playwright's CDN, plus apt)   |
 | `SF_LANE_NPM_INSTALL_TIMEOUT_MS`    | `600000` | budget of one `npm install` / `npm ci`; a stalled install is stopped with its process group, exit 124                |
 | `SF_LANE_NPM_INSTALL_ATTEMPTS`      | `2`      | an install that failed on `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `ECONNREFUSED` or `network aborted` runs once more |
+| `SF_LANE_NPM_PUBLISH_ATTEMPTS`      | `4`      | runs of an install that failed on `ETARGET` for a range only a dependency asks for                                   |
+| `SF_LANE_NPM_PUBLISH_PAUSE_MS`      | `120000` | pause before each of those runs, in ms                                                                               |
 
 The stalls were mostly not the npm registry. With `CI=true`, the generated web's `postinstall` downloaded Playwright's browsers and ran apt inside every `sf new` (`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`
 does not stop an explicit `playwright install`). On a loaded machine that download outlived the scenario budget. The lane drives the browsers the image already carries (`lifecycle/live-suite.ts`), so
@@ -55,15 +57,23 @@ both web postinstalls with and without the lane environment.
 The wrapper sets each value only when the caller did not; `lifecycle/npm-network.ts` holds the same values for the lane's own `npm ci` calls, and a unit test keeps the two equal. A stalled install is
 not run again: a second stall would take the rest of the scenario budget.
 
-When a step fails on a registry error or a stopped install, the lifecycle says so: the step reads `failed on the environment (npm install), not on the product under test`, and `FINAL RESULTS` marks
-the scenario `ENVIRONMENT FAILURE at "<step>"`. Rerun the lane; a product failure never carries that mark.
+While a large package set is being published, npm lists a package as the latest before the ones it needs, and an install fails with `ETARGET` (#1644). The wrapper reads which range npm did not find:
+
+- a dependency asks for it: the wrapper waits and runs the install again, up to six minutes of pauses in all, and has npm ask the registry again instead of reading its five-minute cache. If the
+  version is still missing, the failure is one of the environment and names the package and the range;
+- a `package.json` of the project (its `overrides` included) or the install's command line asks for it: the CLI or a template wrote a wrong version. The install fails at once, as a product failure.
+
+When a step fails on a registry error, a stopped install or a version npm is still publishing, the lifecycle says so: the step reads
+`failed on the environment (npm install), not on the product under test`, and `FINAL RESULTS` marks the scenario `ENVIRONMENT FAILURE at "<step>"`. Rerun the lane; a product failure never carries that
+mark.
 
 `run-docker-tests.sh` mounts one named volume, `saasfoundry-lifecycle-npm-cache`, at `/root/.npm` in every scenario container, so a tarball is downloaded once across scenarios and runs. npm checks
 each cached tarball's integrity and still revalidates registry metadata, so the cache changes how much is fetched, not what is installed. Set `SF_DOCKER_NPM_CACHE_VOLUME=` (empty) to run without it,
 or another name to isolate a run; `docker volume rm saasfoundry-lifecycle-npm-cache` empties it. CI runs each scenario on its own runner and mounts no cache.
 
 `src/__tests__/unit/docker/npm-lane.spec.ts` checks the wrapper without a real outage: a stalled fake install is stopped at its budget, and a real `npm install` against a local registry that resets
-its first three connections fails without retries, and succeeds with the retries the wrapper adds (npm's default of 2 would not survive three).
+its first three connections fails without retries, and succeeds with the retries the wrapper adds (npm's default of 2 would not survive three). The same registry then publishes a dependency between
+two attempts.
 
 ## Production images
 

@@ -13,14 +13,19 @@
  * - each command gets the lane's fetch retries and timeouts, unless the caller set them;
  * - `install` and `ci` run under a per-install budget, well under the scenario budget, and a
  *   stalled one is stopped with a message that names it an environment failure;
- * - an install that failed on a transient network error is run once more.
+ * - an install that failed on a transient network error is run once more;
+ * - an install that failed because npm lacks a version only a dependency asks for is run again
+ *   after a pause: npm is publishing a package set (#1644). A version the project itself asks for
+ *   is a product failure, and fails at once.
  *
  * Nothing here is shipped to generated projects: the file exists only in the test image.
  */
 
 const { spawn } = require('node:child_process')
-const { accessSync, constants, realpathSync } = require('node:fs')
-const { delimiter, join } = require('node:path')
+const { accessSync, constants, readdirSync, readFileSync, realpathSync } = require('node:fs')
+const { delimiter, dirname, join, resolve: resolvePath } = require('node:path')
+const { setTimeout: pause } = require('node:timers/promises')
+const { stripVTControlCharacters } = require('node:util')
 
 /** npm's fetch settings for the lane. Mirrored by NPM_NETWORK_RETRY_ENV in npm-network.ts. */
 const LANE_NPM_ENV = Object.freeze({
@@ -44,6 +49,13 @@ const LANE_INSTALL_ENV = Object.freeze({
 /** Ten minutes: a loaded machine installs a generated monorepo in four to five. */
 const DEFAULT_INSTALL_TIMEOUT_MS = 600_000
 const DEFAULT_INSTALL_ATTEMPTS = 2
+/**
+ * Three pauses of two minutes. The AWS SDK set of 2026-12-30 took about four minutes to publish, and
+ * the registry lets a cache serve a package's version list for five (`max-age=300`). A lifecycle
+ * takes about 11 of its 30 minutes, so the six minutes fit its budget.
+ */
+const DEFAULT_PUBLISH_ATTEMPTS = 4
+const DEFAULT_PUBLISH_PAUSE_MS = 120_000
 const KILL_GRACE_MS = 10_000
 const OUTPUT_TAIL_BYTES = 64 * 1024
 
@@ -97,6 +109,73 @@ function laneEnvironment(env) {
     if (next[name] === undefined || next[name] === '') next[name] = value
   }
   return next
+}
+
+/** The package and range of npm's ETARGET, or undefined when the output reports none. */
+function missingVersion(output) {
+  const spec = /^npm (?:error|ERR!) notarget No matching version found for (.+)\.\s*$/m.exec(stripVTControlCharacters(output))?.[1]
+  return spec === undefined ? undefined : splitSpec(spec)
+}
+
+/** `@scope/name@^1.0.0` → name and range. A name alone asks for any version, as npm reads it. */
+function splitSpec(spec) {
+  const at = spec.indexOf('@', 1)
+  return at === -1 ? { name: spec, range: '*' } : { name: spec.slice(0, at), range: spec.slice(at + 1).trim() || '*' }
+}
+
+function readManifest(dir) {
+  try {
+    return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+/** Every directory with a package.json under a workspace root: a superset of its workspaces. */
+function packageDirs(dir, depth = 3) {
+  const nested = depth === 0 ? [] : readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.'))
+  return [...(readManifest(dir) ? [dir] : []), ...nested.flatMap((entry) => packageDirs(join(dir, entry.name), depth - 1))]
+}
+
+/** The package directories an install reads: the one npm runs in, and the whole workspace it belongs to. */
+function projectDirs(args, cwd) {
+  const option = args.findIndex((arg) => arg === '--prefix' || arg === '-C')
+  const prefix = option === -1 ? args.find((arg) => arg.startsWith('--prefix='))?.slice('--prefix='.length) : args[option + 1]
+  let nearest
+  for (let dir = resolvePath(cwd, prefix || '.'); ; dir = dirname(dir)) {
+    const manifest = readManifest(dir)
+    if (manifest) nearest ??= dir
+    if (manifest?.workspaces) return packageDirs(dir)
+    if (dir === dirname(dir)) return nearest === undefined ? [] : [nearest]
+  }
+}
+
+/** Every `name → range` of an `overrides` block, its nested ones included. */
+function overrideEntries(overrides, parent) {
+  return Object.entries(overrides ?? {}).flatMap(([key, value]) => {
+    const name = key === '.' ? parent : splitSpec(key).name
+    return typeof value === 'string' ? [[name, value]] : overrideEntries(value, name)
+  })
+}
+
+/**
+ * Where the project itself asks for this exact range: a package.json of the install, or its command
+ * line. The CLI and its templates write those, so a version missing there is a product failure.
+ */
+function projectRequest(missing, args, cwd) {
+  const asks = ([name, range]) => {
+    const wanted = range.startsWith('npm:') ? splitSpec(range.slice('npm:'.length)) : { name, range: range.trim() || '*' }
+    return wanted.name === missing.name && wanted.range === missing.range
+  }
+  if (args.some((arg) => asks(Object.values(splitSpec(arg))))) return `npm ${args.join(' ')}`
+  const declaring = projectDirs(args, cwd).find((dir) => {
+    const { dependencies, devDependencies, optionalDependencies, peerDependencies, overrides } = readManifest(dir)
+    return [dependencies, devDependencies, optionalDependencies, peerDependencies]
+      .flatMap((block) => Object.entries(block ?? {}))
+      .concat(overrideEntries(overrides))
+      .some(asks)
+  })
+  return declaring && join(declaring, 'package.json')
 }
 
 function killGroup(child, signal) {
@@ -171,7 +250,11 @@ async function main(args, env = process.env, ownDir = __dirname) {
 
   const timeoutMs = positiveInteger(env.SF_LANE_NPM_INSTALL_TIMEOUT_MS, DEFAULT_INSTALL_TIMEOUT_MS)
   const attempts = positiveInteger(env.SF_LANE_NPM_INSTALL_ATTEMPTS, DEFAULT_INSTALL_ATTEMPTS)
-  for (let attempt = 1; ; attempt++) {
+  const publishAttempts = positiveInteger(env.SF_LANE_NPM_PUBLISH_ATTEMPTS, DEFAULT_PUBLISH_ATTEMPTS)
+  const publishPauseMs = positiveInteger(env.SF_LANE_NPM_PUBLISH_PAUSE_MS, DEFAULT_PUBLISH_PAUSE_MS)
+  let attempt = 1
+  let publishAttempt = 1
+  for (;;) {
     const result = await runOnce(realNpm, args, childEnv, timeoutMs)
     if (result.spawnError) {
       process.stderr.write(`${ENVIRONMENT_FAILURE_MARKER}: npm ${command} could not start: ${result.spawnError.message}\n`)
@@ -186,12 +269,53 @@ async function main(args, env = process.env, ownDir = __dirname) {
       return 124
     }
     if (result.code === 0) return 0
+    const missing = missingVersion(result.tail)
+    if (missing) {
+      const spec = `${missing.name}@${missing.range}`
+      const request = projectRequest(missing, args, process.cwd())
+      if (request) {
+        process.stderr.write(`npm-lane: ${request} asks for ${spec}, which npm does not have. The project itself asks for it: this is a product failure, so the install is not run again (#1644).\n`)
+        return result.code ?? 1
+      }
+      const pauseSeconds = Math.round(publishPauseMs / 1000)
+      if (publishAttempt >= publishAttempts) {
+        // One line: the CLI keeps only the last lines of a failed command.
+        process.stderr.write(
+          `${ENVIRONMENT_FAILURE_MARKER}: npm ${command} in ${process.cwd()} found no version matching ${spec} in ${publishAttempts} attempts, ${pauseSeconds}s apart. ` +
+            'Only a dependency asks for it, not the project: npm is still publishing it, or that dependency is broken if a later rerun says the same (#1644).\n'
+        )
+        return result.code ?? 1
+      }
+      publishAttempt++
+      process.stderr.write(
+        `npm-lane: npm ${command} found no version matching ${spec}, which only a dependency asks for: npm may still be publishing it. ` +
+          `Waiting ${pauseSeconds}s, then running it again (attempt ${publishAttempt} of ${publishAttempts}).\n`
+      )
+      await pause(publishPauseMs)
+      // npm keeps a package's version list for five minutes and does not ask again on ETARGET.
+      childEnv.npm_config_prefer_online = 'true'
+      continue
+    }
     if (attempt >= attempts || !TRANSIENT_NETWORK_ERROR.test(result.tail)) return result.code ?? 1
-    process.stderr.write(`npm-lane: npm ${command} failed on a transient network error; running it again (attempt ${attempt + 1} of ${attempts}).\n`)
+    attempt++
+    process.stderr.write(`npm-lane: npm ${command} failed on a transient network error; running it again (attempt ${attempt} of ${attempts}).\n`)
   }
 }
 
-module.exports = { DEFAULT_INSTALL_TIMEOUT_MS, ENVIRONMENT_FAILURE_MARKER, LANE_INSTALL_ENV, LANE_NPM_ENV, laneEnvironment, main, npmCommand, resolveRealNpm }
+module.exports = {
+  DEFAULT_INSTALL_TIMEOUT_MS,
+  DEFAULT_PUBLISH_ATTEMPTS,
+  DEFAULT_PUBLISH_PAUSE_MS,
+  ENVIRONMENT_FAILURE_MARKER,
+  LANE_INSTALL_ENV,
+  LANE_NPM_ENV,
+  laneEnvironment,
+  main,
+  missingVersion,
+  npmCommand,
+  projectRequest,
+  resolveRealNpm
+}
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(
