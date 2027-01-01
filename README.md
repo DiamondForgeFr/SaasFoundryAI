@@ -4,7 +4,7 @@
 
 # SaaSFoundryAI
 
-**v1.5.0**
+**v1.6.0**
 
 ### Robust engineering, from day one.
 
@@ -65,6 +65,9 @@ does not. GPT, DeepSeek, GLM and Kimi can name models or providers rather than c
 Software craftsmanship is operational from the first ticket. The Team workflow has seven visible stages: **Backlog → Ready → In progress → AI testing → Human testing → In review → Done**. Human
 testing means feature testing; In review means code review. A five-stage Solo preset and advanced custom workflows are also available. Complexity adjusts the depth of analysis, validation and review,
 so a typo and an authorization change do not incur the same ceremony.
+
+The board is **GitHub Projects** or **Jira Cloud**, under the same guards. An idea starts as a **spike** that records its brainstorm before it becomes a specification, and release, milestone or stream
+**branch lines** hold work that outlives a ticket. [See the ticket tools](https://saasfoundryai.diamondforge.fr/skills/tool-skills.html).
 
 Supported coding-agent profiles share one project contract across Claude Code, Codex, Gemini CLI, Kimi Code, Qwen Code and a generic agent. The harness generates one tier agent per routing tier for
 Claude Code and Codex, and `sf agents route --task <kind>` names the model and effort for each kind of delegated work. It never installs provider accounts or copies credentials: the models and
