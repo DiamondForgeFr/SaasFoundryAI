@@ -194,6 +194,37 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
     expect(ran.stderr).toContain('github-pr-cli.sh create-pr <ticket-number>')
   })
 
+  // #1585: the scripts that showed their token in the arguments of curl reach a project through the refresh, with no migration: same files, same commands.
+  it('replaces the tool scripts that exposed their token, and puts the new one beside a script the project edited (#1585)', async () => {
+    const { workflow } = workflowConfigFromPreset('solo', 'linear')
+    const advancedSkills = ['atlassian', 'figma', 'notion']
+    await installHarness({ targetPath: projectDir, projectName: 'acme', version: FRESH_VERSION, workflow, advancedSkills })
+    const { computeHarnessFileHashes } = jest.requireActual<typeof import('../../../installers/harness.installer')>('../../../installers/harness.installer')
+    const hashes = await computeHarnessFileHashes(projectDir)
+    const template = (tool: string) => readFile(join(__dirname, '../../../../scaffolds/skills-templates', tool, `${tool.replace(/^.*[/-]/, '')}-cli.sh`), 'utf8')
+    const scripts: Record<string, string> = {}
+    for (const tool of ['optional/sf-tool-atlassian', 'optional/sf-tool-figma', 'tools/notion', 'tools/linear']) {
+      const name = tool.replace(/^.*[/-]/, '')
+      scripts[`.claude/skills/sf-tool-${name}/${name}-cli.sh`] = await template(tool)
+    }
+    const previous = '#!/usr/bin/env bash\nsource .env\ncurl -H "Authorization: $TOKEN" https://api.example.com\n'
+    for (const path of Object.keys(scripts)) {
+      await writeFile(join(projectDir, path), previous, { mode: 0o755 })
+      hashes[path] = hashFileContent(previous)
+    }
+    const edited = '.claude/skills/sf-tool-figma/figma-cli.sh'
+    await writeFile(join(projectDir, edited), `${previous}# ours\n`)
+    await writeManifest({ modules: { harness: { version: harnessInstallerMeta.currentVersion, managed: true }, advancedSkills }, workflow, fileHashes: hashes })
+
+    await updateCommand({ nonInteractive: true })
+
+    for (const [path, content] of Object.entries(scripts)) {
+      const at = path === edited ? `${path}.saasfoundry.new` : path
+      expect({ at, content: await readFile(join(projectDir, at), 'utf8') }).toEqual({ at, content })
+    }
+    expect(await readFile(join(projectDir, edited), 'utf8')).toBe(`${previous}# ours\n`)
+  })
+
   // #1543: the rules of ticket creation moved from the board script to `ticket-rules.sh` of the workflow skill, which `workflow-cli.sh` applies before it calls
   // the board script. It is a refresh and no migration: nothing is renamed, split or removed, the new file is deposited with the workflow skill, and the two
   // scripts that changed are refreshed together. A project edits one of the two scripts now and then; its copy is kept, with the new one beside it as a

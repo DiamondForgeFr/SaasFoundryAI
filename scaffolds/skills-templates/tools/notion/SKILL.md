@@ -40,6 +40,8 @@ NOTION_API_TOKEN="secret_your_integration_token"
 NOTION_API_VERSION="2022-06-28"
 ```
 
+One `NAME=value` per line. The file is read as data, never run: `$NAME` and `$(command)` stay as written.
+
 **To add credentials:**
 
 ```bash
