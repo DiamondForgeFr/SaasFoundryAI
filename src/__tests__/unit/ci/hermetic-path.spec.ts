@@ -73,7 +73,7 @@ describe('a hermetic PATH for the specs (#1128)', () => {
     it('reaches the global CLI when the PATH is the raw host one, which is what the guard catches', async () => {
       const bin = await hostBin()
       await mkdir(join(root, 'project'))
-      await capture(`${bin}${delimiter}/usr/bin${delimiter}/bin`)
+      await capture(`${bin}${delimiter}${hermeticPath('/usr/bin:/bin')}`)
       expect(await calls()).toContain(`${bin}/saasfoundryai agents outcome capture`)
     })
 
@@ -81,7 +81,8 @@ describe('a hermetic PATH for the specs (#1128)', () => {
       const bin = await hostBin()
       await mkdir(join(root, 'project'))
       const path = hermeticPath(`${bin}${delimiter}/usr/bin${delimiter}/bin`)
-      const mirror = path.split(delimiter)[0]
+      // After the `gh` that refuses every call, which comes first (#1556).
+      const mirror = path.split(delimiter)[1]
       expect(mirror).not.toBe(bin)
       expect(existsSync(join(mirror, 'node'))).toBe(true)
       await capture(path)

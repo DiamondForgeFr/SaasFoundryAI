@@ -6,6 +6,102 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et le pr
 
 ## [Non publié]
 
+## [1.6.0] - 2026-12-31
+
+Jira rejoint GitHub Projects parmi les tableaux sur lesquels le workflow tourne. Les idées reçoivent leur propre ticket avant de devenir une spécification, les versions peuvent vivre sur des lignes de
+branches, le projet déclare où tourne sa CI, et le routage des modèles suit la dernière version de chaque famille.
+
+### Ajouts
+
+- **Jira Cloud comme outil de tickets.**
+  - `sf workflow use` associe un projet Jira existant, statuts et types de tickets compris, `verify` contrôle cette association, et les clés de tickets comme `PROJ-12` fonctionnent dans les branches,
+    les commits et les pull requests ([#1575](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1575), [#1576](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1576),
+    [#1577](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1577)).
+  - Les tickets, les sous-tâches, les Epics, les spikes et les tickets de blocage de dépendance sont créés, déplacés et fermés sur Jira avec les mêmes garde-fous que sur GitHub
+    ([#1578](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1578), [#1579](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1579)).
+  - Les versions de livraison sont les « Fix versions » de Jira, et le contrôle des maquettes fonctionne sur Jira ([#1580](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1580)).
+  - `sf workflow use --create-project` crée et configure un projet Jira. Seule une personne devant un terminal peut le lancer ([#1581](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1581)).
+  - Un workflow GitHub facultatif déplace le ticket Jira quand sa pull request est relue puis mergée. L'installation demande d'abord l'accord et dit ce qu'expose le jeton placé dans les secrets du
+    dépôt ([#1582](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1582)). Il est testé sur une simulation de Jira ; aucune vraie pull request n'y est encore passée.
+- **Spikes.** Une idée ouvre un spike, qui garde la trace de sa réflexion. Le spike devient ensuite une spécification, reçoit une réponse, est mis de côté ou abandonné, et peut être retrouvé et repris
+  plus tard. `sf update` apporte les spikes aux projets existants, et un ticket existant peut devenir un spike ([#1528](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1528),
+  [#1529](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1529), [#1530](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1530),
+  [#1531](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1531), [#1532](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1532),
+  [#1533](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1533), [#1588](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1588)).
+- **Lignes de branches.** Des lignes de version, de milestone et de flux : des branches qui vivent plus longtemps qu'un ticket. Les tickets partent de leur ligne et y reviennent, `sf workflow line`
+  crée les lignes, les met à jour, les déplace et les fait atterrir, et une ligne liée à un milestone n'est ni gelée ni publiée tant que ce milestone a des tickets ouverts
+  ([#1431](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1431)).
+  - Les réglages des lignes sont dans le manifeste ; les lignes et leur ordre de publication sont lus dans les branches et les milestones
+    ([#1432](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1432), [#1433](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1433)).
+  - La branche de départ, la cible de la pull request, le suivi de la relecture et le passage en Done suivent la ligne du ticket ([#1434](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1434),
+    [#1435](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1435)).
+  - Le contrôle du milestone, et les commandes qui créent, synchronisent et font atterrir les lignes, ou déplacent un ticket de l'une à l'autre
+    ([#1436](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1436), [#1437](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1437),
+    [#1438](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1438), [#1439](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1439),
+    [#1440](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1440)).
+  - Le travail est reconnu à son contenu : une branche rebasée reste reconnue comme livrée, et `sf status` montre où en est chaque ligne
+    ([#1441](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1441), [#1442](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1442)).
+- **Emplacement de la CI.** Le projet déclare où tourne sa CI, ses contraintes fermes et les machines qu'on lui prête. Le contrôle avant relecture d'une pull request et les fichiers de CI générés
+  suivent cette déclaration, et `sf ci guide` accompagne la mise en place ([#1414](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1414),
+  [#1453](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1453)).
+  - `sf ci placement` enregistre la politique, tenue par les contraintes fermes, et `ci.overflow` dit où les jobs peuvent aller quand cet ordinateur est chargé
+    ([#1415](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1415), [#1416](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1416),
+    [#1456](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1456)).
+  - Le contrôle avant relecture, les étapes d'AI testing et le workflow GitHub de `sf ci generate` découlent de cet emplacement ([#1417](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1417),
+    [#1418](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1418), [#1419](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1419)).
+  - `sf ci machine` analyse une machine prêtée avec l'accord de son propriétaire, enregistre ses engagements et la retire. Ses limites sont vérifiées avant les jobs lourds, et `sf ci report` donne les
+    heures tournées chaque mois ([#1420](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1420), [#1421](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1421),
+    [#1423](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1423), [#1424](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1424)).
+  - Le guide mène de l'absence d'emplacement à une CI qui tourne, en conversation avec l'agent ([#1425](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1425)).
+- **Blocages partagés.** Quand le scan des dépendances bloque plusieurs pull requests, `sf security ticket` trouve ou crée un seul ticket pour l'alerte, sa correction est déléguée aussitôt, et les
+  pull requests bloquées sont réévaluées après le merge ([#1521](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1521)).
+  - Un scan en échec est classé comme propre à la pull request, partagé ou mixte, et un blocage partagé reçoit un seul ticket ([#1522](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1522),
+    [#1523](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1523)).
+  - L'agent dit quelles pull requests la correction débloque, puis le vérifie après le merge ([#1524](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1524),
+    [#1525](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1525)).
+  - La correction monte d'abord la dépendance ; une étude d'applicabilité est enregistrée quand aucune version corrigée n'existe ([#1526](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1526)).
+- Les agents délégués mettent leurs suites complètes de tests en file avec `sf ci queue run` : une seule tourne à la fois, et le hook de garde refuse une suite complète hors de la file
+  ([#1330](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1330), [#1471](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1471)).
+- Le hook de garde refuse le push forcé d'un agent délégué qui réécrit une ligne ([#1473](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1473)).
+- Un banc de mesure pour les contributeurs compare les modèles sur des tickets fixes, à l'appui de la grille de routage ([#934](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/934)).
+- `sf srs apply-update` modifie les références UR, DS et TC d'une FR, et `sf srs resync-story` met à jour la Story d'une FR modifiée
+  ([#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056), [#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)).
+- Les versions candidates sont publiées sur npm sous l'étiquette `next` ([#1401](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1401)).
+- `sf agents kimi-pool install` déclare les alias de modèles Kimi Code des agents par niveau ([#1331](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1331)).
+
+### Changements
+
+- **Le routage des modèles suit la dernière version de chaque famille Claude** au lieu d'une version figée. Le registre et ses statistiques retiennent la version qui a tourné, et une version sans prix
+  connu reçoit une estimation signalée comme telle ([#1515](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1515), [#1516](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1516),
+  [#1517](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1517), [#1518](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1518)).
+- **Nouvelle grille de routage pour Claude Code :** Opus planifie, corrige, relit et construit les fonctionnalités et les tests, Sonnet fait les petites modifications, Haiku explore et rédige. La
+  table des prix contient Claude Opus 5.6 et Sonnet 5.6 ([#1519](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1519), [#1520](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1520)).
+- Un agent délégué arrête ses propres travaux en arrière-plan avant de rendre son verdict ([#1449](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1449)).
+- Les adaptateurs de tableau déclarent ce qu'ils savent faire, et aucun garde-fou n'est sauté parce qu'une commande manque à un adaptateur
+  ([#1503](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1503), [#1513](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1513),
+  [#1543](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1543)).
+- Les worktrees des agents clonent les dépendances installées quand le système de fichiers le permet, au lieu d'un `npm ci` complet
+  ([#1454](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1454)).
+
+### Corrections
+
+- **Sécurité :** les nouveaux projets et les outils de développement de la CLI utilisent les versions corrigées de `js-yaml`, contre un épuisement de la mémoire (GHSA-2xrw-5p2q-h55j,
+  [#1646](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1646)).
+- **Sécurité :** les API générées utilisent `mysql2` 3.25.0 sous Prisma, contre une injection SQL (GHSA-f763-mv98-7rv9, [#1491](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1491)).
+- Le contrôle de publication refuse quand l'outil de tickets ne peut pas être lu ; il laissait passer ([#1619](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1619)).
+- Le contrôle des maquettes refuse le passage en relecture quand les étiquettes du ticket ne peuvent pas être lues ([#1633](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1633)).
+- L'association d'un site Jira en français propose « Tâche » pour les tâches, et dit à quoi sert chaque type ([#1632](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1632)).
+- Le hook de garde lit les commandes coupées par des guillemets ([#1478](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1478)), et `sf agents refresh` remplace l'ancien hook au lieu d'en
+  ajouter un second ([#1486](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1486)).
+- `update-status` accepte un ticket qui a plusieurs pull requests ouvertes ([#1403](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1403)).
+- Le contrôle `CI / Required gate` réessaie après une erreur passagère de l'API GitHub ([#1404](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1404)).
+- Les monorepos générés contiennent un fichier de verrouillage des dépendances ([#1405](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1405)).
+- Le workflow « Sync PR review status » démarre de nouveau ([#1409](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1409)).
+- Les tickets de rédaction et les tâches internes n'ont plus besoin de `--bypass-srs` ([#1455](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1455)), et un ticket `srs:update` peut modifier
+  des pages FR existantes ([#1445](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1445)).
+- `sf ci` nomme les clés du manifeste qu'il ne connaît pas ([#1479](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1479)).
+- Le skill Atlassian montre un site fictif dans ses exemples d'URL ([#1584](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1584)).
+
 ## [1.5.0] - 2026-12-08
 
 Chaque projet reçoit désormais un scan de sécurité des dépendances : il les vérifie contre une politique qui appartient au projet, tourne en CI et écrit un rapport que les outils et les pipelines

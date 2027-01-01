@@ -275,8 +275,8 @@ medium   structured analysis and approved plan
 complex  deep analysis and adversarial review
 ```
 
-Transitions are executed through the configured board adapter. GitHub Projects provides the complete v1 contract; Jira and Linear adapters are experimental. Notion is the complete v1 SRS backend, not
-a full workflow tracker. Start with [Workflow system](/guide/workflow-system).
+Transitions are executed through the configured board adapter. GitHub Projects provides the complete v1 contract; the Jira adapter [covers part of it](/skills/tool-skills#what-works-on-jira-today),
+and the Linear one is experimental. Notion is the complete v1 SRS backend, not a full workflow tracker. Start with [Workflow system](/guide/workflow-system).
 
 ### Skills and integration grammar
 

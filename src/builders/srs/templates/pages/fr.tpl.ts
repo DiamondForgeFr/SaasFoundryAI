@@ -1,8 +1,61 @@
+import { AcChange, formatAcChanges, parseAcChanges, withoutAcChanges } from '../../acceptance-criteria'
+import { showTicket, TicketKeyStyle } from '../../../../workflow/ticket-key'
 import { composeFrTitle } from '../../fr-title-format'
-import { FrItem, FrSpec, isComplexity, PageBlock, PageContent, Priority, SectionUpdate } from '../../types'
-import { FrField, listedCells } from './fr-fields'
+import { NUMBER_STYLE, recordedTicketSource, ticketOfReference } from '../../ticket-refs'
+import { FrItem, FrSpec, isComplexity, PageBlock, PageContent, Priority, SectionAddition, SectionUpdate } from '../../types'
+import { EMPTY_CELL, FrField, listedCells, REFERENCE_COLUMNS, referenceCells, refsCell } from './fr-fields'
 
-const EMPTY_CELL = '—'
+/**
+ * The section an FR page gains when a ticket amends the FR (#1445): one `Changed for #N` line per
+ * amendment. It is created at the end of the page the first time, and it is the evidence the
+ * spawner reads to know that the FR was amended for a ticket.
+ */
+export const FR_CHANGES_HEADING = 'Changes'
+
+/** `Changed for #2964 — Amends FR-X — title (priority) [acceptance criteria: AC-2 replaced]`; `Changed for PROJ-12 — …` in key style. */
+export function frChangeLine(ticket: string, change: string, acChanges: AcChange[] = []): string {
+  const bracket = formatAcChanges(acChanges)
+  // A change the caller already worded with its own bracket is not given a second one
+  const worded = withoutAcChanges(change) !== change.trim()
+  return `Changed for ${showTicket(ticket)} — ${change}${bracket && !worded ? ` ${bracket}` : ''}`
+}
+
+export interface FrChangeRecord {
+  /** The ticket number, without `#`, or the ticket key. */
+  ticket: string
+  /** The change as worded, without its acceptance-criteria bracket. */
+  change: string
+  /** The acceptance criteria the line says were replaced, added or removed. */
+  acChanges: AcChange[]
+  /** The whole line. */
+  line: string
+}
+
+function changeLinePattern(key: TicketKeyStyle): RegExp {
+  return new RegExp(`^Changed for (${recordedTicketSource(key)})\\s+[—–-]\\s+(.+)$`, 's')
+}
+
+/** The line of a record without its `Changed for #N — `, its acceptance-criteria bracket kept. */
+export function changeOfLine(line: string, key: TicketKeyStyle = NUMBER_STYLE): string {
+  return changeLinePattern(key).exec(line)?.[2] ?? line
+}
+
+/** The `Changed for #N` lines of a page's Changes section, in their order; any other line is left out. */
+export function parseFrChangeLines(items: string[], key: TicketKeyStyle = NUMBER_STYLE): FrChangeRecord[] {
+  const pattern = changeLinePattern(key)
+  const records: FrChangeRecord[] = []
+  for (const item of items) {
+    const match = pattern.exec(item.trim())
+    if (!match) continue
+    records.push({ ticket: ticketOfReference(match[1]), change: withoutAcChanges(match[2]), acChanges: parseAcChanges(match[2]), line: item.trim() })
+  }
+  return records
+}
+
+/** What an FR page (or a feature page amended for a ticket) needs to hold the line: the section at the end of the page when it has none. */
+export function frChangeAdditions(line: string): SectionAddition[] {
+  return [{ kind: 'list-items', heading: FR_CHANGES_HEADING, items: [line], createAtEnd: true }]
+}
 
 /** The heading of the first table of an FR page; the reader that amends a page finds it by this text. */
 export const FR_SUMMARY_HEADING = 'Summary'
@@ -25,10 +78,6 @@ const LABELS = {
   validationRules: 'Validation Rules',
   securityRationale: 'Security Rationale'
 } as const
-
-function refsCell(refs?: string[]): string {
-  return refs && refs.length > 0 ? refs.join(', ') : EMPTY_CELL
-}
 
 function priorityCell(priority?: Priority): string {
   return priority ?? EMPTY_CELL
@@ -153,20 +202,23 @@ const FIELD_LABELS: Record<FrField, string> = {
   requestBody: LABELS.requestBody,
   securityRationale: LABELS.securityRationale,
   acceptanceCriteria: LABELS.acceptanceCriteria,
-  validationRules: LABELS.validationRules
+  validationRules: LABELS.validationRules,
+  urRefs: LABELS.urRefs,
+  dsRefs: LABELS.dsRefs,
+  tcRefs: LABELS.tcRefs
 }
 
 /**
  * What an FR page needs to hold the amended `fields` of `fr`, in place (#945): the cells of its
- * Summary table and of its Field/Value table, then — for a new title — its heading and its page
- * title. The cells are addressed under the headings the page has now, so the detail table is
- * amended before its heading is renamed. The values are asserted, not diffed: the page tells
- * which of them it already holds.
+ * Summary table (its requirement, priority and references) and of its Field/Value table, then — for
+ * a new title — its heading and its page title. The cells are addressed under the headings the page
+ * has now, so the detail table is amended before its heading is renamed. The values are asserted,
+ * not diffed: the page tells which of them it already holds.
  */
 export function frPageUpdates(fr: FrItem, fields: readonly FrField[], headings: FrPageHeadings): SectionUpdate[] {
   const updates: SectionUpdate[] = []
 
-  const summary = listedCells(fr, fields)
+  const summary = { ...listedCells(fr, fields), ...referenceCells(fr, fields, REFERENCE_COLUMNS) }
   if (Object.keys(summary).length > 0) updates.push({ kind: 'table-cells', heading: headings.summary, rowKey: fr.id, cells: summary })
 
   const rows = new Map(detailRows(fr).map(([label, value]) => [label, value]))

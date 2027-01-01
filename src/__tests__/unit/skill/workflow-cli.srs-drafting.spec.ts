@@ -1,5 +1,5 @@
 import { execFile } from 'child_process'
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
+import { chmodSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
@@ -11,6 +11,8 @@ const execFileP = promisify(execFile)
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
+// The ticket key grammar, which the CLI loads from the folder next to itself (#1575)
+const CLI_LIB = path.join(path.dirname(CLI), 'lib')
 const BASH = '/bin/bash'
 
 // Builds a sandbox project where:
@@ -111,12 +113,19 @@ echo "srs-cli: $*"
   await mkdir(path.dirname(cli), { recursive: true })
   writeFileSync(cli, readFileSync(CLI))
   chmodSync(cli, 0o755)
+  cpSync(CLI_LIB, path.join(path.dirname(cli), 'lib'), { recursive: true })
 
   // A ticket reaches AI testing with its work pushed (#1104): the sandbox is a checkout on the ticket branch, clean and on origin
   const repo = initPushedRepo(dir)
+  // The move also looks for the ticket's pull request: a gh that knows of none (#1556)
+  const binDir = path.join(dir, 'bin')
+  await mkdir(binDir)
+  writeFileSync(path.join(binDir, 'gh'), `#!/bin/bash\necho '[]'\n`)
+  chmodSync(path.join(binDir, 'gh'), 0o755)
   const env: NodeJS.ProcessEnv = {
     ...sandboxGitEnv(),
-    PWD: dir
+    PWD: dir,
+    PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`
   }
 
   return {
@@ -267,6 +276,28 @@ describe('sf-workflow CLI — SRS drafting lifecycle', () => {
       expect(res.stderr).toContain('no srs:* label')
     })
 
+    // #1445 — the first label listed must not decide which lifecycle a ticket follows
+    it('rejects a ticket that carries several srs:* labels, whichever the label list starts with', async () => {
+      for (const labels of ['srs:drafting\nsrs:update', 'srs:update\nbug\nsrs:drafting', 'srs:new\nsrs:new-ish\nsrs:update']) {
+        const res = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature'], sandbox, { FAKE_LABELS: labels, FAKE_BOARD_STATUS: 'In progress' })
+
+        expect(res.code).toBe(2)
+        expect(res.stderr).toMatch(/several srs:\* labels \(srs:[a-z]+,srs:[a-z]+\)/)
+        expect(res.stderr).toContain('Keep one of them')
+      }
+      expect(readLog(sandbox.srsLogPath)).toEqual([])
+    })
+
+    it('runs for a ticket that carries one srs:* label among others', async () => {
+      const res = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--dry-run'], sandbox, {
+        FAKE_LABELS: 'bug\nsrs:update\nui',
+        FAKE_BOARD_STATUS: 'In progress'
+      })
+
+      expect(res.code).toBe(0)
+      expect(readLog(sandbox.srsLogPath)).toEqual(['spawn --drafting-ticket 42 --amendment --epic https://example.test/feature --dry-run'])
+    })
+
     it('rejects an unknown phase', async () => {
       const res = await runCli(['transition-drafting', '42', 'wibble'], sandbox, { FAKE_LABELS: 'srs:drafting' })
       expect(res.code).toBe(1)
@@ -325,6 +356,7 @@ describe('sf-workflow CLI — SRS drafting lifecycle', () => {
         await mkdir(path.dirname(agentsSrs), { recursive: true })
         writeFileSync(agentsCli, readFileSync(CLI))
         chmodSync(agentsCli, 0o755)
+        cpSync(CLI_LIB, path.join(path.dirname(agentsCli), 'lib'), { recursive: true })
         writeFileSync(agentsSrs, sandbox.srsShim)
         chmodSync(agentsSrs, 0o755)
         writeFileSync(path.join(sandbox.dir, 'spec.json'), '[]')
@@ -397,6 +429,91 @@ describe('sf-workflow CLI — SRS drafting lifecycle', () => {
       expect(res.code).toBe(2)
       expect(res.stderr).toContain('#42 is the drafting ticket, not a delivery parent')
       expect(readLog(sandbox.srsLogPath)).toEqual([])
+    })
+
+    // #1445 — an srs:update ticket amends FRs that already have a Story: one amendment Story, no plan
+    describe('spawning an srs:update ticket', () => {
+      const ENV = { FAKE_LABELS: 'srs:update', FAKE_BOARD_STATUS: 'In progress' }
+
+      it('dispatches to the amendment spawn with no reconciliation plan', async () => {
+        const res = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--version', 'v1 — MVP', '--milestone', 'v1.6.0', '--dry-run'], sandbox, ENV)
+
+        expect(res.code).toBe(0)
+        expect(readLog(sandbox.srsLogPath)).toEqual(['spawn --drafting-ticket 42 --amendment --epic https://example.test/feature --version v1 — MVP --milestone v1.6.0 --dry-run'])
+      })
+
+      it('forwards --fr and --ticket, an open Epic to hang the Story under', async () => {
+        const res = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--fr', 'FR-AEX-014,FR-AEX-015', '--ticket', '99'], sandbox, ENV)
+
+        expect(res.code).toBe(0)
+        expect(readLog(sandbox.srsLogPath)).toEqual(['spawn --drafting-ticket 42 --amendment --epic https://example.test/feature --fr FR-AEX-014,FR-AEX-015 --ticket 99'])
+      })
+
+      it('refuses a reconciliation plan before dispatch: an amendment reconciles nothing', async () => {
+        const res = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--reconciliation-plan', '/tmp/reconcile.json'], sandbox, ENV)
+
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('#42 is an srs:update ticket')
+        expect(res.stderr).toContain('takes no --reconciliation-plan')
+        expect(readLog(sandbox.srsLogPath)).toEqual([])
+      })
+
+      it('requires the feature, and names how to give it', async () => {
+        const res = await runCli(['transition-drafting', '42', 'spawning', '--version', 'v1 — MVP'], sandbox, ENV)
+
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('Spawning requires --epic')
+        expect(res.stderr).toContain('[--fr <FR-A,FR-B>]')
+        expect(readLog(sandbox.srsLogPath)).toEqual([])
+      })
+
+      it('refuses --bypass-reason before dispatch: the Story is always created as spawned-from-srs', async () => {
+        const res = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--bypass-reason', 'because'], sandbox, ENV)
+
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('#42 is an srs:update ticket')
+        expect(res.stderr).toContain('takes no --bypass-reason')
+        expect(readLog(sandbox.srsLogPath)).toEqual([])
+      })
+
+      it('keeps --bypass-reason for the other drafting tickets', async () => {
+        const res = await runCli(
+          ['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--reconciliation-plan', '/tmp/reconcile.json', '--bypass-reason', 'because'],
+          sandbox,
+          { ...ENV, FAKE_LABELS: 'srs:new' }
+        )
+
+        expect(res.code).toBe(0)
+        expect(readLog(sandbox.srsLogPath)[0]).toContain('--bypass-reason because')
+      })
+
+      it('refuses the drafting ticket itself as the Epic to hang the Story under', async () => {
+        const res = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--ticket', '42'], sandbox, ENV)
+
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('#42 is the drafting ticket, not a delivery parent')
+        expect(readLog(sandbox.srsLogPath)).toEqual([])
+      })
+
+      it('leaves srs:new and srs:drafting as they were: --fr is refused and the plan stays required', async () => {
+        for (const label of ['srs:new', 'srs:drafting']) {
+          const withFr = await runCli(
+            ['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature', '--reconciliation-plan', '/tmp/reconcile.json', '--fr', 'FR-AEX-014'],
+            sandbox,
+            {
+              ...ENV,
+              FAKE_LABELS: label
+            }
+          )
+          const noPlan = await runCli(['transition-drafting', '42', 'spawning', '--epic', 'https://example.test/feature'], sandbox, { ...ENV, FAKE_LABELS: label })
+
+          expect(withFr.code).toBe(2)
+          expect(withFr.stderr).toContain(`--fr names the FRs an srs:update ticket amended: #42 carries ${label}`)
+          expect(noPlan.code).toBe(2)
+          expect(noPlan.stderr).toContain('requires --epic and --reconciliation-plan')
+        }
+        expect(readLog(sandbox.srsLogPath)).toEqual([])
+      })
     })
 
     it('human-review is human-only (no srs-cli dispatch)', async () => {

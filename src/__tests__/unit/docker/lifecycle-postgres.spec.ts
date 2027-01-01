@@ -60,6 +60,10 @@ describe('private lifecycle PostgreSQL', () => {
       const isFatal = (line: string) => fatalPatterns.some((pattern) => pattern.test(line))
       expect(isFatal('FATAL:  the database system is starting up')).toBe(false)
       expect(isFatal('FATAL:  terminating connection due to administrator command')).toBe(false)
+      // a normal stop names whatever process was running at that moment (#1510)
+      expect(isFatal('FATAL:  terminating autovacuum process due to administrator command')).toBe(false)
+      expect(isFatal('FATAL:  terminating background worker "parallel worker" due to administrator command')).toBe(false)
+      expect(isFatal('FATAL:  terminating connection because of crash of another server process')).toBe(true)
       expect(isFatal('FATAL:  could not open file "global/pg_filenode.map"')).toBe(true)
       expect(isFatal('PANIC:  could not write to file')).toBe(true)
     } finally {

@@ -1,0 +1,120 @@
+diff --git a/src/builders/srs/templates/pages/epic.tpl.ts b/src/builders/srs/templates/pages/epic.tpl.ts
+index 55551041..1f39b085 100644
+--- a/src/builders/srs/templates/pages/epic.tpl.ts
++++ b/src/builders/srs/templates/pages/epic.tpl.ts
+@@ -64,7 +64,14 @@ export function withTicketRef(line: string, ticket: string): string {
+ 
+ /** The ticket numbers a "What changed" line names with a trailing `(#N)`. */
+ export function ticketRefsOf(line: string): string[] {
+-  return [...line.trim().matchAll(/\(#(\d+)\)/g)].map((match) => match[1])
++  // peeled from the end, so that a `(#N)` followed by more text is the text's and not a mark
++  const refs: string[] = []
++  let rest = line.trim()
++  for (let mark = /\s*\(#(\d+)\)$/.exec(rest); mark; mark = /\s*\(#(\d+)\)$/.exec(rest)) {
++    refs.unshift(mark[1])
++    rest = rest.slice(0, mark.index)
++  }
++  return refs
+ }
+ 
+ /** The change line alone: an amended FR keeps its row in the version's FR table. */
+diff --git a/src/srs/update-fr.ts b/src/srs/update-fr.ts
+index bcd6ead7..58136f56 100644
+--- a/src/srs/update-fr.ts
++++ b/src/srs/update-fr.ts
+@@ -270,25 +270,41 @@ export function mergeList(label: string, current: string[], change: string[] | L
+   if (Array.isArray(change)) return { next: change, warnings: [], edits: [] }
+   const warnings: string[] = []
+   const entries = readAcEntries(current)
+-  const claimed = new Map<number, string>()
+-  const claim = (index: number, by: string): void => {
++  const claimed = new Map<number, 'replace' | 'remove'>()
++  const claim = (index: number, by: 'replace' | 'remove'): void => {
+     const earlier = claimed.get(index)
++    // An entry that is removed is removed once, however many times the patch names it
++    if (earlier === 'remove' && by === 'remove') return
+     if (earlier) throw new RefusedChange(`${label}: entry ${index + 1} is edited twice (${earlier}, then ${by}); one patch edits an entry once`)
+     claimed.set(index, by)
+   }
+ 
++  /** Whether the list already holds what this replacement would write, which is how a patch that went through shows when it is applied again. */
++  const holdsReplacement = (entry: ListReplace): boolean =>
++    entries.some((candidate) => candidate.text.trim() === entry.text || (candidate.labelled && candidate.text.trim() === `${candidate.prefix}${entry.text}`.trim()))
++
+   const replaced = new Map<number, string>()
++  // The entries that the patch addresses by where they stand, which is not where they stand once an entry before them is gone
++  const byPosition: number[] = []
+   for (const entry of change.replace ?? []) {
++    if (entry.match !== undefined && !entries.some((candidate) => candidate.text.trim() === entry.match) && holdsReplacement(entry)) {
++      warnings.push(`${label}: "${shorten(entry.match)}" is already replaced by "${shorten(entry.text)}", so it is left as it is`)
++      continue
++    }
+     const index = entryFor(label, entries, entry)
+     claim(index, 'replace')
+     const old = entries[index]
++    if (entry.index !== undefined || (entry.id !== undefined && !old.labelled)) byPosition.push(index)
++    const given = readAcEntries([entry.text])[0]
++    // A label of its own would turn the entry into another criterion, and the record of the change would name the wrong one
++    if (byId && given.labelled && given.id !== old.id) {
++      throw new RefusedChange(`${label}: the replacement of ${old.id} opens with the label ${given.id}, which would make it another criterion; drop the label, or keep ${old.id}`)
++    }
+     // The label an entry opens with is how it is addressed: a replacement without one keeps it
+-    const keepsLabel = old.labelled && !readAcEntries([entry.text])[0].labelled
+-    replaced.set(index, keepsLabel ? `${old.prefix}${entry.text}` : entry.text)
++    replaced.set(index, old.labelled && !given.labelled ? `${old.prefix}${entry.text}` : entry.text)
+   }
+ 
+   const removed = new Set<number>()
+-  const removedFor: string[] = []
+   for (const item of change.remove ?? []) {
+     if (typeof item === 'string') {
+       const matching = entries.filter((entry) => entry.text.trim() === item)
+@@ -296,7 +312,6 @@ export function mergeList(label: string, current: string[], change: string[] | L
+       for (const entry of matching) {
+         claim(entry.position - 1, 'remove')
+         removed.add(entry.position - 1)
+-        removedFor.push(entry.id)
+       }
+       continue
+     }
+@@ -313,21 +328,32 @@ export function mergeList(label: string, current: string[], change: string[] | L
+     }
+     claim(labelled[0].position - 1, 'remove')
+     removed.add(labelled[0].position - 1)
+-    removedFor.push(labelled[0].id)
+   }
+ 
+-  const next = current.flatMap((text, index) => (removed.has(index) ? [] : [replaced.get(index) ?? text]))
+-  const added: string[] = []
+-  for (const item of change.add ?? []) {
+-    if (!next.some((existing) => existing.trim() === item)) next.push(item)
+-    added.push(item)
++  // Applied again, the patch would find another entry where it addressed this one by its position once an entry before it is gone
++  const firstRemoved = Math.min(...removed)
++  const moved = byPosition.sort((a, b) => a - b).find((index) => index > firstRemoved)
++  if (moved !== undefined) {
++    throw new RefusedChange(
++      `${label}: entry ${moved + 1} is replaced by its position while an entry before it is removed, so its position changes with the patch and applying it again would replace another entry. Replace it by its text ("match"), or in a patch of its own`
++    )
+   }
+ 
++  const kept = current.map((_, index) => index).filter((index) => !removed.has(index))
++  const next = kept.map((index) => replaced.get(index) ?? current[index])
++  // What the list holds when the patch gets to it is not added a second time, and neither is an entry the patch names twice
++  const added = (change.add ?? []).filter((item) => {
++    if (next.some((existing) => existing.trim() === item)) return false
++    next.push(item)
++    return true
++  })
++
+   const edits: AcChange[] = []
+   if (byId) {
+-    for (const index of [...replaced.keys()].sort((a, b) => a - b)) edits.push({ id: entries[index].id, kind: 'replaced' })
+-    for (const index of [...removed].sort((a, b) => a - b)) edits.push({ id: entries[index].id, kind: 'removed', was: entries[index].text.slice(entries[index].prefix.length).trim() })
+     const after = readAcEntries(next)
++    // A replaced entry is named as the list the patch produces numbers it
++    for (const index of [...replaced.keys()].sort((a, b) => a - b)) edits.push({ id: after[kept.indexOf(index)].id, kind: 'replaced' })
++    for (const index of [...removed].sort((a, b) => a - b)) edits.push({ id: entries[index].id, kind: 'removed', was: entries[index].text.slice(entries[index].prefix.length).trim() })
+     for (const item of added) {
+       const entry = after.find((candidate) => candidate.text.trim() === item)
+       if (entry) edits.push({ id: entry.id, kind: 'added' })

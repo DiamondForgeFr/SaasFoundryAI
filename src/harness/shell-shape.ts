@@ -57,8 +57,80 @@ export interface ShapeOptions {
 }
 
 /** Programs that run another program given as their arguments. */
-export const WRAPPERS = new Set(['env', 'sudo', 'doas', 'command', 'exec', 'nohup', 'nice', 'ionice', 'stdbuf', 'setsid', 'timeout', 'xargs', 'builtin', 'caffeinate', 'unbuffer', 'time'])
+export const WRAPPERS = new Set([
+  'env',
+  'sudo',
+  'doas',
+  'command',
+  'exec',
+  'nohup',
+  'nice',
+  'ionice',
+  'stdbuf',
+  'setsid',
+  'timeout',
+  'xargs',
+  'builtin',
+  'caffeinate',
+  'unbuffer',
+  'time',
+  'xcrun',
+  'script',
+  'watch',
+  'arch'
+])
 export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
+
+/** The escapes of an ANSI-C string that stand for one character. */
+const ANSI_C_ESCAPES: Readonly<Record<string, string>> = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' }
+
+/**
+ * The text of an ANSI-C quoted string, `$'…'` (bash, zsh and ksh), read from `from`, the index just after the opening `$'` (#1478). The shell turns
+ * its escapes into characters before it reads the word, so `sf workflow $'\x6c'ine sync` runs `sf workflow line sync`: `\xHH` and `\nnn` (octal) give a
+ * byte, `\uHHHH` and `\UHHHHHHHH` a code point, `\cX` a control character, and `\a \b \e \E \f \n \r \t \v \\ \' \" \?` their character. An escape the
+ * shell does not know stays as it was written, `\x` and `\u` without a digit too. A `\'` does not close the string, and a NUL ends the text the shell
+ * keeps. `end` is the index of the closing quote, or the length of the input when there is none.
+ */
+export function readAnsiCString(input: string, from: number): { text: string; end: number } {
+  let text = ''
+  let ended = false
+  let i = from
+  for (; i < input.length && input[i] !== "'"; i++) {
+    let piece = input[i]
+    if (piece === '\\' && i + 1 < input.length) {
+      const next = input[i + 1]
+      const digits = (pattern: RegExp, length: number): string => pattern.exec(input.slice(i + 2, i + 2 + length))?.[0] ?? ''
+      let code: number | undefined
+      if (next in ANSI_C_ESCAPES) {
+        piece = ANSI_C_ESCAPES[next]
+        i += 1
+      } else if (/[0-7]/.test(next)) {
+        const octal = /^[0-7]{1,3}/.exec(input.slice(i + 1, i + 4))?.[0] ?? next
+        code = parseInt(octal, 8) % 256
+        i += octal.length
+      } else if (next === 'x' || next === 'u' || next === 'U') {
+        const hex = digits(/^[0-9A-Fa-f]+/, next === 'x' ? 2 : next === 'u' ? 4 : 8)
+        if (hex === '') {
+          piece = `\\${next}`
+          i += 1
+        } else {
+          code = parseInt(hex, 16)
+          i += 1 + hex.length
+        }
+      } else if (next === 'c' && i + 2 < input.length) {
+        code = input.charCodeAt(i + 2) % 32
+        i += 2
+      } else {
+        piece = `\\${next}`
+        i += 1
+      }
+      if (code !== undefined) piece = code === 0 ? '' : code > 0x10ffff ? '' : String.fromCodePoint(code)
+      if (code === 0) ended = true
+    }
+    if (!ended) text += piece
+  }
+  return { text, end: i }
+}
 
 // ───────────────────────────────────────────────────────────────────────────
 // Reading a simple command
@@ -70,34 +142,82 @@ const TRANSPARENT = new Set(['!', 'time', 'then', 'do', 'else', 'elif', 'coproc'
 /** The words that open a compound command when they are the program. */
 const COMPOUND_WORDS = new Set(['for', 'while', 'until', 'if', 'case', 'select', 'function', '{'])
 /** Options of a wrapper that take the next word as their value. */
-const WRAPPER_VALUE_FLAGS = new Set(['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '-u', '-g', '-C', '-k', '-c', '-S', '-D'])
+const WRAPPER_VALUE_FLAGS = new Set(['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '-u', '-g', '-C', '-k', '-c', '-S', '-D', '-sdk', '--sdk', '-toolchain', '--toolchain'])
+/** An option of `xargs` that takes the next word, behind others that take none: `xargs -0I % …`. */
+const XARGS_VALUE_CLUSTER = /^-[0oprtx]+[EIJLnPRsS]$/
 const DURATION = /^\d+(\.\d+)?[smhd]?$/
 const WRITE_OPERATORS = new Set(['>', '>>', '>|', '&>', '&>>'])
 const DEVICE = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/
 const MAX_NESTING = 24
+/** `sf ci queue run -- sf ci queue run -- …` is read this many calls deep. */
+const MAX_QUEUE_DEPTH = 4
 
 const basename = (word: string): string => word.slice(word.lastIndexOf('/') + 1)
 
-/** The program of a command and its arguments, behind its leading assignments, `!`/`time` and wrappers (`env`, `timeout 5`, `xargs -I {}`…). */
-function unwrap(words: string[]): { program: string; args: string[] } | undefined {
+/** The options of `sf ci queue run` that take the next word as their value (`--ticket 1471`); `--no-wait` and `--no-reuse` take none. */
+const QUEUE_VALUE_OPTIONS = new Set(['--ticket', '--stage', '--wait'])
+
+/**
+ * The command `sf ci queue run [options] -- <command…>` (#1330) runs, as words, or `undefined` when the words are not that call (an empty list is a queue
+ * call that names no command). The program in front is not read, so `sf`, `saasfoundryai`, `node bin/sf.js` and `npx saasfoundryai` are all it, the same
+ * as for the other rules of the guard: what counts is `ci`, `queue` and `run` side by side. The CLI drops a `--` between them (`sf ci -- queue run`), so
+ * the words are read the same. The command is the words after the first `--` that follows `run`, or from its first operand when there is none: the
+ * options of the queue before it are skipped, the three that take a value with it (#1471).
+ */
+export function queuedInner(words: readonly string[]): string[] | undefined {
+  for (let a = 0; a < words.length; a++) {
+    if (words[a] !== 'ci') continue
+    let b = a + 1
+    while (words[b] === '--') b++
+    if (words[b] !== 'queue') continue
+    let c = b + 1
+    while (words[c] === '--') c++
+    if (words[c] !== 'run') continue
+    for (let i = c + 1; i < words.length; i++) {
+      const word = words[i]
+      if (word === '--') return words.slice(i + 1)
+      if (QUEUE_VALUE_OPTIONS.has(word)) i++
+      else if (!word.startsWith('-')) return words.slice(i)
+    }
+    return []
+  }
+  return undefined
+}
+
+/**
+ * The program of a command and its arguments, behind its leading assignments, `!`/`time` and wrappers (`env`, `timeout 5`, `xargs -I {}`…). The value
+ * of an option of a wrapper is skipped with it (`env -u FOO`, `sudo -u me`, `timeout -s KILL 600`), so a flag that takes none and is followed by the
+ * program (`sudo -E npm test`) hides it: the guard reads the command the other way too (`programOf`). With `throughQueue`, the command that
+ * `sf ci queue run --` starts is the program (#1471): the queue is the way an agent runs a test suite, not a way round the rules that read a program.
+ */
+export function unwrap(words: string[], throughQueue = false, depth = 0): { program: string; args: string[] } | undefined {
   let i = 0
   const skip = (): void => {
     while (i < words.length && (ASSIGNMENT.test(words[i]) || TRANSPARENT.has(words[i]))) i++
   }
   skip()
   while (i < words.length && WRAPPERS.has(basename(words[i]))) {
+    const typescript = basename(words[i]) === 'script'
+    const xargs = basename(words[i]) === 'xargs'
     i++
     while (i < words.length) {
       const word = words[i]
       if (ASSIGNMENT.test(word)) i++
-      else if (WRAPPER_VALUE_FLAGS.has(word)) i += 2
+      // the value of an option is a word, never another option (`sudo -n -u me`: `-n` takes none here); a negative number is a value (`nice -n -5`)
+      else if (WRAPPER_VALUE_FLAGS.has(word) || (xargs && XARGS_VALUE_CLUSTER.test(word))) i += /^-[^\d]/.test(words[i + 1] ?? '') ? 1 : 2
       else if (word.length > 1 && word.startsWith('-')) i++
       else if (DURATION.test(word)) i++
       else break
     }
+    // `script [options] file command…` names the file of its typescript before the command (`script -q /dev/null npm test`)
+    if (typescript && i < words.length) i++
     skip()
   }
-  return i < words.length ? { program: basename(words[i]), args: words.slice(i + 1) } : undefined
+  if (i >= words.length) return undefined
+  const found = { program: basename(words[i]), args: words.slice(i + 1) }
+  if (!throughQueue || depth >= MAX_QUEUE_DEPTH) return found
+  const inner = queuedInner([found.program, ...found.args])
+  return inner && inner.length > 0 ? (unwrap(inner, true, depth + 1) ?? found) : found
 }
 
 interface Interpreter {
@@ -540,11 +660,10 @@ class Lexer {
       } else if (c === '$') {
         const next = s[i + 1]
         if (next === "'") {
-          let j = i + 2
-          for (; j < s.length && s[j] !== "'"; j++) if (s[j] === '\\') j++
-          text += s.slice(i + 2, j)
+          const ansi = readAnsiCString(s, i + 2)
+          text += ansi.text
           quoted = true
-          i = j + 1
+          i = ansi.end + 1
         } else if (next === '(' && s[i + 2] === '(') {
           const end = this.arithmetic(i)
           text += s.slice(i, end)
@@ -797,7 +916,8 @@ class Lexer {
   /** An inline interpreter, and the narrow quoted-heredoc argument a host may leave alone. */
   private inspect(command: Command, piped: boolean): void {
     const words = command.words.map((word) => word.text)
-    const found = unwrap(words)
+    // `sf ci queue run -- bash -c '…'` hands the script to a shell as `bash -c '…'` does (#1471)
+    const found = unwrap(words, true)
     if (found) {
       const construct = inlineScript(found.program, found.args, command.heredocs.length > 0 || command.hereStrings > 0, piped)
       if (construct) this.findings.push({ kind: 'inline-script', construct, at: Math.max(command.start, 0) })
@@ -816,7 +936,10 @@ class Lexer {
     if (!heredoc && !pipeline.some((command) => command.hereStrings > 0)) return
     for (const command of pipeline) {
       const paths = command.redirects.filter((redirect) => WRITE_OPERATORS.has(redirect.operator) && !redirect.descriptor && !DEVICE.test(redirect.target)).map((redirect) => redirect.target)
-      const found = unwrap(command.words.map((word) => word.text))
+      const found = unwrap(
+        command.words.map((word) => word.text),
+        true
+      )
       if (found?.program === 'tee') paths.push(...found.args.filter((argument) => !argument.startsWith('-')))
       if (paths.length) {
         this.findings.push({ kind: 'heredoc-write', construct: `<< > ${paths[0]}`, at: heredoc?.at ?? Math.max(command.start, 0), path: paths[0] })
@@ -856,8 +979,8 @@ class Lexer {
 /** Whitespace squashed for a message: a newline becomes `<newline>`, long text is cut. */
 export function squash(text: string, max = 140): string {
   const flat = text
-    .replace(/\s*\n\s*/g, ' <newline> ')
-    .replace(/[ \t]+/g, ' ')
+    // one pass over each run: `\s*\n\s*` starts again at every space of a run with no newline, and a long one would outlast the time a host gives the hook (#1582)
+    .replace(/\s+/g, (run) => (run.includes('\n') ? ' <newline> ' : run.replace(/[ \t]+/g, ' ')))
     .trim()
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }

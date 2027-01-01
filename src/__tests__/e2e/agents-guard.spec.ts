@@ -45,6 +45,29 @@ describe('compiled sf agents guard', () => {
     expect(decision.permissionDecisionReason).toContain('SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD')
   })
 
+  // #1543 — the routing marker of a ticket creation is refused on both hosts, in the skills directory of the host, and the reason names the entry point
+  it.each([
+    ['claude-code', '.claude/skills'],
+    ['codex', '.agents/skills']
+  ])('prints the deny decision for the routing marker of a ticket creation (%s)', (host, skills) => {
+    const result = guard(host, event(`SF_WORKFLOW_ROUTED=create-ticket ${skills}/sf-tool-github-projects/github-projects-cli.sh create-ticket task T`))
+
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+    const decision = JSON.parse(result.stdout).hookSpecificOutput
+    expect(decision).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' })
+    expect(decision.permissionDecisionReason).toContain('SF_WORKFLOW_ROUTED')
+    expect(decision.permissionDecisionReason).toContain(`${skills}/sf-workflow/workflow-cli.sh create-ticket | create-subtask | create-epic`)
+  })
+
+  it('refuses the routing marker in the argument vector of a shell tool, and the cmd of an exec_command', () => {
+    const vector = guard('codex', event(['bash', '-lc', 'SF_WORKFLOW_ROUTED=create-epic .agents/skills/sf-tool-github-projects/github-projects-cli.sh create-epic T'], {}, 'Bash'))
+    expect(JSON.parse(vector.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+
+    const exec = guard('codex', JSON.stringify({ hook_event_name: 'PreToolUse', cwd: project, tool_name: 'exec_command', tool_input: { cmd: 'env SF_WORKFLOW_ROUTED=create-epic prog' } }))
+    expect(JSON.parse(exec.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+  })
+
   it('prints the same shape for Codex', () => {
     const result = guard('codex', event('SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog'))
 
@@ -84,6 +107,14 @@ describe('compiled sf agents guard', () => {
 
     const exec = guard('codex', JSON.stringify({ hook_event_name: 'PreToolUse', cwd: project, tool_name: 'exec_command', tool_input: { cmd: 'SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog' } }))
     expect(JSON.parse(exec.stdout).hookSpecificOutput.permissionDecision).toBe('deny')
+  })
+
+  // #1581 — on a terminal, `sf workflow use` offers to create a Jira project
+  it('refuses sf workflow use in a call that asks Codex for a terminal, and allows it without one', () => {
+    const exec = (tool_input: object) => guard('codex', JSON.stringify({ hook_event_name: 'PreToolUse', cwd: project, tool_name: 'exec_command', tool_input })).stdout
+    expect(exec({ cmd: 'sf workflow use solo', tty: true })).toContain('on a pseudo-terminal')
+    expect(exec({ cmd: 'sf workflow use solo', tty: false })).toBe('')
+    expect(exec({ cmd: 'sf workflow show', tty: true })).toBe('')
   })
 
   // #1251 — a line that is not one plain command is refused, with the split to make
@@ -129,6 +160,99 @@ describe('compiled sf agents guard', () => {
       const message = 'git commit -m "$(cat <<\'EOF\'\nfix(#1): x\nEOF\n)"'
       expect(guard('claude-code', event(message)).stdout).toBe('')
       expect(JSON.parse(guard('codex', event(message)).stdout).hookSpecificOutput.permissionDecisionReason).toContain('git commit -F <file>')
+    })
+  })
+
+  // #1473 — a delegated agent's push that rewrites a line. The compiled guard reads the lines from the manifest of the project and the branch checked out from the
+  // `.git` entry of the directory, in real checkouts: the commands here are only read, never run, and nothing is pushed anywhere.
+  describe('a push that rewrites a line (#1473)', () => {
+    const OWN = 'feature/1473-guard-line-force-push'
+    let agent: string
+    let onLine: string
+    let detached: string
+
+    beforeEach(async () => {
+      await writeFile(join(project, '.saasfoundry.json'), JSON.stringify({ workflow: { workingBranch: 'main', releaseBranch: 'master', lines: { streams: [{ name: 'skylode', label: 'Skylode' }] } } }))
+      await writeFile(join(project, 'a.txt'), 'a\n')
+      git('add', '.')
+      git('-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'init')
+      agent = join(project, '.claude', 'worktrees', 'agent-a1')
+      onLine = join(project, '.claude', 'worktrees', 'agent-on-line')
+      detached = join(project, '.claude', 'worktrees', 'agent-detached')
+      git('worktree', 'add', '-q', '-b', OWN, agent)
+      git('worktree', 'add', '-q', '-b', 'milestone/1.7.0', onLine)
+      git('worktree', 'add', '-q', '--detach', detached)
+    })
+
+    const asAgent = (host: string, command: string, cwd: string = agent) => guard(host, event(command, { cwd, agent_id: 'agent-a1', agent_type: 'sf-build' }))
+    const decision = (result: ReturnType<typeof guard>) => JSON.parse(result.stdout).hookSpecificOutput as { permissionDecision: string; permissionDecisionReason: string }
+
+    it.each([['claude-code'], ['codex']])('refuses a forced push at a line, names the line command to ask for, and exits 0 (%s)', (host) => {
+      const result = asAgent(host, 'git push --force-with-lease origin HEAD:milestone/1.7.0')
+
+      expect(result.status).toBe(0)
+      expect(result.stderr).toBe('')
+      const refused = decision(result)
+      expect(refused.permissionDecision).toBe('deny')
+      expect(refused.permissionDecisionReason).toContain('Refused by the SaaSFoundry guard hook')
+      expect(refused.permissionDecisionReason).toContain('a delegated agent never rewrites a line on origin')
+      expect(refused.permissionDecisionReason).toContain('`milestone/1.7.0`')
+      expect(refused.permissionDecisionReason).toContain('sf workflow line sync')
+    })
+
+    it('refuses every form of the table, and a deletion names sf workflow line land', () => {
+      for (const command of ['git push -f origin HEAD:milestone/1.7.0', 'git push origin +HEAD:stream/skylode', 'git push --mirror origin', 'git push --delete origin rc-1.7.0']) {
+        expect({ command, decision: decision(asAgent('claude-code', command)).permissionDecision }).toEqual({ command, decision: 'deny' })
+      }
+      expect(decision(asAgent('claude-code', 'git push origin --delete milestone/1.7.0')).permissionDecisionReason).toContain('sf workflow line land')
+    })
+
+    it('reads the working branch of the manifest of the project: it is a line, a branch no command rewrites', () => {
+      const refused = decision(asAgent('claude-code', 'git push --force origin HEAD:main'))
+      expect(refused.permissionDecision).toBe('deny')
+      expect(refused.permissionDecisionReason).toContain('the working branch')
+      expect(refused.permissionDecisionReason).toContain('No command of the harness rewrites or deletes it')
+    })
+
+    it('allows the force-push of the ticket branch of the agent, by name and by the branch checked out', () => {
+      for (const command of [`git push --force-with-lease origin HEAD:${OWN}`, 'git push --force-with-lease', 'git push -f origin HEAD', `git push origin +HEAD:${OWN}`]) {
+        const result = asAgent('claude-code', command)
+        expect({ command, status: result.status, stdout: result.stdout }).toEqual({ command, status: 0, stdout: '' })
+      }
+    })
+
+    it('refuses a forced push with no branch named when the checked-out branch is a line', () => {
+      const refused = decision(asAgent('claude-code', 'git push --force-with-lease', onLine))
+      expect(refused.permissionDecision).toBe('deny')
+      expect(refused.permissionDecisionReason).toContain('`milestone/1.7.0`')
+    })
+
+    it('refuses a forced push with no branch named when the checkout has a detached HEAD, and says to name the branch', () => {
+      const refused = decision(asAgent('claude-code', 'git push --force origin', detached))
+      expect(refused.permissionDecision).toBe('deny')
+      expect(refused.permissionDecisionReason).toContain('Name the branch it pushes.')
+      expect(asAgent('claude-code', `git push --force origin HEAD:${OWN}`, detached).stdout).toBe('')
+    })
+
+    it('reads the checkout a git -C leads to', () => {
+      expect(decision(asAgent('claude-code', `git -C ${onLine} push --force`, agent)).permissionDecision).toBe('deny')
+      expect(asAgent('claude-code', `git -C ${agent} push --force`, onLine).stdout).toBe('')
+    })
+
+    it('leaves the developer and the session alone, in the primary checkout, and a push that only moves a line forward', () => {
+      for (const command of ['git push --force-with-lease origin HEAD:milestone/1.7.0', 'git push --delete origin milestone/1.7.0', 'git push --mirror origin']) {
+        const result = guard('claude-code', event(command))
+        expect({ command, status: result.status, stdout: result.stdout }).toEqual({ command, status: 0, stdout: '' })
+      }
+      expect(asAgent('claude-code', 'git push origin HEAD:milestone/1.7.0').stdout).toBe('')
+      expect(asAgent('claude-code', 'git push --force --dry-run origin HEAD:milestone/1.7.0').stdout).toBe('')
+    })
+
+    it('reads the lines of the project even from a worktree whose manifest names other patterns: the defaults stay', async () => {
+      await writeFile(join(agent, '.saasfoundry.json'), JSON.stringify({ workflow: { workingBranch: 'zzz', branchNaming: { milestone: 'train/{version}', stream: 'team-{name}' } } }))
+      for (const branch of ['milestone/1.7.0', 'stream/skylode', 'train/1.7.0', 'team-skylode', 'main', 'develop']) {
+        expect({ branch, decision: decision(asAgent('claude-code', `git push --force origin HEAD:${branch}`)).permissionDecision }).toEqual({ branch, decision: 'deny' })
+      }
     })
   })
 

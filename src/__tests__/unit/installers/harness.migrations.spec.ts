@@ -56,7 +56,7 @@ describe('harness migration v1 → v2: drop-stack-skills-without-stack', () => {
   it('is the start of the harness chain', () => {
     expect(harnessMigrations.slice(0, 2)).toEqual([dropStackSkillsWithoutStack, dropPerAppClaudeInMonorepo])
     expect(dropStackSkillsWithoutStack).toMatchObject({ from: 1, to: 2 })
-    expect(harnessInstallerMeta).toMatchObject({ currentVersion: 6, migrations: harnessMigrations })
+    expect(harnessInstallerMeta).toMatchObject({ currentVersion: 7, migrations: harnessMigrations })
   })
 
   it('removes the untouched deposit and its mirror, and their fileHashes entries', async () => {
@@ -236,7 +236,7 @@ describe('harness migration v4 → v5: wire-delegation-capture', () => {
   it('follows the CLAUDE.md move and is followed by the dependency security scan (#1384)', () => {
     expect(harnessMigrations[3]).toBe(wireDelegationCapture)
     expect(wireDelegationCapture).toMatchObject({ from: 4, to: 5, name: 'wire-delegation-capture' })
-    expect(harnessMigrations.at(-1)).toMatchObject({ from: wireDelegationCapture.to, name: 'add-dependency-security' })
+    expect(harnessMigrations[4]).toMatchObject({ from: wireDelegationCapture.to, name: 'add-dependency-security' })
     expect(harnessInstallerMeta.currentVersion).toBe(harnessMigrations.at(-1)?.to)
   })
 

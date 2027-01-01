@@ -159,9 +159,13 @@ describe('shared agent instructions', () => {
   })
 
   it('keeps the worktree orchestration contract provider-neutral in shared and adoption instructions', () => {
+    // #1434: the generated region says the base of a ticket is its line, else the working branch, read from the CLI and never named here.
+    // The two bridges keep the text of the released ones (legacy-bridge-instructions.ts), which names the working branch alone.
+    expect(GENERATED_INSTRUCTIONS).toContain('workflow-cli.sh base-branch <ticket>')
+    expect(GENERATED_INSTRUCTIONS).toContain('origin/<base>')
     for (const instructions of [COMMON_INSTRUCTIONS, ADOPTION_COMMON_INSTRUCTIONS]) {
-      expect(instructions).toContain('## Parallel implementation and Git worktrees')
       expect(instructions).toContain('configured working branch')
+      expect(instructions).toContain('## Parallel implementation and Git worktrees')
       expect(instructions).toContain('overlapping file ownership')
       expect(instructions).toContain('Read-only exploration and review may use parallel agents')
       expect(instructions).not.toMatch(/\bdevelop\b/)
@@ -300,15 +304,17 @@ describe('shared agent instructions', () => {
       expect(instructions).toMatch(/Every ticket is built in a worktree of its own, whoever builds it, a trivial change included\./)
       expect(instructions).toMatch(/The primary checkout is shared: agents of several hosts and the developer may work in one folder\./)
       expect(instructions).toMatch(/Never change its branch, which stays on the working branch, and never stash, restore or discard\s+uncommitted changes there that are not yours\./)
-      expect(instructions).toMatch(/`git worktree add <path> -b <branch> origin\/<workingBranch>`/)
+      // the base of the ticket (#1434); the two bridges keep the released text, which names the working branch
+      expect(instructions).toMatch(instructions === GENERATED_INSTRUCTIONS ? /`git worktree add <path> -b <branch> origin\/<base>`/ : /`git worktree add <path> -b <branch> origin\/<workingBranch>`/)
       expect(instructions).toMatch(/refuses `git checkout <branch>`, `git switch` and `git stash` there/)
     }
   })
 
   // #1368: a new worktree holds the tracked files only, so its commit hooks fail (or, under husky 9, do not run)
-  // until its dependencies are installed; the rule reaches every host, the frozen bridges stay as they were.
-  it('tells whoever builds in a new worktree to install its dependencies first', () => {
-    const rule = /A new worktree has no installed dependencies, so the commit hooks fail or do not run there:\s+whoever builds in it installs them first \(`npm ci` in an npm project\)\./
+  // until its dependencies are installed; the rule reaches every host, the frozen bridges stay as they were. #1454: it names the helper
+  // that clones the primary checkout's node_modules when it can, and the `npm ci` it falls back to, instead of a bare `npm ci`.
+  it('tells whoever builds in a new worktree to run sf worktree deps for its dependencies', () => {
+    const rule = /A new worktree has no installed dependencies, so the commit hooks fail or do not run there:\s+whoever builds in it runs `sf worktree deps` \(a clone, else `npm ci`\)\./
     const region = GENERATED_INSTRUCTIONS.slice(GENERATED_INSTRUCTIONS.indexOf('## Parallel implementation and Git worktrees'))
     expect(region).toMatch(rule)
     expect(region.search(rule)).toBeGreaterThan(region.indexOf('git worktree add <path>'))
@@ -824,13 +830,21 @@ describe('AGENTS.md as the authoritative instruction file (#937)', () => {
     expect(CODEX_SOURCE_CLAUDE_BRIDGE).not.toContain('## Reading the project status')
   })
 
+  // #1425 (FR-CIP-010) — every agent reads, at session start, which command prints the guided CI flow: a skill is not installed in every project, and a skill that
+  // is not named `sf-*` does not reach Codex, so the instructions name the command of the CLI, which every installed project has.
+  it('sends every agent to the guided CI flow the CLI prints, with or without a skill', () => {
+    const region = GENERATED_INSTRUCTIONS.replace(/\s+/g, ' ')
+    expect(region).toContain('For the CI (where it runs, a lent machine), follow `sf ci guide`, step by step.')
+    expect(region).not.toContain('ci-flow')
+  })
+
   // #1232 — an agent with an expired token committed `fix(#TBD)` work on unnumbered branches and pushed nothing.
   it('puts the ticket before the code and an unreachable tool in the hands of the developer, in the generated region only', () => {
     expect(GENERATED_INSTRUCTIONS).toContain(TICKET_FIRST_INSTRUCTIONS.trimEnd())
     const flat = TICKET_FIRST_INSTRUCTIONS.replace(/\s+/g, ' ')
     for (const rule of [
       'The ticket exists before the first line of code',
-      'A placeholder such as `#TBD` or `#XXX`, or a branch without the ticket number, is no ticket',
+      'A placeholder such as `#TBD` or `#XXX`, or a branch that names no ticket, is no ticket',
       'When the ticket tool or the remote is unreachable',
       'Report the blocker to the developer first',
       'propose temporary alternatives',

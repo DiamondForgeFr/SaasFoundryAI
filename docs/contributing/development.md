@@ -180,7 +180,7 @@ Backlog → In progress → AI testing → In review → Done
 - Read `.claude/skills/sf-workflow/statuses/<N>-<name>.md` before any transition — the file lists the steps and the exit conditions.
 - Use the workflow CLI: `.claude/skills/sf-workflow/workflow-cli.sh update-status <ticket> <status> --reason "..."`. Don't drag cards in the GitHub Projects UI manually — the CLI runs the guards (PR
   existence, complexity label, parent-status mirror, …) the UI doesn't know about.
-- Child tickets are native GitHub sub-issues, not checkboxes. Create them via `.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-subtask`.
+- Child tickets are native GitHub sub-issues, not checkboxes. Create them via `.claude/skills/sf-workflow/workflow-cli.sh create-subtask`.
 - Normal children own a branch and PR. A bundled child is one atomic commit on its delivery parent's branch, carries `nature:bundled-pr`, and may go AI Testing → Done after validation — see
   `.claude/skills/sf-workflow/SKILL.md` "Nature axis".
 
@@ -203,6 +203,18 @@ These flows are documented in dedicated reference docs because they have their o
   `npm run skill:check`; the plan-only agent replay that compares an agent's behaviour before and after is described in
   [`tests/skill-check/README.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/tests/skill-check/README.md).
 
+### Scaffold lockfiles
+
+`sf new` installs every generated project from a lockfile shipped in `scaffolds/overlays/`: `multirepo/api/` and `multirepo/web/` for a multirepo, `monorepo/root/package-lock.json` for a monorepo. A
+change that moves a dependency in a template `package.json` refreshes the matching lock in the same commit, under Node 24.19.0 and npm 11 (the generated projects' runtime):
+
+- **multirepo**: in the overlay directory, `npm install --package-lock-only`, then `npm ci --dry-run`;
+- **monorepo**: `npm run locks:monorepo`. Its workspaces are spread over three overlays and named with `{{PROJECT_NAME}}`, so the script renders a monorepo with every dependency-adding module on,
+  resolves the lock there and writes it back. `-- --update <package>...` is the targeted update for an advisory, `-- --regenerate` the full resolution of a dependency-upgrade ticket.
+
+`src/__tests__/unit/scaffold-lockfiles.spec.ts` and `src/__tests__/integration/builders/monorepo-lockfile.spec.ts` fail when a lock no longer matches the generated `package.json` files. The pins, the
+overrides and the advisory floors are described in [`.claude/docs/embedded-dependencies.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/embedded-dependencies.md).
+
 ## Releasing
 
 Releases run from `master`. RC Git hooks validate state but never mutate commits or create tags:
@@ -210,14 +222,17 @@ Releases run from `master`. RC Git hooks validate state but never mutate commits
 1. From `develop`, branch `rc-X.Y.Z` (e.g. `rc-2.0.0`). Move the release ticket to **In progress** here, to **AI testing** once the branch is pushed and to **In review** once its PR is ready, all
    before the merge deletes the branch (see [A release ticket](/workflow/github-integration#a-release-ticket)).
 2. Before the first push, run `npm version X.Y.Z --no-git-tag-version`, update the changelog, and commit both with the release ticket scope.
-3. Push the RC branch and open its PR to `master`. The branch version must match `X.Y.Z`, and the full Docker matrix must pass.
+3. Push the RC branch and open its PR to `master`. The branch version must be `X.Y.Z` (a release candidate `X.Y.Z-N` is cut on the same branch, see [Release candidates](#release-candidates)), and the
+   full Docker matrix must pass.
 4. Merge with a merge commit, update the local `master`, verify its exact commit and package contents, then create and push the annotated `vX.Y.Z` tag.
 5. Pushing the tag starts **Publish stable package** (`.github/workflows/publish-stable.yml`):
 
    - The workflow waits for the tag's own Tests run (the exhaustive lane) and stops unless it succeeds.
    - It then requests the `npm-production` deployment. Approve it in the run page.
-   - It verifies the tag, the version, that the version is not on npm yet, the changelog section and the package boundary.
-   - It runs `npm publish --provenance --access public --tag latest`, then creates the GitHub Release from the `## [X.Y.Z]` section of `docs/changelog.md`.
+   - It reads the channel from the tag alone: `vX.Y.Z` publishes under `latest`, `vX.Y.Z-N` under `next`, and any other tag is refused.
+   - It verifies the tag, that the tagged commit is on the release branch (a candidate: on its `rc-X.Y.Z`), the version, that the version is not on npm yet, the changelog section and the package
+     boundary.
+   - It runs `npm publish --provenance --access public` under that dist-tag, then creates the GitHub Release from the `## [X.Y.Z]` section of `docs/changelog.md`.
 
    A failed run can be retried with `gh workflow run publish-stable.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
 
@@ -234,12 +249,33 @@ npmjs.com, done once for the package:
   - environment `npm-production`.
 - Under **Publishing access**, choose **Require two-factor authentication and disallow tokens**.
 
-The `npm-production` environment requires a maintainer review and deploys only from `v*` tags. Never push a stable tag before the RC pull request is merged into `master`.
+The `npm-production` environment requires a maintainer review and deploys only from `v*` tags, which covers `vX.Y.Z-N`. Two rules for the tag you push: a **public** `vX.Y.Z` tag goes on the merge
+commit in `master`, never before the RC pull request is merged; a **candidate** `vX.Y.Z-N` tag goes on its `rc-X.Y.Z` branch, never anywhere else.
 
 The v1 release also has divergent legacy `master` history. Its RC branch must first record that history with `git merge -s ours --no-ff origin/master`; see release ticket #488 for the verified
 commands. Do not use `-X ours`, which can retain non-conflicting stale files.
 
 For the v1.0 / v2.0 acceptance rubric, see [`.claude/docs/release-objectives.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/release-objectives.md).
+
+### Release candidates
+
+A release candidate is published to npm under the `next` dist-tag, so that a project can move onto it with the usual upgrade path (see
+[Follow release candidates](/guide/updating-projects#follow-release-candidates-the-next-channel)) before the public release. `latest` never moves. The first candidate of the 1.6.0 line is `v1.6.0-1`.
+
+1. On `rc-X.Y.Z`, write the version `X.Y.Z-N` (`N` counts from 1, with no leading zero: `npm version X.Y.Z-1 --no-git-tag-version`) and the `## [X.Y.Z-N]` section of both changelogs, and commit them.
+   The pre-push hook accepts `X.Y.Z-N` on `rc-X.Y.Z`, in addition to `X.Y.Z`, and refuses a version whose tag already exists: bump `N` for each new candidate.
+2. Push the branch, then create and push the annotated `vX.Y.Z-N` tag on it. The release steps of `.molten/project.json` do both.
+3. The tag starts the same **Publish stable package** workflow, with the same wait for the tag's Tests run, the same `npm-production` approval and the same provenance. It publishes under `next`, then
+   creates a GitHub prerelease that is not the latest release.
+4. Check the result with `npm run publish:check`: `next` names the candidate and `latest` has not moved.
+
+Three layers keep a candidate off `latest`: the workflow derives the dist-tag from the tag alone, with no input to choose it; the `prepublishOnly` guard refuses a prerelease version under any dist-tag
+but `next`, and a public version under any but `latest`; and the tagged commit must be on `origin/rc-X.Y.Z` (a public tag: on the release branch). The retry of a failed run is the same command as
+above with the candidate tag, and only while `rc-X.Y.Z` still exists on `origin`: once the branch is merged and deleted, publish the next candidate instead.
+
+The trusted publisher entry stays bound to `publish-stable.yml`, so one workflow serves both channels and no second entry is needed. A candidate is not gated by the
+[milestone gate](/guide/workflow-system#the-milestone-gate), which gates the release pull request, so the public release only. After the public release, `next` stays on the last candidate:
+`npm dist-tag` cannot run from the workflow without a stored token, and `sf status` tells a project that follows `next` that the public release is out.
 
 ## Reporting bugs and proposing features
 
@@ -252,6 +288,7 @@ For the v1.0 / v2.0 acceptance rubric, see [`.claude/docs/release-objectives.md`
 - [`AGENTS.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/AGENTS.md) — the agents' session prompt; mirrors most of this page in operational form
 - [Workflow skill](/skills/core-skills) — full reference for the workflow CLI and status transitions
 - [Module system](/guide/module-system) — user-facing view (what modules are and how to add them to a project)
+- [Model replay bench](/contributing/model-bench) — the maintainer tool that measures models on real fixed tickets of this repository (`npm run bench`)
 - [Architecture: modules](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-modules.md) — internal reference for adding new modules
 - [Architecture: skills](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-skills.md) — internal reference for adding new skills, and the writing standard for
   agent-facing documents
@@ -268,6 +305,10 @@ a notice, on the click as on the merge, and the ticket does not move. Configure 
 default Actions token cannot access Projects; see
 [GitHub's Projects automation documentation](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/automating-projects-using-actions).
 
-The listener must first be merged into the repository default branch. It never runs code from the PR head. It supports same-repository PRs, requires the native closing-issue link to agree with the
-configured branch ticket, and preserves all status guards. Missing credentials or linkage fails visibly; rerun after correcting configuration. Use the CLI manually for fork PRs or clicks made before
-installation. Existing custom listeners are preserved during skill installation.
+The listener must first be merged into the repository default branch. It runs on `pull_request`, not `pull_request_target`: since 2026-12-02 GitHub blocks `pull_request_target` in public repositories
+unless an Actions policy allows it, and every run of the earlier listener failed at startup ([#1409](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1409)). It runs the workflow and the CLI of
+the PR branch merged into its target (once merged, the commit the target received), for branches of this repository only: write access is the trust boundary, and no Actions policy is needed. A PR with
+a merge conflict runs no listener until the conflict is resolved. It requires the native closing-issue link to agree with the configured branch ticket, and preserves all status guards. Missing
+credentials or linkage fails visibly; rerun after correcting configuration. Use the CLI manually for fork PRs or clicks made before installation; Dependabot PRs are skipped, since they get no
+`SF_PROJECTS_TOKEN` and name no ticket. Existing custom listeners are preserved during skill installation; `sf update` moves an unedited earlier listener to `pull_request` and proposes the new one
+beside an edited one as `pr-review-sync.yml.saasfoundry.new`.

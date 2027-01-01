@@ -6,6 +6,7 @@ const ROOT = resolve(__dirname, '../../../..')
 /** Workflow templates the CLI deposits into generated projects. */
 const GENERATED_WORKFLOWS = [
   'scaffolds/skills-templates/workflow/github/pr-review-sync.yml',
+  'scaffolds/skills-templates/workflow/github/pr-review-sync.jira.yml',
   'scaffolds/shared/validation/test.workflow.yml',
   'scaffolds/shared/security/dependency-security.workflow.yml',
   'scaffolds/blueprints/api/.github/workflows/deployment.yml',

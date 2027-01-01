@@ -5,7 +5,9 @@ import { dirname, join } from 'path'
 
 import inquirer from 'inquirer'
 
+import { defaultCiBlock } from '../../../ci/placement'
 import { DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_WORKFLOW_FILE } from '../../../installers/dependency-security'
+import { targetManifestVersion } from '../../../migrations/manifest/registry'
 import { harnessScanDeclaration } from '../../../security/scan-declaration'
 import { SaaSFoundryManifest, manifestSchemaUrl } from '../../../types'
 import type { UpdateDryRunReport } from '../../../commands/update.options'
@@ -74,7 +76,7 @@ describe('updateCommand — one dependency scan per project (#1387)', () => {
     const report = await installHarness({ targetPath: projectDir, projectName: 'acme', version: cliVersion, security: manifest.security })
     const record: SaaSFoundryManifest = {
       $schema: manifestSchemaUrl,
-      manifestVersion: 4,
+      manifestVersion: targetManifestVersion(),
       version: cliVersion,
       generatedAt: new Date().toISOString(),
       structure: 'cli',
@@ -83,6 +85,8 @@ describe('updateCommand — one dependency scan per project (#1387)', () => {
       language: { srs: 'en', tickets: 'en', codeComments: 'en' },
       modules: { harness: { version, managed: true } },
       fileHashes: { ...(await computeHarnessFileHashes(projectDir)), ...report?.fileHashes },
+      // a project as `sf new` leaves it: at the current manifest version, with the placement of the CI it records (#1415)
+      ci: defaultCiBlock(),
       ...manifest
     }
     await writeFile(path('.saasfoundry.json'), JSON.stringify(record, null, 2))

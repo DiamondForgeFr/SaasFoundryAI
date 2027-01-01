@@ -4,17 +4,16 @@ The workflow guards refuse a transition or a command when an entry condition, an
 always to supply what is missing (label the ticket, open the PR, wait for the merge, run the local CI). An escape hatch exists for the narrow case where the guard is wrong or cannot be satisfied, and
 it must leave a trace a reviewer can find.
 
-This file lists every hatch the workflow scripts accept, what each one switches off, when using it is legitimate, when it is not, and what record to leave.
+Every hatch the workflow scripts accept: what it switches off, when it is legitimate, when it is not, and what record to leave.
 
 ## Ground rules
 
 1. **Fix the condition first.** Every guard message says how. If the fix takes minutes, do it instead of bypassing.
 2. **An agent never sets a hatch on its own, and a hook enforces it.** It stops, reports the refused transition and the guard message, and asks the developer. A `PreToolUse` hook refuses the Bash call
    of an agent that sets a hatch, passes `--skip-local-ci` or labels the nature of its own ticket, and the scripts refuse the same inside the worktree of a delegated agent (see "Who applies a hatch,
-   and the guard hook"). The developer's explicit instruction is what authorizes a hatch, and the developer is who applies it.
-3. **Scope it to one command, and let the developer run it.** The variable is set inline for the single command that needs it, never with `export` and never in a shell profile or a CI job. In Claude
-   Code the developer types the command in the session with a leading `!`, from the primary checkout: it runs directly, without going through the agent's Bash tool and its hook, and its output joins
-   the conversation. On any host the developer's own terminal does the same:
+   and the guard hook"). The developer's explicit instruction authorizes a hatch, and the developer applies it.
+3. **Scope it to one command, and let the developer run it.** The variable is set inline for that command, never with `export`, in a shell profile or in a CI job. The developer types it from the
+   primary checkout, in Claude Code with a leading `!`, on any host in their own terminal ("How the developer applies a hatch"):
 
    ```bash
    ! SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1 SF_WORKFLOW_BYPASS_REASON="hotfix a1b2c3d pushed directly" \
@@ -22,8 +21,8 @@ This file lists every hatch the workflow scripts accept, what each one switches 
    ```
 
 4. **The environment hatches announce themselves.** When `update-status` finds a `SF_WORKFLOW_BYPASS_*` variable set to `1`, it prints a warning naming it and posts a ticket comment listing the
-   variables and `SF_WORKFLOW_BYPASS_REASON` (or "no reason given"). That comment is the minimum; complete it with the evidence (template below) and, when a pull request exists, one line in its body.
-   If the comment cannot be posted, the warning says so and the transition goes on: record it by hand.
+   variables and `SF_WORKFLOW_BYPASS_REASON` (or "no reason given"). That comment is the minimum: complete it ("Record to leave"). If it cannot be posted, the warning says so and the transition goes
+   on: record it by hand.
 5. **Value is exactly `1`.** `SF_WORKFLOW_BYPASS_*` variables are honored only when set to `1`.
 6. **Never bypass the CLI itself.** Editing the board by hand, or calling `gh project item-edit` or a raw GraphQL mutation, is not a hatch: it skips every guard at once and leaves no trace. A rejected
    transition is never fixed that way.
@@ -35,30 +34,29 @@ refusal exits with code `2`.
 
 ## Quick reference
 
-| Hatch                                       | Switches off                                                        | Applies to                                                                                 |
-| ------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `SF_WORKFLOW_BYPASS_SRS_GUARD=1`            | SRS drafting guard (`srs:*` tickets stay off the code path)         | `update-status` to AI testing, Human testing, In review                                    |
-| `SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1`     | Complexity label required                                           | `update-status` to any status except Backlog                                               |
-| `SF_WORKFLOW_BYPASS_NATURE_GUARD=1`         | Nature axis (Human testing / In review routing)                     | `update-status` from AI testing to In review or Done                                       |
-| `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1`      | A `ui` ticket needs a recorded mockup validation before review      | `update-status` to In review (Solo); to Human testing or In review (Team)                  |
-| `SF_WORKFLOW_BYPASS_CHILDREN_GUARD=1`       | Parent Done requires every native child Done                        | `update-status` to Done                                                                    |
-| `SF_WORKFLOW_BYPASS_BUNDLED_PARENT_GUARD=1` | Bundled-PR child must have a verified, non-Epic native parent       | `update-status` to Done for `nature:bundled-pr` tickets                                    |
-| `SF_WORKFLOW_BYPASS_PUSHED_GUARD=1`         | Ticket work committed and pushed to origin                          | `update-status` to AI testing                                                              |
-| `SF_WORKFLOW_BYPASS_PR_EXISTENCE_GUARD=1`   | Matching open PR (draft or ready) required                          | `update-status` to Human testing or In review                                              |
-| `SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1`      | Verified merged PR required                                         | `update-status` to Done                                                                    |
-| `SF_WORKFLOW_BYPASS_BRANCH_GUARD=1`         | A branch the workflow does not name                                 | the `pre-commit` and `pre-push` git hooks                                                  |
-| `--bypass-srs <reason>`                     | Rule 8: a ticket of no exempt kind comes from a drafted SRS page    | `create-ticket`, `create-subtask`, `create-epic`                                           |
-| `--bypass-reason <text>`                    | Sets the `--bypass-srs` reason the SRS spawner passes (not a guard) | `srs-cli.sh spawn`, `transition-drafting <t> spawning`                                     |
-| `--skip-local-ci "<reason>"`                | Local CI statuses green on the head commit                          | `create-pr` (not draft), `ready-pr`, `local-ci-gate`, and `update-status` to Human testing |
-| `SF_CACHE_BUST=1`                           | Nothing: refetches the cached board schema                          | any `github-projects-cli.sh` command that reads the board                                  |
-| `SF_DISABLE_SRS_HOOK=1`                     | Nothing: silences the SRS intent-detector reminder                  | the `UserPromptSubmit` hook of the `sf-srs` skill                                          |
+| Hatch                                       | Switches off                                                     | Applies to                                                                                 |
+| ------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `SF_WORKFLOW_BYPASS_SRS_GUARD=1`            | SRS drafting guard (`srs:*` tickets stay off the code path)      | `update-status` to AI testing, Human testing, In review                                    |
+| `SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1`     | Complexity label required                                        | `update-status` to any status except Backlog                                               |
+| `SF_WORKFLOW_BYPASS_NATURE_GUARD=1`         | Nature axis (Human testing / In review routing)                  | `update-status` from AI testing to In review or Done                                       |
+| `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1`      | A `ui` ticket needs a recorded mockup validation before review   | `update-status` to In review (Solo); to Human testing or In review (Team)                  |
+| `SF_WORKFLOW_BYPASS_CHILDREN_GUARD=1`       | Parent Done requires every native child Done                     | `update-status` to Done                                                                    |
+| `SF_WORKFLOW_BYPASS_BUNDLED_PARENT_GUARD=1` | Bundled-PR child must have a verified, non-Epic native parent    | `update-status` to Done for `nature:bundled-pr` tickets                                    |
+| `SF_WORKFLOW_BYPASS_PUSHED_GUARD=1`         | Ticket work committed and pushed to origin                       | `update-status` to AI testing                                                              |
+| `SF_WORKFLOW_BYPASS_PR_EXISTENCE_GUARD=1`   | Matching open PR (draft or ready) required                       | `update-status` to Human testing or In review                                              |
+| `SF_WORKFLOW_BYPASS_PR_MERGED_GUARD=1`      | Verified merged PR required                                      | `update-status` to Done                                                                    |
+| `SF_WORKFLOW_BYPASS_BRANCH_GUARD=1`         | A branch the workflow does not name                              | the `pre-commit` and `pre-push` git hooks                                                  |
+| `--bypass-srs <reason>`                     | Rule 8: a ticket of no exempt kind comes from a drafted SRS page | `create-ticket`, `create-subtask`, `create-epic`                                           |
+| `--bypass-reason <text>`                    | Sets the `--bypass-srs` reason of the SRS spawner (not a guard)  | `srs-cli.sh spawn`, `transition-drafting <t> spawning`                                     |
+| `--skip-local-ci "<reason>"`                | Local CI statuses green on the head commit                       | `create-pr` (not draft), `ready-pr`, `local-ci-gate`, and `update-status` to Human testing |
+| `SF_CACHE_BUST=1`                           | Nothing: refetches the cached board schema                       | any `github-projects-cli.sh` command that reads the board                                  |
+| `SF_DISABLE_SRS_HOOK=1`                     | Nothing: silences the SRS intent-detector reminder               | the `UserPromptSubmit` hook of the `sf-srs` skill                                          |
 
 The Epic derived-status guard (an aggregate Epic cannot enter AI testing, Human testing or In review) has no hatch: an Epic's status is derived from its children, there is nothing to skip.
 
 ## Record to leave
 
-`update-status` posts a short comment for every `SF_WORKFLOW_BYPASS_*` variable it honours, and `--bypass-srs` / `--skip-local-ci` record their reason. For every hatch that switches a guard off,
-complete that record with a ticket comment before or right after the command:
+For every hatch that switches a guard off, complete the automatic comment or recorded reason with a ticket comment before or right after the command:
 
 ```text
 Escape hatch used: <hatch> on #<ticket> -> <target status or command>
@@ -80,20 +78,21 @@ agent what is missing and what to run next. It does not tell it how to get past 
 A `PreToolUse` hook runs before each Bash call (and each PowerShell call on Claude Code) and asks `sf agents guard` whether the command is one of these. The hook is part of the harness: `sf new`,
 `sf update` and `sf agents refresh` write it into `.claude/settings.json` (Claude Code) and `.codex/hooks.json` (Codex). It refuses for everyone, the main session as well as a delegated agent:
 
-| The call          | What is refused                                                                                                                                                                                        |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A bypass variable | A `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`, `declare -x`, `env`, `bash -c '…'` or `eval`. The reason variable alone, and the name as a plain argument, are not refused |
-| The local CI skip | `--skip-local-ci` given to `workflow-cli.sh` or `github-projects-cli.sh`                                                                                                                               |
-| A nature label    | `nature:internal` or `nature:bundled-pr` put on a ticket with `gh issue edit` or `gh api`. Removing `nature:user-facing`, and reading labels, are allowed                                              |
+| The call          | What is refused                                                                                                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A bypass variable | A `SF_WORKFLOW_BYPASS_<X>=…` assignment in front of a command, in `export`, `declare -x`, `env`, `bash -c '…'` or `eval`. The reason variable alone and the name as an argument are allowed |
+| The local CI skip | `--skip-local-ci` given to `workflow-cli.sh` or `github-projects-cli.sh`                                                                                                                    |
+| A nature label    | `nature:internal` or `nature:bundled-pr` put on a ticket with `gh issue edit` or `gh api`. Removing `nature:user-facing`, and reading labels, are allowed                                   |
+| The creation mark | A `SF_WORKFLOW_ROUTED=…` assignment, in the same places as a bypass variable (a script file is not read): `workflow-cli.sh` sets it for the board script, nobody else does                  |
 
 and, only for a **delegated agent** (an `agent_id` in the tool event, or a working directory, `cd` or `git -C` under `.claude/worktrees/` or `.codex/worktrees/`):
 
-| The call                    | What is refused                                                              |
-| --------------------------- | ---------------------------------------------------------------------------- |
-| The delegation consent      | `sf agents delegation allow`, `decline` or `clear`                           |
-| A pull request marked ready | `ready-pr` of either script, and `gh pr ready` (`--undo` is allowed)         |
-| A merge                     | `gh pr merge`, and `gh api …/pulls/<n>/merge`                                |
-| A nature at creation        | `github-projects-cli.sh create-ticket … --nature internal` (or `bundled-pr`) |
+| The call                    | What is refused                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------- |
+| The delegation consent      | `sf agents delegation allow`, `decline` or `clear`                              |
+| A pull request marked ready | `ready-pr` of any of the three scripts, and `gh pr ready` (`--undo` is allowed) |
+| A merge                     | `gh pr merge`, and `gh api …/pulls/<n>/merge`                                   |
+| A nature at creation        | `create-ticket … --nature internal` (or `bundled-pr`), through either script    |
 
 The same calls from the primary checkout are allowed: the session and the developer run them. Every refusal says why and what to do instead (stop, report, ask the developer).
 
@@ -103,14 +102,14 @@ The same hook also reads the shape of the line, after the rules above. This is n
 chained, substituted or scripted line before it runs, so it stops for a permission on every such call, even when each command in it is allowed. The hook refuses it (on Claude Code for the Bash tool
 only, a PowerShell line has other quoting) and the refusal names the construct and the split to make:
 
-| The call                  | What is refused                                                                                                                   | What to do instead                                                                    |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| A chain                   | `a && b`, `a; b`, `a \|\| b`, two lines in one call (`cd dir && cmd` included)                                                    | One command per call, in order; no `cd`, give the directory to the command (`git -C`) |
-| A substitution            | `$(…)`, backticks, `<(…)` and `>(…)`, also inside double quotes and in an unquoted heredoc body                                   | Run the inner command in its own call, then use its output in the next                |
-| A loop or a group         | `for`, `while`, `until`, `if`, `case`, `{ …; }`, `( … )`, a function                                                              | One call per item, or one command that takes every item                               |
-| A background job          | a trailing or middle `&`                                                                                                          | The host's background option (`run_in_background` on Claude Code)                     |
-| An inline script          | `node -e`, `python3 -c`, `python3 - <<EOF`, `bash -c`, `eval`, a script piped into a shell, also behind `env`, `timeout`, `xargs` | Write the script to a scratch file with the Write tool, then run the file             |
-| A file written by heredoc | `cat <<EOF > path`, `tee path <<EOF`                                                                                              | The Write and Edit tools                                                              |
+| The call                  | What is refused                                                                                                      | What to do instead                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| A chain                   | `a && b`, `a; b`, `a \|\| b`, two lines in one call (`cd dir && cmd` included)                                       | One command per call, in order; no `cd`, give the directory to the command (`git -C`) |
+| A substitution            | `$(…)`, backticks, `<(…)` and `>(…)`, also inside double quotes and in an unquoted heredoc body                      | Run the inner command in its own call, then use its output in the next                |
+| A loop or a group         | `for`, `while`, `until`, `if`, `case`, `{ …; }`, `( … )`, a function                                                 | One call per item, or one command that takes every item                               |
+| A background job          | a trailing or middle `&`                                                                                             | The host's background option (`run_in_background` on Claude Code)                     |
+| An inline script          | `node -e`, `python3 -c`, `python3 - <<EOF`, `bash -c`, `eval`, a piped script, also behind `env`, `timeout`, `xargs` | Write the script to a scratch file with the Write tool, then run the file             |
+| A file written by heredoc | `cat <<EOF > path`, `tee path <<EOF`                                                                                 | The Write and Edit tools                                                              |
 
 A pipe, a redirection (`2>&1`, `> file`), a separator inside quotes, a heredoc fed to a program that only reads it (`git commit -F - <<'EOF'`) and a script file with flags after it are not refused. On
 Claude Code, `git commit -m "$(cat <<'EOF' … EOF)"` and `gh pr create --body "$(cat <<'EOF' … EOF)"`, with a single-quoted delimiter and nothing else in the substitution, are not refused either:
@@ -158,7 +157,7 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 ### Complexity guard: `SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD`
 
 - **Protects:** every ticket carries a `complexity: bug | low | medium | complex` label before it leaves Backlog, because the adaptive workflow (analysis depth, plan approval, review) keys off it.
-  Epics and `srs:*` tickets are exempt without any hatch.
+  Epics, spikes and `srs:*` tickets are exempt without any hatch.
 - **Applies to:** `update-status` to any status except Backlog. Fails open when the labels cannot be read.
 - **Legitimate:** the label genuinely cannot be written (for example the repository label is missing and you lack permission to create it) and the ticket must move today. Add the label afterwards.
 - **Illegitimate:** avoiding the complexity decision. `detect-complexity <ticket>` suggests a level and `retag <ticket> <level>` persists it in seconds.
@@ -177,11 +176,11 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 ### UI mockup guard: `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD`
 
 - **Protects:** a ticket that changes the user interface carries the `ui` label (`create-ticket --ui`, `create-subtask --ui`, `set-ui`), and reaches the developer's review only once the validation of
-  its mockup is recorded on it: the mockup's link or path, who approved it and when, or the visuals the developer supplied themselves (their own mockup, an exact target screenshot). The record is a
-  ticket comment written by `record-ui-validation` and read back by the guard (`get-ui-validation`). A ticket without the `ui` label is not read any further. The marker is not a nature label: the
-  session sets it, and so does the developer.
-- **Applies to:** `update-status <ticket> "In review"` under Solo; `"Human testing"`, and `"In review"` for a ticket that skips it, on a workflow that declares Human testing. Fails open when the
-  labels cannot be read (offline, auth); fails closed when the ticket carries the label and its comments cannot be read, because "no record" must never be read from a failure.
+  its mockup is recorded on it: the mockup's link or path, who approved it and when, or the visuals the developer supplied themselves (their own mockup, an exact target screenshot). The record is
+  written by `record-ui-validation` and read back by the guard (`get-ui-validation`). A ticket without the `ui` label is not read any further. The marker is not a nature label: the session sets it,
+  and so does the developer.
+- **Applies to:** `update-status <ticket> "In review"` under Solo; `"Human testing"`, and `"In review"` for a ticket that skips it, on a workflow that declares Human testing. Fails closed when the
+  labels, or the record of a ticket that carries `ui`, cannot be read: "no marker" and "no record" must never be read from a failure.
 - **Legitimate:** the developer's approval exists but the record cannot be written (the comment is refused, an outage) and you can show the approval. Normally the session asks the developer to
   validate a mockup, or to supply the visuals, and records it: no hatch is needed.
 - **Illegitimate:** skipping the validation because the implementation is done, the mockup is "obvious" or the deadline is close; clearing the marker (`clear-ui`) of a ticket that does change the
@@ -199,7 +198,7 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 
 ### Bundled-PR parent guard: `SF_WORKFLOW_BYPASS_BUNDLED_PARENT_GUARD`
 
-- **Protects:** a `nature:bundled-pr` child skips its own PR only if GitHub verifies a native sub-issue link to a delivery parent that is not an aggregate Epic. The PR lives on the parent.
+- **Protects:** a `nature:bundled-pr` child skips its own PR only if GitHub verifies a native sub-issue link to a delivery parent that is no Epic or spike. The PR lives on the parent.
 - **Applies to:** `update-status <child> Done` for `nature:bundled-pr` tickets. Fails closed; each refusal names the hatch.
 - **Legitimate:** the parent relation exists but cannot be verified through the API (outage), and you checked it by hand. A missing link is not a case for the hatch: add it with `link-subtask`.
 - **Illegitimate:** declaring a child bundled to avoid opening a PR; pointing a bundled child at an Epic.
@@ -224,7 +223,7 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 
 - **Protects:** Human testing needs an open draft PR and In review needs an open, ready PR whose head branch matches the ticket (`feature/<N>-...`, `fix/<N>-...` or the project's `branchNaming`) and
   targets the configured branch. Release PRs follow the RC branch pattern and an explicit `Closes #<N>`.
-- **Applies to:** `update-status` to Human testing or In review. Fails closed when the PR state is unknown or ambiguous.
+- **Applies to:** `update-status` to Human testing or In review. Checks each open PR; fails closed when a PR state is unknown or ambiguous.
 - **Legitimate:** the PR is real but opened from a differently named branch that cannot be renamed. State the PR URL. Not a case for the hatch: a release ticket whose RC PR is already merged, which In
   review accepts when the merge is verified (Human testing does not).
 - **Illegitimate:** moving on without a PR; working around a `branchNaming` pattern that has no `{N}` placeholder. In that case realign `branchNaming` in `.saasfoundry.json`; the guard is correct.
@@ -246,16 +245,15 @@ The hook is a guardrail against the ordinary path the refusals used to teach, no
 ### `--bypass-srs <reason>`
 
 - **Protects:** Rule 8. With `tools.srs.backend` set, a ticket comes from a drafted SRS page through the spawner unless its kind is exempt (`sf srs ticket-gate`; by default a bug and a
-  `task --nature internal`, recorded as `srs-exempt: <kind>`); the others exit with code `2`.
-- **Applies to:** `create-ticket`, `create-subtask`, `create-epic` of `github-projects-cli.sh` or `workflow-cli.sh`. Both `--bypass-srs <reason>` and `--bypass-srs=<reason>` work; the reason is
-  mandatory.
+  `task --internal`, recorded as `srs-exempt: <kind>`) or it drafts the SRS (`task --drafting <new|update>`): neither needs this hatch. The others exit with code `2`.
+- **Applies to:** `create-ticket`, `create-subtask`, `create-epic` of `workflow-cli.sh` (rule in `ticket-rules.sh`), as `--bypass-srs <reason>` or `--bypass-srs=<reason>`.
 - **Legitimate reasons, written so they can be grepped:**
   - `spawned-from-srs`: the SRS spawner passes it by itself on every ticket it creates. Do not type it by hand.
   - `meta-srs-tooling`: SRS tooling work (drafter, evaluation) that maps to no FR page.
   - `bootstrap-epic-<N>`: creating an Epic's own subtasks during rollout, before its page tree exists (for example `bootstrap-epic-174`).
   - Free text for a genuine one-off, kept to a short phrase.
 - **Illegitimate:** any ticket that represents a product feature or requirement. The answer is "draft it first, then spawn". Also a reason invented to get past the refusal.
-- **Record:** automatic. The reason is echoed and posted as a comment on the created ticket; a warning asks you to add it by hand when it cannot be. Reuse the same token for the same kind of work.
+- **Record:** automatic: the reason is posted on the created ticket, or a warning asks you to add it by hand. Reuse one token per kind of work.
 
 ### `--bypass-reason <text>`
 
@@ -292,8 +290,8 @@ the rule there.
 
 ### Ticket reference: no hatch
 
-- **Protects:** every commit names the number of a ticket that exists, `<type>(#<N>): <description>`. commitlint refuses a placeholder (`#TBD`, `#XXX`, `#12a`) with the `ticket-reference` rule, and it
-  already refused any header without a numbered scope.
+- **Protects:** every commit names the number of a ticket that exists, `<type>(#<N>): <description>`, or `<type>(PROJ-12): …` under the key style. commitlint refuses a placeholder (`#TBD`, `#XXX`,
+  `#12a`) with the `ticket-reference` rule, and it already refused any header without a numbered scope.
 - **No hatch:** a subject can always be reworded once the ticket exists, so nothing legitimate needs a placeholder. When the ticket tool is unreachable, stop and report it
   (`statuses/*-in-progress.md`, the step on an unreachable ticket tool or remote); the developer decides what happens meanwhile.
 
@@ -325,7 +323,7 @@ These are switches you may meet in the same scripts. They do not weaken a guard.
 ### `SF_DISABLE_SRS_HOOK=1`
 
 - **What it does:** silences the SRS intent-detector, a `UserPromptSubmit` hook that adds a reminder to consider the `sf-srs` skill when a prompt looks like a new requirement. The hook never blocks.
-  The persistent form is `tools.srs.intentDetectorEnabled = false` in `.saasfoundry.json` (or `tools.srs.enabled = false`), which is version-controlled.
+  The persistent forms are in the `sf-srs` skill (`reference/conversational-hook.md`).
 - **Legitimate:** a session of exploration or of SRS-tooling work where the reminder is noise.
 - **Illegitimate:** silencing it to avoid updating the SRS while implementing a real requirement.
 - **Record:** none for the variable; the manifest change is reviewed like any commit.

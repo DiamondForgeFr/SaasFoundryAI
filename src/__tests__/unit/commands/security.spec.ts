@@ -614,10 +614,14 @@ describe('sf security (#1386)', () => {
     })
   })
 
-  it('registers declare, status and scan under sf security', () => {
+  it('registers declare, status, scan, classify (#1522), ticket (#1523) and unblock (#1525) under sf security', () => {
     const security = new Command('security')
     registerSecurityCommands(security)
-    expect(security.commands.map((command) => command.name())).toEqual(['declare', 'status', 'scan'])
+    expect(security.commands.map((command) => command.name())).toEqual(['declare', 'status', 'scan', 'classify', 'ticket', 'unblock'])
+    expect(security.commands[5].commands.map((command) => command.name())).toEqual(['list', 'verify'])
+    const ticket = security.commands[4]
+    expect(ticket.options.map((option) => option.long)).toEqual(['--pr', '--check', '--dry-run', '--json'])
+    expect(ticket.options.filter((option) => option.mandatory).map((option) => option.long)).toEqual(['--pr', '--check'])
     const declare = security.commands[0]
     expect(declare.options.map((option) => option.long)).toEqual(['--molten', '--non-interactive', '--dry-run', '--json'])
     const scan = security.commands[2]

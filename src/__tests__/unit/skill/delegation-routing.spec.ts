@@ -125,7 +125,7 @@ describe.each(SKILL_COPIES)('workflow delegation routing — %s (#931)', (_label
       expect({ copy, present: skill.includes(copy) }).toEqual({ copy, present: false })
     }
     // The brief still states the consent and where it comes from
-    expect(skill).toContain('a worktree cut from the remote working branch reads `not-asked` until the answer is committed')
+    expect(skill).toContain('a worktree cut from a remote branch reads `not-asked` until the answer is committed')
     expect(skill).toContain('never records the delegation consent')
   })
 
@@ -136,11 +136,11 @@ describe.each(SKILL_COPIES)('workflow delegation routing — %s (#931)', (_label
       if (content === undefined) continue // statuses-solo ships with the template only
       const text = flat(content)
       // one command per call (#1251): the guard hook refuses a `&&` chain, so the two steps are said in order, not chained
-      expect({ name, worktreeForm: text.includes('`git fetch origin`, then `git checkout --no-track -b feature/<N>-<description> origin/<workingBranch>`') }).toEqual({ name, worktreeForm: true })
+      expect({ name, worktreeForm: text.includes('`git fetch origin`, then `git checkout --no-track -b feature/<N>-<description> origin/<base>`') }).toEqual({ name, worktreeForm: true })
       expect(text).toContain('the agent creates the branch, and the primary checkout stays on `<workingBranch>`')
       // #1332: a ticket built in the session gets a worktree too; the primary checkout never changes branch
       expect(text).toContain('in a worktree of its own, never in the primary checkout, whose branch stays `<workingBranch>`')
-      expect(text).toContain('`git fetch origin`, then `git worktree add <path> -b feature/<N>-<description> origin/<workingBranch>`')
+      expect(text).toContain('`git fetch origin`, then `git worktree add <path> -b feature/<N>-<description> origin/<base>`')
       expect(text).not.toContain('Built in the primary checkout')
       expect(text).not.toContain('`git checkout -b feature/<N>-<description>`')
       expect(text).not.toContain('git fetch origin &&')

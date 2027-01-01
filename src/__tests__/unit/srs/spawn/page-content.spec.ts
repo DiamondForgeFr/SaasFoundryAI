@@ -1,6 +1,6 @@
 import { renderEpicPage } from '../../../../builders/srs/templates/pages/epic.tpl'
 import { renderFrPage } from '../../../../builders/srs/templates/pages/fr.tpl'
-import { parseEpicPage, parseFrPage } from '../../../../srs/spawn/page-content'
+import { changesSectionItems, parseEpicPage, parseFrPage } from '../../../../srs/spawn/page-content'
 import { asRead } from '../../../helpers/srs-pages'
 
 // #837 — read back through the renderers that write the pages, so a template change that
@@ -40,14 +40,49 @@ describe('parseFrPage', () => {
       dsRefs: ['DS-1'],
       tcRefs: ['TC-1'],
       validationRules: ['A mission keeps one entry point'],
-      securityRationale: 'Only operators may publish'
+      securityRationale: 'Only operators may publish',
+      changes: []
     })
   })
 
   it('reads the empty cells as nothing, not as "—"', () => {
     const parsed = parseFrPage(asRead(renderFrPage({ parentEpicPageId: 'v', fr: { id: 'FR-2', title: 'Bare' } })))
 
-    expect(parsed).toEqual({ description: undefined, priority: undefined, acceptanceCriteria: [], urRefs: [], dsRefs: [], tcRefs: [], validationRules: [], securityRationale: undefined })
+    expect(parsed).toEqual({
+      description: undefined,
+      priority: undefined,
+      acceptanceCriteria: [],
+      urRefs: [],
+      dsRefs: [],
+      tcRefs: [],
+      validationRules: [],
+      securityRationale: undefined,
+      changes: []
+    })
+  })
+
+  // #1445 — the Changes section is where an amendment made for a ticket is recorded
+  it('reads the amendments the Changes section records, and leaves any other line out', () => {
+    const page = asRead(renderFrPage({ parentEpicPageId: 'v', fr: { id: 'FR-4', title: 'Amended' } }))
+    page.blocks.push(
+      { kind: 'heading', text: 'Changes' },
+      { kind: 'list', text: 'Changed for #2964 — Amends FR-4 — wording (acceptance criteria) [acceptance criteria: AC-2 replaced, AC-5 added]' },
+      { kind: 'list', text: 'A note somebody wrote by hand' },
+      { kind: 'list', text: 'Changed for #3001 — Amends FR-4 — priority' }
+    )
+
+    expect(parseFrPage(page).changes).toEqual([
+      {
+        ticket: '2964',
+        change: 'Amends FR-4 — wording (acceptance criteria)',
+        acChanges: [
+          { id: 'AC-2', kind: 'replaced' },
+          { id: 'AC-5', kind: 'added' }
+        ],
+        line: 'Changed for #2964 — Amends FR-4 — wording (acceptance criteria) [acceptance criteria: AC-2 replaced, AC-5 added]'
+      },
+      { ticket: '3001', change: 'Amends FR-4 — priority', acChanges: [], line: 'Changed for #3001 — Amends FR-4 — priority' }
+    ])
   })
 
   it('finds nothing on a page whose tables were not read', () => {
@@ -82,5 +117,28 @@ describe('parseEpicPage', () => {
     const page = renderEpicPage({ title: 'v0', parentPageId: 'f', parentId: 'feature', businessValue: 'A first edit', version: { changes: ['Edit a mission', 'Publish it'] }, urs: [], frs: [] })
 
     expect(parseEpicPage(asRead(page))).toMatchObject({ businessValue: 'A first edit', scope: undefined, changes: ['Edit a mission', 'Publish it'] })
+  })
+})
+
+// #1445 — the lines an amendment leaves in a Changes section, on an FR page or a feature page
+describe('changesSectionItems', () => {
+  it('reads the bullets of the Changes section, and nothing from the sections around it', () => {
+    const page = {
+      pageId: 'p',
+      title: 'Feature',
+      url: '',
+      blocks: [
+        { kind: 'heading' as const, text: 'Scope' },
+        { kind: 'paragraph' as const, text: 'Not a change' },
+        { kind: 'heading' as const, text: 'Changes' },
+        { kind: 'list' as const, text: 'Changed for #2964 — First' },
+        { kind: 'list' as const, text: ' Changed for #2970 — Second ' },
+        { kind: 'heading' as const, text: 'Test Cases (TC)' },
+        { kind: 'list' as const, text: 'Not a change either' }
+      ]
+    }
+
+    expect(changesSectionItems(page)).toEqual(['Changed for #2964 — First', 'Changed for #2970 — Second'])
+    expect(changesSectionItems({ ...page, blocks: page.blocks.slice(0, 2) })).toEqual([])
   })
 })

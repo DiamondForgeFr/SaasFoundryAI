@@ -257,7 +257,15 @@ On **accept**, Claude runs the same patch without `--dry-run`. The FR page, the 
 line, and nothing is appended. Applying the patch a second time writes nothing. If the write stops midway the command exits 6 and prints what is applied and what is pending; running it again finishes
 the job.
 
-The Story already spawned for the FR (#43) keeps the text the FR had when it was spawned. The result's `followUps` names it, and you update its body by hand.
+The Story already spawned for the FR (#43) keeps the text the FR had when it was spawned. The result's `followUps` names it and the command that brings it back in line, so Claude previews that too:
+
+```bash
+.claude/skills/sf-srs/scripts/srs-cli.sh resync-story --fr FR-AUTH-001 --dry-run
+```
+
+It reports, for the Story, which sections it would rewrite (the Objective and the Acceptance Criteria here), which it would hold because someone wrote in them, and the comment it would post. On
+**accept**, Claude runs it without `--dry-run`. In Backlog the Story is rewritten and the change is recorded in a comment first; once it has moved on, the Story is only commented. If #43 was spawned
+before this existed, it carries no sync marker and the dry run says so.
 
 ## Drafting from an existing codebase
 
@@ -346,11 +354,11 @@ This is the guard — you're trying to create a Story that doesn't come from the
 - Run `srs-cli.sh spawn --ticket <parent> --epic <url>` (the spawner passes `--bypass-srs spawned-from-srs` automatically)
 - Or, for genuinely meta tickets (SRS tooling, drafter refactors), pass `--bypass-srs <your-reason>` to `create-subtask` yourself
 
-### The references of an FR, or a UR / DS / TC, were not changed
+### A UR / DS / TC, or a reference of an FR, was not changed
 
-`apply-update` adds a UR, FR, DS, TC or NFR and changes an FR that exists in place (section 9). It does not change the references of an FR (`urRefs`, `dsRefs`, `tcRefs`, which are also listed in the
-UR, DS and TC tables — [#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)), and it does not edit a UR, DS, TC or NFR that already exists. A patch that asks for the first is refused
-with exit 2 and nothing is written; make these changes by hand during the next human review.
+`apply-update` adds a UR, FR, DS, TC or NFR and changes an FR that exists in place, references included (`urRefs`, `dsRefs`, `tcRefs`; section 9). It does not edit a UR, DS, TC or NFR that already
+exists, and a reference to an id that no row of the feature's UR, DS or TC table lists is refused with exit 2 and nothing is written: add the row first, or make the change by hand during the next
+human review.
 
 ## What's next
 

@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { evaluatePreconditions } from '../../../status/preconditions'
+import { templateAdapterPath } from '../../../utils/board-adapter-contract'
 import type { StatusCli, StatusReport, StatusRoutingState, StatusTierAgent } from '../../../status/collect'
+import type { DistTags } from '../../../status/release-channel'
 
 function makeReport(overrides: Partial<StatusReport> = {}): StatusReport {
   return {
@@ -151,6 +153,204 @@ describe('evaluatePreconditions', () => {
       remediation: 'Attach a board with `sf workflow use solo --project-url <url>`, or create one with `sf workflow use solo --create-board`.'
     })
   })
+
+  // #1577 — a check of its own: `workflow` gives its first problem only (here the missing mapping), which would hide it
+  describe('the site in a Jira manifest', () => {
+    const checksOf = (workflow: Record<string, unknown>) =>
+      evaluatePreconditions(makeReport({ manifest: { version: '1.6.0', generatedAt: '2026-12-26T00:00:00Z', structure: 'cli', projectName: 'acme', workflow } as unknown as StatusReport['manifest'] }))
+    const siteOf = (workflow: Record<string, unknown>) => checksOf(workflow).find((p) => p.name === 'jira-site')
+
+    it('warns that there is one, with what to do, and never which one', () => {
+      const checks = checksOf({ tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/PROJ' })
+      const site = checks.find((p) => p.name === 'jira-site')
+
+      expect(checks.find((p) => p.name === 'workflow')?.status).toBe('warn')
+      expect(site?.status).toBe('warn')
+      expect(site?.remediation).toBe('Run `sf update`: it writes the project key and removes the URL.')
+      expect(JSON.stringify(checks)).not.toContain('your-domain')
+    })
+
+    it('says what to do by hand when the URL names no key that sf update can read', () => {
+      const site = siteOf({ tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/proj' })
+      expect(site?.remediation).toBe('Remove `workflow.projectUrl` from `.saasfoundry.json`. Set the project key with `sf workflow set-ticket-key <KEY>`.')
+    })
+
+    it('asks for no key where there is one', () => {
+      const site = siteOf({ tool: 'jira', projectUrl: 'https://your-domain.atlassian.net/browse/OTHER', ticketKey: { style: 'key', projectKey: 'PROJ' } })
+      expect(site?.remediation).toBe('Remove `workflow.projectUrl` from `.saasfoundry.json`.')
+    })
+
+    it('is ok without one, and is not listed for another tool or without a manifest', () => {
+      expect(siteOf({ tool: 'jira' })?.status).toBe('ok')
+      expect(siteOf({ tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/1' })).toBeUndefined()
+      expect(evaluatePreconditions(makeReport()).find((p) => p.name === 'jira-site')).toBeUndefined()
+    })
+  })
+
+  // #1503 — a workflow tool whose adapter declares no contract (no `capabilities` command) is refused by every workflow script
+  describe('the adapter contract of the workflow tool', () => {
+    let dir: string
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'sf-contract-precond-'))
+    })
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true })
+    })
+
+    const reportFor = (tool: 'github-projects' | 'jira' | 'notion' | 'linear' | 'none') =>
+      makeReport({
+        projectRoot: dir,
+        git: { available: true, branch: 'main', isClean: true },
+        manifest: {
+          version: '1.0.0',
+          generatedAt: '2026-12-22T00:00:00Z',
+          structure: 'cli',
+          projectName: 'acme',
+          workflow: { tool, projectUrl: 'https://github.com/orgs/FakeOrg/projects/1', template: 'SaaSFoundry Solo' }
+        }
+      })
+    const workflowOf = (report: StatusReport) => evaluatePreconditions(report).find((p) => p.name === 'workflow')
+    const install = (tool: string, source: string) => {
+      const folder = join(dir, '.claude', 'skills', `sf-tool-${tool}`)
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, `${tool}-cli.sh`), source)
+    }
+
+    it.each(['notion', 'linear'] as const)('fails for %s, says what the scripts do, and names the tools that can be used', (tool) => {
+      const workflow = workflowOf(reportFor(tool))
+
+      expect(workflow?.status).toBe('fail')
+      expect(workflow?.details).toContain(`tool: ${tool}`)
+      expect(workflow?.details).toContain('declares no contract')
+      expect(workflow?.remediation).toContain('Supported today: github-projects, jira')
+      expect(workflow?.remediation).toContain('sf workflow use')
+    })
+
+    it('fails before it looks for a board: a tool the scripts refuse is not a board to attach', () => {
+      const report = reportFor('linear')
+      report.manifest!.workflow!.projectUrl = undefined
+
+      expect(workflowOf(report)?.status).toBe('fail')
+    })
+
+    it('stays ok for github-projects, whether its adapter is installed with the contract or not installed yet', () => {
+      expect(workflowOf(reportFor('github-projects'))?.status).toBe('ok')
+
+      install('github-projects', readFileSync(templateAdapterPath('github-projects'), 'utf8'))
+      expect(workflowOf(reportFor('github-projects'))?.status).toBe('ok')
+    })
+
+    it('warns for a GitHub adapter that predates the contract: the scripts keep working with it, and `sf update` refreshes it', () => {
+      install('github-projects', '#!/bin/bash\ncase "$1" in\n  create-ticket) echo ok ;;\nesac\n')
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('warn')
+      expect(workflow?.details).toContain('predates the adapter contract')
+      expect(workflow?.remediation).toContain('sf update')
+      expect(workflow?.remediation).toContain('.saasfoundry.new')
+    })
+
+    // The report was `ok` for any adapter whose text had a `capabilities` case, whatever it declared: the script refuses what it cannot read
+    const declaring = (declaration: object) => `#!/bin/bash\ncmd_capabilities() {\n  cat <<'JSON'\n${JSON.stringify(declaration)}\nJSON\n}\ncase "$1" in\n  capabilities) cmd_capabilities ;;\nesac\n`
+    const CORE = ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children']
+
+    it('fails for an adapter whose declaration is of another contract version: the scripts refuse every ticket command of it', () => {
+      install('github-projects', declaring({ contract: 2, commands: CORE }))
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('fail')
+      expect(workflow?.details).toContain('declares a contract the workflow scripts cannot read')
+      expect(workflow?.details).toContain('contract 2 is declared, and the workflow script reads contract 1')
+      expect(workflow?.remediation).toContain('sf update')
+    })
+
+    it('fails for an adapter whose declaration is no contract at all', () => {
+      install('github-projects', declaring({}))
+
+      expect(workflowOf(reportFor('github-projects'))?.status).toBe('fail')
+    })
+
+    // The script refuses a GitHub adapter that answers `capabilities` with text that is no contract, as it refuses any other: only an adapter without the command is legacy
+    it('fails for a GitHub adapter that declares text that is no JSON, as the scripts refuse it, and does not take it for one that predates the contract', () => {
+      install('github-projects', '#!/bin/bash\ncmd_capabilities() {\n  cat <<\'JSON\'\nnot json at all\nJSON\n}\ncase "$1" in\n  capabilities) cmd_capabilities ;;\nesac\n')
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('fail')
+      expect(workflow?.details).toContain('declares a contract the workflow scripts cannot read')
+      expect(workflow?.details).not.toContain('predates')
+    })
+
+    it('warns for an adapter that lacks a core command only some moves read, names it, and says the other commands work', () => {
+      install('github-projects', declaring({ contract: 1, commands: CORE.filter((command) => command !== 'get-parent') }))
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('warn')
+      expect(workflow?.details).toContain("does not declare 'get-parent'")
+      expect(workflow?.details).toContain('and the others work')
+      expect(workflow?.remediation).toContain('sf update')
+    })
+
+    // `update-status` asks for these three whatever the target: with one missing, no ticket moves, and a project that cannot move one is not a warning
+    it.each(['status', 'update-status', 'get-labels'])('fails for an adapter that does not declare %s, which every move of a ticket reads', (missing) => {
+      install('github-projects', declaring({ contract: 1, commands: CORE.filter((command) => command !== missing) }))
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('fail')
+      expect(workflow?.details).toContain(`does not declare '${missing}'`)
+      expect(workflow?.details).toContain('no ticket can move')
+      expect(workflow?.remediation).toContain('sf update')
+    })
+
+    it('fails for it before it looks for a board, and names only what blocks when other commands are missing too', () => {
+      install('github-projects', declaring({ contract: 1, commands: CORE.filter((command) => command !== 'get-labels' && command !== 'get-parent') }))
+      const report = reportFor('github-projects')
+      report.manifest!.workflow!.projectUrl = undefined
+
+      const workflow = workflowOf(report)
+
+      expect(workflow?.status).toBe('fail')
+      expect(workflow?.details).toContain("does not declare 'get-labels'")
+      expect(workflow?.details).toContain("'get-parent'")
+    })
+
+    it('stays ok for an adapter that declares the version and every core command', () => {
+      install('github-projects', declaring({ contract: 1, commands: CORE }))
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('ok')
+      expect(workflow?.details).toBe('tool: github-projects')
+    })
+
+    it('says the legacy GitHub adapter keeps working only because it is the one the scripts let through', () => {
+      install('github-projects', '#!/bin/bash\ncase "$1" in\n  create-ticket) echo ok ;;\nesac\n')
+
+      expect(workflowOf(reportFor('github-projects'))?.details).toContain('as they do only for this adapter')
+    })
+
+    it('leaves the tool none as it was: a warn for no workflow tool, never a failure of a contract', () => {
+      const workflow = workflowOf(reportFor('none'))
+
+      expect(workflow?.status).toBe('warn')
+      expect(workflow?.details).toBe('No workflow tool configured')
+    })
+
+    it('never runs the adapter: a script that would fail loudly is only read', () => {
+      install('github-projects', '#!/bin/bash\ntouch ran-the-adapter\ncase "$1" in\n  capabilities) echo "{}" ;;\nesac\n')
+
+      const workflow = workflowOf(reportFor('github-projects'))
+
+      expect(workflow?.status).toBe('ok')
+      // the text does not say what it declares, so the report does not say it is valid
+      expect(workflow?.details).toContain('only known once it runs')
+      expect(existsSync(join(dir, 'ran-the-adapter'))).toBe(false)
+    })
+  })
 })
 
 /**
@@ -245,7 +445,8 @@ describe('runtime preconditions (#587)', () => {
       const p = find({ manifest: generated('multirepo') }, 'database')
 
       expect(p?.status).toBe('skip')
-      expect(p?.details).toContain('Not checked')
+      // An option that exists: the database is asked unless --no-network is given
+      expect(p?.details).toBe('Not checked (run `sf status` without --no-network)')
     })
 
     it('fails on the port the project actually chose, not on 5435 by assumption', () => {
@@ -631,6 +832,84 @@ describe('the CLI preconditions (#1103)', () => {
 
     it('does not warn for a project without a harness block', () => {
       expect(find(makeReport({ cli: packageCli('1.1.0'), manifest: manifest('1.1.0') }))).toMatchObject({ status: 'ok' })
+    })
+
+    // #1401 — a project a release candidate last updated follows next: latest is older than it
+    it('sends a project that a release candidate updated to the next channel, not to latest', () => {
+      const precondition = find(makeReport({ cli: packageCli('1.5.0'), manifest: manifest('1.6.0-1', 5) }))
+      expect(precondition).toMatchObject({ status: 'warn' })
+      expect(precondition?.remediation).toContain('npm install -D saasfoundryai-cli@1.6.0-1')
+      expect(precondition?.remediation).toContain('npm install -g saasfoundryai-cli@next')
+      expect(precondition?.remediation).not.toContain('@latest')
+    })
+  })
+
+  // #1401 — what the dist-tags say to a CLI, from the registry answer `collectStatus` carries
+  describe('cliRelease', () => {
+    const find = (report: StatusReport) => evaluatePreconditions(report).find((p) => p.name === 'cliRelease')
+    const followed = (version: string, release: NonNullable<StatusCli['release']>): StatusReport =>
+      makeReport({ checkedNetwork: true, cli: { ...packageCli(version), release }, manifest: manifest(version, 5) })
+    const onNext = (version: string, distTags: DistTags) => followed(version, { channel: 'next', distTags })
+    const onLatest = (version: string, distTags: DistTags) => followed(version, { channel: 'latest', distTags })
+
+    it('is left out when no CLI is reported, when the registry was not asked (--no-network), and for a CLI with no channel', () => {
+      expect(find(makeReport({ manifest: manifest('1.6.0-1', 5) }))).toBeUndefined()
+      expect(find(makeReport({ cli: { ...packageCli('1.6.0-1'), release: { channel: 'next' } }, manifest: manifest('1.6.0-1', 5) }))).toBeUndefined()
+      expect(find(makeReport({ cli: packageCli('1.6.0-1'), manifest: manifest('1.6.0-1', 5) }))).toBeUndefined()
+    })
+
+    it('is skipped, never failed, when the registry did not answer', () => {
+      expect(find(followed('1.6.0-1', { channel: 'next', distTags: null }))).toMatchObject({ status: 'skip', details: 'npm registry not reached' })
+    })
+
+    describe('on the next channel', () => {
+      it('warns that the public release is out, and leaves the installation to the developer', () => {
+        const precondition = find(onNext('1.6.0-1', { latest: '1.6.0', next: '1.6.0-1' }))
+        expect(precondition).toMatchObject({ status: 'warn', description: 'CLI is on the newest release of its npm channel' })
+        expect(precondition?.details).toBe('the public release 1.6.0 is out, and this CLI 1.6.0-1 follows the next channel (npm: latest 1.6.0, next 1.6.0-1)')
+        expect(precondition?.remediation).toContain('npm install -D saasfoundryai-cli@latest')
+        expect(precondition?.remediation).toContain('then run `sf update`')
+        expect(precondition?.remediation).toContain("the developer's decision")
+      })
+
+      it('warns that the public release is out when it is above the version the candidate leads to', () => {
+        expect(find(onNext('1.6.0-2', { latest: '1.7.0', next: '1.7.0-1' }))).toMatchObject({ status: 'warn', details: expect.stringContaining('the public release 1.7.0 is out') })
+      })
+
+      it('warns that a newer candidate is out, with the command that moves to it', () => {
+        const precondition = find(onNext('1.6.0-1', { latest: '1.5.0', next: '1.6.0-2' }))
+        expect(precondition).toMatchObject({ status: 'warn' })
+        expect(precondition?.details).toBe('a newer release candidate 1.6.0-2 is out, and this CLI is 1.6.0-1 (npm: latest 1.5.0, next 1.6.0-2)')
+        expect(precondition?.remediation).toContain('npm install -D saasfoundryai-cli@next')
+        expect(precondition?.remediation).toContain("the developer's decision")
+      })
+
+      it('is ok on the newest candidate', () => {
+        expect(find(onNext('1.6.0-2', { latest: '1.5.0', next: '1.6.0-2' }))).toMatchObject({
+          status: 'ok',
+          details: 'CLI 1.6.0-2 is the newest of the next channel (npm: latest 1.5.0, next 1.6.0-2)'
+        })
+      })
+
+      it('is ok when the registry holds no next tag', () => {
+        expect(find(onNext('1.6.0-2', { latest: '1.5.0' }))).toMatchObject({ status: 'ok', details: expect.stringContaining('next none') })
+      })
+    })
+
+    describe('on the latest channel', () => {
+      it('reports a newer public release as ok, with the command in the details', () => {
+        const precondition = find(onLatest('1.5.0', { latest: '1.6.0', next: '1.7.0-1' }))
+        expect(precondition).toMatchObject({ status: 'ok' })
+        expect(precondition?.details).toContain('a newer public release 1.6.0 is available')
+        expect(precondition?.details).toContain('npm install -D saasfoundryai-cli@latest')
+        expect(precondition?.remediation).toBeUndefined()
+      })
+
+      it('is ok on the newest public release, and says nothing of a candidate', () => {
+        const precondition = find(onLatest('1.6.0', { latest: '1.6.0', next: '1.7.0-1' }))
+        expect(precondition).toMatchObject({ status: 'ok', details: 'CLI 1.6.0 is the newest of the latest channel (npm: latest 1.6.0, next 1.7.0-1)' })
+        expect(precondition?.details).not.toContain('candidate')
+      })
     })
   })
 

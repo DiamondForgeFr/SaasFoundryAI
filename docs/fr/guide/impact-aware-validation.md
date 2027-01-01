@@ -125,6 +125,23 @@ Les filtres de chemins ne décident pas si le workflow existe. Le classifieur s'
 | Exécution planifiée ou manuelle                | Validation complète forcée                                                                |
 | Classifieur absent de la base de confiance     | Fallback complet de bootstrap                                                             |
 
+Le workflow s'exécute sur un push, une pull request et un merge group vers la branche de travail, la branche principale et chaque ligne : `rc-*`, `milestone/**` et `stream/**`, dérivés de
+`workflow.branchNaming`. Une pull request vers une ligne est une pull request prête comme les autres : sélective, avec un diff trois points depuis sa base, de sorte que les checks exigés par le projet
+sont rapportés dessus.
+
+**L'endroit où le workflow lance les vérifications suit le placement.** Un projet qui n'a pas choisi où tournent ses vérifications reçoit le workflow ci-dessus, sur des runners hébergés par GitHub.
+`sf ci generate` écrit le workflow d'un projet qui a choisi (`ci.placement`, voir [`sf ci`](/fr/cli/sf-ci#definitions)) : la validation placée sur cet ordinateur ou sur une machine qu'un exécuteur
+pilote est remplacée par un job qui attend les statuts de commit de la CI locale, et la validation placée sur un runner auto-hébergé y tourne. La classification, la merge queue, un run manuel et toute
+PR qui n'est pas une branche du dépôt restent sur des runners hébergés par GitHub.
+
+**Une machine prêtée dit oui avant le démarrage d'un job lourd.** Quand la machine enregistre une fenêtre, une charge par cœur ou une limite de disque, le workflow reçoit un job,
+`CI / Commitment gate`, qui tourne sur la machine et lit son horloge (ou le fuseau horaire enregistré), sa charge et le dossier de travail de son runner. Les jobs lourds l'attendent. Quand il refuse,
+la PR est **bloquée et se lit comme une action requise, jamais comme un succès** : les jobs lourds sont sautés, `CI / Validation result` et `CI / Required gate` échouent, et une vérification nommée
+`CI / Commitment` est publiée avec la conclusion `action_required`, la machine, la raison, la prochaine ouverture de la fenêtre et quoi faire (relancer les jobs en échec une fois qu'elle s'ouvre). Un
+vrai échec des tests reste un échec. Seule `CI / Required gate` est exigée : un job lourd qu'un engagement retient est sauté, et GitHub compte une vérification exigée sautée comme un succès. Le
+détail, les champs de la vérification, la permission qu'elle demande (`checks: write`, sur un seul job) et les limites (le fichier de workflow est du code de PR, et un conteneur échappe au cgroup du
+runner) sont dans [`sf ci`](/fr/cli/sf-ci#l-engagement-d-une-machine-pretee) ; `sf ci generate` avertit d'un job lourd qui est une vérification exigée.
+
 Pour les pull requests et les merge groups, GitHub Actions charge le classifieur depuis le commit de base de confiance. Une PR ne peut donc pas affaiblir ses propres règles afin d'éviter des tests. Le
 premier déploiement dans un dépôt qui ne possède pas encore le classifieur exécute volontairement le plan complet.
 
@@ -139,6 +156,11 @@ Le contrôle obligatoire démarre sans dépendances et reste en attente pendant 
 succès d'un ancien run draft ne peut pas autoriser une PR nouvellement promue. Un verdict annulé, ignoré, ambigu, indisponible ou expiré ne devient jamais un succès. Si seul le job de suivi est
 relancé sans son verdict, relancez le workflow complet. L'attente est bornée à 80 minutes (budget du job : 90 minutes) ; les pipelines personnalisés plus longs doivent adapter cette borne. Le contrôle
 n'a besoin que de `actions: read` et ne récupère aucun code du dépôt.
+
+Une erreur transitoire de l'API GitHub ne fait pas échouer le contrôle. Une lecture qui échoue avec une 5xx (502, 503, 504) ou une erreur réseau est tentée jusqu'à cinq fois, avec 5, 10, 20 puis 40
+secondes d'attente entre les essais, et chaque nouvel essai est journalisé comme un avertissement avec sa cause. Le contrôle échoue quand l'erreur persiste après le dernier essai, avec son code de
+statut dans le journal, et immédiatement sur une 4xx (403, 404) : une requête refusée n'est pas rejouée. Le script porte cette politique, donc l'entrée `retries` de `actions/github-script` reste
+désactivée.
 
 ## Comment les économies sont prouvées
 

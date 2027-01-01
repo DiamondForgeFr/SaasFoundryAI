@@ -62,8 +62,15 @@ fi
 command -v gh >/dev/null 2>&1 || { echo "plan-milestone.sh: gh is required to read the board (or pass --stdin)" >&2; exit 1; }
 [ -f ".saasfoundry.json" ] || { echo "plan-milestone.sh: .saasfoundry.json not found — run from the project root" >&2; exit 1; }
 
+# A Jira project has no board URL, and one left in an older manifest must not reach gh: it names the site (#1577)
+if [ "$(jq -r '.workflow.tool? // empty' .saasfoundry.json 2>/dev/null)" = "jira" ]; then
+  echo "plan-milestone.sh: only a GitHub Projects board is read, and workflow.tool is jira (pass the tickets with --stdin)" >&2
+  exit 1
+fi
 PROJECT_URL=$(jq -r '.workflow.projectUrl // empty' .saasfoundry.json)
 [ -z "$PROJECT_URL" ] && { echo "plan-milestone.sh: no workflow.projectUrl in the manifest" >&2; exit 1; }
+# The site of a Jira project can be left here under another tool: it must not reach gh either
+printf '%s' "$PROJECT_URL" | grep -qE '^https?://github\.com/(orgs|users)/[^/]+/projects/[0-9]+' || { echo "plan-milestone.sh: workflow.projectUrl is not a board on github.com" >&2; exit 1; }
 PROJECT_OWNER=$(printf '%s' "$PROJECT_URL" | sed -E 's#.*/(orgs|users)/([^/]+)/projects/.*#\2#')
 PROJECT_NUMBER=$(printf '%s' "$PROJECT_URL" | sed -E 's#.*/projects/([0-9]+).*#\1#')
 REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner')

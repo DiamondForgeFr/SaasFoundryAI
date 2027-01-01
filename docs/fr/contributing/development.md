@@ -212,6 +212,20 @@ suivent toutes les compétences, tous les documents de statut et toutes les inst
 tailles en octets. Une modification de l'un d'eux met à jour son registre de règles et passe `npm run skill:check` ; le rejeu d'agent en lecture seule, qui compare le comportement d'un agent avant et
 après, est décrit dans [`tests/skill-check/README.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/tests/skill-check/README.md).
 
+### Lockfiles des scaffolds
+
+`sf new` installe chaque projet généré à partir d'un lockfile livré dans `scaffolds/overlays/` : `multirepo/api/` et `multirepo/web/` pour un multirepo, `monorepo/root/package-lock.json` pour un
+monorepo. Une modification qui déplace une dépendance dans un `package.json` de template rafraîchit le lock correspondant dans le même commit, sous Node 24.19.0 et npm 11 (l'environnement des projets
+générés) :
+
+- **multirepo** : dans le répertoire de l'overlay, `npm install --package-lock-only`, puis `npm ci --dry-run` ;
+- **monorepo** : `npm run locks:monorepo`. Ses workspaces sont répartis sur trois overlays et nommés avec `{{PROJECT_NAME}}` : le script rend un monorepo avec tous les modules qui ajoutent une
+  dépendance, y résout le lock et le réécrit. `-- --update <paquet>...` est la mise à jour ciblée d'un avis de sécurité, `-- --regenerate` la résolution complète d'un ticket de montée de dépendances.
+
+`src/__tests__/unit/scaffold-lockfiles.spec.ts` et `src/__tests__/integration/builders/monorepo-lockfile.spec.ts` échouent quand un lock ne correspond plus aux `package.json` générés. Les versions
+épinglées, les overrides et les planchers de sécurité sont décrits dans
+[`.claude/docs/embedded-dependencies.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/embedded-dependencies.md).
+
 ## Publier une release
 
 Les releases partent de `master`. Les hooks RC valident l'état mais ne créent ni commit ni tag :
@@ -219,14 +233,17 @@ Les releases partent de `master`. Les hooks RC valident l'état mais ne créent 
 1. Depuis `develop`, créez `rc-X.Y.Z`. Passez le ticket de release en **In progress** à ce moment, en **AI testing** une fois la branche poussée et en **In review** une fois sa PR prête, le tout avant
    que la fusion ne supprime la branche (voir [Un ticket de release](/fr/workflow/github-integration#un-ticket-de-release)).
 2. Avant le premier push, exécutez `npm version X.Y.Z --no-git-tag-version`, mettez à jour le changelog et committez avec le ticket de release.
-3. Poussez la branche RC et ouvrez sa PR vers `master`. La version et le nom de branche doivent correspondre, et la matrice Docker complète doit réussir.
+3. Poussez la branche RC et ouvrez sa PR vers `master`. La version doit être `X.Y.Z` (une release candidate `X.Y.Z-N` se coupe sur la même branche, voir [Release candidates](#release-candidates)), et
+   la matrice Docker complète doit réussir.
 4. Fusionnez avec un merge commit, synchronisez `master`, vérifiez le commit et le contenu du package, puis créez le tag annoté `vX.Y.Z`.
 5. Pousser le tag lance **Publish stable package** (`.github/workflows/publish-stable.yml`) :
 
    - le workflow attend l'exécution Tests du tag (le parcours exhaustif) et s'arrête si elle échoue ;
    - il demande ensuite le déploiement `npm-production` ; approuvez-le depuis la page de l'exécution ;
-   - il vérifie le tag, la version, l'absence de cette version sur npm, la section du changelog et le contenu du paquet ;
-   - il exécute `npm publish --provenance --access public --tag latest`, puis crée la GitHub Release à partir de la section `## [X.Y.Z]` de `docs/changelog.md`.
+   - il lit le canal dans le tag seul : `vX.Y.Z` publie sous `latest`, `vX.Y.Z-N` sous `next`, et tout autre tag est refusé ;
+   - il vérifie le tag, que le commit tagué est sur la branche de release (pour une candidate : sur son `rc-X.Y.Z`), la version, l'absence de cette version sur npm, la section du changelog et le
+     contenu du paquet ;
+   - il exécute `npm publish --provenance --access public` sous ce dist-tag, puis crée la GitHub Release à partir de la section `## [X.Y.Z]` de `docs/changelog.md`.
 
    Une exécution en échec se relance avec `gh workflow run publish-stable.yml --ref vX.Y.Z -f tag=vX.Y.Z`.
 
@@ -243,12 +260,35 @@ unique sur npmjs.com, à faire une fois pour le paquet :
   - l'environnement `npm-production`.
 - Sous **Publishing access**, choisissez **Require two-factor authentication and disallow tokens**.
 
-L'environnement `npm-production` exige la validation d'un mainteneur et ne déploie que depuis les tags `v*`. Ne poussez jamais un tag stable avant la fusion de la PR RC dans `master`.
+L'environnement `npm-production` exige la validation d'un mainteneur et ne déploie que depuis les tags `v*`, ce qui couvre `vX.Y.Z-N`. Deux règles pour le tag que vous poussez : un tag **public**
+`vX.Y.Z` se pose sur le merge commit de `master`, jamais avant la fusion de la PR RC ; un tag de **candidate** `vX.Y.Z-N` se pose sur sa branche `rc-X.Y.Z`, jamais ailleurs.
 
 La v1 possède un historique `master` divergent. Sa branche RC doit d'abord enregistrer cet historique avec `git merge -s ours --no-ff origin/master`, selon le ticket de release #488. N'utilisez pas
 `-X ours`, qui peut conserver des fichiers obsolètes non conflictuels.
 
 Les objectifs d'acceptation sont dans [`.claude/docs/release-objectives.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/release-objectives.md).
+
+### Release candidates
+
+Une release candidate est publiée sur npm sous le dist-tag `next`, pour qu'un projet puisse passer dessus par le chemin de mise à jour habituel (voir
+[Suivre les release candidates](/fr/guide/updating-projects#suivre-les-release-candidates-le-canal-next)) avant la release publique. `latest` ne bouge jamais. La première candidate de la ligne 1.6.0
+est `v1.6.0-1`.
+
+1. Sur `rc-X.Y.Z`, écrivez la version `X.Y.Z-N` (`N` compte à partir de 1, sans zéro initial : `npm version X.Y.Z-1 --no-git-tag-version`) et la section `## [X.Y.Z-N]` des deux changelogs, puis
+   committez-les. Le hook pre-push accepte `X.Y.Z-N` sur `rc-X.Y.Z`, en plus de `X.Y.Z`, et refuse une version dont le tag existe déjà : incrémentez `N` à chaque nouvelle candidate.
+2. Poussez la branche, puis créez et poussez dessus le tag annoté `vX.Y.Z-N`. Les étapes de release de `.molten/project.json` font les deux.
+3. Le tag lance le même workflow **Publish stable package**, avec la même attente de l'exécution Tests du tag, la même approbation `npm-production` et la même provenance. Il publie sous `next`, puis
+   crée une prerelease GitHub qui n'est pas la dernière release.
+4. Vérifiez avec `npm run publish:check` : `next` nomme la candidate et `latest` n'a pas bougé.
+
+Trois couches gardent une candidate hors de `latest` : le workflow déduit le dist-tag du tag seul, sans entrée pour le choisir ; le garde-fou `prepublishOnly` refuse une version prerelease sous tout
+dist-tag autre que `next`, et une version publique sous tout autre que `latest` ; et le commit tagué doit être sur `origin/rc-X.Y.Z` (un tag public : sur la branche de release). La relance d'une
+exécution en échec est la même commande que ci-dessus avec le tag de la candidate, et seulement tant que `rc-X.Y.Z` existe encore sur `origin` : une fois la branche fusionnée et supprimée, publiez la
+candidate suivante.
+
+L'entrée de publication de confiance reste liée à `publish-stable.yml` : un seul workflow sert les deux canaux et aucune seconde entrée n'est nécessaire. Une candidate n'est pas soumise à la
+[porte de la milestone](/fr/guide/workflow-system#la-porte-de-la-milestone), qui garde la PR de release, donc la release publique seulement. Après la release publique, `next` reste sur la dernière
+candidate : `npm dist-tag` ne peut pas tourner depuis le workflow sans token stocké, et `sf status` indique à un projet qui suit `next` que la release publique est sortie.
 
 ## Signaler un défaut ou proposer une fonctionnalité
 
@@ -267,14 +307,20 @@ place, avec le ticket de sa branche : le job réussit avec une notice, au clic c
 
 Configurez le secret Actions `SF_PROJECTS_TOKEN` avec l'accès au dépôt et l'écriture sur le Project de l'organisation. Le token Actions par défaut n'accède pas à Projects.
 
-Le listener doit être fusionné sur la branche par défaut et n'exécute jamais le code de la branche de PR. Il prend en charge les PR du même dépôt, exige que le lien de fermeture natif corresponde au
-numéro présent dans la branche et conserve tous les garde-fous. Après une erreur de secret ou de liaison, corrigez puis relancez. Utilisez le CLI manuellement pour les forks.
+Le listener doit être fusionné sur la branche par défaut. Il s'exécute sur `pull_request`, et non sur `pull_request_target` : depuis le 2 décembre 2026, GitHub bloque `pull_request_target` dans les
+dépôts publics sauf si une politique Actions l'autorise, et chaque exécution de l'ancien listener échouait au démarrage ([#1409](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1409)). Il
+exécute le workflow et le CLI de la branche de PR fusionnée dans sa cible (après la fusion, le commit reçu par la cible), uniquement pour les branches de ce dépôt : l'accès en écriture au dépôt est la
+frontière de confiance, et aucune politique Actions n'est nécessaire. Une PR en conflit ne déclenche aucun listener tant que le conflit n'est pas résolu. Il exige que le lien de fermeture natif
+corresponde au numéro présent dans la branche et conserve tous les garde-fous. Après une erreur de secret ou de liaison, corrigez puis relancez. Utilisez le CLI manuellement pour les forks ; les PR de
+Dependabot sont ignorées, car elles ne reçoivent pas `SF_PROJECTS_TOKEN` et ne désignent aucun ticket. `sf update` passe sur `pull_request` un listener resté tel qu'une version précédente l'a déposé,
+et propose le nouveau à côté d'un listener modifié, sous le nom `pr-review-sync.yml.saasfoundry.new`.
 
 ## Voir aussi
 
 - [`AGENTS.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/AGENTS.md)
 - [Compétences principales](/fr/skills/core-skills)
 - [Système de modules](/fr/guide/module-system)
+- [Banc de rejeu des modèles](/fr/contributing/model-bench) : l'outil de mainteneur qui mesure les modèles sur de vrais tickets corrigés de ce dépôt (`npm run bench`)
 - [Architecture des modules](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-modules.md)
 - [Architecture des compétences](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/architecture-skills.md) et standard d'écriture des documents destinés aux agents
 - [Framework de migration](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/docs/migration-framework.md)

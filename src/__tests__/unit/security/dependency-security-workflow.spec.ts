@@ -4,6 +4,8 @@ import { join } from 'node:path'
 
 import { load } from 'js-yaml'
 
+import { lineBranchGlobs } from '../../../lines/ci-branches'
+import { matchesBranchGlob } from '../../helpers/branch-glob'
 import { spawnSync } from '../../helpers/bounded-child'
 import {
   DEPENDENCY_POLICY_FILE,
@@ -52,6 +54,8 @@ describe('the dependency security templates', () => {
 })
 
 describe('the dependency security workflow', () => {
+  /** The release, milestone and stream lines of the default branch patterns. */
+  const LINES = ['rc-*', 'milestone/**', 'stream/**']
   const render = async (mainBranch = 'master', workingBranch: string | undefined = 'develop') => load(await renderDependencySecurityWorkflow({ mainBranch, workingBranch })) as Workflow
 
   it('is named Dependency security, and so is its one job, for the check "Dependency security / Dependency security"', async () => {
@@ -62,7 +66,7 @@ describe('the dependency security workflow', () => {
 
   it('runs on pull requests, on pushes to the working branch and every week', async () => {
     const { on } = await render('master', 'develop')
-    expect(on.pull_request.branches).toEqual(['develop', 'master'])
+    expect(on.pull_request.branches).toEqual(['develop', 'master', ...LINES])
     expect(on.push.branches).toEqual(['develop'])
     expect(on.schedule).toHaveLength(1)
     expect(on.schedule[0].cron).toMatch(/^\d{1,2} \d{1,2} \* \* [0-6]$/)
@@ -71,16 +75,32 @@ describe('the dependency security workflow', () => {
 
   it('takes the branch names of the project, whatever they are', async () => {
     const { on } = await render('trunk', 'integration')
-    expect(on.pull_request.branches).toEqual(['integration', 'trunk'])
+    expect(on.pull_request.branches).toEqual(['integration', 'trunk', ...LINES])
     expect(on.push.branches).toEqual(['integration'])
   })
 
-  it('has one branch when the project has no separate working branch', async () => {
+  it('has one branch of its own when the project has no separate working branch', async () => {
     for (const workingBranch of [undefined, 'main']) {
       const { on } = load(await renderDependencySecurityWorkflow({ mainBranch: 'main', workingBranch })) as Workflow
-      expect(on.pull_request.branches).toEqual(['main'])
+      expect(on.pull_request.branches).toEqual(['main', ...LINES])
       expect(on.push.branches).toEqual(['main'])
     }
+  })
+
+  // #1434 (FR-LINES-003, AC-4): the check it reports is required, so a pull request into a line must run it or it cannot merge.
+  it('runs on a pull request into a release, a milestone or a stream line', async () => {
+    const { on } = await render('master', 'develop')
+    for (const branch of ['rc-1.7.0', 'milestone/1.7.0', 'stream/skylode']) {
+      expect(on.pull_request.branches.some((glob) => matchesBranchGlob(glob, branch))).toBe(true)
+    }
+    expect(on.pull_request.branches.some((glob) => matchesBranchGlob(glob, 'feature/1434-line-base-target'))).toBe(false)
+  })
+
+  it('names the lines the patterns of the project name', async () => {
+    const lineBranches = lineBranchGlobs({ branchNaming: { release: 'release/{version}', milestone: 'lines/{version}', stream: 'work/{name}' } })
+    const { on } = load(await renderDependencySecurityWorkflow({ mainBranch: 'master', workingBranch: 'develop', lineBranches })) as Workflow
+    expect(on.pull_request.branches).toEqual(['develop', 'master', 'release/**', 'lines/**', 'work/**'])
+    expect(on.push.branches).toEqual(['develop'])
   })
 
   it('leaves no placeholder behind', async () => {

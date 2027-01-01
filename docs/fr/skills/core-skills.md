@@ -37,8 +37,9 @@ Le **format du commit** suit `.saasfoundry.json → workflow.commitFormat.patter
 ```
 
 Types : ceux de `workflow.commitFormat.types` dans le manifeste, par défaut `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`, `revert`. Quand `requireTicket` vaut
-`true`, le numéro de ticket vient de la branche (`feature/<N>-…`) ; à défaut, le skill s'arrête au lieu de l'inventer. Sans workflow configuré, il revient aux commits conventionnels. Le hook de
-pre-commit — Prettier, ESLint, tsc et Jest — s'exécute avant le push. En cas d'échec, le commit est bloqué. La skill respecte cette décision et n'utilise jamais `--no-verify`.
+`true`, le numéro du ticket, ou sa clé (`PROJ-12`, écrite sans `#`), vient de la branche (`feature/<N>-…`) ; à défaut, le skill s'arrête au lieu de l'inventer. Sans workflow configuré, il revient aux
+commits conventionnels. Le hook de pre-commit — Prettier, ESLint, tsc et Jest — s'exécute avant le push. En cas d'échec, le commit est bloqué. La skill respecte cette décision et n'utilise jamais
+`--no-verify`.
 
 **Quand la contourner** : si vous souhaitez rédiger vous-même le message, faites simplement le commit à la main. `sf-git-commit` ne s'y oppose pas.
 
@@ -128,7 +129,8 @@ La skill principale la plus importante est aussi celle que vous invoquerez le mo
 - interdire à l'agent d'inventer un raccourci hors des parcours protégés ;
 - appeler la **skill d'outil du workflow** correspondante pour déplacer réellement le ticket sur le tableau.
 
-GitHub Projects porte le workflow V1 complet. Les adaptateurs Jira et Linear sont expérimentaux. Notion est le backend SRS V1 complet, pas un outil de suivi complet du workflow.
+GitHub Projects porte le workflow V1 complet. L'adaptateur Jira en couvre [une partie](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui), et celui de Linear est expérimental. Notion est le
+backend SRS V1 complet, pas un outil de suivi complet du workflow.
 
 **Utilisation explicite** :
 

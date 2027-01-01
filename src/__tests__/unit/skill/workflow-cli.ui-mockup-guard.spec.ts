@@ -5,10 +5,11 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { type BoardContract, declaredContract, stubDeclares } from '../../helpers/board-contract'
+import { installWorkflowWithPrStub } from '../../helpers/pr-script-stub'
+
 const execFileP = promisify(execFile)
 
-const REPO_ROOT = path.resolve(__dirname, '../../../..')
-const CLI = path.resolve(REPO_ROOT, '.claude/skills/sf-workflow/workflow-cli.sh')
 const BASH = '/bin/bash'
 
 const SOLO_STATUSES = [{ name: 'Backlog' }, { name: 'In progress' }, { name: 'AI testing' }, { name: 'In review' }, { name: 'Done' }]
@@ -19,6 +20,8 @@ const SUPPLIED_RECORD = '{"kind":"supplied","supplied":"an exact target screensh
 
 interface Sandbox {
   dir: string
+  /** The workflow script of the sandbox: a copy of the real one, next to a stub of the pull request script. */
+  cli: string
   env: NodeJS.ProcessEnv
   toolLogPath: string
   cleanup: () => Promise<void>
@@ -26,11 +29,12 @@ interface Sandbox {
 
 /**
  * A project whose board tool answers from environment variables: FAKE_LABELS (the labels of the ticket after its
- * complexity, one per line, FAKE_LABELS_ERROR makes the read fail), FAKE_UI_VALIDATION (what `get-ui-validation` prints, FAKE_UI_VALIDATION_ERROR makes it
+ * complexity, one per line, FAKE_LABELS_ERROR makes every read fail, FAKE_LABELS_ERROR_AT the read of that rank alone, with the exit code
+ * FAKE_LABELS_ERROR_CODE or 1), FAKE_UI_VALIDATION (what `get-ui-validation` prints, FAKE_UI_VALIDATION_ERROR makes it
  * fail), FAKE_TICKET_STATUS (the board status of the ticket). Every call to the tool is logged, and `gh` lists one
  * pull request of ticket 42, a draft when FAKE_PR_DRAFT is set.
  */
-async function buildSandbox(options: { statuses: { name: string }[]; tool?: string }): Promise<Sandbox> {
+async function buildSandbox(options: { statuses: { name: string }[]; tool?: string; contract?: BoardContract }): Promise<Sandbox> {
   const tool = options.tool ?? 'github-projects'
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-ui-'))
   const toolDir = path.join(dir, `.claude/skills/sf-tool-${tool}`)
@@ -46,16 +50,17 @@ async function buildSandbox(options: { statuses: { name: string }[]; tool?: stri
     })
   )
 
+  // The adapter declares the contract of the real GitHub one, unless the spec gives it another (#1503)
   const toolShim = `#!/bin/bash
-printf '%s\\n' "$*" >> '${toolLogPath}'
+${stubDeclares(options.contract)}printf '%s\\n' "$*" >> '${toolLogPath}'
 case "$1" in
   status)
     printf '{"ticket":42,"title":"t","state":"OPEN","status":"%s","labels":[]}\\n' "\${FAKE_TICKET_STATUS:-AI testing}"
     ;;
   get-labels)
-    if [ "\${FAKE_LABELS_ERROR:-}" = "1" ]; then
+    if [ "\${FAKE_LABELS_ERROR:-}" = "1" ] || [ "\${FAKE_LABELS_ERROR_AT:-0}" -eq "$(grep -c '^get-labels ' '${toolLogPath}')" ]; then
       echo "fake-tool-cli: simulated get-labels failure" >&2
-      exit 1
+      exit "\${FAKE_LABELS_ERROR_CODE:-1}"
     fi
     printf 'complexity: low\\n%s\\n' "\${FAKE_LABELS:-}"
     ;;
@@ -70,9 +75,6 @@ case "$1" in
     ;;
   get-issue-type)
     exit 1
-    ;;
-  local-ci-gate)
-    exit 0
     ;;
   update-status)
     echo "✓ Ticket #$2 → $3"
@@ -101,13 +103,17 @@ echo '[{"number":1,"headRefName":"feature/42-work","baseRefName":"develop","isDr
   )
   chmodSync(ghPath, 0o755)
 
+  // The local CI gate of the move to Human testing is a command of the pull request script, which the workflow script routes to (#1513):
+  // here it is a stub that answers green and logs its call next to the tool's
+  const { cli } = installWorkflowWithPrStub(dir, { logPath: toolLogPath })
+
   const env: NodeJS.ProcessEnv = { ...process.env, PWD: dir, PATH: `${binDir}:${process.env.PATH}` }
-  return { dir, env, toolLogPath, cleanup: () => rm(dir, { recursive: true, force: true }) }
+  return { dir, cli, env, toolLogPath, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
 async function runCli(args: string[], sandbox: Sandbox, envOverrides: NodeJS.ProcessEnv = {}): Promise<{ stdout: string; stderr: string; code: number }> {
   try {
-    const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: sandbox.dir, env: { ...sandbox.env, ...envOverrides } })
+    const { stdout, stderr } = await execFileP(BASH, [sandbox.cli, ...args], { cwd: sandbox.dir, env: { ...sandbox.env, ...envOverrides } })
     return { stdout, stderr, code: 0 }
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number }
@@ -221,14 +227,41 @@ describe('sf-workflow CLI — UI mockup guard (#1305)', () => {
       expect(res.stderr).not.toContain('requires a non-draft PR')
     })
 
-    it('fails open when the labels cannot be read (offline, auth): the refusal that follows is not its own', async () => {
+    // #1633 — a ticket whose labels were not read may carry the marker: it is not taken for one without it
+    it('fails closed when the labels cannot be read, with the reason and what to do', async () => {
       const res = await runCli(['update-status', '42', 'In review'], sandbox, { FAKE_LABELS_ERROR: '1' })
 
-      // The guard of the pull request reads the labels too, and fails closed on its own account
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain('unable to verify ticket nature')
-      expect(res.stderr).not.toContain('mockup validation')
+      expect(res.stderr).toContain('The labels of ticket #42 could not be read')
+      expect(res.stderr).toContain('no status transition was made')
+      expect(res.stderr).toContain('Retry once the ticket can be read.')
+      expect(res.stderr).toContain('"UI mockup guard"')
+      expect(res.stderr).not.toContain('SF_WORKFLOW_BYPASS_')
       expect(calls(sandbox, 'get-ui-validation')).toEqual([])
+      expect(calls(sandbox, 'update-status')).toEqual([])
+    })
+
+    // Every guard reads the labels for itself, so one read can fail between two that do not: the ticket passes at none of them
+    it.each([1, 2, 3, 4, 5])('never lets a ui ticket with no record through when read %i of the labels fails alone', async (rank) => {
+      const res = await runCli(['update-status', '42', 'In review'], sandbox, { FAKE_LABELS: 'ui', FAKE_LABELS_ERROR_AT: String(rank) })
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toMatch(/has no mockup validation record|The labels of ticket #42 could not be read/)
+      expect(calls(sandbox, 'update-status')).toEqual([])
+    })
+
+    it.each([1, 2, 3])('leaves the other guards as they are: a ticket without the marker passes when their read %i fails', async (rank) => {
+      const res = await runCli(['update-status', '42', 'In review'], sandbox, { FAKE_LABELS: 'bug', FAKE_LABELS_ERROR_AT: String(rank) })
+
+      expect(res.code).toBe(0)
+      expect(calls(sandbox, 'update-status')).toEqual(['update-status 42 In review'])
+    })
+
+    it.each([['In progress'], ['Backlog']])('leaves the move to %s alone when the labels cannot be read', async (target) => {
+      const res = await runCli(['update-status', '42', target], sandbox, { FAKE_LABELS_ERROR: '1' })
+
+      expect(res.code).toBe(0)
+      expect(calls(sandbox, 'update-status')).toEqual([`update-status 42 ${target}`])
     })
 
     it('fails closed when the ticket carries the marker and its comments cannot be read', async () => {
@@ -261,6 +294,14 @@ describe('sf-workflow CLI — UI mockup guard (#1305)', () => {
 
       expect(res.code).toBe(0)
       expect(calls(sandbox, 'update-status')).toEqual(['update-status 42 Human testing'])
+    })
+
+    it('refuses a ticket whose labels cannot be read (#1633)', async () => {
+      const res = await runCli(['update-status', '42', 'Human testing'], sandbox, { FAKE_LABELS_ERROR: '1', FAKE_PR_DRAFT: '1' })
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('The labels of ticket #42 could not be read')
+      expect(calls(sandbox, 'update-status')).toEqual([])
     })
 
     it('passes a ticket without the ui marker exactly as before', async () => {
@@ -353,7 +394,7 @@ describe('sf-workflow CLI — UI mockup guard (#1305)', () => {
     it('is described in the usage of the CLI', async () => {
       const res = await runCli([], sandbox)
 
-      expect(res.stdout).toContain('create-ticket <story|task|issue> <title>')
+      expect(res.stdout).toContain('create-ticket <story|task|issue|spike> <title>')
       expect(res.stdout).toContain('[--ui]')
       expect(res.stdout).toContain('set-ui <ticket>')
       expect(res.stdout).toContain('clear-ui <ticket>')
@@ -364,7 +405,8 @@ describe('sf-workflow CLI — UI mockup guard (#1305)', () => {
 
   describe('a workflow tool that cannot read the record', () => {
     beforeEach(async () => {
-      sandbox = await buildSandbox({ statuses: SOLO_STATUSES, tool: 'jira' })
+      // an adapter that declares the required core and no `ui` capability
+      sandbox = await buildSandbox({ statuses: SOLO_STATUSES, tool: 'jira', contract: declaredContract() })
     })
 
     it.each([['set-ui'], ['clear-ui'], ['record-ui-validation'], ['get-ui-validation']])('refuses %s with exit 2, naming the adapter', async (command) => {
@@ -372,16 +414,38 @@ describe('sf-workflow CLI — UI mockup guard (#1305)', () => {
 
       expect(res.code).toBe(2)
       expect(res.stderr).toContain("The 'jira' adapter does not implement the ui marker yet")
-      expect(res.stderr).toContain('Supported today: github-projects')
+      expect(res.stderr).toContain(`do not declare '${command}'`)
       expect(readLog(sandbox.toolLogPath)).toEqual([])
     })
 
-    it('does not guard a transition on a marker it cannot read back', async () => {
+    // #1578 — nothing can say that a mockup was validated, so the ticket does not reach the review as if one had been
+    it('refuses the review of a ui ticket, says why and how to go on, and teaches no way round', async () => {
       const res = await runCli(['update-status', '42', 'In review'], sandbox, { FAKE_LABELS: 'ui' })
 
-      expect(res.code).toBe(0)
-      expect(res.stderr).not.toContain('mockup validation record')
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain("the 'jira' adapter keeps no mockup validation record yet")
+      expect(res.stderr).toContain("cannot move it to 'In review'")
+      expect(res.stderr).toContain("remove its label 'ui' in Jira")
+      expect(res.stderr).toContain('"UI mockup guard"')
+      expect(res.stderr).not.toMatch(/SF_WORKFLOW_BYPASS_|clear-ui|record-ui-validation/)
       expect(calls(sandbox, 'get-ui-validation')).toEqual([])
+      expect(calls(sandbox, 'update-status')).toEqual([])
+    })
+
+    // #1578 — exit 2 is the adapter that refuses to answer until the project is fixed: said as such, and once
+    it('says that the adapter refused, not that a read failed, when the labels are refused to this guard alone', async () => {
+      const res = await runCli(['update-status', '42', 'In review'], sandbox, { FAKE_LABELS: 'ui', FAKE_LABELS_ERROR_AT: '4', FAKE_LABELS_ERROR_CODE: '2' })
+
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain("The 'jira' adapter refused to answer 'get-labels' for #42")
+      expect(res.stderr).not.toContain('could not be read')
+      expect(calls(sandbox, 'update-status')).toEqual([])
+    })
+
+    it('leaves a ticket without the marker, the other moves and the hatch of the developer alone', async () => {
+      expect((await runCli(['update-status', '42', 'In review'], sandbox, { FAKE_LABELS: 'bug' })).code).toBe(0)
+      expect((await runCli(['update-status', '42', 'In progress'], sandbox, { FAKE_LABELS: 'ui' })).code).toBe(0)
+      expect((await runCli(['update-status', '42', 'In review'], sandbox, { FAKE_LABELS: 'ui', SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD: '1' })).code).toBe(0)
     })
   })
 })

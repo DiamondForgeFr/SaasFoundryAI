@@ -46,6 +46,7 @@ import { isNpmEnvironmentFailure } from './lifecycle/npm-network'
 import { runSupervisedProcess, startSupervisedProcess } from './lifecycle/process'
 import { startPrivatePostgres, type PrivatePostgres } from './lifecycle/postgres'
 import { runProductPhase } from './lifecycle/product'
+import { readShippedMonorepoLock, releasesOutsideShippedLock } from './lifecycle/shipped-lock'
 import { readMemorySamples, recordMemorySample, startMemoryWatch, summarizePhaseMemory, type MemoryWatch, type PhaseMemorySummary } from './lifecycle/memory'
 import { finishLifecyclePhase, lifecycleArtifactsRoot, startLifecyclePhase, startLifecycleTiming, writeLifecycleTiming, type LifecycleTimingStart } from './lifecycle/timings'
 import { canonicalTreeDigest } from './legacy-release-fixture'
@@ -301,6 +302,15 @@ async function generateProject(scenario: GenerationScenario | (UpdateScenario['b
   } finally {
     process.chdir(originalCwd)
   }
+}
+
+/** `sf new` installed the monorepo from the lock it shipped: no package was resolved at install time (#1405). */
+function assertMonorepoInstalledFromShippedLock(projectDir: string, projectName: string): AssertionResult {
+  const generated = JSON.parse(readFileSync(join(projectDir, 'package-lock.json'), 'utf8'))
+  const outside = releasesOutsideShippedLock(readShippedMonorepoLock(CLI_PATH, projectName), generated)
+  return outside.length === 0
+    ? { passed: true, message: 'OK: the monorepo installed from its shipped lock (no package resolved at install time)' }
+    : { passed: false, message: `FAIL: the monorepo install resolved ${outside.length} package(s) outside its shipped lock: ${outside.slice(0, 10).join(', ')}` }
 }
 
 // ── Build Commands ─────────────────────────────────────────────
@@ -1219,6 +1229,7 @@ async function runBootScenario(scenario: BootScenario): Promise<boolean> {
 
     const webDir = structure === 'monorepo' ? join(projectDir, 'apps', 'web') : join(projectDir, 'apps', `${scenario.projectName}-web`)
     if (structure === 'monorepo') {
+      results.push(assertMonorepoInstalledFromShippedLock(projectDir, scenario.projectName))
       results.push(...assertMonorepoBuildOutput(projectDir))
       results.push(...assertMonorepoSharedPackages(projectDir, scenario.projectName))
       results.push(...assertMonorepoEmailSharedTypes(projectDir, scenario.projectName))

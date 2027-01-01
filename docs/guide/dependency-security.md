@@ -78,9 +78,9 @@ See [`sf security scan`](/cli/sf-security#sf-security-scan) for the commands.
 
 ## The workflow
 
-`Dependency security / Dependency security` runs on pull requests into the working branch and the release branch, on pushes to the working branch, every week, and on demand. It installs the npm the
-policy pins, sets up Go only when the project has a `go.mod`, and runs the script with `--out`, so the run leaves [a report](#the-report). It only reads the repository (`contents: read`) and every
-action it uses is pinned to a commit. The branch names come from `.saasfoundry.json`.
+`Dependency security / Dependency security` runs on pull requests into the working branch, the release branch and every line (`rc-*`, `milestone/**` and `stream/**`, from the branch patterns of the
+manifest), on pushes to the working branch, every week, and on demand. It installs the npm the policy pins, sets up Go only when the project has a `go.mod`, and runs the script with `--out`, so the
+run leaves [a report](#the-report). It only reads the repository (`contents: read`) and every action it uses is pinned to a commit. The branch names come from `.saasfoundry.json`.
 
 After the scan, three steps run whatever the scan did, a failing run included: one writes a report if the scan wrote none, one shows `report.md` in the job summary, one uploads the report as an
 artifact.
@@ -106,7 +106,8 @@ A tool that reads your project's CI should not have to guess which check is the 
 }
 ```
 
-- `checks` names the check the installed workflow produces, `<workflow name> / <job name>`, as a pull request lists it.
+- `checks` names the check the installed workflow produces, `<workflow name> / <job name>`, as a pull request lists it. A check named here must run on every pull request: `sf security unblock` waits
+  for a verdict of each one.
 - `report` says where a failed run leaves its report: the artifact (a glob, because its name carries the run number), the file inside it and its format.
 - `dependencyfiles` are the files, beside the usual manifests and lockfiles, whose change counts as a dependency change: the policy, and the script and policy module that read it.
 
@@ -148,6 +149,11 @@ nothing else: the rest of the file, its layout included, stays byte for byte, an
 For npm, "runtime" is read from the lockfile: a package reached from a workspace's `dependencies`, `optionalDependencies` or required peers is runtime; one only reached through `devDependencies` is
 development; one only reached from a workspace under a `documentation` directory is documentation. What the lockfile cannot place counts as runtime, so the scan never hides a finding it could not
 classify.
+
+A finding that blocks is not always the pull request's doing: an advisory published overnight turns the scan red on every open pull request. `sf security classify` reads the report of the failing run
+and the pull request's diff, and says which blocking advisories the pull request brings and which are a shared blocker (see [`sf security classify`](/cli/sf-security#sf-security-classify)). A shared
+blocker is filed once ([`sf security ticket`](/cli/sf-security#sf-security-ticket)) and fixed in one pull request, and [`sf security unblock`](/cli/sf-security#sf-security-unblock) says which pull
+requests its merge unblocks, then checks each of them with a run that holds the fix.
 
 ## Exit codes and statuses
 
@@ -252,6 +258,27 @@ A tool that reads these reports needs nothing from the project but this: the art
 
 A review accepts the finding through its `expires` date, and the finding blocks again the next day (UTC). The scan notes a review that matches no finding and one that expires within two weeks. Review
 the finding, do not silence it: the reason is what the next reader sees.
+
+### Bump first, review otherwise
+
+A blocking finding is fixed by moving the dependency to its fixed version or later. For a transitive dependency, update the parent that asks for it or refresh the lockfile, and use an `overrides`
+entry only as a last resort. For the Go standard library, change the `go` or `toolchain` line of the root `go.mod`; a project with no root `go.mod` is scanned with the latest stable Go (see
+[Known gaps](#known-gaps)), so no such line changes the result: scan again once a stable Go holds the fix, or review until then. When a bump works in some places and not in others, bump wherever it
+can be and name in the review the location that cannot.
+
+A review is for what cannot be bumped: there is no fix, or the bump breaks the build. **A report with no fixed version is no proof that there is no fix**: npm can have one for a range that names no
+version, typically for a transitive package. Before you review, read the advisory, and the `fixAvailable` field of `npm audit --json`. A `false` there is no proof either, since npm gives one value per
+package and not per path, and the fix it proposes can be a major change or an older version of the parent. The `reason` of a review says why the finding does not apply or what breaks, and its
+`expires` is at most **90 days** ahead. In the fix of a shared blocker, the agent follows the same rule and says for each advisory which of the two it did, in a comment on the ticket and in the
+description of the fix's pull request.
+
+The scan does not refuse a review that breaks this rule, so a policy a project already has keeps working. It adds a note to the report for:
+
+- a review that runs more than 90 days ahead;
+- a review that accepts a blocking finding with a fixed version, or one npm says it has a fix for. The note names the packages, with their location outside the root. No scan can tell whether that bump
+  breaks the build, so read the reason.
+
+A review without a `reason` or an `expires` date is an invalid policy (exit 2).
 
 The scan skips `node_modules`, `vendor`, `testdata`, `dist`, `coverage`, hidden directories and symbolic links.
 

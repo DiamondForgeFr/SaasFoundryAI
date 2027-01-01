@@ -91,17 +91,30 @@ export function recordedWorkingBranch(manifest: unknown): string | undefined {
 }
 
 /**
+ * The manifest a hook call reads: the one nearest to the working directory of the call (a worktree of an agent has its own copy), then the one of
+ * `CLAUDE_PROJECT_DIR`. `undefined` when there is none, `null` when the nearest one cannot be read or parsed (the settings then take their default).
+ * Parsed once per call, so that everything a rule reads of the project (#1473: the lines too) comes from one file read.
+ */
+export function readGuardManifest(cwd?: string, projectDir: string | undefined = process.env.CLAUDE_PROJECT_DIR): unknown {
+  for (const start of [cwd, projectDir]) {
+    if (start === undefined || start === '' || !isAbsolute(start)) continue
+    const manifest = nearestManifest(start)
+    if (manifest !== undefined) return manifest
+  }
+  return undefined
+}
+
+/** What a hook call takes from a manifest (`readGuardManifest`): the shell shape mode, and the working branch the primary checkout stays on (#1332), `undefined` when the manifest names none. */
+export function guardSettingsOf(manifest: unknown): { shellShape: ShellShapeMode; workingBranch?: string } {
+  if (manifest === undefined) return { shellShape: DEFAULT_SHELL_SHAPE }
+  const workingBranch = recordedWorkingBranch(manifest)
+  return { shellShape: recordedShellShape(manifest) ?? DEFAULT_SHELL_SHAPE, ...(workingBranch ? { workingBranch } : {}) }
+}
+
+/**
  * What a hook call reads from the manifest, parsed once: the shell shape mode (`readShellShapeMode`) and the working
  * branch the primary checkout stays on (#1332), `undefined` when the manifest names none.
  */
 export function readGuardSettings(cwd?: string, projectDir: string | undefined = process.env.CLAUDE_PROJECT_DIR): { shellShape: ShellShapeMode; workingBranch?: string } {
-  for (const start of [cwd, projectDir]) {
-    if (start === undefined || start === '' || !isAbsolute(start)) continue
-    const manifest = nearestManifest(start)
-    if (manifest !== undefined) {
-      const workingBranch = recordedWorkingBranch(manifest)
-      return { shellShape: recordedShellShape(manifest) ?? DEFAULT_SHELL_SHAPE, ...(workingBranch ? { workingBranch } : {}) }
-    }
-  }
-  return { shellShape: DEFAULT_SHELL_SHAPE }
+  return guardSettingsOf(readGuardManifest(cwd, projectDir))
 }

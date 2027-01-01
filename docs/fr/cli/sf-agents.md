@@ -32,13 +32,13 @@ et `codex`. Un point d'entrée personnalisé appartenant à un outil non déclar
 Le `AGENTS.md` racine se termine par une région générée, délimitée par `<!-- saasfoundry:generated:start -->` et `<!-- saasfoundry:generated:end -->`. `sf update` et `sf agents enable` ne réécrivent
 que cette région ; le reste du fichier appartient au projet. Un `AGENTS.md` sans ces marqueurs a été écrit par vous et n'est jamais réécrit.
 
-La région contient ce que tout agent lit avant d'ouvrir un skill : éditions de fichiers et appels shell, lecture du statut du projet, le ticket avant le code, le travail d'UI, l'identité de l'agent de
-code, les capacités d'exécution, qui construit un ticket (les états du consentement de la [livraison déléguée des tickets](#livraison-deleguee-des-tickets-sf-agents-delegation)) et les worktrees.
-Chaque règle n'y figure qu'une fois. Ce qu'un skill, un garde-fou ou la CLI possède déjà est un renvoi qui nomme le cas qui y envoie l'agent : la procédure de délégation (la route, le brief,
-l'enregistrement, les reprises) est `reference/delegation.md` du skill `sf-workflow`, le passage d'un projet au profil `full` est `flows/update.md` du skill `tool-saasfoundry`, et le sens de la ligne
-`local-ci:` de `sf status` est le document de statut AI Testing. Les copies de skills sous `.agents/skills/` s'ouvrent sur les capacités d'exécution et un renvoi vers les règles de délégation et de
-worktree de la région, non sur les règles elles-mêmes. Les trois ponts générés que `sf update` reconnaît à leurs octets (un `AGENTS.md` au-dessus d'un `CLAUDE.md` qui est le vôtre, sa variante
-d'adoption, un `CLAUDE.md` au-dessus d'un `AGENTS.md`) gardent leur texte inchangé.
+La région contient ce que tout agent lit avant d'ouvrir un skill : éditions de fichiers et appels shell, lecture du statut du projet, une idée avant sa SRS, le ticket avant le code, le travail d'UI,
+l'identité de l'agent de code, les capacités d'exécution, qui construit un ticket (les états du consentement de la
+[livraison déléguée des tickets](#livraison-deleguee-des-tickets-sf-agents-delegation)) et les worktrees. Chaque règle n'y figure qu'une fois. Ce qu'un skill, un garde-fou ou la CLI possède déjà est
+un renvoi qui nomme le cas qui y envoie l'agent : la procédure de délégation (la route, le brief, l'enregistrement, les reprises) est `reference/delegation.md` du skill `sf-workflow`, le passage d'un
+projet au profil `full` est `flows/update.md` du skill `tool-saasfoundry`, et le sens de la ligne `local-ci:` de `sf status` est le document de statut AI Testing. Les copies de skills sous
+`.agents/skills/` s'ouvrent sur les capacités d'exécution et un renvoi vers les règles de délégation et de worktree de la région, non sur les règles elles-mêmes. Les trois ponts générés que
+`sf update` reconnaît à leurs octets (un `AGENTS.md` au-dessus d'un `CLAUDE.md` qui est le vôtre, sa variante d'adoption, un `CLAUDE.md` au-dessus d'un `AGENTS.md`) gardent leur texte inchangé.
 
 Le `CLAUDE.md` des projets installés avant ce changement est déplacé dans `AGENTS.md` par [`sf update`](/fr/cli/sf-update#claude-md-passe-dans-agents-md-harness-v4) ; `sf agents` lui-même ne déplace
 ni ne supprime jamais un fichier d'instructions.
@@ -88,8 +88,9 @@ est refusé sans suggestion.
 | `routing <adjust\|promote\|report\|reset>`                           | Ajuste le routage d'après ces résultats, partage un déplacement, les rapporte, annule un déplacement.                                 |
 | `guard --host <claude-code\|codex>`                                  | Lancée par le hook `PreToolUse` : refuse les appels d'outil qu'un agent ne doit pas faire de lui-même.                                |
 | `shell-guard <refuse\|warn\|off\|status>`                            | Enregistre ou lit ce que fait le garde d'une ligne de shell qui n'est pas une commande simple.                                        |
+| `kimi-pool install [--dry-run] [--yes]`                              | Écrit les alias de modèle `sf-*` manquants dans votre `config.toml` Kimi Code, après une sauvegarde (voir Kimi Code).                 |
 
-Toutes les commandes acceptent `--json`. `list` est en lecture seule et indique `not-checked` pour la découverte du runtime.
+Toutes les commandes acceptent `--json`, sauf `kimi-pool install`, qui affiche le changement. `list` est en lecture seule et indique `not-checked` pour la découverte du runtime.
 
 ## Adopter un dépôt existant
 
@@ -207,7 +208,8 @@ rejetée avant toute installation ; résolvez d'abord le prérequis indiqué.
 Les instructions générées définissent aussi la politique d'utilisation des worktrees de fonctionnalité. Les agents ouvrent des worktrees parallèles lorsque la
 [délégation](#livraison-deleguee-des-tickets-sf-agents-delegation) enregistrée vaut `allowed` ou que le développeur le demande, et seulement pour des flux d'écriture indépendants dont la livraison
 simultanée est utile ; les explorations et revues en lecture seule peuvent partager un checkout. Les dépendances séquentielles, les fichiers qui se chevauchent et les périmètres incertains utilisent
-un seul worktree et une exécution séquentielle. Ce choix est distinct de l'isolation de configuration locale effectuée par `sf agents`.
+un seul worktree et une exécution séquentielle. Ce choix est distinct de l'isolation de configuration locale effectuée par `sf agents`. Les suites complètes des worktrees parallèles attendent dans la
+[file de `sf ci`](sf-ci.md).
 
 L'agent lit `workflow.workingBranch` dans `.saasfoundry.json` et conserve le checkout principal sur cette branche configurée. Chaque rédacteur parallèle reçoit un ticket, une branche et un chemin de
 worktree, ainsi qu'un périmètre de fichiers et une limite de dépendance explicites. Il démarre depuis une branche de travail configurée et synchronisée. La délégation enregistrée n'autorise que la
@@ -239,6 +241,11 @@ conservées pour une nouvelle tentative. Un conflit n'est jamais présenté comm
 `sf agents refresh --scope shared` pour la prise en charge partagée. `sf update` maintient lui-même `.claude/settings.json` à jour (les hooks de capture des délégations et les règles de permission) :
 un refresh n'est plus nécessaire après une mise à jour pour ce fichier, voir [Capture des délégations et permissions](/fr/cli/sf-update#capture-des-delegations-et-permissions-harness-v5). Les
 commandes n'ajoutent jamais à l'index, ne commitent, ne poussent ni ne changent de branche Git.
+
+Un refresh écrit aussi les étapes de la vérification de pull request prête dans le statut AI testing du skill de workflow (`.claude/skills/sf-workflow/statuses/3-ai-testing.md`, `4-ai-testing.md` en
+équipe) et dans sa copie `.agents`, pour le placement qu'enregistre `ci.placement.prReady` : après [`sf ci policy set`](/fr/cli/sf-ci#politique), c'est l'appel qui fait dire aux instructions qu'une
+vérification placée sur GitHub s'attend et ne se lance pas en local. Seul ce qui se trouve entre les marqueurs `saasfoundry:ci-rules` est réécrit ; le reste du document vous appartient. Un placement
+par défaut (la vérification sur cet ordinateur) écrit le texte que le modèle livre, et un document sans marqueurs reste tel quel et est signalé.
 
 ## Profils d'outils et fournisseurs de modèles
 
@@ -325,8 +332,22 @@ qui disposent de candidats. Un agent de code sans routage est refusé avec la li
 « pas de routage ».
 
 Chaque entrée livrée cite sa preuve. Une entrée `measured` porte le benchmark public, sa date, son score et son coût par tâche : c'est le candidat le moins cher à moins de 5 points du meilleur score
-mesuré pour au plus la moitié de son coût, comparé au sein d'une même source. Une entrée `provisional` nomme l'indicateur le plus proche et n'a pas de score : aucun benchmark public ne mesure ce type
-avec un coût, et le banc de rejeu des mainteneurs la remplace par une mesure. Certains types excluent aussi les candidats dont les scores s'effondrent, comme Haiku pour le terminal et la CI.
+mesuré pour au plus la moitié de son coût, comparé au sein d'une même source. Une entrée `provisional` nomme l'indicateur le plus proche et n'a ni score ni coût : aucun benchmark public ne mesure ce
+candidat sur ce type avec un coût. Certains types excluent aussi les candidats dont les scores s'effondrent, comme Haiku pour le terminal et la CI.
+
+Le développeur peut choisir une graine que la règle ci-dessus ne donnerait pas, et la note de son entrée dit pourquoi. La répartition Claude Code livrée aujourd'hui repose sur
+[CursorBench 4.1](https://cursor.com/cursorbench), lu le 2026-12-24, pour les types dont il parle : les fonctionnalités et les tests sur `opus` en effort low, qui fait mieux que Sonnet en xhigh pour
+moins cher, et les petites modifications sur `sonnet` en effort medium, loin devant Haiku, ce qui est le choix du développeur bien qu'il soit à 7,8 points sous Opus 5.6 en low. CursorBench n'a aucune
+tâche de modification ciblée ni d'écriture de tests : pour ces deux types, le chiffre est celui de tâches de code en général, pris comme une approximation, et la source de l'entrée le dit. La page ne
+donne ni nombre de tâches ni marge d'erreur, et dit que de petits écarts peuvent ne rien signifier. Elle ne mesure ni le travail au terminal, ni la revue, ni la planification, ni l'exploration, ni la
+prose.
+
+Le rôle d'un type de tâche nomme une famille : `opus` pour `planning` et `review`, `sonnet` pour `scoped-edit`, `multi-file-feature` et `tests`. Dans la grille livrée, un type ne quitte la famille de
+son rôle qu'avec une entrée `measured` de ce type sur une version de la famille qu'il exécute (`measuredOn`), comme les fonctionnalités et les tests.
+
+```text
+scoped-edit → edit (shipped) claude-code: sonnet, effort medium — measured on claude-sonnet-5-6: CursorBench 4.1 (general coding tasks, an approximation), score 51.1, $0.92 per task
+```
 
 Un projet surcharge la grille dans `.saasfoundry.json` :
 
@@ -397,14 +418,15 @@ sont `moonshot/kimi/<modèle>/<effort>` :
   | `sf-k3-1-pro-high` | `k3.1-pro`, `high`        | `build`, `fix`, `plan` |
   | `sf-k3-1-pro-max`  | `k3.1-pro`, `max`         | `terminal`             |
 
-- **sf n'écrit jamais votre configuration Kimi Code.** Votre `~/.kimi-code/config.toml` (ou `$KIMI_CODE_HOME/config.toml`) contient vos identifiants et votre pool, et vous appartient. Le CLI ne fait
-  que le **lire**, pour connaître les noms des clés de `[secondary_model.models]` et, quand un extrait en a besoin, le `provider`, le `max_context_size` et les `capabilities` de votre entrée du même
-  modèle ; il ne lit jamais une valeur comme une `api_key` dans ce qu'il imprime. Quand un alias manque à votre pool, `sf agents route` imprime sur stderr le TOML à coller, et `sf agents enable`,
-  `replace` et `refresh` disent la même chose dans un avertissement (et dans `report.warnings` de `--json`). L'extrait donne d'abord les tables `[models.<alias>]`, car une clé du pool qui ne pointe
-  vers aucune entrée fait échouer Kimi Code au démarrage, puis les lignes à ajouter **sous votre table** `[secondary_model.models]` existante, jamais un second en-tête. Un pool que vous n'avez pas
-  encore déclaré reçoit les tables `[secondary_model]` et `[secondary_model.models]` en entier, avec un espace réservé pour le `default_model`, qui doit être l'une de ses clés. Une configuration
-  illisible (pas un fichier, pas du texte UTF-8, plus de 1 Mio) est `unknown` : la route nomme quand même l'alias, et l'extrait s'imprime comme si rien n'était déclaré. Si
-  `[secondary_model].default_effort` est défini, il l'emporte sur l'effort de chaque alias, et le CLI le dit. Avec un pool d'une seule entrée, Kimi Code n'annonce pas du tout le paramètre `model`.
+- **Déclarer les alias : `sf agents kimi-pool install` (#1331).** Votre `~/.kimi-code/config.toml` (ou `$KIMI_CODE_HOME/config.toml`) contient vos identifiants et votre pool. `sf agents route` et
+  `sf agents refresh` ne font que le **lire** : quand un alias manque à votre pool, ils avertissent et nomment cette commande. La commande écrit les tables `[models.<alias>]` manquantes et les clés de
+  `[secondary_model.models]` (elle crée `[secondary_model]`, avec un `default_model` qui est l'une de ses clés, quand il n'existe pas). Elle copie d'abord le fichier en `config.toml.<horodatage>.bak`
+  à côté, montre le changement et demande ; `--dry-run` ne fait que le montrer, et sans terminal pour demander, elle refuse (sortie 2) sauf si vous passez `--yes`. Elle ne modifie jamais une table
+  existante, un fournisseur ou un identifiant, ne met jamais `default_effort` sur le pool, et ne supprime rien : un alias `sf-*` qu'aucune route n'utilise plus est signalé. Une table n'est jamais
+  inventée : son `provider` et son `max_context_size` sont copiés de votre entrée du même modèle, donc un modèle sans entrée dans votre configuration est refusé avec la demande d'en ajouter une
+  d'abord. Elle termine en affichant `aliasPool: present`, et une seconde exécution ne change rien. Elle n'a pas besoin de MoltenTerm. Une configuration illisible (pas un fichier, pas du texte UTF-8,
+  plus de 1 Mio), ou dont le pool est écrit d'une forme qu'elle ne modifie pas (table en ligne, clés pointées), est refusée avec l'extrait à coller à la main, que `sf agents route` affiche toujours.
+  Si `[secondary_model].default_effort` est défini, il l'emporte sur l'effort de chaque alias, et le CLI le dit. Avec un pool d'une seule entrée, Kimi Code n'annonce pas du tout le paramètre `model`.
 - **Des worktrees ouverts avec git, comme Codex.** Le profil dit `worktrees: manual` : une session Kimi Code dont la délégation est `allowed` ouvre un worktree par ticket avec git (`git fetch origin`,
   puis `git worktree add <chemin> -b <branche> origin/<workingBranch>`) et y confie le ticket à son agent `sf-<palier>` ; chaque agent de palier Kimi porte donc la même ligne de livraison de ticket
   entier que ceux de Claude Code et de Codex. C'est décidé à partir des données du profil, sans branche pour Kimi Code dans le moteur de rendu. Jusqu'à #1332, le profil disait `worktrees: none` et une
@@ -417,13 +439,102 @@ sont `moonshot/kimi/<modèle>/<effort>` :
 - **Pas de worktree natif.** Kimi Code n'a pas d'outil de worktree que le harness utilise : la session ouvre donc le worktree elle-même et donne son chemin au délégué (`limitations.worktrees`). Une
   route refusée ou en échec n'envoie jamais la session vers le CLI d'un autre hôte (voir [Livraison déléguée des tickets](#livraison-deleguee-des-tickets-sf-agents-delegation)).
 - **Enregistrement à la main.** Une délégation à Kimi s'enregistre avec `sf agents outcome record --provider kimi …` (hôte `manual` : évaluée dans le rapport, elle ne déplace jamais le routage), et
-  ses modèles ne sont pas valorisés tant que le projet ne déclare pas de prix dans `modules.harness.routing.adjust.prices`.
+  ses modèles ne sont pas valorisés tant que le projet ne déclare pas de prix dans `modules.harness.routing.adjust.prices` (la table de prix ne liste aucune famille Kimi : une version Kimi que
+  personne ne liste n'a donc pas non plus de prix estimé, voir [Un prix estimé](#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas)).
 - **Identité.** L'agent est `kimi`, déclaré explicitement (`sf agents enable kimi`). Aucun chemin ne l'infère d'un nom de modèle, et `kimi-code`, `moonshot` ou `k3` sont refusés comme non enregistrés.
   `kimi-code` (et `Kimi`, `kimi_code`) est refusé avec `Did you mean kimi?` : un hôte qui nomme une session Kimi Code `kimi-code` apprend l'identifiant enregistré par le refus ; `moonshot` et `k3`
   n'ont aucune suggestion.
 
 Un CLI antérieur à cette release ne connaît pas `kimi` comme agent routé : il refuse `sf agents route --provider kimi` et `sf agents outcome record --provider kimi`, et lit une ligne du registre dont
 le fournisseur est `kimi` comme une ligne invalide, qu'il ignore et compte. Mettez à jour le CLI de chaque clone qui partage un registre avant d'y enregistrer des délégations Kimi.
+
+### Claude Code : un alias de famille, jamais une version
+
+Les candidats livrés de Claude Code nomment un **alias de famille**, `haiku`, `sonnet` ou `opus`, et jamais une version. Ses agents de palier portent `model: sonnet` (et ainsi de suite), leur
+description dit que le palier fait tourner la version de la famille que Claude Code résout, et `sf agents route` affiche l'alias :
+
+```text
+multi-file-feature → build (shipped) claude-code: opus, effort low — measured on claude-opus-5-6: CursorBench 4.1 (multi-file tasks), score 58.9, $2.27 per task
+# dès qu'une exécution d'un palier qui nomme cet alias figure dans le registre du clone, la version qu'elle a fait tourner est dite à côté de l'alias :
+multi-file-feature → build (shipped) claude-code: opus (last run on claude-opus-5-6), effort low — measured on claude-opus-5-6: …
+```
+
+Une nouvelle version d'une famille atteint chaque délégation dès que le Claude Code du développeur résout l'alias vers elle, sans release de ce CLI. Quelle version, c'est la décision de Claude Code et
+non de ce CLI : normalement la plus récente que le fournisseur propose, et la version de la session elle-même quand elle est de la même famille (voir plus bas). La version entre parenthèses se lit
+dans le registre (la dernière exécution enregistrée par un hook, d'un palier qui nomme l'alias, dont l'hôte a déclaré une version de la famille ; l'exécution d'un palier que le projet a fixé à une
+version de la même famille dit ce que cette fixation a fait tourner, donc elle n'est pas lue), jamais dans la grille : `--json` la porte dans le champ facultatif `lastVersion` de la route (additif,
+donc `routeVersion` reste 2), et une route ne dit rien d'une version tant qu'aucune exécution n'a résolu la famille. La grille, les agents de palier et toute instruction que le harness écrit pour
+Claude Code ne nomment aucune version. Les preuves de la grille ont été mesurées sur des **versions exactes** (5.5 pour les entrées lues en octobre 2026, 5.6 pour celles lues en décembre) : chaque
+entrée mesurée porte `measuredOn`, et la route le dit (`measured on claude-opus-5-6`) là où elle montre la preuve. Rien n'y affirme quoi que ce soit d'une version plus récente, dont le registre mesure
+les exécutions à part. Codex et Kimi Code ne changent pas : leurs candidats restent des modèles fixés, comme leurs agents de palier et le pool d'alias Kimi.
+
+**Quelle version un alias fait tourner.** Cela vient de la documentation de Claude Code ([Choose a model](https://code.claude.com/docs/en/sub-agents#choose-a-model) et
+[Model configuration](https://code.claude.com/docs/en/model-config), lues le 2026-12-24) ; elle peut changer, lisez-la pour la réponse actuelle :
+
+- **Sur l'API d'Anthropic**, `opus` se résout en Opus 5.6, `sonnet` en Sonnet 5.6 et `haiku` en Haiku 5.5. **Sur Claude Platform on AWS, Claude Models on Google Cloud (Anthropic managed), Amazon
+  Bedrock (Mantle compris), l'Agent Platform de Google Cloud et Microsoft Foundry**, `opus` et `sonnet` se résolvent en ces deux versions et `haiku` en **Haiku 4.5, une version antérieure**. Sur une
+  passerelle Claude apps, la passerelle fixe `opus` et `sonnet`, et `haiku` est Haiku 4.5 si la passerelle le propose, sinon (Claude Code 2.1.354 ou plus récent) le Haiku le plus récent qu'elle
+  propose. Claude Code 2.1.354 ou plus récent est le premier à résoudre `opus` et `sonnet` vers les versions 5.6. La page liste aussi les cas où un alias donne une version antérieure : Amazon Bedrock
+  sur Mantle ou dans une région qui garde une version plus ancienne, une organisation qui n'a pas autorisé la version indiquée, et le mode rapide sur un alias `opus` enregistré.
+- **Un alias de famille suit la session.** Quand le modèle de la conversation est de la même famille, un sous-agent avec `model: opus` fait tourner cette version exacte, pas celle vers laquelle
+  l'alias pointe : une session sur Opus 4.7 fait tourner `sf-plan` sur Opus 4.7. C'est pourquoi les agents de palier ne promettent pas la dernière version. Là où Claude Code ne peut pas dire la
+  famille du modèle de la session (un ARN Amazon Bedrock qu'il ne sait pas interroger), l'alias `opus`, sur un fournisseur autre que l'API d'Anthropic, prend la version que nomme
+  `ANTHROPIC_DEFAULT_OPUS_MODEL`. Un identifiant complet dans le champ `model` du fichier est le moyen de faire tourner une autre version : une surcharge de projet qui en nomme un **fixe** le palier
+  (ci-dessous).
+- **Ordre du modèle d'un sous-agent.** Le paramètre `model` de l'appel à l'outil `Agent`, puis le champ `model` du fichier d'agent, puis `CLAUDE_CODE_SUBAGENT_MODEL`, puis le modèle de la
+  conversation. La délégation à un agent de palier fait donc tourner l'alias de son fichier, sauf si la session passe elle-même un modèle. Dans un appel `Agent`, ce paramètre prend un **alias** de
+  modèle, jamais un identifiant complet ni `inherit` : une session ne peut donc pas fixer une version ainsi.
+- **Ce qui change un alias.** `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` et `ANTHROPIC_DEFAULT_HAIKU_MODEL` fixent le modèle auquel chaque alias se résout, et Claude Code
+  recommande de les fixer avant un déploiement sur un fournisseur cloud. `CLAUDE_CODE_SUBAGENT_MODEL` est le modèle par défaut d'un sous-agent qui n'a pas le sien ; avec
+  `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, Claude Code ignore le champ `model` de **toutes** les définitions de sous-agents, donc chaque agent de palier fait tourner ce seul modèle (le routage mesure
+  alors un seul modèle sous six noms de palier). `modelOverrides` associe une version à l'identifiant propre d'un fournisseur, et `deniedModels` (réglages gérés) bloque une version.
+- **Une liste `availableModels`.** **Sur l'API d'Anthropic et Claude Platform on AWS seulement**, un alias de famille dont le modèle habituel est bloqué par la liste est remplacé par la plus récente
+  version de la famille que la liste permet, avec un avis qui nomme les deux. Ailleurs, un sous-agent dont le modèle est bloqué par la liste tourne sur le premier de : le modèle de
+  `CLAUDE_CODE_SUBAGENT_MODEL` s'il est défini (sous les mêmes règles), puis le modèle de la conversation.
+- **Un modèle que le compte ne peut pas utiliser, et un fournisseur en retard.** Quand le fournisseur refuse le modèle pour le compte (l'API d'Anthropic, Amazon Bedrock, l'Agent Platform de Google
+  Cloud et Microsoft Foundry, et depuis Claude Code 2.1.354 Claude Platform on AWS et Claude Models on Google Cloud), Claude Code rejoue la requête sur un autre modèle et le dit ;
+  `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1` fait échouer la requête à la place. Sans fixation, un alias se résout en la valeur par défaut du fournisseur, qui peut avoir du retard sur la dernière
+  version et ne pas être activée pour le compte : sur Amazon Bedrock et l'Agent Platform de Google Cloud, Claude Code se rabat sur une version antérieure après une vérification au démarrage, et sur
+  Microsoft Foundry il passe à un modèle plus ancien ou la requête échoue.
+- **Un effort que le modèle n'a pas.** Claude Code se rabat sur le plus haut effort que le modèle gère, au plus égal à celui du fichier (`xhigh` tourne en `high` sur un modèle sans `xhigh`), et un
+  modèle absent de son tableau (Haiku 4.5, par exemple) ne gère aucun effort.
+
+**Un utilisateur sur une version cloud plus ancienne obtient la version antérieure vers laquelle l'alias pointe chez lui**, pas une erreur : le palier tourne, à l'effort que ce modèle gère, et le
+registre enregistre la version qui a tourné. Cette version est une version à part pour le routage : elle ouvre sa propre fenêtre après 3 exécutions de suite (voir
+[la version en service](#l-ajustement)), les échecs de la version d'avant ne comptent pas contre elle, et ses exécutions figurent dans le rapport à côté des autres. Son coût est le prix que le
+catalogue liste pour cette version exacte. Une version que le catalogue ne liste pas est valorisée comme la plus récente version listée de sa famille, et ce coût est une **estimation** : le rapport et
+`sf status` la montrent à part et nomment les deux versions (voir [Un prix estimé](#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas)), jusqu'à ce qu'un CLI liste la version ou que le projet
+déclare son prix dans `modules.harness.routing.adjust.prices`. Quand l'hôte ne déclare aucune version, l'exécution est de version inconnue, n'est valorisée par rien et n'est comptée dans aucune
+fenêtre.
+
+**Ce que le changement déplace : rien.** Sur le même registre, un CLI qui nomme les familles prend les mêmes décisions, essais, adoptions et le même journal qu'un CLI qui fixait les versions de la
+grille avant lui. Une exécution enregistrée sous `claude-sonnet-5-5` est une exécution de cette version de la famille Sonnet : le palier qui dit désormais `sonnet` lit donc la fenêtre que ces
+exécutions remplissent déjà ; la mémoire de l'échelle se lit par famille et reste telle quelle, et les déplacements, maintiens et bornes de `routing.json` nomment des paliers et des instants, donc
+continuent de fonctionner. La première exécution qui se résout en une nouvelle version (Opus 5.6 là où la grille fixait Opus 5.5) est une exécution isolée tant qu'elle n'a pas de compagnie, et n'ouvre
+sa propre fenêtre qu'à sa troisième exécution de suite.
+
+**Un palier fixé.** Une surcharge de projet dans `modules.harness.routing.tiers` qui nomme un identifiant de modèle complet (`"model": "claude-opus-5-5"`) au lieu d'une famille fixe ce palier :
+l'agent de palier porte l'identifiant et fait tourner cette version. `sf status` le dit, `tier plan for claude-code (pinned to claude-opus-5-5)`, pour qu'une session sache que la route n'est pas la
+version que Claude Code résout pour la famille. Fixer reste une décision du développeur, et l'ajustement automatique n'en écrit jamais.
+
+Une fixation ne suit pas la famille. Une surcharge qui voulait seulement un autre effort doit nommer l'alias avec lui (`{ "model": "opus", "effort": "high" }`), car écrire l'identifiant complet garde
+le palier sur cette version pour toujours. Quand la version fixée est plus ancienne qu'une version que le catalogue de prix liste pour sa famille, `sf status` ajoute comment suivre de nouveau la
+famille, comme une information et non un avertissement :
+`tier plan for claude-code (pinned to claude-opus-5-5; claude-opus-5-6 is listed, to follow the family write opus in its place, then sf agents refresh --scope shared)`. Quelle version succède à quelle
+autre est déclaré dans le catalogue (`succeeds`), jamais lu dans les chiffres d'un identifiant : une fixation sur la version listée la plus récente, sur une version que personne ne liste ou sur
+l'unique version listée d'une famille ne dit rien.
+
+**Les planchers valent par famille.** Une règle de la grille nomme une famille (`haiku`) et s'applique à chacune de ses versions, alias compris : Haiku reste hors de `terminal-ci` qu'un palier nomme
+`haiku`, une version cataloguée ou un modèle dont le nom dit clairement qu'il est un Haiku, quelle que soit la casse (`HAIKU`, `Haiku`, `CLAUDE-HAIKU-5-5`) et dans les anciennes formes d'identifiant
+(`claude-3-5-haiku-20241022`, `claude-3-haiku-20240307`). Une règle qu'un CLI plus ancien a écrite pour une version (`claude-haiku-5-5`) tient toute sa famille à l'écart des mêmes types. Seul le
+plancher lit les noms aussi largement : il ne fait qu'exclure, et la version à laquelle une ligne enregistrée est rattachée se lit exactement comme avant.
+
+**Ce que fait `sf update`.** Les agents de palier de Claude Code sont les mêmes fichiers aux mêmes chemins avec un autre texte : `sf update` et `sf agents refresh` réécrivent donc un fichier intact
+avec l'alias et laissent un fichier modifié à côté d'un fichier `.saasfoundry.new`, comme pour tout agent de palier. Le manifeste ne change pas de forme et le jeu de fichiers déposés non plus : il n'y
+a donc **aucune migration de manifeste et aucune migration de module**, et `harness.currentVersion` reste où il était. L'état local (le registre, `routing.json`) est lu, jamais réécrit. Un CLI en
+retard d'une version lit encore le projet : les lignes du registre et la mémoire de l'échelle sont les mêmes, et il prend un agent de palier qui nomme l'alias pour un fichier qui diffère de sa propre
+grille, donc son `sf status` avertit qu'il est périmé tant que le CLI n'est pas mis à jour. Son propre remède, `sf agents refresh`, réécrirait les alias en identifiants fixés de sa grille : mettez à
+jour le CLI plutôt que de le suivre.
 
 ### Agents de palier
 
@@ -432,7 +543,7 @@ choisir un palier moins cher par son nom.
 
 | Agent         | Fichier                          | Modèle et effort                                                                                         |
 | ------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `claude-code` | `.claude/agents/sf-<tier>.md`    | frontmatter `model` et `effort`                                                                          |
+| `claude-code` | `.claude/agents/sf-<tier>.md`    | frontmatter `model` (un alias de famille) et `effort`                                                    |
 | `codex`       | `.codex/agents/sf-<tier>.toml`   | `model` et `model_reasoning_effort`                                                                      |
 | `kimi`        | `.kimi-code/agents/sf-<tier>.md` | Aucun dans le fichier : l'appel passe l'alias que nomme `sf agents route` (voir [Kimi Code](#kimi-code)) |
 
@@ -507,8 +618,8 @@ du skill workflow y renvoie et n'en répète rien) :
 - `allowed` : chaque ticket non trivial, de In progress à la fin d'AI Testing (plan de test, tests, rapport et pull request en brouillon), s'exécute dans un agent en arrière-plan, dans son propre
   worktree, sur le palier que `sf agents route` indique pour le type de tâche du travail. L'agent qui reçoit un ticket le construit lui-même et ne le confie jamais à un autre. La session continue de
   dialoguer avec le développeur et ne bascule jamais vers le codage d'un ticket en cours de livraison. Une demande qui arrive entre-temps et ne fait pas partie du ticket en cours devient un ticket à
-  part, confié à son propre agent. Un changement trivial reste dans la session : un seul fichier connu, environ 20 lignes au plus (une coquille, une valeur de configuration, une ligne de
-  documentation), dans un worktree à lui. Il ne justifie ni une délégation ni une installation de dépendances.
+  part, confié à son propre agent (un spike reste dans la session). Un changement trivial reste dans la session : un seul fichier connu, environ 20 lignes au plus (une coquille, une valeur de
+  configuration, une ligne de documentation), dans un worktree à lui. Il ne justifie ni une délégation ni une installation de dépendances.
 - `declined`, ou un agent qui ne peut ni déléguer ni travailler en arrière-plan : la session construit les tickets l'un après l'autre et le dit explicitement.
 
 L'accord couvre la livraison des tickets, et rien d'autre. Tout autre flux d'écriture parallèle est d'abord proposé au développeur, dont la réponse précède le démarrage des rédacteurs.
@@ -572,15 +683,74 @@ Le registre est un fichier en ajout seul situé dans le **répertoire Git commun
 - un **statut** : un ticket a changé de statut, ce qui permet au rapport de chronométrer un ticket.
 
 Le coût est les jetons multipliés par un prix, conservé en décimal exact et arrondi une seule fois vers le haut à 1e-8 USD. Le CLI livre une liste de prix datée pour les modèles Claude de la grille
-(`src/harness/model-prices.json`, avec sa source et sa date). Un prix est une chaîne décimale strictement positive. Haiku 5.5 facture plus cher un prompt de plus de 100K jetons : un modèle qui a un
-tel tarif est donc chiffré **appel par appel**, chaque appel selon la taille de son propre prompt (jetons d'entrée, de lecture et d'écriture du cache), d'après la transcription ; une exécution dont
-les appels sont inconnus est `partial` : elle garde ses jetons, n'a pas de coût et reste hors des comparaisons de coût. Un modèle sans prix publié, comme les modèles Codex, est **sans prix** : ses
-exécutions comptent pour la fiabilité mais n'ont pas de coût tant que le projet n'en déclare pas un dans `modules.harness.routing.adjust.prices` (USD par million de jetons, avec éventuellement un
-tarif `longPrompt`). Un coût n'est jamais deviné.
+(`src/harness/model-prices.json`, avec sa source et sa date ; chaque entrée nomme aussi sa `family`, `opus`, `sonnet` ou `haiku`, d'où vient la famille d'une version). Un prix est une chaîne décimale
+strictement positive. Haiku 5.5 facture plus cher un prompt de plus de 100K jetons : un modèle qui a un tel tarif est donc chiffré **appel par appel**, chaque appel selon la taille de son propre
+prompt (jetons d'entrée, de lecture et d'écriture du cache), d'après la transcription ; une exécution dont les appels sont inconnus est `partial` : elle garde ses jetons, n'a pas de coût et reste hors
+des comparaisons de coût. Un modèle sans prix publié et sans famille que la table liste, comme les modèles Codex, est **sans prix** : ses exécutions comptent pour la fiabilité mais n'ont pas de coût
+tant que le projet n'en déclare pas un dans `modules.harness.routing.adjust.prices` (USD par million de jetons, avec éventuellement un tarif `longPrompt`). Un coût n'est jamais deviné d'après la forme
+d'un nom : la seule exception est l'estimation ci-dessous, qui dit qu'elle en est une.
+
+#### Un prix estimé pour une version que la table ne liste pas
+
+Une nouvelle version d'une famille de modèles atteint un projet avant que la table de prix de son CLI ne la liste. Ses exécutions ne restent pas sans coût : le coût est **lu depuis leurs jetons à la
+lecture du registre**, au prix de la **version listée la plus récente de la famille**, et il est marqué comme une **estimation** qui nomme les deux versions
+(`claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet)`).
+
+- **Quelle version sert de référence.** La version listée la plus récente d'une famille est celle qu'aucune autre version listée ne `succeeds` (l'ordre que la table déclare dans `model-prices.json`) ;
+  elle n'est jamais déduite des numéros d'un identifiant ni de la date d'une entrée. Quand la table ne liste aucune version de la famille, ou plusieurs que rien n'ordonne, il n'y a pas de référence et
+  l'exécution reste sans prix.
+- **Quelle famille.** La famille de l'exécution est celle que son palier nomme : l'alias du palier (`sonnet`), ou la famille que la table donne à la version que le palier fixe. Elle n'est jamais lue
+  dans l'identifiant de la version qui a tourné, et une exécution dont le palier ne nomme aucune famille que la table liste reste **sans prix**, comme avant (les modèles Codex et Kimi, tant qu'un
+  catalogue ne liste pas de famille pour eux). L'identifiant n'est lu que pour une chose, refuser : une version dont le nom est **clairement d'une autre famille que la table liste** que celle du
+  palier (un `claude-opus-5-7` sur un palier qui nomme `sonnet`) n'est pas estimée et reste sans prix, voir « Ce qu'elle ne peut pas savoir ».
+- **Une seule version, jamais un mélange.** Chaque tarif d'une exécution, ses lectures de cache, ses écritures de cache et les tarifs de son palier de contexte, vient de la version sur laquelle
+  l'estimation s'appuie. Un prix avec un tarif de long prompt (Haiku 5.5) a besoin de l'usage de chaque appel, que le registre ne garde pas : une telle exécution n'est pas estimée, et une version de
+  Haiku que personne ne liste reste sans prix.
+- **Un vrai prix l'emporte toujours.** Un prix dans `modules.harness.routing.adjust.prices` pour l'identifiant exact de la version, puis le prix de la table pour elle, sont lus avant toute estimation,
+  et le coût n'est pas marqué comme tel. Quand un CLI plus récent liste la version, les mêmes lignes sont lues au vrai prix et l'estimation disparaît du rapport ; le registre n'est jamais modifié.
+- **Lu, pas stocké.** Une exécution garde le coût qu'elle avait quand le hook l'a écrite (aucun pour une telle version), si bien qu'un CLI plus ancien lit le registre comme avant. Un CLI plus récent
+  lit chaque ligne avec ses jetons aux prix du jour. Pour une version que la table liste, c'est le montant que la ligne a enregistré, sauf si la table a été corrigée depuis : les lectures de cache de
+  Sonnet 5.5, listées à 0,20 puis corrigées à 0,10 par million, sont lues à 0,10 pour les exécutions déjà enregistrées, et le rapport dit combien de délégations ont été revalorisées et ce qu'elles
+  coûtaient avant et après (`Repriced: …`). Un coût enregistré tient là où plus rien ne valorise la version (un prix que le projet a retiré), et une estimation ne remplace jamais un coût qu'une ligne
+  a enregistré. Une exécution sans version, une qui ne nomme qu'une famille, un identifiant qui ne peut pas être converti et une exécution dont les jetons ne sont pas connus pour être complets ne sont
+  jamais valorisées. Une durée absente n'est pas une raison de douter des jetons : un arrêt sans durée est valorisé comme un autre quand ses décomptes d'entrée et de sortie sont tous deux supérieurs à
+  zéro (un décompte que personne n'a donné est stocké à 0, si bien qu'un arrêt qui n'en a qu'un reste sans prix). Un arrêt sans aucun jeton n'est pas une exécution valorisée à 0,00 : il reste sans
+  prix. **Les coûts passés sont lus aux prix de liste actuels** : un chiffre du rapport est ce que coûtent les jetons à ces prix, pas ce qui a été facturé.
+- **Où cela se voit.** `sf agents routing report` garde les coûts estimés à part des vrais (`$1 + ~$5 est.` dans une ligne, `~` devant un chiffre estimé, une ligne `Estimated:` qui nomme chaque
+  version, ses exécutions et la version dont elle reprend le prix), et liste à part des médianes un ticket qui repose sur l'une d'elles. `cost.priced` (exécutions) et `withCost` (tickets) ne comptent
+  que les **vrais prix** : une exécution estimée est comptée dans `cost.estimated`, et un ticket qui repose sur l'une d'elles sous `estimatedCost`, jamais dans ceux-là. `sf status` nomme les versions
+  des 7 derniers jours valorisées ainsi, et `sf agents outcome record` dit que le rapport estime une version dont il ne stocke aucun coût, au lieu de parler d'un modèle sans prix. Le JSON gagne des
+  champs et aucun `reportVersion` ne change : `costs.estimated`, `costs.notEstimated`, `costs.repriced`, `cost.estimated` et `expectedFeatureCostEstimates` dans les lignes, `estimatedCosts` sur un
+  déplacement local, `estimatedPrices` et `notEstimatedPrices` dans le statut. Le JSON ne liste aucune exécution : le coût que chaque ligne a enregistré n'apparaît que dans les totaux de
+  `costs.repriced` (`runs`, `recorded`, `read`) ; les lignes le gardent, dans le registre, et rien ne les modifie.
+- **Décisions.** Un coût estimé entre dans les coûts attendus comme n'importe quel autre : une descente, une adoption ou un maintien sur la comparaison des coûts peut donc reposer sur lui. Une telle
+  décision le dit dans sa ligne de journal et dans sa preuve (`Rests on an estimated price, not a listed one: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet).`) ; une escalade sur des échecs ne
+  dépend pas du coût, et dit seulement que sa preuve en contient un. La même phrase nomme les exécutions revalorisées à un prix corrigé.
+- **Ce qu'elle ne peut pas savoir.** L'estimation est le prix de la version listée la plus récente de la famille, quelle que soit la version de cette famille qui a tourné : une version plus ancienne
+  que personne ne liste (une version d'Opus antérieure à la 5.5, sur un cloud qui s'y rabat) est valorisée comme cette version la plus récente, et signalée comme estimation avec les deux noms. Une
+  version plus chère que sa devancière est donc sous-estimée tant qu'elle n'est pas listée.
+- **Une autre famille que celle du palier.** On peut faire tourner une autre famille que celle que son palier nomme : le paramètre `model` de l'outil Agent, ou `CLAUDE_CODE_SUBAGENT_MODEL`, peut
+  mettre un `claude-opus-5-7` non listé sur un palier qui nomme `sonnet`. Quand le nom de la version est clairement d'une autre famille que la table liste, elle n'est **pas estimée** : la valoriser
+  comme le Sonnet le plus récent mettrait le prix d'un Sonnet sur un Opus. Elle reste sans prix, compte pour la fiabilité et non pour le coût, et la sortie dit pourquoi : une ligne `Not estimated:`
+  dans le rapport (`costs.notEstimated` : la version, la famille du palier, la famille de son nom, ses exécutions), une clause `not estimated:` dans `sf status` (`notEstimatedPrices`) et dans la ligne
+  de `sf agents outcome record`. Déclarez son prix dans `modules.harness.routing.adjust.prices` pour compter son coût. La même garde se trouve dans la lecture d'un prix, si bien qu'un ARN, un alias de
+  famille ou un identifiant cloud (`us.anthropic.claude-sonnet-5-7-v1:0`) n'est estimé par aucun appelant. Un identifiant cloud brut qu'une ancienne ligne a stocké reste une version que personne ne
+  peut nommer, et n'est pas valorisé.
 
 Une mesure absente est enregistrée comme **inconnue**. Une délégation sans verdict est `outcome-unknown`, une exécution sans route n'a pas de type de tâche, et une exécution annulée ou interrompue ou
 un candidat indisponible ne disent rien du palier. Toutes sont conservées et affichées mais **censurées** : elles ne comptent jamais comme un succès ni comme un échec. Une exécution en échec ou
 expirée est un échec d'exécution.
+
+**La version qu'une exécution a fait tourner.** Une exécution stocke le modèle que l'hôte dit avoir résolu, sous l'identifiant Anthropic qu'il désigne : un identifiant de cloud comme
+`global.anthropic.claude-sonnet-5-6-v1:0` est stocké `claude-sonnet-5-6`, et un instantané Vertex (`claude-sonnet-5-6@20261201`) `claude-sonnet-5-6-20261201`. Le modèle de la transcription de l'arrêt
+passe en premier ; celui du résultat d'outil de l'hôte complète un arrêt dont la transcription n'en avait pas, quelle que soit la ligne arrivée la première, et ne contredit jamais un arrêt qui a nommé
+une version. Quand l'hôte n'en rapporte aucune, ou un identifiant qui ne se laisse pas convertir (un ARN, un texte de remplacement), l'exécution est **de version inconnue** : elle garde le modèle que
+son palier nomme (l'alias de famille, pour un palier qui en nomme un) à côté de la référence de preuve `version-unknown`, elle est conservée et affichée, et elle ne compte dans **aucune** fenêtre. Un
+palier qui fixe une version et dont l'hôte n'a rien dit est toujours pris pour cette version, comme il l'a toujours été. Le format ne change pas : la référence est un mot de plus dans la liste qu'une
+exécution porte déjà, et aucune ligne déjà présente dans le fichier n'est réécrite. Une ligne écrite avant que la capture ne convertisse les identifiants de cloud, et qui porte encore la forme brute
+(`us.anthropic.claude-sonnet-5-5-v1:0`), se lit de la même façon : **de version inconnue**, conservée, affichée et comptée dans aucune fenêtre, sous une grille qui fixe des versions comme sous une
+grille qui nomme des familles, de sorte qu'une mise à jour du CLI ou le changement de grille ne déplace jamais un type de lui-même. Une ligne sans aucun modèle (écrite avant que les modèles ne soient
+enregistrés) est la version que son palier fixe, et de version inconnue sous un palier qui nomme une famille.
 
 Les écrivains prennent un verrou qui nomme son détenteur (`pid:jeton`). Il n'est brisé que lorsque ce pid n'existe plus, et n'est libéré que par l'écrivain qui l'a pris. Un écrivain qui ne l'obtient
 pas à temps dépose sa ligne dans un tampon à côté du registre (`delegations.spool/`) : tous les lecteurs la voient aussitôt et le prochain écrivain l'ajoute, si bien qu'un enregistrement n'est pas
@@ -592,7 +762,7 @@ Ce qu'un délégué dit de lui-même n'est pas cru. La session émet la vérité
 
 ```bash
 sf agents route --task multi-file-feature --provider claude-code --ticket 1035 --complexity complex --nature user-facing --record
-# multi-file-feature → build (shipped) claude-code: claude-sonnet-5-5, effort xhigh — … route=0a1b2c3d4e5f60718293
+# multi-file-feature → build (shipped) claude-code: opus, effort low — … route=0a1b2c3d4e5f60718293
 ```
 
 `--record` écrit dans le registre un **enregistrement de route** (le type, le palier, s'il s'agit d'un essai, le ticket, la complexité et la nature) et affiche son identifiant (`routeId` avec
@@ -636,6 +806,33 @@ prompt les liste, car un délégué à qui on ne les donne pas écrit du texte l
 aussi longue, et rien après), quelle que soit la longueur du message : un exemple cité plus haut ou un long bloc de code ne peut pas décider du verdict. Toute autre clé de la ligne (`kind=`,
 `ticket=`, `trial=`) est ignorée. Un message sans cette ligne est un résultat inconnu, et le délégué la réclame une fois (section suivante).
 
+#### Un blocage partagé n'est pas un échec
+
+Un délégué dont la vérification reste en rouge uniquement à cause d'un [blocage partagé](./sf-security.md#qui-le-corrige) le dit sur la même ligne :
+
+```text
+SF-DELEGATION: fail route=0a1b2c3d4e5f60718293 checks=none blocker=1541
+```
+
+`blocker=<ticket>` est vérifié, jamais cru seul. Il tient quand `sf security ticket` a écrit dans ce clone qu'il a créé ou trouvé ce ticket, **après** l'émission de la route de cette délégation, pour
+une demande de fusion qui livre le ticket de la route (sa branche ou ses mots-clés de fermeture), avec `shared` comme dernier mot sur cette demande de fusion (il ne reste donc rien qui lui
+appartienne), et que le ticket n'est pas celui de la délégation. L'affirmation ne nomme aucune demande de fusion : quand plusieurs demandes du ticket ont été enregistrées sous ce blocage, chacune est
+lue selon son dernier mot, une seule qui porte ses propres avis ou qui change ce qui est vérifié fait refuser l'affirmation, et une dont la vérification a réussi laisse les autres en l'état.
+L'exécution est alors enregistrée sans résultat, **censurée** : ni un succès ni un échec, avec la référence de preuve `shared-blocker:<ticket>`. Un `sf agents outcome mark <ticket> rework` ou
+`human-defect` ultérieur, ou une nouvelle tentative avec `--retry-of`, la compte tout de même comme un échec. Une affirmation qui ne tient pas reste un échec et dit pourquoi dans
+`shared-blocker-unverified:<ticket>:<raison>` : `not-filed`, `other-delivery`, `before-route`, `own-advisories`, `no-longer-blocked` (un lancement ultérieur n'a plus trouvé d'avis bloquant la
+vérification), `no-longer-verifiable` (un lancement ultérieur a vu que la demande de fusion change le scan ou sa déclaration), `own-blocker`, ou `no-delegation-ticket` quand aucune route ne nomme le
+ticket que la délégation sert. Là où les tickets ont des clés, l'affirmation nomme la clé (`blocker=PROJ-41`). Sur un `pass`, ce champ ne change rien.
+
+Un agent repris est jugé sur son dernier verdict. Un échec dont l'affirmation n'a pas tenu est laissé de côté quand un arrêt ultérieur du même agent est excusé sur le même blocage : l'affirmation
+était trop tôt, pas fausse. Un succès et tout autre échec restent. Le rapport de routage compte chaque délégation une fois, sur ce résultat, et pas du tout une fois le blocage dépassé.
+
+Ce que cela ne vérifie pas : la capture ne lit rien sur le réseau. Elle croit les dernières lignes que ce clone a écrites : un changement de la demande de fusion sur lequel personne n'a relancé
+`sf security ticket`, ou que ce lancement n'a pas pu classer (limite de débit, réseau absent, vérification encore en cours, annulée ou ignorée), et un ticket fermé ou corrigé depuis, ne sont pas vus.
+Une autre vérification en rouge de la même délégation ne l'est pas non plus, la même affirmation la couvre. Seul un outil de tickets qui enregistre le blocage (GitHub Projects aujourd'hui) peut faire
+tenir une affirmation, et un blocage rencontré seulement dans une exécution locale, sans demande de fusion, ne peut pas être invoqué. Une délégation enregistrée à la main omet `--outcome` et passe
+`--evidence shared-blocker:<ticket>` ; elle ne déplace jamais le routage.
+
 ### Arrêts intermédiaires
 
 Un délégué qui termine un tour pendant qu'une tâche qu'il a lancée en arrière-plan tourne encore (une suite de tests, un hook de commit, `molten ci run`) n'a pas fini : l'hôte le réveille quand la
@@ -652,6 +849,13 @@ Un arrêt intermédiaire garde son coût et sa route, porte les références de 
 écrit un verdict, `interim-verdict-<pass|fail>` : un fait, jamais le résultat. La ligne ne lui est jamais réclamée. Tant qu'un arrêt intermédiaire est le dernier d'un agent, la délégation est
 censurée, y compris un verdict donné par un arrêt antérieur, et `sf agents routing report` la compte à part. Son arrêt final porte le verdict qui compte. Une CLI antérieure à ce changement lit une
 ligne `pending` comme une ligne manquante et la réclame une fois, comme avant.
+
+**Un verdict avec du travail encore en cours.** Un délégué qui rend `pass` ou `fail` pendant qu'une tâche ou un moniteur qu'il a lancé tourne encore ne se termine pas : l'hôte le garde en attente de
+son propre travail d'arrière-plan, et les outils qui lisent les processus le montrent toujours au travail. Le 2026-12-16, un agent a dit `pass` avec un moniteur encore armé sur `molten ci run`, et sa
+tâche vivait encore des heures plus tard. Chaque agent de palier a pour consigne d'arrêter chaque tâche d'arrière-plan et chaque moniteur qu'il a lancés avant un verdict (sur Claude Code, `TaskStop`),
+et la session arrête la tâche d'un agent d'arrière-plan dès qu'elle lit son `pass` ou son `fail`. Quand la liste des tâches de Claude Code montre un tel arrêt, il est intermédiaire comme les autres,
+porte à la fois `background-work-running` et `interim-verdict-<pass|fail>`, et `sf agents routing report` indique combien de délégations se sont terminées ainsi. Un hôte dont le payload d'arrêt ne
+liste aucune tâche (Codex) ne peut pas le montrer : le verdict y compte tel quel.
 
 Le rapport de routage et l'ajustement lisent le même registre replié ; le 2026-11-13, ils ne divergeaient que dans le temps. L'ajustement tourne après chaque capture, et trois délégations venaient
 d'enregistrer un `fail` à un arrêt intermédiaire : `bug-fix` est monté d'un palier sur « 3 failures in the last 10 rated runs », et le `pass` final des mêmes délégations, enregistré plus tard, n'a pas
@@ -753,14 +957,28 @@ pas de CLI.
 `--dry-run` décide sans écrire, `--json` affiche les décisions. Seules comptent les exécutions **décisives** : notées, et enregistrées par un hook d'hôte, jamais à la main. Les valeurs par défaut
 livrées :
 
-- **Fenêtre.** Les 20 dernières exécutions notées d'un candidat. Les statistiques suivent le candidat (modèle et effort), pas le nom du palier.
+- **Fenêtre.** Les 20 dernières exécutions notées d'un candidat. Les statistiques suivent le candidat (modèle et effort), pas le nom du palier, et le candidat est une **version** : la fenêtre d'un
+  palier est celle des exécutions de la version en service, à l'effort du palier, **depuis qu'elle a pris la main** (voir « La version en service » plus bas). Un palier qui fixe un modèle est ce
+  modèle, comme avant. Un palier qui nomme une famille (`opus`, `sonnet`, `haiku`) fait tourner la version à laquelle l'hôte la résout, donc une version qui prend la main **commence avec une fenêtre
+  vide** : les échecs de la version précédente ne comptent pas contre elle, et la montée, la descente, les essais et la part des essais ne lisent que cette fenêtre, jamais une exécution antérieure à
+  la prise de main. Deux choses ne commencent pas à la prise de main : le délai de repos d'un essai en échec suit la version qui a échoué, et une route émise et pas encore enregistrée garde sa place
+  dans la part (voir « Essai »). Une exécution sans version n'est dans aucune fenêtre. La famille d'une version vient de l'alias qu'un palier nomme ou du catalogue de prix, jamais de la forme d'un
+  identifiant.
 - **Monter.** D'un palier après 3 échecs parmi les 10 dernières exécutions notées du candidat sur lequel le type est routé. Cela **ne dépend pas du coût** : la reprise d'un palier défaillant n'est pas
   mesurée, donc le coût attendu de rester est sous-estimé et un test de coût maintiendrait un type sur un palier qui échoue. Les coûts attendus des deux paliers figurent dans les preuves, et un palier
   supérieur dont la durée p95 dépasse `maxDurationMs` est noté dans la règle, sans être obéi.
 - **Descendre.** D'un palier une fois que le palier moins cher a 8 succès et aucun échec parmi les exécutions que le routage a **proposées comme essai**, et coûte moins cher pour livrer le travail.
-- **Essai.** Le palier moins cher est essayé sur au plus 10 % des exécutions notées du type depuis le début des preuves, routes déjà émises et pas encore enregistrées comprises :
-  `(essais + 1) / (exécutions + 1)` reste dans cette part. Un essai en échec laisse ce palier tranquille pendant 14 jours.
-- **Planchers.** Un candidat que la grille exclut pour le type (Haiku pour le terminal et la CI) n'est jamais choisi ; la descente s'arrête là.
+- **Essai.** Le palier moins cher est essayé sur au plus 10 % des exécutions notées du type depuis le début des preuves (et, pour un palier qui nomme une famille, depuis que les versions en service
+  ont pris la main), routes déjà émises et pas encore enregistrées comprises : `(essais + 1) / (exécutions + 1)` reste dans cette part. **Une route garde sa place dans la part tant qu'une exécution ne
+  l'a pas reprise ou qu'elle n'a pas expiré** (sept jours), quelle que soit la version en service : une version qui prend la main entre-temps ne la libère pas, car l'exécution qui la reprendra sera
+  une exécution de la fenêtre de la version alors en service ; une prise de main n'offre donc jamais un essai de plus que le plafond. Seules les exécutions antérieures à une prise de main restent hors
+  de la part. Un essai en échec laisse ce palier tranquille pendant 14 jours, et ce délai suit **la version qui a échoué** (à l'effort où elle a tourné), pas la fenêtre : une version qui part puis
+  revient est toujours en repos, et l'échec d'une autre version ne la retient jamais.
+- **Planchers.** Un candidat que la grille exclut pour le type (Haiku pour le terminal et la CI) n'est jamais choisi ; la descente s'arrête là. Les règles de la grille nomment une famille pour Claude
+  Code (`haiku`, avec les efforts auxquels elle s'applique quand elle en nomme) et valent pour chacune de ses versions : Haiku reste donc hors de `terminal-ci` pour l'alias, pour chaque version
+  cataloguée et pour tout modèle dont le nom dit clairement qu'il est un Haiku (`claude-haiku-…`, forme de cloud comprise). Une règle écrite pour une version (`claude-haiku-5-5`, dans un projet ou une
+  grille plus ancienne) vaut de la même façon pour toute sa famille. Un plancher ne fait qu'exclure : une déduction tirée d'un nom ne peut que tenir un candidat à l'écart ; une statistique ne lit
+  jamais une famille dans un nom.
 - **Échelle.** Les paliers dans l'ordre de la grille : `light`, `edit`, `build`, `fix`, `plan`, `terminal`. Les paliers qui partagent un candidat (c'est le cas de la plupart des paliers Codex) ne
   forment qu'un barreau. Un palier propre au projet n'y figure pas. Un type qui revient au candidat livré perd son entrée locale et est de nouveau routé sur le nom de palier livré, même quand ce
   palier partage son candidat avec un autre.
@@ -773,8 +991,9 @@ E(palier) = c + (1 - s) x E(palier supérieur)        sommet de l'échelle, ou p
 
 avec `c` le coût moyen d'une délégation sur le palier et `s` son taux de succès. Un palier bon marché qui échoue souvent est donc cher. Une descente exige que le palier moins cher coûte moins cher
 d'au moins la bande de coût (10 %) ; dans la bande, la durée p95 la plus basse départage, et un palier dont la durée p95 dépasse `maxDurationMs` (facultatif) n'est pas choisi. Un candidat sans
-exécution chiffrée n'a pas de coût attendu : un type peut s'en éloigner pour cause de fiabilité, jamais s'y rendre sur le coût. Chaque déplacement consigne le chiffre qui l'a justifié, la fenêtre
-comptée, la règle et les exécutions concernées.
+exécution chiffrée n'a pas de coût attendu : un type peut s'en éloigner pour cause de fiabilité, jamais s'y rendre sur le coût. Un candidat dont le coût est une
+[estimation](#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas) a un coût attendu comme un autre, et la décision qui repose sur lui le dit dans sa ligne de journal. Chaque déplacement
+consigne le chiffre qui l'a justifié, la fenêtre comptée, la règle et les exécutions concernées.
 
 Les **maintiens** sont journalisés aussi. Quand l'ajustement examine un type et le laisse où il est (`top-of-ladder` : il échoue sans palier plus fort ; `cheaper-tier-costs-more` ; `tie-not-faster` ;
 `unpriced` ; `over-duration-ceiling` ; ou une simple attente de preuves), la raison est écrite une fois dans le journal et conservée jusqu'à ce qu'elle change. `sf agents routing report` les liste et
@@ -785,6 +1004,52 @@ l'échelle. Celui qui apparaît sur un barreau voisin du palier routé est essay
 plus fort, et il est adopté par la même règle de coût attendu, qui l'accepte alors. Un candidat qui en remplace un autre **sous le même nom de palier** prend ce palier aussitôt : un agent de palier ne
 fait tourner qu'un candidat, donc le précédent ne peut pas rester routé. Une mise à jour de la grille conserve l'historique mesuré de tout candidat inchangé et ne rouvre une fenêtre que pour un
 candidat modifié.
+
+**Un déplacement devient caduc quand ses paliers changent.** Un déplacement enregistre le candidat du palier qu'il a quitté et de celui qu'il a rejoint. Lorsqu'une release ou le projet donne un autre
+candidat à l'un de ces paliers, le déplacement n'est plus appliqué. Le type revient à son dernier déplacement antérieur dont les paliers exécutent toujours les mêmes candidats (lu dans le journal de
+la couche locale, sans remonter au-delà d'un reset, d'une promotion ou d'un retour au palier livré), et sinon tourne sur le palier que le projet ou la grille lui donne ; ce qui y tourne est mesuré à
+partir de là. Une version plus récente de la même famille au même effort est le même candidat, et une version que le tableau de prix ne liste pas compte pour la famille que son palier nomme, sauf si
+son nom est clairement d'une autre. La route le dit (`; the move to build of 2026-11-11 lapsed (edit ran claude-haiku-5-5/high then and runs sonnet/medium now; …)`, `lapsed` avec ses paliers
+`replaced` dans le JSON), et le rapport (`fallback` nomme le palier du déplacement antérieur qui s'applique) et `sf status` le disent aussi. `promote` ne partage que ce qui s'applique, et quand le
+déplacement d'un agent de code est caduc alors que celui d'un autre tient, il demande `--provider`, car une surcharge partagée vaut pour tous les agents. `sf agents routing reset <kind>` efface les
+déplacements du type ; en effacer un qui ne routait plus rien conserve les preuves réunies depuis. La couche locale n'est pas réécrite quand un déplacement devient caduc : un worktree du clone qui a
+encore les anciens paliers continue de l'appliquer.
+
+Un CLI plus ancien qui partage le clone ignore qu'un déplacement peut devenir caduc : il l'applique par le nom de son palier. À chaque évaluation du routage, il enregistre aussi ses propres candidats
+dans la mémoire de l'échelle : ce CLI voit alors les siens comme nouveaux et peut en essayer d'abord un plus fort, dans la part d'essai.
+
+**La version en service.** Pour un palier qui nomme une famille, la version en service se lit dans le registre seul, pour chaque agent de code, famille et effort. Ce n'est pas la version de la
+dernière exécution, et le nombre d'exécutions qu'il faut pour en changer est une constante du CLI, pas un champ du manifeste : il ne dépend pas de `adjust.window`.
+
+- **La première version que le registre a vue est en service dès sa première exécution.** Toutes ses exécutions forment sa fenêtre, comme avant qu'on distingue les versions : rien ne la précède qui
+  puisse être d'une autre version.
+- **La version en service change après 3 exécutions de suite d'une même autre version**, dans les deux sens. Une version jamais vue et une version déjà vue sont traitées pareil : le registre ne peut
+  pas distinguer une version plus récente d'une plus ancienne qui apparaît tard, puisqu'une famille n'est jamais lue dans la forme d'un identifiant et qu'une version ne porte pas de date de sortie ;
+  il n'y a donc pas d'ordre entre les versions, seulement des exécutions. Une ou deux exécutions d'une autre version (une session plus ancienne, une valeur par défaut du cloud) ne changent rien :
+  elles ne cachent aucun échec de la version en service, n'offrent aucun essai pendant qu'elle échoue, et deux versions qui alternent strictement laissent la première en service. Une exécution qui ne
+  nomme aucune version (version inconnue, enregistrée à la main, rattachée à aucun type, ou à un autre effort) ne compte pas dans les 3 et n'interrompt pas la série.
+- **Sa fenêtre ne contient que ses propres exécutions depuis qu'elle a pris la main**, comptées à partir de la première de ces 3 exécutions ; pour la première version, toutes. Les exécutions de cette
+  version antérieures à son départ restent dehors : une mauvaise période d'il y a un mois ne pèse pas sur une version qui revient en bonne santé, et les échecs d'un retour en arrière comptent à partir
+  du jour où il commence. La fenêtre, les essais qui font la preuve d'un palier moins cher, la part des essais (ses exécutions) et la borne de preuves d'un déplacement commencent tous là, la plus
+  tardive des deux s'appliquant quand un déplacement a été consigné entre-temps. Le délai de repos d'un essai en échec et les routes émises et pas encore enregistrées sont les deux lectures qui ne
+  commencent pas là.
+- **Ce qui se décide entre-temps.** Pour les deux premières exécutions d'une nouvelle version, la version précédente reste en service et décide comme avant. À partir de la troisième, la fenêtre de la
+  nouvelle ne compte que ces 3 exécutions : rien ne monte avant 3 échecs de la version elle-même (un retour en arrière qui échoue monte dès que trois échecs sont comptés), rien ne descend avant que le
+  palier moins cher ait 8 succès de lui-même en essai, et un type reste où il est (un maintien).
+
+Limites restantes, acceptées. Deux versions réellement utilisées côte à côte, par blocs de trois exécutions ou plus (deux sessions, un déploiement partagé), changent la version en service de temps en
+temps, chaque fois que l'une d'elles tourne 3 fois de suite, et chaque changement ouvre une nouvelle fenêtre : **une version qui échoue souvent dans un tel mélange peut ne jamais être traitée**, et un
+tel type reste le plus souvent en maintien. Le rapport montre les deux versions avec leurs chiffres et leurs échecs, même si seule la version en service décide : lisez-le quand un type reste longtemps
+en maintien. **Les échecs d'une version antérieurs à son départ ne comptent pas quand elle revient** : elle est jugée sur ses propres exécutions depuis qu'elle a pris la main, donc une version qui
+échoue par salves séparées par une période d'une autre version n'est tenue qu'à la salve en cours. Une version a aussi besoin de ses 3 exécutions pour se distinguer d'une exécution isolée. Un palier
+qui fixe un modèle n'est pas concerné : c'est sa propre version, et rien de cela ne lit le registre. Les exécutions des autres versions restent dans le registre et dans le rapport.
+
+**Passer un palier d'un modèle fixé à sa famille ne change rien.** Une exécution enregistrée sous `claude-sonnet-5-5` est une exécution de cette version de la famille Sonnet : un palier qui dit
+désormais `sonnet` lit donc la fenêtre que ces exécutions remplissent déjà. Aucune fenêtre ne s'ouvre, aucun essai n'est réservé, aucun « nouveau candidat » n'est adopté et aucun déplacement n'a lieu.
+La mémoire de l'échelle se compare par famille, au même effort, et reste telle quelle, sans être réécrite ; un déplacement déjà consigné dans la couche locale, sa borne de preuves et ses maintiens
+continuent de fonctionner, car ils nomment des paliers et des instants, pas des modèles. Un candidat qui change vraiment (une autre famille sous un palier, ou un autre effort) reste nouveau, tout
+comme une version fixée que le catalogue de prix ne liste pas : elle n'a pas de famille que le CLI sache nommer, donc passer d'elle à son alias est une fois un nouveau candidat, comme pour tout
+candidat qui change.
 
 **Sur quoi reposent les décisions.** Un déplacement s'applique à tous les worktrees du clone, et un agent délégué peut modifier le manifeste de son propre worktree. Les seuils, les prix et les
 surcharges qu'une décision utilise sont donc lus dans la **branche de travail commitée**, jamais dans le manifeste présent sur le disque. La branche est nommée par le `.saasfoundry.json` commité sur
@@ -818,17 +1083,25 @@ sf agents routing reset multi-file-feature        # annule les déplacements aut
 `promote` écrit le palier dans `modules.harness.routing.kinds` par le même remplacement atomique, qui détecte les modifications, que `sf agents enable`, retire l'entrée locale et la journalise. Une
 surcharge partagée couvre tous les agents : deux déplacements qui diffèrent demandent `--provider`. Un type que le manifeste surcharge déjà est ignoré : le choix du développeur l'emporte. Relisez le
 changement, lancez `sf agents refresh --scope shared` pour régénérer les agents de palier et commitez les deux. `reset` remet le type sur le routage partagé ou sur la grille et rouvre ses preuves,
-pour que les mêmes exécutions ne le déplacent pas de nouveau à la prochaine capture ; une surcharge partagée n'est pas modifiée.
+pour que les mêmes exécutions ne le déplacent pas de nouveau à la prochaine capture (un déplacement caduc qui ne routait plus rien est effacé sans les rouvrir) ; une surcharge partagée n'est pas
+modifiée.
 
 ### Le rapport
 
 `sf agents routing report [--json]` est en lecture seule. Il montre, par type de tâche et palier, les délégations, le nombre censuré, le taux de succès, le coût et la durée p95 et le coût attendu de
-livraison, et, par ticket selon la complexité (et la nature), la médiane et le p95 du coût, du **temps actif** des délégations, et du temps **entre le premier In progress et le premier Human testing**
+livraison, puis les mêmes exécutions **par version** (dans l'ordre où les versions sont apparues, celle en service marquée `(current)` et, quand elle a pris la main à une autre, `window since <date>`,
+les exécutions de `version unknown` en dernier, et leur nombre dans les totaux du registre), les délégations
+qu'[un blocage partagé a empêchées de compter comme échecs](#un-blocage-partage-n-est-pas-un-echec) et les affirmations qui n'ont pas tenu (`blockerExcused` et `blockerUnverified` dans les totaux du
+registre), et, par ticket selon la complexité (et la nature), la médiane et le p95 du coût, du **temps actif** des délégations, et du temps **entre le premier In progress et le premier Human testing**
 (In review pour un ticket qui le saute), tiré des transitions de statut que `workflow-cli.sh` a enregistrées. Un ticket qui a une délégation sans coût est une borne basse : il est compté à part des
-médianes et du p95. Un agent repris est une seule délégation, et le rapport dit combien d'arrêts supplémentaires il a comptés. Il nomme aussi les modèles sans prix, l'état de la capture de chaque
-agent, les erreurs de capture des 7 derniers jours (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, ou `none`), les maintiens et les déplacements locaux que personne n'a promus. `--json`
-est versionné (`reportVersion: 2`). `sf status` porte une ligne `routing:` avec la version de la grille et les surcharges du projet, les déplacements non promus, les maintiens notables et l'état de la
-capture, et une précondition `tierAgents` pour les agents de palier présents sur le disque (voir [`sf status`](./sf-status.md#agents-de-palier)).
+médianes et du p95, comme un ticket dont le coût repose sur un [prix estimé](#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas). Un agent repris est une seule délégation, et le rapport dit
+combien d'arrêts supplémentaires il a comptés. Il nomme aussi les versions valorisées comme une autre version (`Estimated:`), les délégations revalorisées aux prix de ce CLI (`Repriced:`), les modèles
+sans prix, l'état de la capture de chaque agent, les erreurs de capture des 7 derniers jours (`Capture errors: 2 in 7 days (last 2026-11-06, ledger: …)`, ou `none`), les maintiens et les déplacements
+locaux que personne n'a promus. `--json` est versionné (`reportVersion: 3` : chaque ligne de palier a gagné `currentVersion` et `versions`, chaque version un `windowSince` (l'instant où sa fenêtre
+commence, `null` pour la première version d'un palier), et les totaux du registre `versionUnknown`). Le coût attendu de livraison d'un palier est celui de sa version en service, sur sa fenêtre. Les
+preuves d'un déplacement, que `promote` copie dans son entrée de journal, nomment la version exacte, jamais la famille ; ce que `promote` écrit dans le manifeste est un nom de palier. `sf status`
+porte une ligne `routing:` avec la version de la grille et les surcharges du projet, les déplacements non promus, les maintiens notables et l'état de la capture, et une précondition `tierAgents` pour
+les agents de palier présents sur le disque (voir [`sf status`](./sf-status.md#agents-de-palier)).
 
 Le rapport dit ce qu'il ne voit pas : les jetons que la session dépense à planifier, discuter et relire ne sont mesurés par aucun hook d'hôte, donc le coût d'un ticket est le coût de ses délégations.
 Un ticket est compté dès qu'il a une délégation enregistrée ; le rapport ne sait pas s'il est arrivé à Done, et le temps d'un ticket suppose que les transitions aient été enregistrées dans ce clone.
@@ -892,26 +1165,213 @@ Se taire laisse le flux de permissions normal de l'hôte en place : le hook n'au
 Elle sort toujours avec 0 et laisse passer en cas d'échec. Une charge qu'elle ne sait pas lire (pas du JSON, plus de 1 Mio) laisse l'appel passer et est écrite dans le
 [journal des erreurs de capture](#capture-et-signaux), que `sf status` compte. Ne la lancez à la main que pour tester un hook.
 
+**Quand la ligne change.** La fusion reconnaît une ligne de garde écrite par le harness à son cadre, quel que soit le filtre qu'elle porte : elle commence par `p=$(cat); `, sa fonction `run` passe la
+charge à `agents guard --host <hôte>`, et elle finit sur le repli `saasfoundryai` du PATH. Une ligne livrée par une version et une ligne écrite par un build non publié de la branche de travail sont
+toutes deux remplacées, à la place qu'occupait leur groupe : un fichier ne garde jamais deux groupes de garde, et une seconde exécution n'écrit rien. Un hook écrit par le projet (une autre commande,
+ou la ligne du harness suivie d'un ajout) est gardé, avec son groupe. Dans ce dépôt, `sf agents refresh --scope shared` met aussi les trois modèles `settings.json` du scaffold aux mêmes hooks et
+règles (#1486).
+
 **Ce qu'elle refuse.** Pour tout le monde, la session principale comprise :
 
-| Règle                     | L'appel                                                                                                                                                                                                                                                                     |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Variable de contournement | Une affectation `SF_WORKFLOW_BYPASS_<X>=…` devant une commande, dans `export`, `declare -x`, `typeset -x`, `env`, `bash -c '…'` ou `eval`. `SF_WORKFLOW_BYPASS_REASON` seule, et le nom comme simple argument (`grep SF_WORKFLOW_BYPASS_PUSHED_GUARD fichier`), sont permis |
-| Saut de la CI locale      | `--skip-local-ci` passé à `workflow-cli.sh` ou à `github-projects-cli.sh`, aussi via `bash <chemin>`. `grep -- --skip-local-ci` est permis                                                                                                                                  |
-| Label de nature           | `gh issue edit … --add-label nature:internal\|nature:bundled-pr` (aussi `--add-label=` et une liste de labels), et `gh api` qui en écrit un. Retirer `nature:user-facing`, et lire les labels, sont permis                                                                  |
+| Règle                     | L'appel                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Variable de contournement | Une affectation `SF_WORKFLOW_BYPASS_<X>=…` devant une commande, dans `export`, `declare -x`, `typeset -x`, `env`, `bash -c '…'` ou `eval`, derrière un enveloppeur (`timeout`, `sudo`, `script`, `watch`, `arch`…), ou une variable posée par `printf -v` ou `read`. `SF_WORKFLOW_BYPASS_REASON` seule, et le nom comme simple argument (`grep SF_WORKFLOW_BYPASS_PUSHED_GUARD fichier`), sont permis                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Saut de la CI locale      | `--skip-local-ci` passé à `workflow-cli.sh`, `github-pr-cli.sh` ou un adaptateur de board (`github-projects-cli.sh`, `jira-cli.sh`), aussi via `bash <chemin>`. `grep -- --skip-local-ci` est permis                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Label de nature           | `gh issue edit … --add-label nature:internal\|nature:bundled-pr` (aussi `--add-label=` et une liste de labels), et `gh api` qui en écrit un. Retirer `nature:user-facing`, et lire les labels, sont permis. Dans un projet Jira, `curl` vers l'API REST et `acli jira workitem create\|edit` qui en écrivent un sont refusés aussi, alors qu'une recherche, un commentaire et un retrait passent (écrivez un retrait en toutes lettres, `{"remove":"nature:internal"}` : un retrait que la ligne compose de morceaux peut être refusé) ; le contenu d'un fichier (`-d @fichier`, `--from-json`), une variable ou un script que la ligne ne montre pas, un label que la ligne compose de morceaux ou écrit avec des échappements `\u`, un appel confié à un autre lanceur (`find -exec`, `docker run`), un autre client HTTP et les outils MCP ne sont pas vus |
+| Marqueur de routage       | Une affectation `SF_WORKFLOW_ROUTED=…` (aussi `+=`), aux mêmes endroits qu'une variable de contournement, `printf -v` et `read` compris. `workflow-cli.sh create-ticket \| create-subtask \| create-epic` la pose pour le seul appel qui atteint le script du board, lequel refuse une création sans elle (#1543) ; ce n'est ni un secret ni une frontière de sécurité, un fichier de script qui la pose échappe au hook, et personne d'autre ne la pose. `update-status` et la fermeture d'un spike la posent aussi pour l'appel qui déplace ou ferme un ticket, avec `SF_WORKFLOW_SYNC_MOVE` pour la synchronisation d'une pull request, refusée aux mêmes endroits (#1578)                                                                                                                                                                                 |
 
 et, **pour un agent délégué seulement**, c'est-à-dire un événement d'outil avec un `agent_id` (Claude Code l'ajoute à chaque événement émis dans un sous-agent), ou un appel dont le répertoire de
 travail, le `cd` ou la cible de `git -C` est sous `.claude/worktrees/` ou `.codex/worktrees/` :
 
-| Règle                        | L'appel                                                                                |
-| ---------------------------- | -------------------------------------------------------------------------------------- |
-| Consentement à la délégation | `sf agents delegation allow\|decline\|clear`, quelle que soit la façon d'écrire le CLI |
-| Pull request prête           | `ready-pr` de l'un ou l'autre script, et `gh pr ready` (pas `--undo`)                  |
-| Fusion                       | `gh pr merge`, et `gh api …/pulls/<n>/merge`                                           |
-| Nature à la création         | `github-projects-cli.sh create-ticket … --nature internal\|bundled-pr`                 |
+| Règle                        | L'appel                                                                                                                                                                                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Consentement à la délégation | `sf agents delegation allow\|decline\|clear`, quelle que soit la façon d'écrire le CLI                                                                                                                                                |
+| Pull request prête           | `ready-pr` de l'un des trois scripts (`workflow-cli.sh`, `github-pr-cli.sh` et le raccourci de `github-projects-cli.sh`), et `gh pr ready` (pas `--undo`)                                                                             |
+| Fusion                       | `gh pr merge`, et `gh api …/pulls/<n>/merge`                                                                                                                                                                                          |
+| Nature à la création         | `create-ticket … --nature internal\|bundled-pr`, par `workflow-cli.sh` ou par `github-projects-cli.sh`                                                                                                                                |
+| Décision sur un spike        | `workflow-cli.sh decide …`, `spike revive …` et `spike convert …` ([la décision sur un spike](/fr/workflow/github-integration#la-decision))                                                                                           |
+| Exécution complète des tests | `npm test`, `npm run test:pre-push\|test:full\|test:docker*` et `molten ci run`, hors de `sf ci queue run --` ([plus bas](#une-execution-complete-hors-de-la-file))                                                                   |
+| Limite de la file            | `sf ci queue limit <n\|default>`, qui fixe combien d'exécutions complètes des tests un clone accepte à la fois ([plus bas](#la-limite-de-la-file))                                                                                    |
+| Réécriture d'une ligne       | Un `git push` qui réécrit ou supprime une ligne, ou une branche qu'aucune commande ne réécrit : `--force`, `-f`, `--force-with-lease`, `+<refspec>`, `--mirror`, `--delete`, `:<branche>` ([plus bas](#une-ligne-reecrite-a-la-main)) |
 
 Les mêmes appels depuis le checkout principal sont permis : la session et le développeur les lancent. La commande est lue comme un shell la lit : guillemets, `;` `&&` `|` et sauts de ligne,
-`bash -c '…'`, `eval`, `env`, heredocs et here-strings sont examinés, sur trois niveaux. Elle ne développe ni `$(…)` dans une chaîne, ni une variable.
+`bash -c '…'`, `eval`, `env`, heredocs et here-strings sont examinés, sur trois niveaux. La commande que lance `sf ci queue run -- <commande>` est lue aussi, comme une commande à part entière
+([plus bas](#ce-que-la-file-lance-est-lu-aussi)). Elle ne développe ni `$(…)` dans une chaîne, ni une variable.
+
+### Une commande de plus de 32 Ko
+
+La garde la refuse à tout agent, avant qu'une autre règle la lise, quel que soit le mode de la [règle sur la forme des commandes](#une-ligne-de-shell-qui-n-est-pas-une-commande-simple). Un hôte laisse
+passer un appel quand sa garde met trop de temps : une ligne remplie d'espaces ou d'affectations était donc un moyen de contourner toutes les règles. L'agent écrit le texte dans un fichier avec son
+outil de fichiers, qui n'a pas cette limite, puis donne ce fichier à une commande courte.
+
+### La création d'un projet Jira
+
+[`sf workflow use <modèle> --create-project`](./sf-workflow.md#creer-le-projet-jira-use-create-project) crée un projet Jira une fois qu'une personne en a tapé la clé dans son terminal. La garde refuse
+à tout agent, la session principale comprise :
+
+- `sf workflow use … --create-project` sans `--dry-run`, quelle que soit la façon d'appeler le CLI ;
+- tout `sf workflow use` sur une ligne qui ouvre un pseudo-terminal (`script`, `expect`, `unbuffer`, `tmux`, `ssh -t`, le module `pty` d'un interpréteur…), ou dans un appel qui demande un terminal à
+  son hôte (`"tty": true` de l'`exec_command` de Codex), car dans un terminal la commande propose d'elle-même de créer un projet.
+
+Un simple `sf workflow use` reste permis : le shell d'un agent n'a pas de terminal, donc rien n'est demandé et rien n'est créé. Seul le CLI pose le marqueur `SF_WORKFLOW_ROUTED` pour la création.
+
+**Ce qui tient encore sans la garde.** Elle ferme le chemin ordinaire, pas tous les chemins : un fichier de script qui ouvre un pseudo-terminal et tape la clé n'est pas vu, pas plus qu'un hôte qui
+donne un vrai terminal à son agent sans que l'appel le dise. Sur un hôte sans garde (Kimi Code), la seule barrière est la question elle-même. La vraie limite est le compte de mise en place : ne gardez
+pas son jeton sur une machine où un agent travaille sans surveillance.
+
+### Une exécution complète hors de la file
+
+`sf ci queue run -- <commande>` ([`sf ci`](./sf-ci.md)) tient les exécutions complètes des tests d'un clone dans sa limite (`modules.harness.tests.maxConcurrentFullRuns`, une par défaut), et jusqu'à
+#1471 cela ne valait que pour les agents qui suivaient la documentation. Pour un agent délégué, le hook refuse désormais les commandes qui lancent une exécution complète quand elles ne passent pas par
+la file :
+
+- `npm test`, quoi qu'il suive (`npm test -- <spec>` aussi), et ses formes courtes `npm t` et `npm tst` ; `npm run test`, `npm run-script test` ;
+- les scripts de npm qui installent d'abord puis lancent `test` : `npm install-test` (`npm it`), `npm install-ci-test` (`npm cit`) et `npm clean-install-test` (`npm sit`) ;
+- `npm run test:pre-push` et `npm run test:full` ;
+- `npm run test:docker` et chaque `npm run test:docker:<voie>` (`normal`, `full`, `scenario`, `images`), sauf `npm run test:docker:list`, qui ne fait qu'afficher une voie ;
+- `molten ci run …`, le pipeline Molten.
+
+Le refus nomme la forme avec file de la commande que l'agent a tapée, `sf ci queue run --ticket <n> -- npm run test:pre-push`, et `sf ci queue status` pour voir qui détient les créneaux. La forme avec
+file se copie telle quelle : le wrapper et les affectations que l'agent a écrits y restent (`timeout 3600 npm test` devient `sf ci queue run --ticket <n> -- timeout 3600 npm test`, et `CI=1 npm test`
+devient `… -- env CI=1 npm test`, puisque la file lance un programme, pas une ligne de shell), un mot qui demande des guillemets est mis entre guillemets, et une commande trop longue pour être répétée
+n'est pas coupée : le refus dit de placer `sf ci queue run --ticket <n> --` devant elle. Il n'ajoute aucune échappatoire : un agent qui ne peut pas attendre un créneau s'arrête et le dit.
+
+- **Autorisé :** la même commande derrière `sf ci queue run --`, quelle que soit la façon d'écrire le CLI (`sf`, `npx saasfoundryai`, `node bin/sf.js`, le binaire installé), `--help`, et tout ce que
+  la règle ne nomme pas : `npm run build`, `npm run lint`, `npm run test:unit`, `npm run test:staged`, `npx jest <chemin>`, `molten ci status`.
+- **Qui :** les mêmes appelants que les règles ci-dessus, un agent délégué seulement. La session et le développeur, dans le checkout principal, lancent les suites comme ils veulent. Un appel qui
+  s'exécute dans un worktree d'agent compte comme délégué quel que soit son auteur : la session qui construit un changement trivial dans un worktree à elle met donc aussi ses exécutions complètes en
+  file.
+- **Comment c'est lu :** comme toute règle, de la façon dont un shell le lit : guillemets, barres obliques inverses et chaînes ANSI-C (`np''m test`, `"npm" test`, `$'\x6e\x70\x6d' test`),
+  `bash -c '…'`, et les wrappers qui lancent un autre programme, avec les options de chacun qui prennent une valeur : `env -u FOO npm test`, `sudo -u me npm test`, `timeout -s KILL 600 npm test`,
+  `nice -n 10 …`, `xargs -I {} npm test`, `nohup`, `time`. Une option entre npm et sa commande est lue aussi (`npm --prefix web test`, `npm -w api run test:full`, `npm -s t`) : les options de npm qui
+  prennent une valeur et que le garde ne liste pas (`npm --color always test`) sont lues des deux façons, comme un drapeau et comme une option avec valeur, et l'appel est refusé si l'une des lectures
+  est une exécution complète. `npx npm test` et `npm exec -- npm test` lancent le programme qu'on leur donne, et sont lus comme lui.
+- **Limites :** la règle ne lit que `npm` et `molten`. Elle lit la commande, pas ce qu'un script fait une fois lancé : `bash scripts/check.sh`, `npx jest` sans chemin, `pnpm test` et un script du
+  projet qui lance les suites à l'intérieur ne sont pas vus. Une seule spec se lance avec `npx jest <chemin>` ou le script unitaire du projet, qu'aucune règle ne nomme ; `npm test -- <spec>` est
+  refusé comme tout `npm test`, car un chemin après `--` ne distingue pas une spec d'un motif qui les désigne toutes. Un projet qui veut mettre un autre script en file doit le placer lui-même derrière
+  le wrapper.
+
+### Ce que la file lance est lu aussi
+
+`sf ci queue run [--ticket <n>] [--stage <nom>] [--wait <min>] [--no-wait] [--no-reuse] -- <commande>` lance la commande qu'on lui donne, sans shell. Un garde qui ne lirait que le premier programme
+d'une ligne prendrait la file pour l'appel entier, et la file cacherait tout ce qui la suit à chacune des règles ci-dessus : la forme que demande le refus serait un moyen de contourner le garde. Le
+hook lit donc la commande que la file lance (les mots après le premier `--`, ou à partir du premier mot qui n'est pas une option de la file) **comme une commande à part entière**, en plus de la ligne,
+et chaque règle s'y applique pour les mêmes appelants. Pour un agent délégué, `sf ci queue run -- gh pr merge 12`, `… -- gh pr ready 12`, `… -- gh issue edit 1 --add-label nature:internal`,
+`… -- <workflow-cli.sh> ready-pr 1471`, `… -- <workflow-cli.sh> update-status … --skip-local-ci`, `… -- env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 true` et `… -- bash -c "gh pr merge 12"` sont refusés
+comme la commande seule, quelle que soit la façon d'écrire le CLI (`sf`, `saasfoundryai`, `node bin/sf.js`, `npx saasfoundryai`, le binaire installé), derrière un wrapper (`timeout`, `env`, `nohup`),
+et quand une file en lance une autre. Ce que la file lance est aussi le seul endroit où une exécution complète des tests est permise : un `npm test` avec file, ou un `bash -c "npm test"` avec file,
+n'est pas refusé. La règle de forme du shell lit de la même façon : `sf ci queue run -- bash -c '…'` est un script en ligne, comme `bash -c '…'`.
+
+Les mots `ci queue run` sont lus où qu'ils se trouvent dans une commande, quel que soit le programme qui les lance : une liste de lanceurs serait un moyen de contourner la règle le jour où un agent en
+écrit un autre. Un texte qui les contient dans un seul mot entre guillemets (`grep -rn "ci queue run -- gh pr merge" docs`) n'est pas une commande. Une chaîne de files est lue jusqu'à une profondeur
+que borne le garde (une ligne écrite pour faire grossir la lecture n'est pas lue au-delà, et ce qu'il a lu avant est toujours refusé).
+
+### La limite de la file
+
+`sf ci queue limit <n|default>` enregistre `modules.harness.tests.maxConcurrentFullRuns`, le nombre d'exécutions complètes des tests qu'un clone accepte à la fois : combien d'exécutions cet ordinateur
+accepte, c'est au développeur de le dire, et un agent délégué qui l'augmenterait lèverait la limite à laquelle il est tenu. Pour un agent délégué, le hook le refuse, comme il refuse les autres choix
+qui reviennent au développeur (`sf ci policy set`, et `sf ci generate`, qui écrit le workflow GitHub à partir de ce placement : `--dry-run` et `--help` restent permis), et il nomme
+`sf ci queue status` pour voir qui détient les créneaux. `sf ci queue limit --help`, `sf ci queue status` et `sf ci queue run …` sont permis, de même que la session et le développeur dans le checkout
+principal.
+
+### Une ligne réécrite à la main
+
+`sf workflow line sync` réécrit les lignes de jalon et de flux sous un bail sur le commit qu'elle a lu, en un seul push atomique, et `line move` et `line land` poussent sur une ligne et la suppriment
+([`sf workflow`](./sf-workflow.md)) ; chacune refuse un agent délégué. Un agent délégué qui lançait `git push --force` sur une ligne faisait à la main ce que ces commandes prennent soin de ne pas
+faire : tous les autres clones, et toutes les pull requests vers la ligne, détiennent ce que le push remplace (#1473). Pour un agent délégué, le hook refuse désormais un `git push` dont la destination
+est une ligne et dont la forme la réécrit ou la supprime.
+
+- **La destination.** Une ligne est la branche qu'un motif de `workflow.branchNaming` nomme : une ligne de jalon (`milestone/{version}`), une ligne de flux (`stream/{name}`) et une ligne de release
+  (`rc-{version}`). Les branches que `line sync` ne réécrit jamais sont refusées avec elles : `workflow.workingBranch`, `workflow.prTargetBranch`, `workflow.releaseBranch`, les noms de tronc (`main`,
+  `master`, `develop`, `trunk`) et tout ce qui commence par `rc-`. Le hook lit des noms, pas git, les jalons ni la forge : un flux que le manifeste ne déclare pas encore, ou une ligne qu'un autre
+  clone a créée et que celui-ci n'a pas récupérée, est une ligne aussi, et toute ligne que `sf workflow line list` rapporte y figure. Les motifs par défaut sont lus **en plus** de ceux du manifeste :
+  le manifeste est celui du worktree où l'agent travaille, et y renommer un motif ne lève rien. Quel que soit le remote que le push nomme, la branche est lue : le garde ne distingue pas origin d'un
+  fork.
+- **La forme.** `--force` et `-f` (seuls ou groupés : `-fu`, `-uf`), `--force-with-lease` avec ou sans valeur (`--force-with-lease=<ref>:<sha>` est lu comme un force : le bail dit ce que le push
+  attend, pas que la ligne peut être réécrite), un refspec en `+` (`+HEAD:milestone/1.7.0`), `--mirror`, `--delete` et `-d`, une source vide (`:milestone/1.7.0`), `--all` qui porte un force ou une
+  suppression, et `--prune` avec `--all` ou un motif. `--force-if-includes` ne force rien à lui seul.
+- **Lu comme git le lit.** Une option se place avant ou après le remote et les refspecs, après `--` c'est un refspec, une option longue peut être abrégée jusqu'à ce qui n'est pas ambigu (`--force-w`,
+  `--del`), `--no-force`, `--no-dry-run` et toute option `--no-<option>` annulent l'option qui les précède, et les options qui prennent une valeur comme mot suivant (`-o`, `--push-option`,
+  `--receive-pack`, `--exec`, `--repo`, et `--recurse-submodules` : `--recurse-submodules no`) ne la laissent pas derrière elles comme un refspec. Celles que git ne lit qu'attachées
+  (`--signed=<valeur>`, `--force-with-lease=<ref>:<sha>`) et les formes niées (`--no-exec`, `--no-recurse-submodules`) ne prennent aucun mot suivant : dans `--signed no origin`, `no` est le remote. Le
+  premier opérande est toujours le remote (`--repo` ne sert qu'un push qui n'en a pas). Chacune de ces arités a été vérifiée contre git lui-même.
+- **Le nom de la destination.** Le remote résout une destination comme `git push` la rapproche d'une ref, et le hook la lit de la même façon : `<branche>`, `refs/heads/<branche>` et `heads/<branche>`
+  sont une seule branche, donc `HEAD:heads/develop` réécrit `develop`, tout comme `:heads/milestone/1.7.0` et `--delete heads/<branche>`. `tags/<nom>`, `remotes/<nom>` et `refs/tags/<nom>` ne nomment
+  aucune branche de la ligne (git crée une branche de ce nom, ou refuse), et un tag n'est pas une branche : `--force origin tag <nom>` est permis. Plusieurs refspecs sont lus, de même que
+  `git -C <dir> push`, `git -c <clé>=<valeur> push`, `git --attr-source <arbre> push`, une variable ou `env` devant, les guillemets, `bash -c '…'` et la commande qu'une file lance
+  (`sf ci queue run -- git push …`).
+- **Le programme, écrit d'une autre façon.** `git` est lu quelle que soit la casse (`GIT push`, `Git push`, qu'un système de fichiers qui ignore la casse exécute), `git-push` appelé par son propre nom
+  (avec ou sans chemin : `/usr/lib/git-core/git-push`), `xcrun git push` (et `xcrun --sdk <sdk> git push`), et un alias donné sur la ligne de commande,
+  `git -c alias.pf='push --force' pf origin HEAD:develop`, en minuscules ou en majuscules comme git le lit, le dernier donné l'emportant, sur huit niveaux au plus, et un alias de shell
+  (`-c alias.x='!git push -f origin HEAD:develop'`) lu comme le script qu'il est. Les variables `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` avec `GIT_CONFIG_VALUE_<n>`, et `GIT_CONFIG_PARAMETERS` (ce que
+  `git -c` laisse aux processus en dessous, sous ses deux formes) donnent à git la même configuration que `-c`, et sont lues de la même façon.
+- **Une destination qu'il ne peut pas nommer.** Un push forcé ou qui supprime et qui ne nomme aucune branche va là où va la branche extraite (`git push --force`, `git push -f origin HEAD`). Le hook
+  lit cette branche dans le fichier `HEAD` du checkout où la commande s'exécute, comme il lit [le checkout principal](#le-checkout-principal) (aucun processus `git`) : le répertoire de travail, un
+  `cd` ou un `git -C`. Quand elle ne peut pas être lue (un HEAD détaché, que laisse un rebase en cours, un `GIT_DIR`, `--git-dir` ou `--work-tree` qui pointe ailleurs, un répertoire qu'on ne peut pas
+  connaître sans shell, aucun checkout), quand le refspec est un motif (`+refs/heads/*:refs/heads/*`) ou contient une expansion que le shell fait et que le hook n'évalue pas (`"HEAD:$BRANCH"`, `$(…)`,
+  un backtick), ou quand `push.default` vaut `matching`, `upstream` ou `tracking` sur la ligne de commande, le push pourrait réécrire une ligne, et il est **refusé**. C'est voulu : un agent qui nomme
+  la branche qu'il pousse (`HEAD:<branche du ticket>`) n'est jamais refusé pour cela, donc refuser coûte un mot de plus, et laisser passer coûte une ligne réécrite sous tous les clones qui la
+  détiennent. Il en va de même pour :
+  - **une expansion d'accolades** (`HEAD:{develop,feature/x}`, `milestone/1.{5..6}.0`) dans un push qui force ou supprime : le shell fait plusieurs mots d'un seul, et l'un d'eux peut être une ligne.
+    Un mot à accolades qui pourrait être une option (`{--force,}`) est refusé quoi que dise le push. Un glob (`*`, `?`, `[`) dans un refspec d'un tel push est un motif ;
+  - **un push que `xargs` complète** (`printf HEAD:develop | xargs git push --force origin`, `echo '--force origin develop' | xargs git push`) : `xargs` ajoute au push les mots qu'il lit sur son
+    entrée, un force, une suppression ou une branche parmi eux, et le hook ne les lit pas. Tout `git push` que `xargs` complète est refusé, un essai à blanc compris ; un agent qui a besoin d'un push
+    dans un tube écrit la branche dans la commande ;
+  - **un push que la ligne coupe à un backtick** (`git push --force origin HEAD:`printf
+    develop``) : les mots que produit l'expansion du backtick sont d'autres mots du push. Il est refusé quand ce qui précède le backtick force, supprime ou nomme un refspec en `+` ou à source vide, quel que soit le [mode de la forme du shell](#une-ligne-de-shell-qui-nest-pas-une-commande-simple) (`warn`et`off`
+    laissent passer la ligne, mais la destination qu'elle nomme n'est pas lue). Un push coupé qui ne fait qu'avancer une branche reste permis ;
+  - **une configuration donnée par l'environnement** : `--config-env=remote.<nom>.push=<variable>` ou `GIT_CONFIG_KEY_<n>=remote.<nom>.push` avec une valeur venue d'une variable, que le hook ne peut
+    pas lire, nomme l'endroit où va un push non qualifié : un tel push sans refspec est refusé, et un `push.default` lu dans l'environnement dans un push qui force l'est aussi.
+- **Ce qui reste permis.** Tout ce qui ne réécrit ni ne supprime une ligne : un push qui ne fait qu'avancer une branche, une ligne comprise ; le force-push de la branche de ticket de l'agent, que le
+  workflow demande après un rebase (`git push --force-with-lease origin HEAD:<branche du ticket>`), et sa suppression ; un essai à blanc (`--dry-run`, `-n`), qui n'envoie rien ; les tags ; `--all` et
+  `--prune` qui ne portent ni force, ni suppression, ni motif.
+- **Qui.** Les appelants des autres règles réservées à l'agent délégué : un événement d'outil avec un `agent_id`, ou un appel qui s'exécute dans un worktree d'agent. La session et le développeur, dans
+  le checkout principal, poussent comme ils le veulent : une ligne se réécrit par les commandes de ligne, que le développeur lance dans la session de coordination.
+- **Le refus.** Il dit ce que le push réécrirait ou supprimerait et de quelle sorte de branche il s'agit, nomme la commande de ligne que le développeur lance pour le faire (`sf workflow line sync`,
+  `sf workflow line land` pour une suppression ; `--dry-run` imprime ce qu'elle ferait et ne change rien), dit qu'aucune commande ne réécrit la branche de travail, la branche de release ni une ligne
+  de release, et demande à l'agent de s'arrêter, de dire quelle ligne il voulait changer et pourquoi, et de demander. Il ne nomme aucun moyen de contourner le garde, et aucune échappatoire ne le lève.
+- **Limites.** La règle lit la commande que l'agent a écrite, et les alias et la configuration qu'elle donne à git sur cette commande. Un force qui vient de la configuration du dépôt
+  (`remote.<nom>.push` dans `.git/config`, `push.default` à cet endroit), d'un alias d'un fichier de configuration, d'un fichier de configuration qu'une variable nomme (`GIT_CONFIG_GLOBAL=<fichier>`,
+  `GIT_CONFIG_SYSTEM=<fichier>`, que git lit et qui peut porter un refspec en `+` du remote), d'un alias dont une variable contient la valeur (`git --config-env=alias.x=P x …`), d'un script, d'un push
+  dans un script que `xargs` complète (`xargs -I{} sh -c 'git push …'`, que seule la règle de forme du shell refuse, en mode `refuse`), d'une fonction du shell, d'une option qu'une variable développe
+  (`git push $FLAGS …`, dont le hook n'évalue pas l'expansion : il refuse une expansion dans un refspec, pas celle qui cache une option), d'un programme qu'un autre programme lance
+  (`find -exec git push …`, `parallel`, `env -S`), d'un programme dont un glob ou une expansion écrit le nom (`/usr/bin/gi? push`), ou un appel à la forge (`gh api` qui déplace ou supprime une ref,
+  `gh repo sync --force`) n'est pas vu. Deux lectures se trompent du côté du refus : `git` est lu quelle que soit la casse, donc un `GIT push` qu'un système de fichiers sensible à la casse
+  n'exécuterait pas est refusé quand même, et une accolade entre guillemets (`'HEAD:{a,b}'`), que le shell laisse telle quelle, est lue comme une accolade qu'il développe, puisque le hook voit les
+  mots dont les guillemets sont déjà retirés. Les branches de travail, de cible des PR et de release sont lues dans le manifeste du worktree : un projet qui les nomme autrement que `main`, `master` ou
+  `develop` les voit protégées tant que ce manifeste le dit, et un agent qui édite sa propre copie lève ce nom. La liste de refus est celle de `line sync`, à une différence près : la branche par
+  défaut d'origin n'est pas lue, car cela demande un appel à git.
+
+### Une machine que le développeur prête
+
+[`sf ci machine analyze`](/fr/cli/sf-ci#preter-une-machine) se connecte en SSH à une machine pour la lire, et `sf ci machine commit` enregistre dans `ci.resources.machines` ce que son propriétaire en
+engage. Les deux reviennent au développeur : la première demande son propre consentement aux commandes exactes qu'elle lance, la seconde sa validation de ce qu'elle écrit, et aucun agent ne peut les
+donner de lui-même. Pour un agent délégué, le hook refuse une exécution réelle de l'une comme de l'autre (`ci-machine-analyze`, `ci-machine-commit`) : le refus dit que le consentement du développeur
+est nécessaire, et nomme la forme qui ne se connecte à rien et n'écrit rien (`sf ci machine analyze <label> --dry-run` affiche les commandes, `sf ci machine commit <label> --dry-run` affiche le
+changement). `--dry-run` et `--help` restent permis, de même que la session et le développeur dans le checkout principal. La ligne du hook nomme les mots `ci` et `machine` : un appel qui contient les
+deux atteint le garde, et aucune autre commande n'en paie le prix. La règle se lit comme les autres (guillemets, wrappers, `--` entre les mots, et la commande que la file lance) ; le refus ne répète
+jamais ce que l'agent a passé, puisqu'un alias SSH ou une adresse ne doit pas atteindre un journal.
+
+Les deux commandes demandent aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine analyze*)` et `Bash(sf ci machine commit*)`, pour chaque façon dont un projet lance sa CLI), jamais
+autorisées, pour qu'un hôte qui n'exécute pas le hook demande quand même.
+
+[`sf ci machine join`](/fr/cli/sf-ci#rejoindre-la-ci) est la troisième du groupe (`ci-machine-join`) : elle enregistre comment une machine prêtée participe à la CI, comme runner auto-hébergé GitHub ou
+pilotée par un exécuteur, et pour un runner elle affiche le kit qui enregistre la machine. Elle ne lance rien sur la machine et ne voit jamais de jeton d'enregistrement, mais ce qu'elle enregistre
+décide de ce qui tourne sur la machine et de ce que lit la vérification « PR prête » : un agent délégué ne l'exécute donc jamais pour de vrai. Le refus dit que le kit est lancé sur la machine par le
+développeur, qu'un jeton n'est jamais un argument, et nomme la forme qui n'enregistre rien (`sf ci machine join <label> --as runner --dry-run` affiche le changement et le kit). `--dry-run` et `--help`
+restent permis, comme pour les autres. Elle demande aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine join*)`, pour chaque façon dont un projet lance sa CLI), jamais autorisée.
+
+[`sf ci machine verify`](/fr/cli/sf-ci#verifier-les-limites-d-un-runner) est la quatrième (`ci-machine-verify`) : comme `analyze`, elle se connecte en SSH à la machine, en lecture seule, pour dire si
+les limites de son engagement sont en vigueur sur le service de son runner. Elle n'y change rien, mais la connexion est au développeur de la consentir, et ce qu'elle lit décrit une machine qui peut
+servir d'autres personnes : un agent délégué ne l'exécute donc jamais pour de vrai. Le refus nomme la forme qui ne se connecte à rien (`sf ci machine verify <label> --dry-run` affiche les commandes).
+`--dry-run` et `--help` restent permis, et elle demande aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine verify*)`, pour chaque façon dont un projet lance sa CLI), jamais
+autorisée.
+
+[`sf ci machine remove`](/fr/cli/sf-ci#retirer-une-machine) est la cinquième (`ci-machine-remove`) : elle retire une machine de `ci.resources.machines` et déplace les sortes de travail qui y
+tournaient, ce qui change ce que lit la porte de la pull request prête et ce que font tourner les workflows autant qu'en ajouter une, et où va une sorte de travail quand sa machine part est au choix
+du développeur. Un agent délégué ne l'exécute donc jamais pour de vrai. Le refus nomme la forme qui n'écrit rien (`sf ci machine remove <label> --dry-run` affiche le retrait et nomme les sortes de
+travail qui n'auraient plus nulle part où tourner). `--dry-run` et `--help` restent permis, et elle demande aussi une permission dans `.claude/settings.json` (`Bash(sf ci machine remove*)`, pour
+chaque façon dont un projet lance sa CLI), jamais autorisée.
 
 ### Le checkout principal
 
@@ -1006,26 +1466,47 @@ quel hôte, le terminal du développeur fait la même chose. Lancez l'un ou l'au
 **La ligne du hook.** C'est une ligne de shell, pas un `sf` nu, pour les raisons qui valent pour [le hook de capture](#capture-et-signaux). Elle lit la charge et sort avant que Node ne démarre, sauf
 si le JSON brut de la charge mentionne `SF_WORKFLOW_BYPASS_`, `skip-local-ci`, `nature` (quelle que soit la casse), `addLabels`, `delegation`, `ready` ou `merge`, ou l'un des caractères et options
 dont une ligne qui n'est pas une commande simple a besoin : `;`, `&&`, `||`, un saut de ligne (`\n` dans le JSON), `$(`, un accent grave, `<<`, `<(`, un `&` d'arrière-plan, une option d'interpréteur
-(`node -`, `python … -`, `sh -`, `eval `, `deno eval`) ou un script envoyé dans un shell (`| bash`). Le filtre est volontairement un sur-ensemble : une commande simple, un tube et une redirection ne
-paient aucun processus, une charge qui le franchit ne coûte qu'un démarrage rapide de Node, et aucun mot-clé n'est cherché (`for`, `if`), car la description d'un appel est de la prose. Puis elle lance
-le CLI que le projet résout : `node_modules/.bin/saasfoundryai`, puis le `bin/sf.js` de ce dépôt quand `dist/` est construit, puis `saasfoundryai` dans le PATH. `bin/sf.js` répond à
-`agents guard --host <claude-code|codex>` par une entrée dédiée qui ne charge que le garde (ni commander, ni une autre commande, ni le registre) : un appel refusé coûte un démarrage de Node, quelques
-dizaines de millisecondes, là où le CLI complet prend une demi-seconde à une seconde ; toute autre forme (`--help`, un hôte inconnu) est le CLI complet. Sans CLI, ou avec un CLI qui n'a pas
-`agents guard`, l'appel passe ; un CLI qui ne l'a pas sort avec un code non nul, et le hook écrit une ligne sur stderr et une entrée d'étape `cli` dans le journal des erreurs de capture, que
-`sf status` compte. Un projet mis à jour vers cette version mais qui atteint un CLI plus ancien n'est pas contrôlé sur la forme d'une ligne, et chaque appel qui atteint ce CLI coûte le CLI complet :
-mettez-le à jour (`sf status` le dit).
+(`node -`, `python … -`, `sh -`, `eval `, `deno eval`) ou un script envoyé dans un shell (`| bash`), ou, pour [la règle de l'exécution complète des tests](#une-execution-complete-hors-de-la-file) et
+[la règle de la limite de la file](#la-limite-de-la-file) (#1471), `npm` suivi de `test`, `npm` suivi de ` tst`, ` it`, ` cit` ou ` sit` (les alias de `npm test` et de ses variantes avec installation,
+qui ne contiennent pas `test`), `npm` suivi de ` t` comme mot entier (une espace avant le `t`, un caractère qui ne fait pas partie d'un mot après lui : `npm -s t`, `npm -w api t`, `npm  t` et
+`npm t | tail` passent, alors que `npm run type-check` et `npm install typescript`, dont les mots commencent seulement par un `t`, ne passent pas), une tabulation (`\t` dans le JSON : aucune commande
+d'agent n'en a besoin, et la copie de la charge sans ses barres obliques inverses transformerait `npm\tt` en `npmtt`), `molten` suivi de `run`, ou `queue` suivi de `limit`, ou, pour
+[la règle de la réécriture d'une ligne](#une-ligne-reecrite-a-la-main) (#1473), `git` (quelle que soit la casse : `[Gg][Ii][Tt]`, puisqu'un système de fichiers qui ignore la casse exécute `GIT push`)
+suivi de `push`. Les mots entre les deux morceaux d'une paire ne sont pas cherchés : une option, un `-C <dir>`, un `-c <clé>=<valeur>`, un `--`, un chemin (`/usr/bin/git`,
+`/usr/lib/git-core/git-push`) ou un enveloppeur (`xcrun git`, `xargs git`) entre eux ne peut donc pas passer. Le filtre lit toute la charge, pas la commande : il ne distingue donc pas un push d'un
+appel qui ne fait que mentionner les deux mots (`git log --grep push`, une description, un message de commit), qui démarre Node aussi, et le garde les autorise. Une charge de plus de 8000 caractères
+va au garde sans filtre : un shell cherche une paire en un temps qui croît comme le carré du texte, et passé le délai de la garde l'appel partirait sans contrôle. Le filtre est volontairement un
+sur-ensemble : une commande simple, un tube et une redirection ne paient aucun processus, une charge qui le franchit ne coûte qu'un démarrage rapide de Node, et aucun mot-clé n'est cherché (`for`,
+`if`), car la description d'un appel est de la prose. Un shell retire les guillemets et les barres obliques inverses d'un mot : `pol''icy`, `li\ne`, `"line"` et `'ci' 'policy'` lancent ce que lancent
+`policy`, `line` et `ci policy`, et aucun motif écrit en littéral ne les verrait. Le filtre compare donc la charge, puis une copie d'elle sans aucun guillemet ni barre oblique inverse (un `tr`,
+quelques millisecondes, seulement quand la charge ne correspond pas déjà ; `sh` POSIX simple). Les caractères que seul le JSON brut contient (`\n`, un `&` avant le guillemet fermant) sont cherchés
+dans la charge. Une chaîne ANSI-C (`$'\x6c'ine`, `$'\154'ine`, `$'\u006c'ine`) ne contient aucun mot, ni dans l'une ni dans l'autre de ces deux versions : les deux caractères `$'` laissent donc aussi
+passer une charge, et le garde décode les échappements (`\xHH`, `\nnn`, `\uHHHH`, `\UHHHHHHHH`, `\cX`, `\n`…) avant de lire les mots. Un `$'` qui n'est pas une chaîne ANSI-C (`grep 'x$'`) coûte aussi
+un démarrage de Node. Ce que les motifs de l'exécution complète des tests et du push coûtent à une commande ordinaire : `npm run build`, `npm install`, `npm run lint`, `npm run type-check`,
+`molten ci status`, `sf ci queue status`, tout appel simple à `git` sauf un push (`git status`, `git log`, `git diff`, `git commit`, `git fetch`) et tout appel simple à `gh` sortent toujours avant que
+Node ne démarre, tandis que `npm run test:unit`, `npm run test:staged`, `npm install une-lib-test`, `npm test --help` et un `git push` qui ne réécrit rien paient un démarrage de Node et le garde les
+autorise : environ 60 à 90 ms mesurées sur un portable, là où un démarrage de Node nu prend environ 45 ms. Le garde lit les lignes du projet dans les réglages de son manifeste et la branche extraite
+dans un fichier, et ne charge rien du moteur git de `sf workflow line`. Puis elle lance le CLI que le projet résout : `node_modules/.bin/saasfoundryai`, puis le `bin/sf.js` de ce dépôt quand `dist/`
+est construit, puis `saasfoundryai` dans le PATH. `bin/sf.js` répond à `agents guard --host <claude-code|codex>` par une entrée dédiée qui ne charge que le garde (ni commander, ni une autre commande,
+ni le registre) : un appel refusé coûte un démarrage de Node, quelques dizaines de millisecondes, là où le CLI complet prend une demi-seconde à une seconde ; toute autre forme (`--help`, un hôte
+inconnu) est le CLI complet. Sans CLI, ou avec un CLI qui n'a pas `agents guard`, l'appel passe ; un CLI qui ne l'a pas sort avec un code non nul, et le hook écrit une ligne sur stderr et une entrée
+d'étape `cli` dans le journal des erreurs de capture, que `sf status` compte. Un projet mis à jour vers cette version mais qui atteint un CLI plus ancien n'est pas contrôlé sur la forme d'une ligne,
+et chaque appel qui atteint ce CLI coûte le CLI complet : mettez-le à jour (`sf status` le dit).
 
 **Les limites, dites franchement.** Le hook est un garde-corps contre le chemin ordinaire que les refus enseignaient, pas une frontière de sécurité.
 
-- Il lit la commande que l'agent a écrite. Un contournement écrit dans un script qui est ensuite lancé, construit par une variable ou décodé à l'exécution n'est pas vu. `update-status` annonce
-  toujours chaque échappatoire qu'il honore sur le ticket, et `workflow-cli.sh` et `github-projects-cli.sh` refusent eux-mêmes une échappatoire, `--skip-local-ci` et `ready-pr` quand ils s'exécutent
-  dans un worktree délégué.
+- Il lit la commande que l'agent a écrite. Un contournement écrit dans un script qui est ensuite lancé, construit par une variable (`pol${x}icy`) ou décodé à l'exécution n'est pas vu : les guillemets,
+  les barres obliques inverses et les chaînes ANSI-C sont lus, pas les expansions. `update-status` annonce toujours chaque échappatoire qu'il honore sur le ticket, et `workflow-cli.sh`,
+  `github-pr-cli.sh` et `github-projects-cli.sh` refusent eux-mêmes une échappatoire, `--skip-local-ci` et `ready-pr` quand ils s'exécutent dans un worktree délégué.
 - Il couvre l'outil Bash (et PowerShell). Un outil MCP GitHub qui ajoute un label n'est pas couvert.
 - Claude Code lit ses réglages au démarrage d'une session : une session déjà en cours garde ses anciens hooks. Un développeur peut désactiver les hooks (`disableAllHooks`).
 - Codex n'exécute un hook de projet que lorsque la couche `.codex/` et le texte du hook sont approuvés. `sf update` dit quand il a ajouté le hook : relisez-le et approuvez-le avec `/hooks`. Un
   sous-agent Codex ne porte pas d'identifiant d'agent : les règles réservées aux agents délégués s'y appliquent à un appel dans un chemin de worktree reconnu.
 - Il lit le texte de l'appel, pas ce qu'un script fait une fois lancé : `node script.js` est une commande simple quel que soit le contenu du script, et un programme qui en enveloppe un autre que
-  l'analyseur ne connaît pas (`find … -exec sh -c '…' \;`, `ssh hôte 'a && b'`) n'est pas examiné.
+  l'analyseur ne connaît pas (`find … -exec sh -c '…' \;`, `ssh hôte 'a && b'`) n'est pas examiné. `sf ci queue run -- <commande>` n'en fait pas partie : la commande qu'il lance est lue comme une
+  commande à part entière, avec [chaque règle ci-dessus](#ce-que-la-file-lance-est-lu-aussi).
+- Un push qui réécrit une ligne est lu dans ses mots : [les limites de la règle](#une-ligne-reecrite-a-la-main) (un force posé dans la configuration du dépôt ou dans un alias d'un fichier de
+  configuration, une option qu'une variable développe, un programme qu'un autre programme lance, l'API de la forge) sont dites là où elle est décrite.
 - `sf status` rapporte l'état sur la ligne `routing:` pour chaque agent déclaré, en nommant le CLI qu'atteint le hook quand celui-ci ne sait pas l'exécuter (`guard enforced`, `guard declared`,
   `guard hook declared but the CLI it reaches (…) cannot run sf agents guard`, `guard hook missing`, `guard not enforced`, et `guard unavailable (<raison>)` pour un outil dont le profil ne déclare
   aucun hook, comme Kimi Code) et en finissant par le mode (`shell shape: refuse`, ou `warn`, ou `off`), et la précondition `guardHook` **échoue** quand ce CLI ne sait pas exécuter le hook, et avertit

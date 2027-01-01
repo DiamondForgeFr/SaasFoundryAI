@@ -79,12 +79,12 @@ garde-fous du workflow.
 
 Le cœur du workflow délègue les opérations sur les tickets à un adaptateur de tableau.
 
-| Tableau         | Niveau V1                                                                      |
-| --------------- | ------------------------------------------------------------------------------ |
-| GitHub Projects | Complet : tickets, enfants natifs, statuts, milestones, garde-fous PR et merge |
-| Jira            | Adaptateur expérimental                                                        |
-| Linear          | Adaptateur expérimental                                                        |
-| Notion          | Pas un tracker de workflow complet en V1                                       |
+| Tableau         | Niveau V1                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| GitHub Projects | Complet : tickets, enfants natifs, statuts, milestones, garde-fous PR et merge                                            |
+| Jira            | En partie : [les tickets suivent le workflow, jalons compris](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
+| Linear          | Adaptateur expérimental                                                                                                   |
+| Notion          | Pas un tracker de workflow complet en V1                                                                                  |
 
 L'authentification GitHub provient du CLI `gh` et, pour certaines opérations Projects V2, du jeton configuré. Les identifiants ne sont jamais enregistrés dans `.saasfoundry.json`.
 

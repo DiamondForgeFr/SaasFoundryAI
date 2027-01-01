@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from '../helpers/bounded-child'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 
@@ -33,19 +33,42 @@ describe('compiled sf agents route (#930)', () => {
       ['codex', 'shipped'],
       ['kimi', 'shipped']
     ])
-    expect(output.routes[0]).toMatchObject({ tier: 'fix', candidate: { id: 'anthropic/claude-code/claude-opus-5-5/medium' }, evidence: { status: 'measured' } })
+    // Claude Code names a family, never a version (#1516, AC-1): nothing but the clone's ledger says a version, and this project has none
+    expect(output.routes[0]).toMatchObject({ tier: 'fix', candidate: { id: 'anthropic/claude-code/opus/medium', model: 'opus' }, evidence: { status: 'measured' } })
+    expect(output.routes[0]).not.toHaveProperty('lastVersion')
+    // The candidate names no version; only the evidence says on which one the score was measured, and claims nothing of a later one (#1516)
+    expect(JSON.stringify({ ...output.routes[0], evidence: undefined })).not.toMatch(/claude-(opus|sonnet|haiku)-\d/)
+    expect(output.routes[0].evidence).toMatchObject({ measuredOn: 'claude-opus-5-5' })
+    expect(JSON.stringify(output.routes[0].evidence)).not.toMatch(/5[.-]6/)
     expect(output.routes[1]).toMatchObject({ tier: 'fix', candidate: { id: 'openai/codex/gpt-6.1-sol/medium' }, evidence: { status: 'measured' } })
+  })
+
+  // #1516 point 7: the evidence was measured on a version, and the route says which where it shows the evidence
+  it('says on which version the shown evidence was measured, in the text and nowhere else on the line', async () => {
+    await manifest({ version: 4, agents: ['claude-code'] })
+    const text = run('--task', 'multi-file-feature', '--provider', 'claude-code', '--no-trial').stdout
+    expect(text).toContain('multi-file-feature → build (shipped) claude-code: opus, effort low — measured on claude-opus-5-6: CursorBench 4.1 (multi-file tasks), score 58.9, $2.27 per task')
+    expect(text.replace(/measured on claude-opus-5-6/, '')).not.toMatch(/claude-opus-\d/)
+    // The evidence of Codex carries no such claim: nothing was changed for it
+    expect(run('--task', 'multi-file-feature', '--provider', 'codex', '--no-trial').stdout).toMatch(/— measured: /)
   })
 
   it('returns a project override with its source, and keeps every other kind on the shipped grid (TC-AEX-008)', async () => {
     await manifest({ version: 4, agents: ['claude-code'], routing: { kinds: { 'scoped-edit': { tier: 'build' } } } })
     const overridden = JSON.parse(run('--task', 'scoped-edit', '--json').stdout)
     expect(overridden.routes).toHaveLength(1)
-    expect(overridden.routes[0]).toMatchObject({ provider: 'claude-code', tier: 'build', source: 'project', candidate: { model: 'claude-sonnet-5-5' }, evidence: null })
+    expect(overridden.routes[0]).toMatchObject({ provider: 'claude-code', tier: 'build', source: 'project', candidate: { model: 'opus', effort: 'low' }, evidence: null })
     expect(JSON.parse(run('--task', 'review', '--json').stdout).routes[0].source).toBe('shipped')
     const text = run('--task', 'scoped-edit')
     expect(text.status).toBe(0)
-    expect(text.stdout).toContain('scoped-edit → build (project) claude-code: claude-sonnet-5-5, effort xhigh — project choice, no shipped evidence')
+    expect(text.stdout).toContain('scoped-edit → build (project) claude-code: opus, effort low — project choice, no shipped evidence')
+  })
+
+  // #1516, AC-4: a project that gives a tier a full model id pins it, and the route says that id
+  it('answers the version a project pinned on a tier, and the family on the others', async () => {
+    await manifest({ version: 4, agents: ['claude-code'], routing: { tiers: { fix: { 'claude-code': { model: 'claude-opus-5-5', effort: 'medium' } } } } })
+    expect(JSON.parse(run('--task', 'bug-fix', '--provider', 'claude-code', '--json').stdout).routes[0]).toMatchObject({ tier: 'fix', source: 'project', candidate: { model: 'claude-opus-5-5' } })
+    expect(JSON.parse(run('--task', 'planning', '--provider', 'claude-code', '--json').stdout).routes[0]).toMatchObject({ tier: 'plan', source: 'shipped', candidate: { model: 'opus' } })
   })
 
   it('warns when a project routes a kind to an excluded candidate, without refusing it', async () => {
@@ -152,7 +175,7 @@ describe('compiled sf agents route (#930)', () => {
         expect(result.status).toBe(0)
         expect(result.stdout).toMatch(/^bug-fix → fix \(shipped\) kimi: k3\.1-pro, effort high, alias sf-k3-1-pro-high — provisional: .*\n$/)
         expect(result.stderr).toContain(`the model alias sf-k3-1-pro-high is not declared in ${join(kimiHome, 'config.toml')}`)
-        expect(result.stderr).toContain('sf never writes your Kimi Code configuration')
+        expect(result.stderr).toContain('Declare it with sf agents kimi-pool install')
         expect(result.stderr).toContain('[models.sf-k3-1-pro-high]')
         expect(result.stderr).toContain('model = "k3.1-pro"')
         expect(result.stderr).toContain('[models.sf-k3-1-pro-high.overrides]\ndefault_effort = "high"')
@@ -172,6 +195,43 @@ describe('compiled sf agents route (#930)', () => {
         expect(JSON.parse(json.stdout).routes[0]).toMatchObject({ alias: 'sf-k3-1-pro-high', aliasPool: 'present' })
         expect(json.stderr).toBe('')
         expect(await readFile(join(kimiHome, 'config.toml'), 'utf8')).toBe(before)
+      })
+
+      it('is declared by sf agents kimi-pool install: it writes the missing aliases once, backs the file up, and the route then reports present (#1331)', async () => {
+        const file = join(kimiHome, 'config.toml')
+        const KIMI_MODELS =
+          '[models.k3-base]\nprovider = "managed:kimi-code"\nmodel = "k3"\nmax_context_size = 1048576\n\n[models.k3-pro-base]\nprovider = "managed:kimi-code"\nmodel = "k3.1-pro"\nmax_context_size = 2000000\napi_key = "sk-do-not-print"\n'
+        await writeFile(file, KIMI_MODELS)
+        const install = (...args: string[]) =>
+          spawnSync(process.execPath, [join(ROOT, 'bin/sf.js'), 'agents', 'kimi-pool', 'install', ...args], { cwd: project, encoding: 'utf8', env: withKimiHome() })
+        const backups = async () => (await readdir(kimiHome)).filter((name) => name.endsWith('.bak'))
+
+        // no terminal to ask in, and no --yes: refused with exit 2, nothing written
+        expect(install().status).toBe(2)
+        expect(await readFile(file, 'utf8')).toBe(KIMI_MODELS)
+
+        // --dry-run prints the change and writes nothing
+        const dry = install('--dry-run')
+        expect(dry.status).toBe(0)
+        expect(dry.stdout).toContain('+[models.sf-k3-low]')
+        expect(await readFile(file, 'utf8')).toBe(KIMI_MODELS)
+        expect(await backups()).toEqual([])
+
+        const written = install('--yes')
+        expect(written.status).toBe(0)
+        expect(written.stdout).toContain('aliasPool: present')
+        expect(await backups()).toHaveLength(1)
+        expect(await readFile(file, 'utf8')).toContain('api_key = "sk-do-not-print"')
+        const afterFirst = await readFile(file, 'utf8')
+        const route = kimi('--task', 'terminal-ci', '--provider', 'kimi', '--json')
+        expect(JSON.parse(route.stdout).routes[0]).toMatchObject({ alias: 'sf-k3-1-pro-max', aliasPool: 'present' })
+        expect(route.stderr).toBe('')
+
+        // a second run changes nothing: no second backup, the same bytes
+        const again = install('--yes')
+        expect(again.stdout.trim()).toBe('aliasPool: present')
+        expect(await backups()).toHaveLength(1)
+        expect(await readFile(file, 'utf8')).toBe(afterFirst)
       })
 
       it('asks only for the alias of the route, adds its lines under the existing pool, and copies the provider and context size of the same model', async () => {
@@ -385,6 +445,41 @@ describe('compiled sf agents route (#930)', () => {
       expect(result.stderr).toContain('Warning: the complexity of #77 could not be read')
       expect(result.stderr).toContain('exited with code 1): the route record carries none; pass --complexity <level>')
       expect(await routes()).toEqual([expect.objectContaining({ ticket: 77, complexity: null, nature: null })])
+    })
+
+    // #1575: a project whose tickets are named by a key, on another tool
+    describe('in key style', () => {
+      const style = async (ticketKey: unknown) => {
+        await writeFile(
+          join(project, '.saasfoundry.json'),
+          JSON.stringify({ version: 'test', projectName: 'route-demo', structure: 'cli', workflow: { tool: 'jira', ticketKey }, modules: { harness: { version: 5, agents: ['claude-code'] } } })
+        )
+        await mkdir(join(project, '.claude/skills/sf-tool-jira'), { recursive: true })
+        await writeFile(join(project, '.claude/skills/sf-tool-jira/jira-cli.sh'), '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/calls.log"\necho "complexity: low"\n')
+      }
+      const asked = () => readFile(join(project, '.claude/skills/sf-tool-jira/calls.log'), 'utf8')
+
+      it('records the key, asks the tool for it as it is, and names it without a #', async () => {
+        await style({ style: 'key', projectKey: 'PROJ' })
+        const result = record('--ticket', 'PROJ-1105')
+        expect(result.status).toBe(0)
+        expect(result.stdout).toMatch(/^Ticket PROJ-1105: complexity low \(from the ticket label\)/)
+        expect(await routes()).toEqual([expect.objectContaining({ ticket: 'PROJ-1105', complexity: 'low' })])
+        expect(await asked()).toBe('get-labels PROJ-1105\n')
+      })
+
+      it('refuses a number with exit 1, and a style that does not hold with exit 2, and asks and records nothing', async () => {
+        await style({ style: 'key', projectKey: 'PROJ' })
+        const number = record('--ticket', '1105')
+        expect(number.status).toBe(1)
+        expect(number.stderr).toContain('--ticket must be a ticket key such as PROJ-12, got "1105".')
+        await style({ style: 'key' })
+        const field = record('--ticket', 'PROJ-1105')
+        expect(field.status).toBe(2)
+        expect(field.stderr).toContain('workflow.ticketKey.projectKey is not a project key')
+        await expect(asked()).rejects.toThrow()
+        await expect(routes()).rejects.toThrow()
+      })
     })
 
     it('asks the ticket nothing without --ticket, or without --record', async () => {

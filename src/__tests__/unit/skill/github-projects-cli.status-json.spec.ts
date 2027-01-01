@@ -57,6 +57,13 @@ case "$1" in
     done
     if [ "$ticket" = "999" ]; then
       echo '{"data":{"repository":{"issue":null}}}'
+    elif [ "$ticket" = "500" ]; then
+      # A board the token cannot read in full: gh prints the body with its errors, and exits 1
+      echo '{"data":{"repository":{"issue":{"title":"Sample ticket","state":"OPEN","projectItems":{"nodes":[null]}}}},"errors":[{"type":"FORBIDDEN","message":"no access"}]}'
+      exit 1
+    elif [ "$ticket" = "501" ]; then
+      echo '{"data":{"repository":{"issue":{"title":"Sample ticket","state":"OPEN","projectItems":{"nodes":[null,{"id":"PVTI_ABC","project":{"number":42},"fieldValueByName":{"name":"In progress"}}]}}}},"errors":[{"type":"FORBIDDEN","message":"no access"}]}'
+      exit 1
     else
       cat <<EOF
 {"data":{"repository":{"issue":{"title":"Sample ticket","state":"OPEN","projectItems":{"nodes":[{"id":"PVTI_ABC","project":{"number":42},"fieldValueByName":{"name":"In progress"}}]}}}}}
@@ -145,6 +152,23 @@ describe('sf-tool-github-projects — status --json contract', () => {
       labels: [],
       error: 'not-found'
     })
+  })
+
+  // #1524: an empty status reads as "no fix under way", so a board that was not read in full must not give one
+  it('fails, saying unreadable, when GitHub answers errors and the board of the project is not in what it read', async () => {
+    const res = await runCli(['status', '500', '--json'], sandbox)
+    expect(res.code).toBe(1)
+    expect(JSON.parse(res.stdout)).toEqual({ ticket: 500, title: 'Sample ticket', state: 'OPEN', status: '', labels: [], error: 'unreadable' })
+    const human = await runCli(['status', '500'], sandbox)
+    expect(human.code).toBe(1)
+    expect(human.stderr).toContain('could not be read')
+    expect(human.stdout).not.toContain('Status:')
+  })
+
+  it('gives the status it read when the errors are about something else', async () => {
+    const res = await runCli(['status', '501', '--json'], sandbox)
+    expect(res.code).toBe(0)
+    expect(JSON.parse(res.stdout)).toMatchObject({ status: 'In progress' })
   })
 
   it('falls back to human-readable output when --json is omitted', async () => {

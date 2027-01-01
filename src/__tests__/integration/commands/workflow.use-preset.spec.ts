@@ -15,10 +15,14 @@ jest.mock('child_process', () => ({
   ...jest.requireActual('child_process'),
   execSync: jest.fn(() => {
     throw new Error('gh unavailable in tests')
+  }),
+  // What the command starts gh with (#1556): a machine where gh is not installed
+  execFileSync: jest.fn(() => {
+    throw Object.assign(new Error('gh unavailable in tests'), { code: 'ENOENT' })
   })
 }))
 
-import { workflowAfterUse, workflowCommand } from '../../../commands/workflow'
+import { workflowAfterUse, workflowCommand, workflowConfigIssues } from '../../../commands/workflow'
 
 const mockedPrompt = inquirer.prompt as unknown as jest.Mock
 
@@ -193,6 +197,91 @@ describe('sf workflow use <built-in preset> (in-place upgrade)', () => {
 
       await workflowCommand('use', 'saasfoundry')
       expect(statusNames(await manifestWorkflow())).toEqual(['Backlog', 'Ready', 'In progress', 'AI testing', 'Human Testing', 'In review', 'Done'])
+    })
+
+    // #1432 — the line settings are fields the switch must not rebuild: `lines` survives like `localCi`, and the milestone
+    // and stream patterns survive inside a `branchNaming` that a template may have recorded without them.
+    describe('the line settings (#1432)', () => {
+      const LINES = {
+        sync: 'merge',
+        land: 'rebase',
+        streams: [
+          { name: 'skylode', label: 'Skylode', milestones: ['Skylode 1'] },
+          { name: 'platform', label: 'Platform' }
+        ]
+      }
+      const NAMING = { ...TEAM_WORKFLOW.branchNaming, milestone: 'ms/{version}', stream: 's/{name}' }
+      const WITH_LINES = { ...TEAM_WORKFLOW, branchNaming: NAMING, lines: LINES }
+
+      const expectLinesKept = (workflow: Record<string, unknown>) => {
+        expect(workflow.lines).toEqual(LINES)
+        expect(workflow.branchNaming).toEqual(NAMING)
+      }
+
+      it('team → solo keeps lines and the milestone and stream patterns', async () => {
+        await writeWorkflow(WITH_LINES)
+
+        await workflowCommand('use', 'solo')
+
+        const workflow = await manifestWorkflow()
+        expect(workflow.template).toBe('SaaSFoundry Solo')
+        expectLinesKept(workflow)
+      })
+
+      it('solo → team keeps lines and the milestone and stream patterns', async () => {
+        await writeWorkflow({ ...WITH_LINES, template: 'SaaSFoundry Solo', statuses: SOLO_MANIFEST.workflow.statuses })
+
+        await workflowCommand('use', 'saasfoundry')
+
+        expectLinesKept(await manifestWorkflow())
+      })
+
+      it('a round trip team → solo → team leaves them as they were', async () => {
+        await writeWorkflow(WITH_LINES)
+
+        await workflowCommand('use', 'solo')
+        await workflowCommand('use', 'saasfoundry')
+
+        expectLinesKept(await manifestWorkflow())
+      })
+
+      it('a manifest with no line setting is not given any by the switch: absent means the default', async () => {
+        await writeWorkflow(TEAM_WORKFLOW)
+
+        await workflowCommand('use', 'solo')
+
+        const workflow = await manifestWorkflow()
+        expect(workflow).not.toHaveProperty('lines')
+        expect(workflow.branchNaming).toEqual(TEAM_WORKFLOW.branchNaming)
+      })
+
+      it('a saved template recorded before the patterns keeps the project milestone and stream patterns, and takes the ones it records', () => {
+        const apply = (branchNaming: Record<string, string>) =>
+          workflowAfterUse(
+            WITH_LINES as Parameters<typeof workflowAfterUse>[0],
+            { name: 'Mine', tool: 'github-projects', branchNaming, statuses: [{ name: 'Backlog' }, { name: 'Done' }], issueTypes: [] },
+            'mine',
+            SOLO_MANIFEST.workflow.projectUrl
+          ) as unknown as Record<string, unknown>
+
+        const older = apply({ feature: 'feat/{N}-{description}', fix: 'fix/{N}-{description}', release: 'rc-{version}' })
+        expect(older.branchNaming).toEqual({ ...NAMING, feature: 'feat/{N}-{description}' })
+        expect(older.lines).toEqual(LINES)
+
+        const newer = apply({ ...NAMING, milestone: 'line/{version}' })
+        expect(newer.branchNaming).toEqual({ ...NAMING, milestone: 'line/{version}' })
+        expect(newer.lines).toEqual(LINES)
+      })
+
+      it('a saved template on a project with no pattern of its own gets the template branch naming as it recorded it', () => {
+        const workflow = workflowAfterUse(
+          SOLO_MANIFEST.workflow as Parameters<typeof workflowAfterUse>[0],
+          { name: 'Mine', tool: 'github-projects', branchNaming: { feature: 'feat/{N}' }, statuses: [{ name: 'Backlog' }], issueTypes: [] },
+          'mine',
+          SOLO_MANIFEST.workflow.projectUrl
+        ) as unknown as Record<string, unknown>
+        expect(workflow.branchNaming).toEqual({ feature: 'feat/{N}' })
+      })
     })
 
     it('a saved template replaces only the conventions it recorded', () => {
@@ -401,5 +490,228 @@ describe('sf workflow use <built-in preset> (in-place upgrade)', () => {
         errorSpy.mockRestore()
       }
     })
+  })
+})
+
+// #1432 — `sf workflow validate` shows what the reader of the line settings cannot use: the CLI does not run the schema,
+// so a hand-edited value would otherwise fall back to its default without a word.
+describe('workflowConfigIssues: the line settings (#1432)', () => {
+  const BASE = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/9', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const issuesFor = (workflow: Record<string, unknown>) => workflowConfigIssues({ ...SOLO_MANIFEST, workflow: { ...BASE, ...workflow } } as unknown as Parameters<typeof workflowConfigIssues>[0])
+
+  it('finds nothing to say about a manifest without the keys, or with valid ones', () => {
+    expect(issuesFor({})).toEqual([])
+    expect(
+      issuesFor({
+        branchNaming: { feature: 'feature/{N}-{description}', milestone: 'ms/{version}', stream: 's/{name}' },
+        lines: { sync: 'merge', land: 'rebase', streams: [{ name: 'skylode', label: 'Skylode', milestones: ['Skylode 1'] }] }
+      })
+    ).toEqual([])
+  })
+
+  it('names a value that does not hold, with its remediation', () => {
+    const issues = issuesFor({ lines: { sync: 'squash' } })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].issue).toContain('workflow.lines.sync is "squash", which is not rebase or merge')
+    expect(issues[0].issue).toContain('the default (rebase) applies')
+    expect(issues[0].remediation).toContain('Set workflow.lines.sync to rebase or merge')
+  })
+
+  it('names every one, next to the other checks of the workflow block', () => {
+    const issues = issuesFor({ workingBranch: undefined, lines: { land: 'fast-forward', streams: [{ name: 'Sky', label: 'S' }] }, branchNaming: { stream: 'stream/x' } })
+    expect(issues.map((i) => i.issue)).toEqual([
+      'Working branch not specified',
+      expect.stringContaining('workflow.lines.land is "fast-forward"'),
+      expect.stringContaining('workflow.lines.streams[0].name is "Sky"'),
+      expect.stringContaining('workflow.branchNaming.stream is "stream/x"')
+    ])
+  })
+
+  it('does not add anything to a project with no workflow block', () => {
+    expect(workflowConfigIssues({ version: '1.0.0', structure: 'cli', projectName: 'acme' } as unknown as Parameters<typeof workflowConfigIssues>[0])).toEqual([
+      expect.objectContaining({ issue: 'No workflow configuration found' })
+    ])
+  })
+})
+
+// #1575 — a ticket key field that does not hold stops every workflow script, so `sf workflow validate` names it.
+describe('workflowConfigIssues: the ticket key (#1575)', () => {
+  const BASE = { tool: 'linear', projectUrl: 'https://linear.example.com/team/PROJ', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const issuesFor = (workflow: Record<string, unknown>) => workflowConfigIssues({ ...SOLO_MANIFEST, workflow: { ...BASE, ...workflow } } as unknown as Parameters<typeof workflowConfigIssues>[0])
+
+  it.each([[{}], [{ ticketKey: { style: 'number' } }], [{ ticketKey: { style: 'key', projectKey: 'PROJ' } }]])('finds nothing to say about %j', (workflow) => {
+    expect(issuesFor(workflow)).toEqual([])
+  })
+
+  it.each([
+    [{ ticketKey: { style: 'key' } }, 'workflow.ticketKey.projectKey is not a project key'],
+    [{ ticketKey: { style: 'keys', projectKey: 'PROJ' } }, 'workflow.ticketKey.style is neither "number" nor "key"'],
+    [{ tool: 'github-projects', ticketKey: { style: 'key', projectKey: 'PROJ' } }, 'whose tickets are GitHub issue numbers'],
+    [{ ticketKey: { style: 'number', projectKey: 'PROJ' } }, 'workflow.ticketKey.projectKey is set and workflow.ticketKey.style is "number"']
+  ])('names what %j gets wrong, with a remediation', (workflow, issue) => {
+    expect(issuesFor(workflow)).toEqual([{ issue: expect.stringContaining(issue), remediation: expect.any(String) }])
+  })
+})
+
+// #1456 — the same for `ci.overflow`: an unusable value reads as "nothing overflows", and `sf workflow validate` says so.
+describe('workflowConfigIssues: where the CI jobs may overflow (#1456)', () => {
+  const BASE = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/9', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const issuesFor = (ci?: unknown, workflow: Record<string, unknown> = {}) =>
+    workflowConfigIssues({ ...SOLO_MANIFEST, workflow: { ...BASE, ...workflow }, ...(ci === undefined ? {} : { ci }) } as unknown as Parameters<typeof workflowConfigIssues>[0])
+
+  it('finds nothing to say about a manifest without the key, or with the one this release accepts', () => {
+    expect(issuesFor()).toEqual([])
+    expect(issuesFor({})).toEqual([])
+    expect(issuesFor({ overflow: { to: 'github', when: 'loaded' } })).toEqual([])
+  })
+
+  it('names a machine label, which no ci.resources declares yet, with its remediation', () => {
+    const issues = issuesFor({ overflow: { to: 'mac-mini', when: 'loaded' } })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].issue).toContain('ci.overflow.to is "mac-mini", which names a machine')
+    expect(issues[0].issue).toContain('every job stays on this computer')
+    expect(issues[0].remediation).toBe('Set ci.overflow.to to github in .saasfoundry.json, or remove ci.overflow.')
+  })
+
+  it('names every one, after the other checks of the workflow block', () => {
+    const issues = issuesFor({ overflow: { when: 'always' } }, { workingBranch: undefined, lines: { sync: 'squash' } })
+    expect(issues.map((i) => i.issue)).toEqual([
+      'Working branch not specified',
+      expect.stringContaining('workflow.lines.sync is "squash"'),
+      expect.stringContaining('ci.overflow.to is missing'),
+      expect.stringContaining('ci.overflow.when is "always"')
+    ])
+  })
+
+  // ci lives beside the workflow block: a project with no workflow configured still has its ci.overflow read, and reported
+  describe('a manifest with no workflow block', () => {
+    const withoutWorkflow = (ci?: unknown) =>
+      workflowConfigIssues({ ...SOLO_MANIFEST, workflow: undefined, ...(ci === undefined ? {} : { ci }) } as unknown as Parameters<typeof workflowConfigIssues>[0])
+
+    it('says there is no workflow, and nothing else, when ci.overflow holds or is absent', () => {
+      for (const ci of [undefined, {}, { overflow: { to: 'github', when: 'loaded' } }]) {
+        expect(withoutWorkflow(ci).map((i) => i.issue)).toEqual(['No workflow configuration found'])
+      }
+    })
+
+    it('reports an unusable ci.overflow after it, instead of leaving it unread', () => {
+      const issues = withoutWorkflow({ overflow: { to: 'GitHub', when: 'always' } })
+      expect(issues.map((i) => i.issue)).toEqual([
+        'No workflow configuration found',
+        expect.stringContaining('ci.overflow.to is "GitHub", did you mean github'),
+        expect.stringContaining('ci.overflow.when is "always"')
+      ])
+    })
+  })
+})
+
+// #1415 — the rest of the `ci` block: resources, policy and placement. The same reader reports them, once, in the order it reads them, with or
+// without a workflow block, and a block that holds says nothing.
+describe('workflowConfigIssues: where each kind of CI work runs (#1415)', () => {
+  const BASE = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/9', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const issuesFor = (ci?: unknown, workflow: Record<string, unknown> = {}) =>
+    workflowConfigIssues({ ...SOLO_MANIFEST, workflow: { ...BASE, ...workflow }, ...(ci === undefined ? {} : { ci }) } as unknown as Parameters<typeof workflowConfigIssues>[0])
+  const DEFAULT_CI = { resources: { github: {}, local: {} }, policy: { mode: 'fixed' }, placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' } }
+
+  it('finds nothing to say about the block a project records by default, with or without an overflow', () => {
+    expect(issuesFor(DEFAULT_CI)).toEqual([])
+    expect(issuesFor({ ...DEFAULT_CI, overflow: { to: 'github', when: 'loaded' } })).toEqual([])
+  })
+
+  it('finds nothing to say about a machine that is declared, a policy that is fixed on it, and an overflow that names it', () => {
+    const machine = { label: 'mac-mini', platform: 'macos', trusted: true, commitment: { maxCores: 4, windows: [{ days: ['mon'], from: '20:00', to: '07:00' }] } }
+    expect(
+      issuesFor({
+        resources: { github: { plan: 'free' }, local: {}, machines: [machine] },
+        policy: { mode: 'fixed', resource: 'mac-mini' },
+        placement: { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-mini' },
+        overflow: { to: 'mac-mini', when: 'loaded' }
+      })
+    ).toEqual([])
+  })
+
+  it('names a placement that names a resource nobody declared, with its remediation, once', () => {
+    const issues = issuesFor({ placement: { prReady: 'mac-mini' } })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].issue).toContain('ci.placement.prReady is "mac-mini", which is not a declared resource (github, local)')
+    expect(issues[0].remediation).toContain('ci.placement.prReady')
+  })
+
+  it('names every one, in the order the reader reads them: resources, policy, placement, overflow', () => {
+    const issues = issuesFor({ resources: { github: { plan: 'gold' } }, policy: { mode: 'sometimes' }, placement: { prReady: 'nowhere' }, overflow: { to: 'local', when: 'loaded' } })
+    expect(issues.map((i) => i.issue)).toEqual([
+      expect.stringContaining('ci.resources.github.plan is "gold"'),
+      expect.stringContaining('ci.policy.mode is "sometimes"'),
+      expect.stringContaining('ci.placement.prReady is "nowhere"'),
+      expect.stringContaining('ci.overflow.to is "local"')
+    ])
+  })
+
+  it('never echoes the value of a key a machine should not carry', () => {
+    const issues = issuesFor({ resources: { machines: [{ label: 'mac-mini', platform: 'macos', trusted: true, host: '192.0.2.7' }] } })
+    expect(issues).toHaveLength(1)
+    expect(JSON.stringify(issues)).toContain('host')
+    expect(JSON.stringify(issues)).not.toContain('192.0.2.7')
+  })
+
+  it('reports the block of a manifest with no workflow block as well, after the missing workflow', () => {
+    const issues = workflowConfigIssues({ ...SOLO_MANIFEST, workflow: undefined, ci: { placement: { prReady: 'nowhere' } } } as unknown as Parameters<typeof workflowConfigIssues>[0])
+    expect(issues.map((i) => i.issue)).toEqual(['No workflow configuration found', expect.stringContaining('ci.placement.prReady is "nowhere"')])
+  })
+
+  it('reports a ci that is not an object once', () => {
+    const issues = issuesFor('x')
+    expect(issues.filter((i) => i.issue.startsWith('ci is "x", which is not an object'))).toHaveLength(1)
+  })
+})
+
+// #1416 — the hard constraints reach the same reader: what each kind needs is validated, and a kind that no resource can take, or a recorded one the
+// constraints no longer give, is reported once with what to declare. The validation asks GitHub nothing: the visibility only matters to a fork.
+describe('workflowConfigIssues: the hard constraints (#1416)', () => {
+  const BASE = { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/9', workingBranch: 'develop', prTargetBranch: 'develop' }
+  const issuesFor = (ci: unknown) => workflowConfigIssues({ ...SOLO_MANIFEST, workflow: BASE, ci } as unknown as Parameters<typeof workflowConfigIssues>[0])
+  const mac = (label: string, trusted: boolean) => ({ label, platform: 'macos', arch: 'arm64', trusted })
+  const PLACEMENT = { agentTests: 'mac-mini', prReady: 'mac-mini', nightly: 'mac-mini', release: 'mac-studio' }
+
+  it('finds nothing to say about a need that holds and a placement that already follows it', () => {
+    expect(
+      issuesFor({
+        resources: { github: {}, local: {}, machines: [mac('mac-mini', false), mac('mac-studio', true)] },
+        needs: { release: { secrets: true, platform: 'macos' } },
+        policy: { mode: 'fixed', resource: 'mac-mini' },
+        placement: PLACEMENT
+      })
+    ).toEqual([])
+  })
+
+  it('names a need that does not hold, with its remediation, once, and reads the kind as needing nothing', () => {
+    const issues = issuesFor({ needs: { release: { secrets: 'yes', platform: 'solaris' } } })
+    expect(issues.map((i) => i.issue)).toEqual([expect.stringContaining('ci.needs.release.secrets is "yes"'), expect.stringContaining('ci.needs.release.platform is "solaris"')])
+    expect(issues[0].remediation).toContain('ci.needs.release.secrets')
+  })
+
+  it('names a kind no resource can take once, with what to declare', () => {
+    const issues = issuesFor({ needs: { release: { secrets: true } }, placement: { release: 'github' } })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].issue).toContain('release builds cannot be placed: secrets-trusted: this work needs secrets, and GitHub is not trusted')
+    expect(issues[0].remediation).toContain('Declare a trusted machine in ci.resources.machines, or set ci.resources.github.trusted to true')
+  })
+
+  it('names a recorded kind that the constraints no longer give, and says what to run', () => {
+    const issues = issuesFor({
+      resources: { github: {}, local: {}, machines: [mac('mac-mini', false), mac('mac-studio', true)] },
+      needs: { release: { secrets: true } },
+      policy: { mode: 'fixed', resource: 'mac-mini' },
+      placement: { ...PLACEMENT, release: 'mac-mini' }
+    })
+    expect(issues).toHaveLength(1)
+    expect(issues[0].issue).toContain('ci.placement.release is "mac-mini", which is not what fixed on mac-mini gives now (mac-studio)')
+    expect(issues[0].remediation).toContain('sf ci policy set fixed mac-mini')
+  })
+
+  it('never reports a fork pull request: it is no part of the manifest, and the validation does not ask GitHub', () => {
+    expect(
+      issuesFor({ resources: { github: {}, local: {} }, policy: { mode: 'fixed', resource: 'local' }, placement: { agentTests: 'local', prReady: 'local', nightly: 'local', release: 'local' } })
+    ).toEqual([])
   })
 })

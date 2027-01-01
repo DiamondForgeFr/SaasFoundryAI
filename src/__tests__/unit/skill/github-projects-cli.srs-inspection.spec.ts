@@ -51,6 +51,10 @@ if [ "$1" = api ] && [ "$2" != graphql ] && [[ "$*" == *sub_issues* ]]; then
   printf '%s' '[[${JSON.stringify(issues[0]).replace(/'/g, "'\\''")}]]'
   exit 0
 fi
+if [ "$1" = api ] && [[ "$*" == *'repos/Fake/repo/issues/42' ]]; then
+  printf '%s' '{"number":42,"title":"Epic","body":"","state":"closed","state_reason":"completed","html_url":"https://github.test/issues/42","parent_issue_url":null,"type":{"name":"sf-epic"},"labels":[],"author_association":"OWNER"}'
+  exit 0
+fi
 if [ "$1" = api ] && [[ "$*" == *'/parent'* ]]; then
   case "\${PARENT_MODE:-none}" in
     same) printf '%s' '{"number":42}' ;;
@@ -137,6 +141,130 @@ describe('github-projects CLI — SRS ticket inspection and recovery', () => {
         ['11', 'OPEN', null],
         ['13', 'CLOSED', 'not_planned']
       ])
+    } finally {
+      await s.cleanup()
+    }
+  })
+
+  // #1445 — a Story spawned for an amendment links the FR pages it amends; the spawner has to be able to tell it from the FR's own
+  it('reports the ticket an amendment Story was spawned for, and null for every other ticket', async () => {
+    const amendment = {
+      number: 14,
+      title: 'SRS amendment #2964 — FR-MAH-001, FR-MAH-002',
+      body: ['<!-- sf-srs-amendment: #2964 -->', '## FR-MAH-001', 'FR page: https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'].join('\n'),
+      state: 'open',
+      state_reason: null,
+      html_url: 'https://github.test/issues/14',
+      parent_issue_url: 'https://api.github.test/issues/42',
+      type: { name: 'sf-story' },
+      labels: []
+    }
+    // A marker spelled with other spacing still counts; a body that only mentions one does not
+    const spaced = {
+      ...amendment,
+      number: 15,
+      body: ['<!--sf-srs-amendment:#77-->', 'FR page: https://www.notion.so/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'].join('\n'),
+      html_url: 'https://github.test/issues/15'
+    }
+    const mention = { ...amendment, number: 16, title: 'Mentions a marker', body: 'The marker sf-srs-amendment: #88 is explained in FR-MAH-001', html_url: 'https://github.test/issues/16' }
+    const s = await sandbox([amendment, spaced, mention])
+    try {
+      const { stdout } = await execFileP(
+        '/bin/bash',
+        [CLI, 'inspect-srs-tickets', '42', '--fr', 'FR-MAH-001=https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--fr', 'FR-MAH-002=https://www.notion.so/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+        { cwd: s.dir, env: s.env }
+      )
+      expect(JSON.parse(stdout).map((ticket: { number: string; amends: string | null }) => [ticket.number, ticket.amends])).toEqual([
+        ['10', null],
+        ['11', null],
+        ['14', '2964'],
+        ['15', '77'],
+        ['16', null]
+      ])
+    } finally {
+      await s.cleanup()
+    }
+  })
+
+  // The marker is the first line of the body: a body that quotes one lower down (an FR description, a pasted note) is the Story of its FR
+  it('reads the marker on the first line of the body only', async () => {
+    const quoted = {
+      number: 17,
+      title: 'FR-MAH-001: Existing requirement, quoting a marker',
+      body: ['FR page: https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'Related: <!-- sf-srs-amendment: #55 -->'].join('\n'),
+      state: 'open',
+      state_reason: null,
+      html_url: 'https://github.test/issues/17',
+      parent_issue_url: null,
+      type: { name: 'sf-story' },
+      labels: []
+    }
+    const indented = { ...quoted, number: 18, title: 'Indented marker', body: ['', '<!-- sf-srs-amendment: #56 -->', 'FR-MAH-002'].join('\n'), html_url: 'https://github.test/issues/18' }
+    const s = await sandbox([quoted, indented])
+    try {
+      const { stdout } = await execFileP(
+        '/bin/bash',
+        [CLI, 'inspect-srs-tickets', '42', '--fr', 'FR-MAH-001=https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--fr', 'FR-MAH-002=https://www.notion.so/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+        { cwd: s.dir, env: s.env }
+      )
+      expect(JSON.parse(stdout).map((ticket: { number: string; amends: string | null }) => [ticket.number, ticket.amends])).toEqual([
+        ['10', null],
+        ['11', null],
+        ['17', null],
+        ['18', null]
+      ])
+    } finally {
+      await s.cleanup()
+    }
+  })
+
+  // The repository is public: whoever wrote a ticket is reported, so a marked ticket by a stranger is not mistaken for the Story
+  it('reports who wrote each candidate, as GitHub says it, and null when it does not', async () => {
+    const stranger = {
+      number: 19,
+      title: 'SRS amendment #2964 — FR-MAH-001',
+      body: ['<!-- sf-srs-amendment: #2964 -->', 'FR page: https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'].join('\n'),
+      state: 'open',
+      state_reason: null,
+      html_url: 'https://github.test/issues/19',
+      parent_issue_url: null,
+      type: null,
+      labels: [],
+      author_association: 'NONE'
+    }
+    const maintainer = { ...stranger, number: 20, author_association: 'COLLABORATOR', html_url: 'https://github.test/issues/20' }
+    const s = await sandbox([stranger, maintainer])
+    try {
+      const { stdout } = await execFileP(
+        '/bin/bash',
+        [CLI, 'inspect-srs-tickets', '42', '--fr', 'FR-MAH-001=https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--fr', 'FR-MAH-002=https://www.notion.so/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'],
+        { cwd: s.dir, env: s.env }
+      )
+      expect(JSON.parse(stdout).map((ticket: { number: string; authorAssociation: string | null }) => [ticket.number, ticket.authorAssociation])).toEqual([
+        ['10', null],
+        ['11', null],
+        ['19', 'NONE'],
+        ['20', 'COLLABORATOR']
+      ])
+    } finally {
+      await s.cleanup()
+    }
+  })
+
+  // #1445 — an amendment Story is hung under an Epic given by number: the spawner has to read that Epic's state
+  it('appends the record of the parent, flagged, only when asked with --with-parent', async () => {
+    const s = await sandbox()
+    const args = ['inspect-srs-tickets', '42', '--fr', 'FR-MAH-001=https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']
+    try {
+      const without = JSON.parse((await execFileP('/bin/bash', [CLI, ...args], { cwd: s.dir, env: s.env })).stdout)
+      expect(without.map((ticket: { number: string }) => ticket.number)).not.toContain('42')
+      expect(without.some((ticket: { isParent?: boolean }) => ticket.isParent)).toBe(false)
+
+      const withParent = JSON.parse((await execFileP('/bin/bash', [CLI, ...args, '--with-parent'], { cwd: s.dir, env: s.env })).stdout)
+      expect(withParent.filter((ticket: { isParent?: boolean }) => ticket.isParent)).toEqual([
+        expect.objectContaining({ number: '42', state: 'CLOSED', issueType: 'sf-epic', isParent: true, authorAssociation: 'OWNER' })
+      ])
+      expect(withParent.filter((ticket: { number: string }) => ticket.number !== '42')).toEqual(without)
     } finally {
       await s.cleanup()
     }

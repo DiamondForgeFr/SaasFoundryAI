@@ -37,7 +37,8 @@ const {
   normalizeNpmAudit,
   parseJsonStream,
   pinMatches,
-  validatePolicy
+  validatePolicy,
+  REVIEW_LIMIT_DAYS
 } = policyModule
 
 const NOW = new Date('2026-12-04T10:00:00Z')
@@ -332,6 +333,19 @@ describe('normalizeNpmAudit', () => {
     expect(findings[0].fixed).toBe('4.18.1')
   })
 
+  // #1526: npm can have a fix for a range that names no fixed version (a transitive package): the finding says it
+  it.each<[string, unknown, boolean | undefined, string | undefined]>([
+    ['true', true, true, undefined],
+    ['false', false, undefined, undefined],
+    ['an update of the parent', { name: 'wrapper', version: '2.0.0', isSemVerMajor: true }, true, undefined],
+    ['a version of the package', { name: 'lodash', version: '4.18.1' }, true, '4.18.1']
+  ])('carries the fix npm says it has when fixAvailable is %s (#1526)', (_label, fixAvailable, expected, fixed) => {
+    const vulnerability = auditVulnerability('lodash', [{ ...LODASH_HIGH, range: '>=4.0.0 <=4.17.23' }], ['node_modules/lodash'], fixAvailable)
+    const [entry] = normalize({ lodash: vulnerability }).findings
+    expect(entry.fixAvailable).toBe(expected)
+    expect(entry.fixed).toBe(fixed)
+  })
+
   it('classifies a dependency as runtime, documentation or development from where the lockfile uses it', () => {
     const { findings } = normalize({
       lodash: auditVulnerability('lodash', [LODASH_HIGH], ['node_modules/lodash']),
@@ -556,6 +570,59 @@ describe('evaluatePolicy', () => {
         'the review of GHSA-aaaa-bbbb-cccc expires on 2026-12-10'
       ])
       expect(evaluatePolicy([finding()], policy, NOW, { complete: false }).notes).toEqual(['the review of GHSA-aaaa-bbbb-cccc expires on 2026-12-10'])
+    })
+
+    // FR-WORKFLOW-13 (#1526): the limit is stated to the fix, and a longer review is named without turning a project's scan red
+    it('notes a review that runs past the stated limit, and still accepts the finding (#1526)', () => {
+      expect(REVIEW_LIMIT_DAYS).toBe(90)
+      expect(evaluate([finding()], review('2027-03-04')).notes).toEqual([])
+      const result = evaluate([finding()], review('2027-03-05'))
+      expect(result.counts).toMatchObject({ blocking: 0, reviewed: 1 })
+      expect(result.notes).toEqual(['the review of GHSA-aaaa-bbbb-cccc runs until 2027-03-05, more than 90 days ahead: shorten it'])
+    })
+
+    it('notes a review that accepts an advisory with a fixed version, once per review (#1526)', () => {
+      const result = evaluate([finding({ fixed: '1.1.0' }), finding({ fixed: '1.1.0', version: '0.9.0' })], review('2026-12-31'))
+      expect(result.counts).toMatchObject({ blocking: 0, reviewed: 2 })
+      expect(result.notes).toEqual(['the review of GHSA-aaaa-bbbb-cccc covers left-pad (fixed in 1.1.0): bump, unless the bump breaks the build and the reason says so'])
+    })
+
+    it('notes a review of an advisory npm has a fix for, when no fixed version is named (#1526)', () => {
+      expect(evaluate([finding({ fixAvailable: true })], review('2026-12-31')).notes).toEqual([
+        'the review of GHSA-aaaa-bbbb-cccc covers left-pad (npm has a fix): bump, unless the bump breaks the build and the reason says so'
+      ])
+    })
+
+    it('names every package the review covers that can be fixed (#1526)', () => {
+      const findings = [finding({ fixed: '1.1.0' }), finding({ package: 'right-pad', fixAvailable: true }), finding({ package: 'mid-pad' })]
+      expect(evaluate(findings, review('2026-12-31')).notes).toEqual([
+        'the review of GHSA-aaaa-bbbb-cccc covers left-pad (fixed in 1.1.0), right-pad (npm has a fix): bump, unless the bump breaks the build and the reason says so'
+      ])
+    })
+
+    it('names the location of a package that can be fixed outside the root, so a partial bump says which lockfile (#1526)', () => {
+      const findings = [finding({ fixed: '1.1.0' }), finding({ fixed: '1.1.0', location: 'web' })]
+      expect(evaluate(findings, review('2026-12-31')).notes).toEqual([
+        'the review of GHSA-aaaa-bbbb-cccc covers left-pad (fixed in 1.1.0), left-pad in web (fixed in 1.1.0): bump, unless the bump breaks the build and the reason says so'
+      ])
+    })
+
+    it('keeps that note within the length the report accepts, however many packages (#1526)', () => {
+      const findings = Array.from({ length: 12 }, (_value, index) => finding({ package: `${'p'.repeat(200)}-${index}`, fixAvailable: true }))
+      const [note] = evaluate(findings, review('2026-12-31')).notes
+      expect(note).toContain('and 9 more')
+      expect(note.length).toBeLessThanOrEqual(1000)
+      const [deep] = evaluate(
+        findings.map((entry) => ({ ...entry, location: 'd'.repeat(300) })),
+        review('2026-12-31')
+      ).notes
+      expect(deep).toContain('and 11 more')
+      expect(deep.length).toBeLessThanOrEqual(1000)
+    })
+
+    it('says nothing of a fixed version where no review accepts anything (#1526)', () => {
+      expect(evaluate([finding({ fixed: '1.1.0', scope: 'development' })], review('2026-12-31')).notes).toEqual([])
+      expect(evaluate([finding({ fixed: '1.1.0' })], review('2026-12-03')).notes).toEqual(['the review of GHSA-aaaa-bbbb-cccc expired on 2026-12-03'])
     })
   })
 

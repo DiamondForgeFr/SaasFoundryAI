@@ -6,7 +6,16 @@ import * as adapter from '../../../harness/agent-instructions'
 import { enableAgents, readAgentSupport, refreshAgents, replaceAgents } from '../../../harness/agent-support'
 import { HARNESS_ASK_COMMANDS, harnessInstallerMeta } from '../../../installers/harness.installer'
 import { CLAUDE_CAPTURE_COMMAND, CODEX_HOOKS_PATH } from '../../../harness/delegation-hooks'
+import { CLAUDE_GUARD_COMMAND, CLAUDE_GUARD_HOOKS, CODEX_GUARD_COMMAND } from '../../../harness/guard-hook'
+import { renderHarnessSettings, SCAFFOLD_SETTINGS_TEMPLATES } from '../../../harness/harness-settings'
 import { TIER_AGENT_PATH } from '../../../harness/tier-agents'
+
+/** The settings the harness renders for a project with no settings file: what the scaffold templates hold. */
+const renderedSettings = (): string => {
+  const rendered = renderHarnessSettings(undefined)
+  if ('error' in rendered) throw new Error(rendered.error)
+  return rendered.content
+}
 
 // Tier agents (#929) have their own suite; these assertions are about the other deposits.
 // Tier agents (#929) and the Codex capture hook (#1035) have their own suites.
@@ -147,6 +156,51 @@ describe('additive managed agent support (#660)', () => {
     // The refresh takes those two rules away and says so, once each (#935): it never removes a rule silently
     expect(refreshed.report.warnings.filter((warning) => warning.includes('removed the rule Bash(sf agents outcome mark *)'))).toHaveLength(1)
     expect(refreshed.report.warnings.filter((warning) => warning.includes('removed the rule Bash(sf agents outcome record *)'))).toHaveLength(1)
+  })
+  // #1486 — the guard line of the working branch before the queue limit rule (#1471), which no release wrote: a refresh used to add the new group next to it.
+  const unreleasedGuard = (command: string): string => command.replace("|*'queue'*'limit'*", '')
+  const USER_GUARD = { matcher: 'Bash', hooks: [{ type: 'command', command: './scripts/my-guard.sh' }] }
+  const preToolUse = async (path: string) => (JSON.parse(await get(path)) as { hooks: { PreToolUse: unknown[] } }).hooks.PreToolUse
+  it('replaces an older guard group in the Claude settings and the Codex hooks where it stood, keeps the project group, and writes nothing the second time (#1486)', async () => {
+    await enable(['claude-code', 'codex'])
+    const guardGroup = (matcher: string, command: string) => ({ matcher, hooks: [{ type: 'command', command, timeout: 10 }] })
+    await put('.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [guardGroup('Bash|PowerShell', unreleasedGuard(CLAUDE_GUARD_COMMAND)), USER_GUARD] } }))
+    const codex = JSON.parse(await get(CODEX_HOOKS_PATH)) as { hooks: Record<string, unknown> }
+    await put(CODEX_HOOKS_PATH, JSON.stringify({ ...codex, hooks: { ...codex.hooks, PreToolUse: [USER_GUARD, guardGroup('Bash', unreleasedGuard(CODEX_GUARD_COMMAND))] } }, null, 2) + '\n')
+
+    const refreshed = await refreshAgents({ targetPath: root, scope: 'shared' })
+
+    expect(refreshed.report.conflicts).toEqual([])
+    expect(await preToolUse('.claude/settings.json')).toEqual([...CLAUDE_GUARD_HOOKS.PreToolUse, USER_GUARD])
+    expect(await preToolUse(CODEX_HOOKS_PATH)).toEqual([USER_GUARD, guardGroup('Bash', CODEX_GUARD_COMMAND)])
+    const bytes = [await get('.claude/settings.json'), await get(CODEX_HOOKS_PATH)]
+    const again = await refreshAgents({ targetPath: root, scope: 'shared' })
+    expect(own(again.report.written)).toEqual([])
+    expect([await get('.claude/settings.json'), await get(CODEX_HOOKS_PATH)]).toEqual(bytes)
+  })
+  it('replaces an older guard group in the scaffold settings templates of the CLI repository, and writes nothing the second time (#1486)', async () => {
+    await put('package.json', JSON.stringify({ name: 'saasfoundryai-cli' }))
+    const stale = (template: string) => {
+      const settings = JSON.parse(renderedSettings()) as { hooks: Record<string, unknown[]> }
+      settings.hooks.PreToolUse = [
+        { matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: unreleasedGuard(CLAUDE_GUARD_COMMAND), timeout: 10 }] },
+        ...(template.includes('/web/') ? [USER_GUARD] : [])
+      ]
+      return JSON.stringify(settings, null, 2) + '\n'
+    }
+    for (const template of SCAFFOLD_SETTINGS_TEMPLATES) await put(template, stale(template))
+    await enable(['claude-code'])
+
+    const refreshed = await refreshAgents({ targetPath: root, scope: 'shared' })
+
+    expect(refreshed.report.written).toEqual(expect.arrayContaining([...SCAFFOLD_SETTINGS_TEMPLATES]))
+    for (const template of SCAFFOLD_SETTINGS_TEMPLATES) {
+      expect(await preToolUse(template)).toEqual(template.includes('/web/') ? [...CLAUDE_GUARD_HOOKS.PreToolUse, USER_GUARD] : CLAUDE_GUARD_HOOKS.PreToolUse)
+    }
+    const bytes = await Promise.all(SCAFFOLD_SETTINGS_TEMPLATES.map(get))
+    const again = await refreshAgents({ targetPath: root, scope: 'shared' })
+    expect(own(again.report.written)).toEqual([])
+    expect(await Promise.all(SCAFFOLD_SETTINGS_TEMPLATES.map(get))).toEqual(bytes)
   })
   it('does not rewrite a settings file whose permissions or hooks have a shape the merge would have to overwrite (#935)', async () => {
     const odd = JSON.stringify({ permissions: { allow: 'Bash(npm test)' }, hooks: [] })

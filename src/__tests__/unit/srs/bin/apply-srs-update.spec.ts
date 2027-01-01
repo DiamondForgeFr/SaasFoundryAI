@@ -141,7 +141,12 @@ describe('assertPatchShape', () => {
   it('accepts an update-fr patch without pageId or item, and checks it', () => {
     expect(() => assertPatchShape({ kind: 'update-fr', frId: 'FR-AEX-014', changes: { priority: 'P2' } })).not.toThrow()
     expect(() => assertPatchShape({ kind: 'update-fr', frId: 'FR-AEX-014', changes: {} })).toThrow(/empty `changes`/)
-    expect(() => assertPatchShape({ kind: 'update-fr', frId: 'FR-AEX-014', changes: { urRefs: ['UR-1'] } as never })).toThrow(/#1056/)
+  })
+
+  // #1056 — the references of an FR are a field of an update-fr patch, as a whole list or an edit
+  it('accepts the references of an update-fr patch, and refuses an id of another category', () => {
+    expect(() => assertPatchShape({ kind: 'update-fr', frId: 'FR-AEX-014', changes: { urRefs: ['UR-AEX-1'], dsRefs: { add: ['DS-AEX-2'] } } })).not.toThrow()
+    expect(() => assertPatchShape({ kind: 'update-fr', frId: 'FR-AEX-014', changes: { urRefs: ['DS-AEX-1'] } })).toThrow(/DS-AEX-1 is not a user requirement id/)
   })
 
   it('lists update-fr among the kinds it expects', () => {

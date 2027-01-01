@@ -13,7 +13,8 @@ import { modelAlias } from './tier-agents'
  * key points at a `[models.<alias>]` entry. The harness never writes that configuration, which belongs to the developer
  * (credentials live beside it). This module only **reads** the key names of the pool, to tell the developer which aliases
  * a route needs and are not declared yet, and prints the TOML to paste. A value it does not need (an `api_key`, a base
- * URL) is never read into the result, and the file is never opened for writing.
+ * URL) is never read into the result, and the file is never opened for writing. The one command that writes the missing
+ * entries, `sf agents kimi-pool install`, lives in `kimi-pool-write.ts` (#1331): it adds, never changes, and backs the file up.
  */
 
 /** The fields of an existing `[models.<name>]` entry a snippet may copy: what the entry says about the model, never a credential. */
@@ -247,7 +248,8 @@ export function aliasSpecs(overrides?: RoutingOverrides): AliasSpec[] {
 }
 
 const tierList = (tiers: string[]): string => (tiers.length === 1 ? `${tiers[0]} tier` : `${tiers.slice(0, -1).join(', ')} and ${tiers[tiers.length - 1]} tiers`)
-const describeAlias = (spec: AliasSpec): string => `SaaSFoundry ${tierList(spec.tiers)}: ${spec.model} at ${spec.effort} effort.`
+/** The pool entry of one alias: what the alias is for, so the developer reads the pool without the routing. */
+export const describeAlias = (spec: AliasSpec): string => `SaaSFoundry ${tierList(spec.tiers)}: ${spec.model} at ${spec.effort} effort.`
 
 /** An existing entry of the same model: the one whose provider and context size a new alias copies. */
 const sameModel = (pool: AliasPool, spec: AliasSpec): ModelEntry | undefined => Object.values(pool.models).find((entry) => entry.model === spec.model)

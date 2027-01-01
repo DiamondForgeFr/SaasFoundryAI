@@ -11,6 +11,7 @@ export interface Finding {
   package: string
   version?: string
   fixed?: string
+  fixAvailable?: boolean
   severity: string
   summary: string
   published?: string
@@ -85,6 +86,7 @@ export type Runner = (command: string, args: string[], options: { cwd?: string; 
 
 export interface PolicyModule {
   EXIT_CODES: Record<string, number>
+  REVIEW_LIMIT_DAYS: number
   STATUS: { PASS: string; BLOCKED: string; INPUT_FAILURE: string }
   SURFACES: Record<string, string>
   ScanInputError: new (code: string, message: string) => Error & { code: string }

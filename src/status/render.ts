@@ -1,14 +1,18 @@
 import chalk from 'chalk'
 
+import { prReadyGateSummary } from '../ci/pr-ready-gate'
 import { describeCliVersion } from '../cli-channel'
 import { agentsWith, capabilityLimitation, findAgentProfile, getAgentProfile } from '../harness/agent-registry'
 import { CAPTURE_ERROR_WINDOW_DAYS } from '../harness/capture-errors'
 import { hookCliText } from '../harness/hook-cli'
+import { describeEstimate } from '../harness/model-prices'
 import { isAllDefaultLanguages, resolveOutputLanguages } from '../language'
 import { localCiGateSummary } from '../local-ci-gate'
 import type { WorkflowConfig, WorkflowStatus } from '../types'
 import type { StatusCli, StatusDelegation, StatusDependencyScan, StatusLocalCi, StatusMoltenScan, StatusReport, StatusRouting, StatusRoutingState } from './collect'
+import { renderLinesAgent, renderLinesHuman } from './lines-render'
 import type { Precondition, PreconditionStatus } from './preconditions'
+import { releaseChannelOf } from './release-channel'
 
 export interface RenderPayload {
   report: StatusReport
@@ -56,7 +60,18 @@ export function workflowSummary(workflow: WorkflowConfig | undefined): string {
 function gridSummary(routing: StatusRoutingState): string {
   const { kinds, tiers } = routing.overrides
   const count = kinds.length + tiers.length
-  const named = [...kinds.map((entry) => `${entry.kind} → ${entry.tier}`), ...tiers.map((entry) => `tier ${entry.tier}${entry.providers.length ? ` for ${entry.providers.join(', ')}` : ''}`)]
+  // A tier of a coding agent whose shipped candidates name a family, given a full model id by the project, is **pinned** to that version (#1516). When
+  // the catalogue lists a newer version of the family, the line says how to follow the family again: information, not a warning.
+  const providerText = (entry: (typeof tiers)[number], provider: string): string => {
+    const pin = entry.pinned?.find((pinned) => pinned.provider === provider)
+    if (!pin) return provider
+    const follow = pin.newer && pin.family ? `; ${pin.newer} is listed, to follow the family write ${pin.family} in its place, then sf agents refresh --scope shared` : ''
+    return `${provider} (pinned to ${pin.model}${follow})`
+  }
+  const named = [
+    ...kinds.map((entry) => `${entry.kind} → ${entry.tier}`),
+    ...tiers.map((entry) => `tier ${entry.tier}${entry.providers.length ? ` for ${entry.providers.map((provider) => providerText(entry, provider)).join(', ')}` : ''}`)
+  ]
   return `grid v${routing.gridVersion}, ${count} override${count === 1 ? '' : 's'}${named.length ? ` (${named.join('; ')})` : ''}`
 }
 
@@ -68,13 +83,49 @@ function gridSummary(routing: StatusRoutingState): string {
  */
 export function routingSummary(routing: StatusRouting): string {
   if ('error' in routing) return `unreadable (${routing.error})`
-  const moves = routing.adjustments.length
-    ? `${routing.adjustments.length} local automatic adjustment${routing.adjustments.length === 1 ? '' : 's'} not promoted (${routing.adjustments
-        .map((entry) => `${entry.kind} → ${entry.tier} for ${entry.provider}, ${entry.action} on ${entry.at.slice(0, 10)}`)
-        .join('; ')}; sf agents routing report, promote or reset)`
-    : 'shipped grid and shared overrides, no local adjustment'
+  const named = (entry: (typeof routing.adjustments)[number]) => `${entry.kind} → ${entry.tier} for ${entry.provider}, ${entry.action} on ${entry.at.slice(0, 10)}`
+  // A lapsed move routes nothing: it is said apart, so the count is of the moves a route can come from.
+  const applied = routing.adjustments.filter((entry) => !entry.lapsed)
+  const lapsed = routing.adjustments.filter((entry) => entry.lapsed)
+  const moves = [
+    applied.length
+      ? `${applied.length} local automatic adjustment${applied.length === 1 ? '' : 's'} not promoted (${applied.map(named).join('; ')}; sf agents routing report, promote or reset)`
+      : 'shipped grid and shared overrides, no local adjustment',
+    ...(lapsed.length ? [`${lapsed.length} lapsed, its tiers run other candidates now (${lapsed.map(named).join('; ')}; sf agents routing reset clears it)`] : [])
+  ].join('; ')
   const capture = routing.capture.map((entry) => `${entry.agent} ${CAPTURE_TEXT[entry.state](entry)}`).join('; ')
-  return `${gridSummary(routing)}; ${moves}${holdsSummary(routing.holds ?? [])}; ${capture}${guardSummary(routing.guard, routing.shellShape)}${captureErrorsSummary(routing.captureErrors)}${routing.adjustment === 'off' ? '; automatic adjustment off' : ''}`
+  return `${gridSummary(routing)}; ${moves}${holdsSummary(routing.holds ?? [])}; ${capture}${guardSummary(routing.guard, routing.shellShape)}${captureErrorsSummary(routing.captureErrors)}${versionlessSummary(routing.versionless)}${estimatedPricesSummary(routing.estimatedPrices)}${notEstimatedPricesSummary(routing.notEstimatedPrices)}${routing.adjustment === 'off' ? '; automatic adjustment off' : ''}`
+}
+
+/**
+ * The versions of the last 7 days that the price table does not list (#1518), said only when there are some, each with the version whose price stood in
+ * for it: their cost is an estimate, shown apart in the report. `; estimated prices: claude-opus-5-7 priced as claude-opus-5-6 (opus), 3 runs of the last 7 days
+ * (the price table of this CLI does not list it; sf agents routing report)`.
+ */
+export function estimatedPricesSummary(entries: StatusRoutingState['estimatedPrices']): string {
+  if (!entries?.length) return ''
+  const named = entries.map((entry) => `${describeEstimate({ model: entry.version, pricedAs: entry.pricedAs, family: entry.family })}, ${entry.runs} run${entry.runs === 1 ? '' : 's'}`)
+  return `; estimated prices: ${named.join('; ')} of the last ${CAPTURE_ERROR_WINDOW_DAYS} days (the price table of this CLI does not list ${entries.length === 1 ? 'it' : 'them'}, so their cost is an estimate: sf agents routing report)`
+}
+
+/**
+ * The versions of the last 7 days left unpriced because their name is not of the family their tier names (#1518), said only when there are some:
+ * `; not estimated: claude-opus-5-7, 2 runs of the last 7 days on a tier of the sonnet family (it is of another family, so unpriced: declare its price in modules.harness.routing.adjust.prices; sf agents routing report)`.
+ */
+export function notEstimatedPricesSummary(entries: StatusRoutingState['notEstimatedPrices']): string {
+  if (!entries?.length) return ''
+  const named = entries.map((entry) => `${entry.version}, ${entry.runs} run${entry.runs === 1 ? '' : 's'} of the last ${CAPTURE_ERROR_WINDOW_DAYS} days on a tier of the ${entry.family} family`)
+  return `; not estimated: ${named.join('; ')} (${entries.length === 1 ? 'it is' : 'they are'} of another family, so unpriced: declare ${entries.length === 1 ? 'its price' : 'their prices'} in modules.harness.routing.adjust.prices; sf agents routing report)`
+}
+
+/**
+ * The recent runs of a coding agent that carry no version (#1516), said only when there are some: such a run counts in no window, so the routing
+ * learns nothing from it. `; claude-code: 3 of its 5 runs of the last 7 days carry no version, so nothing is learnt from them (sf agents routing report)`.
+ */
+export function versionlessSummary(entries: StatusRoutingState['versionless']): string {
+  if (!entries?.length) return ''
+  const named = entries.map((entry) => `${entry.provider}: ${entry.unversioned} of its ${entry.runs} run${entry.runs === 1 ? '' : 's'} of the last ${CAPTURE_ERROR_WINDOW_DAYS} days carry no version`)
+  return `; ${named.join('; ')}, so nothing is learnt from them (sf agents routing report)`
 }
 
 /**
@@ -185,6 +236,15 @@ export function localCiSummary(localCi: StatusLocalCi): string {
   return `MoltenTerm pipeline (${localCi.jobs} job${localCi.jobs === 1 ? '' : 's'})`
 }
 
+/**
+ * The pull-request-ready gate on one line (#1417): the check the placement names. A report built before the placement (or by a caller that did not
+ * resolve it) says what it always said, the local statuses.
+ */
+function gateSummary(report: Pick<StatusReport, 'localCiGate' | 'prReadyGate'>): string {
+  if (report.prReadyGate) return prReadyGateSummary(report.prReadyGate)
+  return report.localCiGate ? localCiGateSummary(report.localCiGate) : ''
+}
+
 /** How a repository's `.molten/project.json` stands against the declared scan, in a few words; `no-file` says nothing (it is not an issue). */
 function moltenScanText(entry: StatusMoltenScan): string | undefined {
   switch (entry.state) {
@@ -278,7 +338,7 @@ export function renderHuman(payload: RenderPayload): string {
     lines.push(`${chalk.gray('Git:')} ${report.git.branch ?? 'detached'}${unborn}${dirty}${tracking}`)
   }
   if (report.localCi) lines.push(`${chalk.gray('local-ci:')} ${localCiSummary(report.localCi)}`)
-  if (report.localCiGate) lines.push(`${chalk.gray('local-ci gate:')} ${localCiGateSummary(report.localCiGate)}`)
+  if (report.localCiGate) lines.push(`${chalk.gray('local-ci gate:')} ${gateSummary(report)}`)
   if (report.dependencyScan) lines.push(`${chalk.gray('dependency-scan:')} ${dependencyScanSummary(report.dependencyScan)}`)
   if (report.installedSkills.length > 0) {
     lines.push(`${chalk.gray('Skills:')} ${report.installedSkills.join(', ')}`)
@@ -291,6 +351,8 @@ export function renderHuman(payload: RenderPayload): string {
       lines.push(`${chalk.gray('AI writes in:')} srs ${languages.srs}, tickets ${languages.tickets}, code comments ${languages.codeComments}`)
     }
   }
+  // Only a project with a line besides its working branch has the section (#1442)
+  if (report.lines) lines.push(...renderLinesHuman(report.lines))
   lines.push('')
   lines.push(chalk.bold('Preconditions'))
   for (const p of preconditions) {
@@ -339,12 +401,17 @@ export function renderJson(payload: RenderPayload): string {
     routing: report.routing ?? null,
     // Additive (#943): the local CI pipeline the project declares in .molten/project.json, null without that file
     localCi: report.localCi ?? null,
-    // Additive (#1104): the commit statuses the local CI gate requires and where that list comes from, null unless the workflow tool is github-projects
+    // Additive (#1104): the commit statuses the local CI gate requires and where that list comes from, null unless the project has a workflow and its code is on GitHub
     localCiGate: report.localCiGate ?? null,
+    // Additive (#1417): the pull-request-ready gate the placement gives (the local statuses or the required checks of the base branch on GitHub), null unless the project has a workflow and its code is on GitHub
+    prReadyGate: report.prReadyGate ?? null,
     // Additive (#1386): the dependency scan the project declares in its manifest and in .molten/project.json, null without a manifest
     dependencyScan: report.dependencyScan ?? null,
-    // Additive (#1103): the CLI that produced the report and, in the CLI's own repository, how its build stands
+    // Additive (#1103): the CLI that produced the report and, in the CLI's own repository, how its build stands.
+    // Additive (#1401): `cli.release`, the npm channel of a published package (`latest` or `next`) and, with the network, the dist-tags the registry answered (`null` when it did not).
     cli: report.cli ?? null,
+    // Additive (#1442): the report of `sf workflow line list --json` with the open pull requests of each line, null for a project with no line besides its working branch
+    lines: report.lines ?? null,
     git: report.git,
     installedSkills: report.installedSkills,
     // Additive (#1107): the personal skills set against the project's, null without a manifest
@@ -365,9 +432,11 @@ export function renderJson(payload: RenderPayload): string {
 /**
  * The CLI that produced the report (#1103): its version and where it comes from, so a session sees which CLI
  * answered. The rules for reading the report are not part of it; they live in the project instructions.
+ * A release candidate says its npm channel (#1401): `next` is not the one `npm install` follows by default.
  */
 export function cliSummary(cli: StatusCli): string {
-  return cli.channel.channel === 'package' ? `${cli.version} (package)` : describeCliVersion(cli.version, cli.channel)
+  if (cli.channel.channel !== 'package') return describeCliVersion(cli.version, cli.channel)
+  return releaseChannelOf(cli.version) === 'next' ? `${cli.version} (package, next channel)` : `${cli.version} (package)`
 }
 
 /**
@@ -404,7 +473,7 @@ export function renderAgentFriendly(payload: RenderPayload): string {
     lines.push(`- git: ${report.git.branch ?? 'detached'} (${state})`)
   }
   if (report.localCi) lines.push(`- local-ci: ${localCiSummary(report.localCi)}`)
-  if (report.localCiGate) lines.push(`- local-ci-gate: ${localCiGateSummary(report.localCiGate)}`)
+  if (report.localCiGate) lines.push(`- local-ci-gate: ${gateSummary(report)}`)
   if (report.dependencyScan) lines.push(`- dependency-scan: ${dependencyScanSummary(report.dependencyScan)}`)
   if (report.installedSkills.length > 0) {
     lines.push(`- skills: ${report.installedSkills.join(', ')}`)
@@ -414,6 +483,8 @@ export function renderAgentFriendly(payload: RenderPayload): string {
     lines.push(`- output language: srs ${languages.srs}, tickets ${languages.tickets}, code comments ${languages.codeComments}`)
   }
   lines.push('')
+  // Only a project with a line besides its working branch has the section (#1442)
+  if (report.lines) lines.push(...renderLinesAgent(report.lines), '')
   lines.push('## Preconditions')
   for (const p of preconditions) {
     lines.push(`- [${p.status}] ${p.description}${p.details ? ` — ${p.details}` : ''}`)

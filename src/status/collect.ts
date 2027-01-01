@@ -7,14 +7,21 @@ import type { ManagedFileState } from '../harness/agent-instructions'
 import { declaredAgents as harnessAgents } from '../harness/agent-registry'
 import { inspectTierAgents } from '../harness/agent-support'
 import { captureErrorWindowStart, readCaptureErrors, type CaptureErrorSummary } from '../harness/capture-errors'
+import { type PrReadyGate, resolvePrReadyGate } from '../ci/pr-ready-gate'
 import { type DelegationState, loadDelegationState } from '../harness/delegation'
 import { captureStanding, type CaptureProbe, type CaptureState } from '../harness/delegation-hooks'
-import { resolveLedgerDir } from '../harness/delegation-ledger'
+import { readLedger, resolveLedgerDir } from '../harness/delegation-ledger'
 import { guardStanding, type GuardProbe, type GuardState } from '../harness/guard-hook'
 import { DEFAULT_SHELL_SHAPE, recordedShellShape } from '../harness/shell-guard-mode'
 import type { ShellShapeMode } from '../harness/tool-call-guard'
-import { ROUTING_GRID_VERSION, type RoutingOverrides } from '../harness/routing-grid'
-import { emptyLocalRouting, listLocalAdjustments, listLocalHolds, readLocalRouting } from '../harness/routing-local'
+import { newerListedVersion } from '../harness/model-prices'
+import { readProjectRouting } from '../harness/project-routing'
+import { declaredVersionKey, familyOf, isFamilyAlias } from '../harness/model-versions'
+import { isRoutingProvider, ROUTING_GRID_VERSION, shipsFamilyAliases, type RoutingOverrides } from '../harness/routing-grid'
+import { appliedMove, emptyLocalRouting, listLocalAdjustments, listLocalHolds, readLocalRouting } from '../harness/routing-local'
+import { pricingOf } from '../harness/routing-runtime'
+import { estimatedPrices, notEstimatedPrices, versionlessRuns, type EstimatedPrice, type NotEstimatedPrice } from '../harness/routing-versions'
+import { pullRequestGateApplies } from '../lines/pull-requests'
 import { type LocalCiGateResult, resolveLocalCiGate } from '../local-ci-gate'
 import { readMoltenCiJobs } from '../molten-pipeline'
 import { canConnect, DEFAULT_PORTS } from '../ports'
@@ -26,8 +33,12 @@ import { type DependencyScanDeclaration, type ScanChoiceRecord, harnessScanDecla
 import type { HarnessAgent, SaaSFoundryManifest } from '../types'
 import { readManifest } from '../utils'
 import { LOCAL_PROBE_BOUNDS } from '../utils/local-probe-bounds'
+import { collectJiraCredentials, type JiraProbe, type StatusJiraCredentials } from './jira-credentials'
+import { findJiraSiteLines, findJiraSiteManifests, type JiraSiteLine } from './jira-site'
 import { collectInstructionDiagnostics, type InstructionDiagnostics } from './instruction-diagnostics'
+import { collectStatusLines, type CollectLinesOptions, type StatusLines } from './lines'
 import { collectPersonalSkills, type StatusPersonalSkills } from './personal-skills'
+import { type DistTags, type DistTagsProbe, fetchDistTags, type ReleaseChannel, releaseChannelOf } from './release-channel'
 
 export interface GitInfo {
   available: boolean
@@ -69,18 +80,34 @@ export interface StatusReport {
   database?: DatabaseReachability
   /** Instruction files the declared coding agents would miss or cut (#939). Optional for legacy reports. */
   instructions?: InstructionDiagnostics
+  /** Where the workflow section of an instruction file still holds a `Project URL` line (#1577); absent unless the workflow tool is jira. */
+  jiraSiteLines?: JiraSiteLine[]
+  /** The manifests of the apps that still hold the URL of a site (#1577); absent unless the workflow tool is jira. */
+  jiraSiteManifests?: string[]
+  /** Which source holds the Jira credentials, and with the network whether Jira takes them (#1582); absent unless the workflow tool is jira. */
+  jiraCredentials?: StatusJiraCredentials
   /** The developer's consent to delegate ticket delivery (#1026); absent on a project without a harness block. */
   delegation?: StatusDelegation
   /** The automatic routing of this clone (#1035); absent on a project without a harness block. */
   routing?: StatusRouting
   /** The local CI pipeline the project declares in `.molten/project.json` (#943); absent without that file. */
   localCi?: StatusLocalCi
-  /** The commit statuses the local CI gate requires and where that list comes from (#1104); absent unless the workflow tool is github-projects. */
+  /** The commit statuses the local CI gate requires and where that list comes from (#1104); absent unless the project has a workflow and its code is on GitHub. */
   localCiGate?: LocalCiGateResult
+  /**
+   * The pull-request-ready gate the placement gives (#1417): which check makes a pull request ready (the local statuses, or the required checks of the
+   * base branch on GitHub), where it is placed, and why when the placement could not be used. `localCiGate` stays what it was, the local statuses.
+   */
+  prReadyGate?: PrReadyGate
   /** The dependency scan the project declares in its manifest and in `.molten/project.json` (#1386); absent without a manifest. */
   dependencyScan?: StatusDependencyScan
   /** The CLI that produced this report (#1103); absent for a caller that does not say which CLI runs. */
   cli?: StatusCli
+  /**
+   * The release line, the working branch, the milestone lines and the streams, each with its distance from the line before it and its open
+   * pull requests (#1442); absent for a project without a line besides its working branch, and outside a Git checkout.
+   */
+  lines?: StatusLines
 }
 
 /**
@@ -97,6 +124,21 @@ export interface StatusCli {
   sourceRepository: boolean
   /** Only on the CLI source repository: how `dist/` stands against `src/`. */
   build?: StatusCliBuild
+  /** The npm channel the running version follows (#1401); absent for a development checkout, which follows its sources, and for a version that is no semver. */
+  release?: StatusCliRelease
+}
+
+/**
+ * The npm channel of the running CLI and what the registry says about it (#1401). The channel is read from the version alone, so it
+ * is known offline: a release candidate `X.Y.Z-N` follows `next`, a public `X.Y.Z` follows `latest`.
+ */
+export interface StatusCliRelease {
+  channel: ReleaseChannel
+  /**
+   * The dist-tags of the package on the public npm registry. Absent when the registry was not asked (`--no-network`), `null` when
+   * it was asked and did not answer in time.
+   */
+  distTags?: DistTags | null
 }
 
 /** `dist/index.js` against the newest file under `src/` (tests excluded), as modification times. */
@@ -120,7 +162,13 @@ export interface StatusTierAgent {
 /** What `modules.harness.routing` replaces in the shipped grid (#933): the kinds sent to another tier, and the tiers given other candidates. */
 export interface StatusRoutingOverrides {
   kinds: { kind: string; tier: string }[]
-  tiers: { tier: string; providers: string[] }[]
+  /**
+   * `pinned` (#1516): the coding agents whose candidate for the tier names a full model id where the shipped grid names a family alias, so the tier
+   * runs that version and not the version Claude Code resolves for the family. Absent when the project pins nothing. `newer` is the newest version the
+   * price catalogue lists after the pinned one, with the `family` whose alias follows it: said when the pin is older than a listed version, so a
+   * project that only wanted another effort knows how to follow the family again.
+   */
+  tiers: { tier: string; providers: string[]; pinned?: { provider: string; model: string; newer?: string; family?: string }[] }[]
 }
 
 /**
@@ -138,7 +186,8 @@ export interface StatusRoutingState {
   /** Why `tierAgents` is empty although agents are declared: overrides that do not render, or an unreadable private inventory. */
   tierAgentsIssue?: string
   adjustment: 'on' | 'off'
-  adjustments: { kind: string; provider: string; tier: string; from: string; action: string; at: string }[]
+  /** The automatic moves of this clone; `lapsed` marks one whose tiers run other candidates now, which is not applied. */
+  adjustments: { kind: string; provider: string; tier: string; from: string; action: string; at: string; lapsed?: boolean }[]
   /** Kinds the adjustment looked at and left where they are, with the reason (also in the log of the local layer). */
   holds: { kind: string; provider: string; reason: string; since: string }[]
   /** Each declared agent's capture hook, and the CLI it reaches when one resolves (#1228). */
@@ -158,6 +207,23 @@ export interface StatusRoutingState {
    * the host discards its output. Optional for a caller that builds a report without reading the log.
    */
   captureErrors?: CaptureErrorSummary
+  /**
+   * The coding agents whose runs of the last 7 days include some that carry no version (#1516): the host reported none, or an id that cannot be
+   * mapped. Such a run counts in no window, so the routing learns nothing from it. Absent when every recent run names its version, and for a caller
+   * that builds a report without reading the ledger.
+   */
+  versionless?: { provider: string; runs: number; unversioned: number }[]
+  /**
+   * The versions of the last 7 days that the price table of this CLI does not list, with the version each was priced as (#1518): their cost is an
+   * estimate, shown apart in the report and said in the log line of a decision that stands on it. Absent when every recent run is priced for its own
+   * version, and for a caller that builds a report without reading the ledger.
+   */
+  estimatedPrices?: { version: string; pricedAs: string; family: string; runs: number }[]
+  /**
+   * The versions of the last 7 days left unpriced on purpose (#1518): the table does not list them and their name is plainly of another family than the
+   * one their tier names (an Opus on a `sonnet` tier), so no price stood in. Absent when there are none.
+   */
+  notEstimatedPrices?: { version: string; family: string; ofFamily: string; runs: number }[]
 }
 export type StatusRouting = StatusRoutingState | { error: string }
 
@@ -310,10 +376,16 @@ export interface CollectOptions {
   cliChannel?: CliChannel
   /** `currentVersion` of the harness installer the running CLI ships. */
   harnessCurrentVersion?: number
+  /** What the public npm registry says about the package (#1401), asked only when the network may be used; defaults to reading it. Injectable for a spec that reaches no registry. */
+  distTagsProbe?: DistTagsProbe
+  /** What the Jira adapter answers (#1582), asked on a Jira project only; defaults to running the one this CLI ships. Injectable for a spec that starts nothing. */
+  jiraProbe?: JiraProbe
   /** The home directory whose `.claude/skills` holds the personal skills; defaults to the current user's (`$HOME`). Injectable for a spec. */
   userHome?: string
   /** The clock the capture error window is counted from; defaults to now. Injectable for a spec. */
   now?: () => Date
+  /** The sources the lines are read from (#1442), the milestone and pull request lists, and the environment of git; the project's own by default. Injectable for a spec that spawns nothing. */
+  lines?: Omit<CollectLinesOptions, 'network'>
 }
 
 function runSafe(cmd: string, cwd: string): string | null {
@@ -436,8 +508,45 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 /** The kinds and tiers `modules.harness.routing` replaces. A malformed entry is skipped here: the render reports it as an issue. */
 function routingOverrides(routing: RoutingOverrides | undefined): StatusRoutingOverrides {
   const kinds = isRecord(routing?.kinds) ? Object.entries(routing.kinds).flatMap(([kind, entry]) => (isRecord(entry) && typeof entry.tier === 'string' ? [{ kind, tier: entry.tier }] : [])) : []
-  const tiers = isRecord(routing?.tiers) ? Object.entries(routing.tiers).map(([tier, candidates]) => ({ tier, providers: isRecord(candidates) ? Object.keys(candidates) : [] })) : []
+  const tiers = isRecord(routing?.tiers)
+    ? Object.entries(routing.tiers).map(([tier, candidates]) => {
+        const declared: Record<string, unknown> = isRecord(candidates) ? candidates : {}
+        const providers = Object.keys(declared)
+        const pinned = providers.flatMap((provider) => {
+          const candidate = declared[provider]
+          const model = isRecord(candidate) ? candidate.model : undefined
+          if (typeof model !== 'string' || !isRoutingProvider(provider) || !shipsFamilyAliases(provider) || isFamilyAlias(model)) return []
+          // A cloud id of a version (`us.anthropic.claude-opus-5-5-v1:0`) is that version for the catalogue.
+          const version = declaredVersionKey(model)
+          const newer = newerListedVersion(version)
+          const family = familyOf(version)
+          return [{ provider, model, ...(newer && family ? { newer, family } : {}) }]
+        })
+        return { tier, providers, ...(pinned.length ? { pinned } : {}) }
+      })
+    : []
   return { kinds, tiers }
+}
+
+/**
+ * What the recent runs of the ledger say that status shows: the agents whose runs carry no version (#1516), and the versions priced as another version
+ * of their family because the price table does not list them (#1518), or left unpriced because their name is not of it. The costs are read with the prices
+ * and the tier overrides **the committed working branch** declares (`pricingOf`), exactly as the report reads them, not with the manifest of this
+ * worktree: two views of one ledger never price it differently. A ledger that cannot be read says nothing here: status never fails on it.
+ */
+async function recentLedgerFacts(
+  projectRoot: string,
+  dir: string,
+  routing: RoutingOverrides | undefined,
+  since: Date
+): Promise<{ versionless: { provider: string; runs: number; unversioned: number }[]; estimated: EstimatedPrice[]; notEstimated: NotEstimatedPrice[] }> {
+  try {
+    const project = await readProjectRouting(projectRoot, { validate: false })
+    const state = await readLedger(dir, pricingOf(project))
+    return { versionless: versionlessRuns(state.runs, routing, since), estimated: estimatedPrices(state.runs, since), notEstimated: notEstimatedPrices(state.runs, since) }
+  } catch {
+    return { versionless: [], estimated: [], notEstimated: [] }
+  }
 }
 
 async function collectRouting(
@@ -455,6 +564,7 @@ async function collectRouting(
     const local = dir ? await readLocalRouting(dir) : emptyLocalRouting()
     const since = captureErrorWindowStart(now())
     const captureErrors = dir ? await readCaptureErrors(dir, { since }) : { count: 0, since: since.toISOString() }
+    const { versionless, estimated, notEstimated } = dir ? await recentLedgerFacts(projectRoot, dir, harness.routing, since) : { versionless: [], estimated: [], notEstimated: [] }
     // The effective declaration (shared and local) when the instruction files let it be read, otherwise what the manifest says.
     const tiers = await inspectTierAgents(projectRoot, manifest, declaredAgents ?? harnessAgents(harness.agents))
     return {
@@ -463,20 +573,21 @@ async function collectRouting(
       tierAgents: tiers.tierAgents,
       ...(tiers.issue ? { tierAgentsIssue: tiers.issue } : {}),
       adjustment: harness.routing?.adjust?.enabled === false ? 'off' : 'on',
-      adjustments: listLocalAdjustments(local).map(({ kind, provider, adjustment }) => ({
-        kind,
-        provider,
-        tier: adjustment.tier,
-        from: adjustment.from,
-        action: adjustment.action,
-        at: adjustment.at
-      })),
+      // The move that applies, then the one in force when it lapsed: an earlier move can apply in its place
+      adjustments: listLocalAdjustments(local).flatMap(({ kind, provider, adjustment }) => {
+        const said = (move: typeof adjustment) => ({ kind, provider, tier: move.tier, from: move.from, action: move.action, at: move.at })
+        const applied = appliedMove(local, kind, provider, harness.routing)
+        return [...(applied ? [said(applied)] : []), ...(applied === adjustment ? [] : [{ ...said(adjustment), lapsed: true }])]
+      }),
       holds: listLocalHolds(local).map(({ kind, provider, hold }) => ({ kind, provider, reason: hold.reason, since: hold.since })),
       // The CLI each hook reaches is compared with the version that last updated the project (#1228).
       capture: await Promise.all(harnessAgents(harness.agents).map(async (agent) => ({ agent, ...(await captureStanding(projectRoot, agent, probe, manifest.version)) }))),
       guard: await Promise.all(harnessAgents(harness.agents).map(async (agent) => ({ agent, ...(await guardStanding(projectRoot, agent, guardProbe, manifest.version)) }))),
       shellShape: recordedShellShape(manifest) ?? DEFAULT_SHELL_SHAPE,
-      captureErrors
+      captureErrors,
+      ...(versionless.length ? { versionless } : {}),
+      ...(estimated.length ? { estimatedPrices: estimated } : {}),
+      ...(notEstimated.length ? { notEstimatedPrices: notEstimated } : {})
     }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }
@@ -587,6 +698,20 @@ function collectCli(projectRoot: string, options: CollectOptions): StatusCli | u
   }
 }
 
+/**
+ * The npm channel of the running CLI (#1401), and, when the network may be used, the dist-tags the registry answers. A development
+ * checkout follows its sources rather than a channel and is not given advice. The probe never rejects: an unreached registry is `null`.
+ */
+async function collectCliRelease(cli: StatusCli | undefined, options: CollectOptions): Promise<StatusCliRelease | undefined> {
+  if (!cli || cli.channel.channel !== 'package') return undefined
+  const channel = releaseChannelOf(cli.version)
+  if (!channel) return undefined
+  if (options.checkNetwork !== true) return { channel }
+  const probe = options.distTagsProbe ?? (() => fetchDistTags())
+  const distTags = await probe().catch(() => undefined)
+  return { channel, distTags: distTags ?? null }
+}
+
 export async function collectStatus(projectRoot: string, options: CollectOptions = {}): Promise<StatusReport> {
   const manifest = await readManifest(projectRoot)
   const manifestPath = path.join(projectRoot, '.saasfoundry.json')
@@ -594,7 +719,10 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
 
   const git = collectGit(projectRoot)
   const apps = appPaths(manifest)
-  const instructions = await collectInstructionDiagnostics(projectRoot, apps ? [apps.api, apps.web] : [], findGitDir(projectRoot))
+  const appDirs = apps ? [apps.api, apps.web] : []
+  const instructions = await collectInstructionDiagnostics(projectRoot, appDirs, findGitDir(projectRoot))
+  const jiraSiteLines = manifest?.workflow?.tool === 'jira' ? findJiraSiteLines(projectRoot, appDirs) : undefined
+  const jiraSiteManifests = jiraSiteLines ? findJiraSiteManifests(projectRoot, appDirs) : undefined
 
   const tools: ToolAvailability[] = []
   if (options.checkGh) tools.push(checkTool('gh', 'gh --version', projectRoot))
@@ -605,9 +733,17 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
   const routing = await collectRouting(projectRoot, manifest, instructions.agents, options.captureProbe, options.now, options.guardProbe ?? options.captureProbe)
   const localCi = collectLocalCi(projectRoot)
   const dependencyScan = manifest ? await collectDependencyScan(projectRoot, manifest).catch(() => undefined) : undefined
-  // The gate is applied by the github-projects tool's pull request commands only
-  const localCiGate = manifest?.workflow?.tool === 'github-projects' ? resolveLocalCiGate(projectRoot, manifest) : undefined
+  // The pull request commands apply the gate wherever the code is on GitHub, whatever tool holds the tickets
+  const gated = manifest !== null && pullRequestGateApplies(projectRoot, manifest.workflow?.tool)
+  const localCiGate = gated ? resolveLocalCiGate(projectRoot, manifest) : undefined
+  const prReadyGate = gated ? resolvePrReadyGate(projectRoot, manifest) : undefined
   const cli = collectCli(projectRoot, options)
+  // Asked here and awaited at the end: the registry answers while the rest of the report is read
+  const release = collectCliRelease(cli, options)
+  // Bounded by itself, and it never rejects
+  const jiraAnswer = collectJiraCredentials(projectRoot, manifest, { network: options.checkNetwork === true, probe: options.jiraProbe })
+  // Read from the branches of the repository and, with the network, the milestones and the open pull requests; `--no-network` asks neither
+  const lines = manifest && git.available ? await collectStatusLines(projectRoot, manifest, { ...options.lines, network: options.checkNetwork === true }) : undefined
 
   // Only asked when the project hosts a database and the network may be touched. On
   // `--no-network` the answer stays absent rather than becoming a guess.
@@ -617,6 +753,8 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
     const port = manifest?.ports?.db ?? DEFAULT_PORTS.db
     database = { port, reachable: await canConnect(port) }
   }
+  const cliRelease = await release
+  const jiraCredentials = await jiraAnswer
 
   return {
     projectRoot,
@@ -629,12 +767,17 @@ export async function collectStatus(projectRoot: string, options: CollectOptions
     ...(personalSkills ? { personalSkills } : {}),
     capabilities,
     instructions,
+    ...(jiraSiteLines ? { jiraSiteLines } : {}),
+    ...(jiraSiteManifests ? { jiraSiteManifests } : {}),
+    ...(jiraCredentials ? { jiraCredentials } : {}),
     ...(delegation ? { delegation } : {}),
     ...(routing ? { routing } : {}),
     ...(localCi ? { localCi } : {}),
     ...(localCiGate ? { localCiGate } : {}),
+    ...(prReadyGate ? { prReadyGate } : {}),
     ...(dependencyScan ? { dependencyScan } : {}),
-    ...(cli ? { cli } : {}),
+    ...(cli ? { cli: { ...cli, ...(cliRelease ? { release: cliRelease } : {}) } } : {}),
+    ...(lines ? { lines } : {}),
     ...(database ? { database } : {})
   }
 }

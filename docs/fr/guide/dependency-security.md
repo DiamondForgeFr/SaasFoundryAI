@@ -81,9 +81,10 @@ Les commandes sont dans [`sf security scan`](/fr/cli/sf-security#sf-security-sca
 
 ## Le workflow
 
-`Dependency security / Dependency security` s'exécute sur les pull requests vers la branche de travail et la branche de release, sur les pushs vers la branche de travail, chaque semaine, et à la
-demande. Il installe le npm que la politique épingle, installe Go seulement si le projet a un `go.mod`, puis lance le script avec `--out`, de sorte que l'exécution laisse [un rapport](#le-rapport). Il
-ne fait que lire le dépôt (`contents: read`) et chaque action qu'il utilise est épinglée à un commit. Les noms de branches viennent de `.saasfoundry.json`.
+`Dependency security / Dependency security` s'exécute sur les pull requests vers la branche de travail, la branche de release et chaque ligne (`rc-*`, `milestone/**` et `stream/**`, d'après les motifs
+de branches du manifeste), sur les pushs vers la branche de travail, chaque semaine, et à la demande. Il installe le npm que la politique épingle, installe Go seulement si le projet a un `go.mod`,
+puis lance le script avec `--out`, de sorte que l'exécution laisse [un rapport](#le-rapport). Il ne fait que lire le dépôt (`contents: read`) et chaque action qu'il utilise est épinglée à un commit.
+Les noms de branches viennent de `.saasfoundry.json`.
 
 Après le contrôle, trois étapes s'exécutent quoi qu'il ait fait, une exécution en échec comprise : l'une écrit un rapport si le contrôle n'en a pas écrit, l'une affiche `report.md` dans le résumé du
 job, l'une téléverse le rapport comme artefact.
@@ -110,7 +111,8 @@ MoltenTerm :
 }
 ```
 
-- `checks` nomme le check que produit le workflow installé, `<nom du workflow> / <nom du job>`, tel qu'une pull request le liste.
+- `checks` nomme le check que produit le workflow installé, `<nom du workflow> / <nom du job>`, tel qu'une pull request le liste. Un check nommé ici doit tourner sur chaque pull request :
+  `sf security unblock` attend un verdict de chacun.
 - `report` dit où une exécution en échec laisse son rapport : l'artefact (un glob, car son nom porte le numéro d'exécution), le fichier qu'il contient et son format.
 - `dependencyfiles` sont les fichiers, en plus des manifestes et lockfiles habituels, dont le changement compte comme un changement de dépendances : la politique, et le script et le module de règles
   qui la lisent.
@@ -154,6 +156,11 @@ commande à lancer, `sf security declare --molten <replace|adopt|leave>`. Un `.m
 Pour npm, « exécution » se lit dans le lockfile : un paquet atteint depuis les `dependencies`, les `optionalDependencies` ou les pairs obligatoires d'un workspace est d'exécution ; un paquet atteint
 seulement par les `devDependencies` est de développement ; un paquet atteint seulement depuis un workspace situé sous un dossier `documentation` est de documentation. Ce que le lockfile ne sait pas
 placer compte comme exécution : le contrôle ne cache jamais un constat qu'il n'a pas su classer.
+
+Un constat qui bloque n'est pas toujours le fait de la pull request : un avis publié pendant la nuit fait passer le contrôle au rouge sur chaque pull request ouverte. `sf security classify` lit le
+rapport du run en échec et le diff de la pull request, et dit quels avis bloquants la pull request apporte et lesquels sont un blocage partagé (voir
+[`sf security classify`](/fr/cli/sf-security#sf-security-classify)). Un blocage partagé est déposé une fois ([`sf security ticket`](/fr/cli/sf-security#sf-security-ticket)) et corrigé dans une seule
+pull request, et [`sf security unblock`](/fr/cli/sf-security#sf-security-unblock) dit quelles pull requests son merge débloque, puis vérifie chacune avec un run qui contient le correctif.
 
 ## Codes de sortie et statuts
 
@@ -262,6 +269,27 @@ Un outil qui lit ces rapports n'a besoin de rien d'autre du projet : le nom de l
 
 Une revue accepte le constat jusqu'à sa date `expires`, et le constat bloque de nouveau le lendemain (UTC). Le contrôle signale une revue qui ne correspond à aucun constat et une revue qui expire dans
 les deux semaines. Revoyez le constat, ne le faites pas taire : la raison est ce que le lecteur suivant verra.
+
+### Monter de version d'abord, revoir sinon
+
+Un constat bloquant se corrige en montant la dépendance à sa version corrigée ou au-delà. Pour une dépendance transitive, mettez à jour le parent qui la demande ou régénérez le lockfile, et n'utilisez
+une entrée `overrides` qu'en dernier recours. Pour la bibliothèque standard de Go, changez la ligne `go` ou `toolchain` du `go.mod` racine ; un projet sans `go.mod` racine est contrôlé avec le dernier
+Go stable (voir les limites connues), de sorte qu'aucune de ces lignes ne change le résultat : relancez le contrôle quand un Go stable contient le correctif, ou revoyez d'ici là. Quand une montée
+fonctionne à certains endroits et pas à d'autres, montez partout où c'est possible et nommez dans la revue l'emplacement qui ne peut pas l'être.
+
+Une revue sert à ce qui ne peut pas être monté : il n'existe pas de correctif, ou la montée casse le build. **Un rapport sans version corrigée ne prouve pas qu'il n'existe pas de correctif** : npm
+peut en avoir un pour une plage qui ne nomme aucune version, typiquement pour un paquet transitif. Avant de revoir, lisez l'avis et le champ `fixAvailable` de `npm audit --json`. Un `false` n'y prouve
+rien non plus, npm donnant une seule valeur par paquet et non par chemin, et le correctif qu'il propose peut être un changement majeur ou une version plus ancienne du parent. La `reason` d'une revue
+dit pourquoi le constat ne s'applique pas ou ce qui casse, et son `expires` est au plus à **90 jours**. Dans la correction d'un blocage partagé, l'agent suit la même règle et indique pour chaque avis
+laquelle des deux actions il a faite, en commentaire du ticket et dans la description de la pull request de correction.
+
+Le contrôle ne refuse pas une revue qui enfreint cette règle : une politique qu'un projet a déjà continue donc de fonctionner. Il ajoute une note au rapport pour :
+
+- une revue qui court à plus de 90 jours ;
+- une revue qui accepte un constat bloquant ayant une version corrigée, ou pour lequel npm dit avoir un correctif. La note nomme les paquets, avec leur emplacement hors de la racine. Aucun contrôle ne
+  peut dire si cette montée casse le build : lisez la raison.
+
+Une revue sans `reason` ou sans date `expires` rend la politique invalide (code 2).
 
 Le contrôle ignore `node_modules`, `vendor`, `testdata`, `dist`, `coverage`, les dossiers cachés et les liens symboliques.
 

@@ -99,7 +99,10 @@ describe('installWorkflowSkill', () => {
   it('installs the GitHub review listener and preserves a customized existing workflow', async () => {
     await installWorkflowSkill({ targetPath: dir, workflow: TEAM_WORKFLOW })
     const listener = join(dir, '.github/workflows/pr-review-sync.yml')
-    expect(await readFile(listener, 'utf8')).toContain('pull_request_target:')
+    const deposited = await readFile(listener, 'utf8')
+    // #1409 — pull_request_target is blocked by default in public repositories.
+    expect(deposited).toMatch(/^ {2}pull_request:$/m)
+    expect(deposited).not.toMatch(/^\s*pull_request_target:/m)
     await writeFile(listener, '# customized workflow\n')
     await installWorkflowSkill({ targetPath: dir, workflow: TEAM_WORKFLOW })
     expect(await readFile(listener, 'utf8')).toBe('# customized workflow\n')

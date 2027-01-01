@@ -487,7 +487,9 @@ describe('updateCommand — .claude/settings.json and the harness v4 → v5 migr
       const manifest = await readManifest()
       expect(manifest.modules?.harness?.version).toBe(harnessInstallerMeta.currentVersion)
       expect(manifest.modules?.harness?.delegation).toBeUndefined()
-      expect(output()).toContain("Migrated module 'harness' v3 → v6 via [003→004 move-claude-md-to-agents-md, 004→005 wire-delegation-capture, 005→006 add-dependency-security]")
+      expect(output()).toContain(
+        "Migrated module 'harness' v3 → v7 via [003→004 move-claude-md-to-agents-md, 004→005 wire-delegation-capture, 005→006 add-dependency-security, 006→007 move-review-listener-to-pull-request]"
+      )
     })
 
     it('is byte-idempotent: a second sf update writes nothing', async () => {

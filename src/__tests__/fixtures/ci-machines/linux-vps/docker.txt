@@ -1,0 +1,2 @@
+example/web-app:2.4.1
+redis:7-alpine

@@ -1,19 +1,25 @@
 import { getAgentProfile } from './agent-registry'
-import { buildRouteRecord, readLedger, resolveLedgerDir, transact, type Complexity, type LedgerState, type Nature } from './delegation-ledger'
+import { buildRouteRecord, readLedger, repriceLedger, resolveLedgerDir, transact, type Complexity, type LedgerState, type Nature, type ReadPricing } from './delegation-ledger'
 import { readProjectRouting, type ProjectRouting } from './project-routing'
 import { adjustRouting, nextRung, selectTrial, type AdjustContext, type AdjustOutcome, type TrialOffer } from './routing-adjust'
 import {
+  appliedMove,
   autoKindsFor,
   emptyLocalRouting,
   readLocalRoutingWithSkipped,
+  replacedCandidates,
   skippedLocalRoutingNotice,
   staleTierAgentPaths,
   updateLocalRouting,
   withLogEntry,
   type LocalAdjustment,
-  type LocalRouting
+  type LocalRouting,
+  type ReplacedCandidate
 } from './routing-local'
 import { resolveRoute, ROUTING_PROVIDERS, type ResolvedRoute, type RoutingProvider, type TaskKind } from './routing-grid'
+import { isFamilyAlias } from './model-versions'
+import type { TicketRef } from '../workflow/ticket-key'
+import { lastRunVersion, versionResolverOf } from './routing-versions'
 import { modelAlias } from './tier-agents'
 
 /**
@@ -31,6 +37,12 @@ export interface RoutingState {
 }
 
 const emptyLedger = (): LedgerState => ({ runs: [], routes: [], statuses: [], skipped: 0, unmatchedSignals: 0 })
+
+/**
+ * What the cost of every run is read with (#1518): the prices and the tier overrides the **committed** working branch declares, as for every other
+ * thing a decision rests on, so a manifest edited in a delegate's own worktree cannot change what a run cost.
+ */
+export const pricingOf = (project: ProjectRouting): ReadPricing => ({ prices: project.decision.policy.prices, shared: project.decision.routing })
 
 export interface LoadOptions {
   project?: ProjectRouting
@@ -54,7 +66,8 @@ export async function loadRoutingState(root: string, options: LoadOptions = {}):
   const dir = 'dir' in options ? options.dir : await resolveLedgerDir(root)
   if (!dir) return { root, dir, project, ledger: emptyLedger(), local: emptyLocalRouting() }
   try {
-    const ledger = options.ledger ?? (await readLedger(dir))
+    // The cost of every run is read from its tokens at the price of today (#1518), whether the ledger is read here or was just written by the caller.
+    const ledger = options.ledger ? repriceLedger(options.ledger, pricingOf(project)) : await readLedger(dir, pricingOf(project))
     const { local, skipped } = await readLocalRoutingWithSkipped(dir)
     const notice = skippedLocalRoutingNotice(skipped)
     if (notice) options.onSkipped?.(notice)
@@ -82,18 +95,32 @@ export interface RoutedKind extends ResolvedRoute {
    * Kimi Code). Absent for a host whose file carries the model, so its route reads as it always did.
    */
   alias?: string
+  /**
+   * For a candidate that names a family alias (`opus`), the version the last run of that family resolved to when this clone's ledger knows one
+   * (#1516, FR-AEX-016): what the host ran, read from the ledger, never from the grid. Absent for a pinned model and for a family no run has resolved.
+   */
+  lastVersion?: string
   /** The route is a sample of another rung than the one the kind is routed to. */
   trial: boolean
   /** With a trial, the tier the kind is routed to. */
   effectiveTier: string | null
   /** The automatic move behind an `auto` route. */
   adjustment: (Pick<LocalAdjustment, 'action' | 'from' | 'at'> & { rule: string }) | null
+  /** A move of this clone for the kind that is not applied because its tiers run other candidates now; absent when none lapsed. */
+  lapsed?: { tier: string; at: string; replaced: ReplacedCandidate[] }
   /** The route is the retry of an earlier delegation, one tier above it: the id it retries and the tier it left. */
   retry: { of: string; from: string } | null
 }
 
 /** The alias a route names, from what the host's profile says about how its model is bound: no `kimi` here, the profile decides. */
 const aliasOf = (route: ResolvedRoute): { alias?: string } => (getAgentProfile(route.provider).capabilities.tierAgents?.modelBinding === 'call-alias' ? { alias: modelAlias(route.candidate) } : {})
+
+/** The version the last run of a route's family alias resolved to, when the candidate names a family and the ledger knows one. */
+function versionOf(state: RoutingState, route: ResolvedRoute): { lastVersion?: string } {
+  if (!isFamilyAlias(route.candidate.model)) return {}
+  const version = lastRunVersion(state.ledger.runs, state.project.routing, route.provider, route.candidate.model)
+  return version ? { lastVersion: version } : {}
+}
 
 /**
  * Resolve a kind for a provider the way the session must delegate it: the developer's override, then the
@@ -106,13 +133,17 @@ const aliasOf = (route: ResolvedRoute): { alias?: string } => (getAgentProfile(r
  */
 export function routeKind(state: RoutingState, kind: TaskKind, provider: RoutingProvider, options: { trial?: boolean; now?: Date } = {}): RoutedKind {
   const shared = state.project.routing
-  const route = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider))
+  const route = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider, shared))
   const entry = state.local.kinds[kind]?.[provider]
-  const adjustment = route.source === 'auto' && entry ? { action: entry.action, from: entry.from, at: entry.at, rule: entry.evidence.rule } : null
+  // The move behind the route: the one in force, or the earlier one that applies when it lapsed
+  const applied = appliedMove(state.local, kind, provider, shared)
+  const adjustment = route.source === 'auto' && applied ? { action: applied.action, from: applied.from, at: applied.at, rule: applied.evidence.rule } : null
+  const replaced = entry && !shared?.kinds?.[kind] ? replacedCandidates(entry, provider, shared) : []
+  const lapsed = entry && replaced.length ? { lapsed: { tier: entry.tier, at: entry.at, replaced } } : {}
   const offer: TrialOffer | undefined = options.trial === false || state.project.decision.differs ? undefined : selectTrial(kind, provider, contextOf(state, options.now))
-  if (!offer) return { ...route, ...aliasOf(route), trial: false, effectiveTier: null, adjustment, retry: null }
+  if (!offer) return { ...route, ...aliasOf(route), ...versionOf(state, route), ...lapsed, trial: false, effectiveTier: null, adjustment, retry: null }
   const sample = resolveRoute(kind, provider, { ...shared, kinds: { ...shared?.kinds, [kind]: { tier: offer.tier } } })
-  return { ...sample, ...aliasOf(sample), source: route.source, trial: true, effectiveTier: offer.effectiveTier, adjustment, retry: null }
+  return { ...sample, ...aliasOf(sample), ...versionOf(state, sample), ...lapsed, source: route.source, trial: true, effectiveTier: offer.effectiveTier, adjustment, retry: null }
 }
 
 /** What a retry needs to know about the delegation it follows. */
@@ -140,22 +171,22 @@ export function routeRetry(state: RoutingState, kind: TaskKind, provider: Routin
   if (retried.provider !== provider) throw new Error(`--retry-of ${retried.id} is a delegation to ${retried.provider}, and this route is for ${provider}: a retry stays with the same coding agent.`)
   if (retried.kind !== null && retried.kind !== kind) throw new Error(`--retry-of ${retried.id} is a ${retried.kind} delegation, and this route is for ${kind}: a retry has the same task kind.`)
   const shared = state.project.routing
-  const base = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider))
-  const up = nextRung('up', retried.tier, kind, provider, shared)
+  const base = resolveRoute(kind, provider, shared, autoKindsFor(state.local, provider, shared))
+  const up = nextRung('up', retried.tier, kind, provider, shared, versionResolverOf(state.ledger.runs, shared))
   if (!up) {
     throw new Error(
       `--retry-of ${retried.id} ran on ${retried.tier}, and no stronger tier of ${provider} is left for ${kind} (or ${retried.tier} is not on the shipped ladder): there is nothing to retry it on, hand the work back to the session.`
     )
   }
   const stronger = resolveRoute(kind, provider, { ...shared, kinds: { ...shared?.kinds, [kind]: { tier: up.tier } } })
-  return { ...stronger, ...aliasOf(stronger), source: base.source, trial: false, effectiveTier: null, adjustment: null, retry: { of: retried.id, from: retried.tier } }
+  return { ...stronger, ...aliasOf(stronger), ...versionOf(state, stronger), source: base.source, trial: false, effectiveTier: null, adjustment: null, retry: { of: retried.id, from: retried.tier } }
 }
 
 export interface RouteRequest {
   /** Issue a route record (an id the delegate echoes, which also reserves a trial). Without it the route is only read. */
   record: boolean
   trial: boolean
-  ticket?: number | null
+  ticket?: TicketRef | null
   complexity?: Complexity | null
   nature?: Nature | null
   /** The earlier route or run this one retries on a stronger tier. */
@@ -205,8 +236,8 @@ export async function issueRoutes(state: RoutingState, kind: TaskKind, providers
 
 export interface ResetResult {
   kind: TaskKind
-  /** The automatic moves that were undone, with the tier the kind is routed to again. */
-  reset: { provider: RoutingProvider; from: string; restoredTo: string }[]
+  /** The automatic moves that were undone, with the tier the kind is routed to again; `lapsed` marks one that routed nothing any more. */
+  reset: { provider: RoutingProvider; from: string; restoredTo: string; lapsed?: true }[]
   /** The tier the developer's shared override pins the kind to; it is never changed by a reset. */
   sharedOverride: string | null
 }
@@ -214,7 +245,9 @@ export interface ResetResult {
 /**
  * Undo the automatic moves of a kind (#1035, AC-6): the kind returns to the shared routing, or to the
  * shipped grid. The evidence restarts from now, so the same runs do not move it again at the next
- * capture. What the developer wrote in the manifest is not an automatic move and stays as it is.
+ * capture. Clearing a move that had lapsed changes nothing a run goes through, so its evidence boundary
+ * stays: what was measured since still counts. What the developer wrote in the manifest is not an
+ * automatic move and stays as it is.
  */
 export async function resetLocalRouting(root: string, kind: TaskKind, options: { provider?: RoutingProvider; now?: Date } = {}): Promise<ResetResult> {
   const project = await readProjectRouting(root)
@@ -234,15 +267,19 @@ export async function resetLocalRouting(root: string, kind: TaskKind, options: {
     for (const { provider, entry } of entries) {
       delete remaining[provider]
       delete holds[provider]
+      const applied = appliedMove(local, kind, provider, project.routing)
+      const from = (applied ?? entry).tier
       const restoredTo = resolveRoute(kind, provider, project.routing).tier
-      reset.push({ provider, from: entry.tier, restoredTo })
-      next = withLogEntry(next, { at, action: 'reset', kind, provider, from: entry.tier, to: restoredTo, evidence: entry.evidence, note: 'automatic move undone by sf agents routing reset' })
+      reset.push({ provider, from, restoredTo, ...(applied ? {} : { lapsed: true as const }) })
+      const note = applied ? 'automatic move undone by sf agents routing reset' : 'lapsed move cleared by sf agents routing reset'
+      next = withLogEntry(next, { at, action: 'reset', kind, provider, from, to: restoredTo, evidence: (applied ?? entry).evidence, note })
     }
     const kinds = { ...local.kinds, [kind]: remaining }
     if (!Object.keys(remaining).length) delete kinds[kind]
     const allHolds = { ...local.holds, [kind]: holds }
     if (!Object.keys(holds).length) delete allHolds[kind]
-    const boundaries = { ...local.boundaries, [kind]: { ...(local.boundaries[kind] ?? {}), ...Object.fromEntries(entries.map(({ provider }) => [provider, at])) } }
+    const restarted = reset.filter((entry) => !entry.lapsed).map(({ provider }) => [provider, at] as const)
+    const boundaries = restarted.length ? { ...local.boundaries, [kind]: { ...(local.boundaries[kind] ?? {}), ...Object.fromEntries(restarted) } } : local.boundaries
     return { next: { ...next, kinds, holds: allHolds, boundaries }, result: { kind, reset, sharedOverride } }
   })
 }

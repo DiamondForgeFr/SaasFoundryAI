@@ -39,7 +39,7 @@
       "owner": "AGENTS.md",
       "region": "generated",
       "tier": "reference",
-      "tokens": ["## Parallel implementation and Git worktrees", "git worktree add <path> -b <branch> origin/<workingBranch>", "workflow.workingBranch"],
+      "tokens": ["## Parallel implementation and Git worktrees", "git worktree add <path> -b <branch> origin/<base>", "workflow.workingBranch"],
       "source": "agent-instructions.spec.ts"
     },
     {
@@ -128,6 +128,21 @@
         "reason": "No-ops: the projection translates $ARGUMENTS and the Task tool itself, no skill ships a /task example any more (delegation-routing.spec.ts), a model uses its native tools by default, and the permission allowlist is the host's own rule (.claude/rules/claude-code.md).",
         "by": "#1101"
       }
+    },
+    {
+      "id": "region-idea-first",
+      "summary": "An idea opens a spike before any draft, plan or code; what an idea is, and what is not one (a bug, upkeep, a question, a detail of the ticket in hand), is said here and nowhere else",
+      "owner": "AGENTS.md",
+      "region": "generated",
+      "tier": "reference",
+      "tokens": [
+        "## An idea opens a spike first",
+        "search the spikes: offer to revive a match, else open a spike",
+        "Never draft an SRS for an idea that has no spike or drafting ticket",
+        "Not an idea: a bug",
+        "When you cannot tell, ask"
+      ],
+      "source": "agent-instructions.spec.ts"
     },
     {
       "id": "region-ticket-first",

@@ -17,6 +17,8 @@ import { statusCommand } from './commands/status'
 import { workflowCommand } from './commands/workflow'
 import { registerAgentCommands } from './commands/agents'
 import { registerSecurityCommands } from './commands/security'
+import { registerCiCommands } from './commands/ci'
+import { registerWorktreeCommands } from './commands/worktree'
 import { maybeEmitStaleSkillWarning } from './skill/warn'
 
 void maybeEmitStaleSkillWarning(process.argv, version)
@@ -120,17 +122,22 @@ program
   .action((opts) => statusCommand(opts))
 registerAgentCommands(program.command('agents').description('Manage additive coding-agent support on an existing harness'))
 registerSecurityCommands(program.command('security').description("Declare the project's dependency security scan where tools read it"))
+registerWorktreeCommands(program.command('worktree').description('Prepare a Git worktree for a ticket (dependencies)'))
+registerCiCommands(program.command('ci').description('Project CI: where each kind of work runs, and the full test runs of delegated agents, kept within the limit of the clone'))
 program
   .command('workflow')
   .description('Manage workflow configuration and AI rules')
-  .argument('[subcommand]', 'Subcommand to execute (list, create, show, use, set-working-branch, set-ai-rules, etc.)')
-  .argument('[args...]', 'Additional arguments for the subcommand (use: --project-url <url> | --create-board)')
+  .argument('[subcommand]', 'Subcommand to execute (list, create, show, use, line, set-working-branch, set-ai-rules, etc.)')
+  .argument(
+    '[args...]',
+    'Additional arguments for the subcommand (use: --project-url <url> | --create-board, or --project-key <KEY> and --mapping <file> for Jira, or --create-project to create the Jira project; line list: --json | --no-network | --fetch | --timeout <s>)'
+  )
   .allowUnknownOption()
   .action((subcommand, args) => workflowCommand(subcommand, ...(Array.isArray(args) ? args : [args])))
 program
   .command('srs')
-  .description('SRS workspace operations (validate, browse, draft, write, spawn, apply-update, eval, ticket-gate)')
-  .argument('[subcommand]', 'Subcommand to execute (validate, browse, draft, write, spawn, apply-update, eval, ticket-gate)')
+  .description('SRS workspace operations (validate, browse, draft, write, spawn, apply-update, resync-story, eval, ticket-gate)')
+  .argument('[subcommand]', 'Subcommand to execute (validate, browse, draft, write, spawn, apply-update, resync-story, eval, ticket-gate)')
   .argument('[args...]', 'Additional arguments forwarded to the subcommand (see `sf srs help`)')
   .allowUnknownOption()
   .action((subcommand, args) => srsCommand(subcommand, ...(Array.isArray(args) ? args : [args])))

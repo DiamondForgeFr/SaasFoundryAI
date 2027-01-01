@@ -1,0 +1,3 @@
+Filesystem     1024-blocks       Used Available Capacity Mounted on
+/dev/sda3        209612800   48234496 161378304      24% /
+/dev/sdb1       3844505600 2610301952 1234203648      68% /home

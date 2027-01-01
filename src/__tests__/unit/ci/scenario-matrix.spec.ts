@@ -54,7 +54,7 @@ describe('lifecycle workflow contract', () => {
     expect(workflow).toContain('LIFECYCLE_LANE: ${{ needs.classify.outputs.lifecycle_lane }}')
     expect(workflow).toContain('--lane "$LIFECYCLE_LANE"')
     expect(workflow).toContain("tags: ['v*', 'rc-*']")
-    expect(workflow).toContain("branches: [master, develop, 'rc-*']")
+    expect(workflow).toContain("branches: [master, develop, 'rc-*', 'milestone/**', 'stream/**']")
     expect(workflow).toContain('schedule:')
     expect(workflow).toContain('workflow_dispatch:')
     expect(workflow).toContain('"$REF" == refs/heads/rc-*')

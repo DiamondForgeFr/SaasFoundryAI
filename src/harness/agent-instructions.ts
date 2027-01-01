@@ -14,6 +14,7 @@ import {
   planCodexDocLimit,
   type PendingFiles
 } from './codex-instruction-size'
+import { renderCiRulesDocuments } from './ci-rules'
 import { CODEX_HOOKS_PATH, CODEX_RETRUST_NOTICE, renderCodexHooks } from './delegation-hooks'
 import { CODEX_GUARD_TRUST_NOTICE, withCodexGuard } from './guard-hook'
 import { LEGACY_CAPABILITIES, LEGACY_PROFILE_TRANSITION_INSTRUCTIONS, LEGACY_SELF_ONBOARDING_INSTRUCTIONS, LEGACY_TOOLING_HYGIENE_INSTRUCTIONS } from './legacy-bridge-instructions'
@@ -77,7 +78,7 @@ export class AgentInstructionsError extends Error {
 export interface InstallAgentInstructionsParams {
   targetPath: string
   agents: HarnessAgent[]
-  manifest?: { fileHashes?: Record<string, string>; modules?: { harness?: { routing?: RoutingOverrides } }; structure?: string; projectName?: string }
+  manifest?: { fileHashes?: Record<string, string>; modules?: { harness?: { routing?: RoutingOverrides } }; structure?: string; projectName?: string; ci?: unknown }
   /** Adoption references source instructions without copying or normalizing skills. */
   referenceOnly?: boolean
 }
@@ -100,11 +101,11 @@ export interface InstallAgentInstructionsParams {
 const DELEGATED_TICKET_DELIVERY = `## Session orchestration and delegated ticket delivery
 
 The conversational session is the developer's interlocutor: it drafts the SRS, creates and
-triages tickets, plans, coordinates the work in flight, answers questions and reviews the result
-(on a complex ticket, the Examine phase). Before the first ticket of a session, read the
+triages tickets, plans, coordinates the work in flight, answers questions and reviews the result.
+Before the first ticket of a session, read the
 \`delegation:\` line of \`sf status --agent-friendly --no-network\` (or run
 \`sf agents delegation status\`): it reports the effective value, the team's shared default or
-this clone's own override.
+this clone's override.
 
 - \`not-asked\`: ask the developer once whether tickets may be built by background agents, one
   worktree each, then record the answer with \`sf agents delegation allow\` or
@@ -115,8 +116,8 @@ this clone's own override.
   a background agent in its own worktree. The session builds a trivial change itself (one known
   file, about 20 lines or fewer: a typo, a configuration value, a documentation line), in a
   worktree of its own. It keeps talking with the developer and never switches to coding a ticket
-  mid-delivery; a request that arrives meanwhile becomes a ticket of its own, handed to its own
-  agent.
+  mid-delivery; a request arriving meanwhile becomes a ticket of its own, handed to its own
+  agent (a spike stays in the session).
 - \`declined\`, or the current agent cannot delegate or run in the background: the session
   delivers the tickets one after the other, and says so. A host with no worktree support
   (\`worktrees: none\` in \`sf agents catalog --json\`) delegates sub-tasks only, and builds each
@@ -129,8 +130,9 @@ a model or an effort yourself, and when the route fails run the step in the sess
 another coding agent's CLI or a background session of another host. The brief, the delegation
 record and the hand-backs are in \`reference/delegation.md\` of the workflow skill. The agent that receives a ticket builds it itself and never hands it on again;
 it stops at the end of AI Testing with the pull request still a draft, and never merges, runs
-\`ready-pr\`, records the consent or labels the nature of a ticket (the guard hook of Claude Code
-and Codex refuses those calls).
+\`ready-pr\`, records the consent or labels the nature of a ticket (a guard hook refuses those
+calls). On its \`pass\` or \`fail\` hand-back, stop its task (Claude Code: \`TaskStop\`) and say
+so.
 `
 
 const WORKTREE_ORCHESTRATION = `## Parallel implementation and Git worktrees
@@ -144,12 +146,12 @@ separate worktrees. The recorded delegation authorizes ticket delivery only: for
 parallel writing stream, and for tickets when it is not \`allowed\` or the current request says
 otherwise, propose this execution shape and wait for the answer.
 
-Open a worktree from the configured working branch (\`workflow.workingBranch\` in
-\`.saasfoundry.json\`; never hardcode a branch name). A host with native worktrees opens it for its
-delegate; any other runs \`git fetch origin\`, then
-\`git worktree add <path> -b <branch> origin/<workingBranch>\`, and hands the delegate its path.
+Open a worktree from the base of its ticket (\`workflow-cli.sh base-branch <ticket>\`: its line, else
+\`workflow.workingBranch\`; never hardcode a branch name). A host with native worktrees opens it for
+its delegate; any other runs \`git fetch origin\`, then
+\`git worktree add <path> -b <branch> origin/<base>\`, and hands the delegate its path.
 A new worktree has no installed dependencies, so the commit hooks fail or do not run there:
-whoever builds in it installs them first (\`npm ci\` in an npm project).
+whoever builds in it runs \`sf worktree deps\` (a clone, else \`npm ci\`).
 
 The primary checkout is shared: agents of several hosts and the developer may work in one folder.
 Never change its branch, which stays on the working branch, and never stash, restore or discard
@@ -223,8 +225,7 @@ which never authorizes deleting existing instructions, skills, hooks or settings
  */
 export const STATUS_OUTPUT_INSTRUCTIONS = `## Reading the project status
 
-The report of \`sf status --agent-friendly --no-network\` states facts; these are the rules for acting
-on it:
+The report of \`sf status --agent-friendly --no-network\` states facts. Act on them:
 
 - A \`fail\` precondition is resolved before any project action: read its remediation.
 - A \`warn\` precondition can block a specific flow (workflow transitions, SRS drafters): treat its
@@ -235,9 +236,9 @@ on it:
 - A \`harness\` or \`stack\` project that can become \`full\` reports a full-profile preview: run it
   (\`sf update --target-profile full --dry-run --json\`) and read \`flows/update.md\` of the
   \`tool-saasfoundry\` skill. \`sf new --profile full\` never runs inside an existing repository.
+- For the CI (where it runs, a lent machine), follow \`sf ci guide\`, step by step.
 - Write every artefact in the \`output language\` the report gives: SRS pages, tickets and their comments,
-  code comments, commit messages. The language of the conversation is not the signal: a session held in
-  French still produces English artefacts when the project says \`en\`.
+  code comments, commit messages. The language of the conversation is not the signal.
 `
 
 /**
@@ -249,9 +250,9 @@ on it:
 export const TICKET_FIRST_INSTRUCTIONS = `## Ticket first, and an unreachable tool
 
 The ticket exists before the first line of code: create it in the configured ticket tool, or
-ask the developer for it, then name its branch and every commit after its number
+ask the developer for it, then name its branch and every commit after it
 (\`.saasfoundry.json\` → \`workflow.branchNaming\` and \`workflow.commitFormat\`). A placeholder such
-as \`#TBD\` or \`#XXX\`, or a branch without the ticket number, is no ticket; the project's commit
+as \`#TBD\` or \`#XXX\`, or a branch that names no ticket, is no ticket; the project's commit
 hooks refuse both where it has them.
 
 When the ticket tool or the remote is unreachable (an expired token, no network, a refused
@@ -260,6 +261,24 @@ with the command that failed and its message, then propose temporary alternative
 retry, the developer renews the access, or local work on a branch the developer names, pushed as
 soon as the remote answers) and let the developer choose. Never pick a workaround alone, and never
 leave commits that are on no remote, under no ticket and in no pull request without saying so.
+`
+
+/**
+ * An idea is worth what is left of its discussion, so it gets a spike before an SRS page or a line of code (#1532). Only this
+ * text is read before any skill is, so what counts as an idea is said here, once: the workflow skill holds how to search,
+ * open and record a spike, the SRS skill what it refuses to draft. In the generated region only, like the status rules.
+ */
+export const IDEA_FIRST_INSTRUCTIONS = `## An idea opens a spike first
+
+An idea is something new the project may gain (a feature, a process change, a module) that no
+ticket or SRS page holds yet, even when it is worded as a request. Before you draft, plan or code
+it, search the spikes: offer to revive a match, else open a spike, and record the brainstorm there
+(\`reference/spikes.md\` of the workflow skill). Never draft an SRS for an idea that has no spike or
+drafting ticket.
+
+Not an idea: a bug, or upkeep that changes no behaviour, gets its ticket directly; a question gets
+an answer; a detail of the ticket in hand stays on it; a change the developer asks for in a
+feature of the SRS goes to its pages. When you cannot tell, ask.
 `
 
 /**
@@ -310,6 +329,7 @@ export const GENERATED_INSTRUCTIONS = `${GENERATED_REGION_START}
 
 ${AGENT_TOOLING_HYGIENE}
 ${STATUS_OUTPUT_INSTRUCTIONS}
+${IDEA_FIRST_INSTRUCTIONS}
 ${TICKET_FIRST_INSTRUCTIONS}
 ${UI_WORK_INSTRUCTIONS}
 ${SELF_ONBOARDING_INSTRUCTIONS}
@@ -742,7 +762,7 @@ export interface AgentInstructionFile {
   path: string
   content: Buffer
   mode: number
-  /** A project-owned file whose generated region was refreshed: written over its own bytes, never hash-tracked. */
+  /** A project-owned file whose generated region (or placement block) was refreshed: written over its own bytes, never hash-tracked. */
   merge?: boolean
 }
 export interface AgentInstructionPlan {
@@ -840,6 +860,16 @@ async function planInstructionFileSet({ targetPath, agents, manifest, referenceO
     plan.files.push(...planTierAgents(agents, manifest, report.warnings))
     plan.files.push(...(await planCaptureHooks(targetPath, agents, report.warnings)))
   }
+  // The AI testing status names the check the placement gives (#1418): its block is rendered for this project, and the shared copy below projects the render.
+  const placementBlocks = new Map<string, Buffer>()
+  if (!effectiveReferenceOnly) {
+    const ciRules = await renderCiRulesDocuments(targetPath, manifest)
+    report.warnings.push(...ciRules.warnings)
+    for (const document of ciRules.documents.filter((candidate) => candidate.stale)) {
+      plan.files.push({ path: document.path, content: document.content, mode: document.mode, merge: true })
+      placementBlocks.set(document.path, document.content)
+    }
+  }
   // Only declared hosts get an entrypoint (#937): an existing undeclared one is left as it is.
   const wrapperContent = Buffer.from('# SaaSFoundry shared instructions\n\n@AGENTS.md\n')
   const wrapperFiles: AgentInstructionFile[] = [
@@ -928,7 +958,7 @@ async function planInstructionFileSet({ targetPath, agents, manifest, referenceO
             continue
           }
           const sourcePath = join(targetPath, source, rel)
-          let content = rel === `${skill.name}/SKILL.md` ? Buffer.from(normalized) : await readFile(sourcePath)
+          let content = rel === `${skill.name}/SKILL.md` ? Buffer.from(normalized) : (placementBlocks.get(`${source}/${rel}`) ?? (await readFile(sourcePath)))
           if (rel.endsWith('.md')) content = Buffer.from(retainLegacyDocLinks(content.toString('utf8'), rel))
           plan.files.push({ path: `.agents/skills/${rel}`, content, mode: (await lstat(sourcePath)).mode & 0o777 })
         }

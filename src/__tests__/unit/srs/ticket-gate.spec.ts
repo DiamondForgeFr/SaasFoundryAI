@@ -84,6 +84,16 @@ describe('sf srs ticket-gate', () => {
     expect(read().tools?.srs?.ticketGate).toBeUndefined()
   })
 
+  // #1455 — the developer reads how an agent creates each kind, and that a drafting ticket is no kind of the list
+  it('says how a task becomes internal, and that a drafting ticket passes whatever the list says', async () => {
+    manifest({ enabled: true, backend: 'notion', ticketGate: { exempt: [] } })
+
+    expect(await gate([])).toBe(0)
+
+    expect(out.join('')).toContain('an internal task is a task created with --internal')
+    expect(out.join('')).toContain('A ticket that drafts the SRS (--drafting new|update) passes whatever this list says')
+  })
+
   it('records the kinds the developer names, keeping the rest of the SRS block', async () => {
     manifest({ enabled: true, backend: 'notion' })
 

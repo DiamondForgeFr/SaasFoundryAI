@@ -347,7 +347,7 @@
         "none"
       ],
       "required": false,
-      "description": "Ticket tracker the workflow drives. The workflow tool defaults to github-projects when omitted; `none` records that the project has no tracker."
+      "description": "Ticket tracker the workflow drives. The workflow tool defaults to github-projects when omitted; `none` records that the project has no tracker. With `jira`, the setup is not finished: run `sf workflow use <preset>` in the new project, which maps the workflow to the Jira project of the developer. notion and linear are refused: their adapter declares no contract yet, so the workflow scripts would refuse every ticket command."
     },
     "docs": {
       "flag": "--docs",

@@ -1,11 +1,18 @@
 import {
+  EPIC_INTENT_HEADINGS,
+  epicIntentUpdates,
+  FEATURE_REFERENCE_TABLES,
   featureFrUpdates,
   featureTableAdditions,
+  RELATED_FR_COLUMN,
+  relatedFrCell,
   renderEpicPage,
+  ticketRefsOf,
   versionAmendmentAdditions,
   versionAmendmentLine,
   versionFrAdditions,
-  versionFrUpdates
+  versionFrUpdates,
+  withTicketRef
 } from '../../../../builders/srs/templates/pages/epic.tpl'
 import { EpicSpec, PageBlock, TableBlock } from '../../../../builders/srs/types'
 
@@ -420,6 +427,63 @@ describe('the amendment of an FR in the tables of its version and its feature', 
     expect(versionFrUpdates({ id: 'FR-1', title: 'T' }, ['priority'])).toEqual([expect.objectContaining({ cells: { Priority: '—' } })])
   })
 
+  // #1056 — the feature's FR table lists Related UR and Related DS, the version's FR table lists no reference
+  describe('the references of the FR', () => {
+    const linked = { ...fr, urRefs: ['UR-1', 'UR-2'], dsRefs: [], tcRefs: ['TC-1'] }
+
+    it('puts Related UR and Related DS in an update of their own, apart from the title and the priority', () => {
+      expect(featureFrUpdates(linked, ['title', 'urRefs', 'dsRefs'])).toEqual([
+        { kind: 'table-cells', heading: 'Functional Requirements (FR)', rowKey: 'FR-1', cells: { Requirement: 'Sign in with SSO' } },
+        { kind: 'table-cells', heading: 'Functional Requirements (FR)', rowKey: 'FR-1', cells: { 'Related UR': 'UR-1, UR-2', 'Related DS': '—' } }
+      ])
+    })
+
+    it('never sends Related TC, which the feature table has no column for', () => {
+      expect(featureFrUpdates(linked, ['tcRefs'])).toEqual([])
+      expect(featureFrUpdates(linked, ['tcRefs', 'urRefs'])).toEqual([expect.objectContaining({ cells: { 'Related UR': 'UR-1, UR-2' } })])
+    })
+
+    it('sends no reference to the FR table of the version, which lists none', () => {
+      expect(versionFrUpdates(linked, ['urRefs', 'dsRefs', 'tcRefs'])).toEqual([])
+      expect(versionFrUpdates(linked, ['urRefs', 'priority'])).toEqual([expect.objectContaining({ cells: { Priority: 'P2' } })])
+    })
+
+    it('names the table that lists the rows each reference points to, and its column', () => {
+      expect(FEATURE_REFERENCE_TABLES).toEqual({ urRefs: 'User Requirements (UR)', dsRefs: 'Design Specifications (DS)', tcRefs: 'Test Cases (TC)' })
+      expect(RELATED_FR_COLUMN).toBe('Related FR')
+    })
+  })
+
+  describe('relatedFrCell', () => {
+    it('lists the FR after the ids the cell holds, or alone in an empty cell', () => {
+      expect(relatedFrCell('—', 'FR-X', true)).toBe('FR-X')
+      expect(relatedFrCell('', 'FR-X', true)).toBe('FR-X')
+      expect(relatedFrCell('FR-A, FR-B', 'FR-X', true)).toBe('FR-A, FR-B, FR-X')
+    })
+
+    it('takes the FR out, and writes the placeholder when none is left', () => {
+      expect(relatedFrCell('FR-A, FR-X, FR-B', 'FR-X', false)).toBe('FR-A, FR-B')
+      expect(relatedFrCell('FR-X', 'FR-X', false)).toBe('—')
+    })
+
+    it('returns the cell as written when it already says so, so the page reports no change', () => {
+      expect(relatedFrCell('FR-A,FR-X', 'FR-X', true)).toBe('FR-A,FR-X')
+      expect(relatedFrCell('FR-A', 'FR-X', false)).toBe('FR-A')
+      expect(relatedFrCell('—', 'FR-X', false)).toBe('—')
+    })
+
+    it('matches the FR by its leading id: a note after it is kept while the FR stays and goes with it', () => {
+      expect(relatedFrCell('FR-A, FR-X (partial, see FR-B)', 'FR-X', true)).toBe('FR-A, FR-X (partial, see FR-B)')
+      expect(relatedFrCell('FR-A, FR-X (partial, see FR-B)', 'FR-X', false)).toBe('FR-A')
+    })
+
+    it('does not take another id for the FR because it starts with the same text', () => {
+      expect(relatedFrCell('FR-X-1, FR-X0', 'FR-X', true)).toBe('FR-X-1, FR-X0, FR-X')
+      expect(relatedFrCell('FR-X-1, FR-X', 'FR-X', false)).toBe('FR-X-1')
+      expect(relatedFrCell('fr-x', 'FR-X', true)).toBe('fr-x')
+    })
+  })
+
   it('words the change line from the fields the patch names, so applying the patch again states the same line', () => {
     expect(versionAmendmentLine(fr, ['title', 'acceptance criteria'])).toBe('Amends FR-1 — Sign in with SSO (title, acceptance criteria)')
     expect(versionAmendmentLine(fr, ['title', 'acceptance criteria'])).toBe(versionAmendmentLine(fr, ['title', 'acceptance criteria']))
@@ -429,5 +493,44 @@ describe('the amendment of an FR in the tables of its version and its feature', 
 
   it('adds the change line alone: the FR keeps its row in the version table', () => {
     expect(versionAmendmentAdditions('Amends FR-1')).toEqual([{ kind: 'list-items', heading: 'What changed in this version', items: ['Amends FR-1'] }])
+  })
+
+  // #1445 — the version's line names the ticket it was made for, so a later spawn finds the version
+  it('ends the line of a change made for a ticket with (#N), once', () => {
+    expect(withTicketRef('Amends FR-1 — wording', '2964')).toBe('Amends FR-1 — wording (#2964)')
+    expect(withTicketRef(' Amends FR-1 — wording (#2964) ', '2964')).toBe('Amends FR-1 — wording (#2964)')
+    expect(withTicketRef('Amends FR-1 (#12)', '2964')).toBe('Amends FR-1 (#12) (#2964)')
+  })
+
+  it('reads the tickets a line names', () => {
+    expect(ticketRefsOf('Amends FR-1 — wording (#2964)')).toEqual(['2964'])
+    expect(ticketRefsOf('Amends FR-1 (#12) (#2964)')).toEqual(['12', '2964'])
+    expect(ticketRefsOf('Amends FR-1 — see #77')).toEqual([])
+  })
+
+  it('reads only the trailing (#N) of a line, not one the text quotes', () => {
+    expect(ticketRefsOf('Replaces the rule of (#44) with a limit (#2964)')).toEqual(['2964'])
+    expect(ticketRefsOf('Reworked the (#44) rule')).toEqual([])
+    expect(ticketRefsOf('Amends FR-1 (#44) wording')).toEqual([])
+  })
+})
+
+// #1445 — the text of an Epic is reworded under the headings the page writes it under
+describe('the amendment of the intent of a feature or a version', () => {
+  it('rewords the sections the patch names, in the order the page lists them', () => {
+    expect(epicIntentUpdates({ scope: 'New scope', businessValue: 'New value' })).toEqual([
+      { kind: 'section-text', heading: 'Business Value', text: 'New value' },
+      { kind: 'section-text', heading: 'Scope', text: 'New scope' }
+    ])
+    expect(epicIntentUpdates({ scope: 'New scope' })).toEqual([{ kind: 'section-text', heading: 'Scope', text: 'New scope' }])
+    expect(epicIntentUpdates({})).toEqual([])
+  })
+
+  it('names the headings renderEpicPage writes, so a page written by `write` can be amended', () => {
+    const page = renderEpicPage({ title: 'F', parentPageId: 'root', businessValue: 'Value', scope: 'Scope text', urs: [], frs: [] })
+    const headings = page.blocks.flatMap((block) => (block.kind === 'heading' ? [block.text] : []))
+
+    for (const update of epicIntentUpdates({ scope: 'x', businessValue: 'y' })) expect(headings).toContain((update as { heading: string }).heading)
+    expect(EPIC_INTENT_HEADINGS).toEqual({ businessValue: 'Business Value', scope: 'Scope' })
   })
 })

@@ -31,6 +31,7 @@ Actions:
                                     FR pages through the adapter and clears the
                                     `tools.srs.pendingIngestion` flag on success.
   spawn  --epic <page-url-or-id> [--ticket <n>] [--version <title-url-or-id>] [--milestone <name>] [--reconciliation-plan <path>] [--dry-run] [--manifest] [--bypass-reason <text>]
+         --epic <page-url-or-id> --amendment --drafting-ticket <n> [--fr <FR-A,FR-B>] [--version <title-url-or-id>] [--milestone <name>] [--ticket <open epic>] [--dry-run]
   normalize [--feature <url-or-id>] [--version-name <name>] [--apply] [--manifest] [--root-page <id>]
                                     Give an unversioned feature a version page and
                                     MOVE its FR pages under it (ids and URLs survive).
@@ -44,18 +45,34 @@ Actions:
                                     and implementation evidence before mutation,
                                     then reuses exact canonical FR tickets.
                                     `--dry-run` previews without writing.
+                                    `--amendment` (with --drafting-ticket) files the
+                                    ONE Story of an srs:update ticket, under the Epic
+                                    of the version that records the change, from the
+                                    `Changed for #N` lines of the FR pages; `--fr`
+                                    narrows it. No plan; a Done Epic is never reopened.
   apply-update [--patch <path>] [--dry-run] [--manifest]
                                     Apply a conversational eval-hook patch to the
                                     configured backend: add-ur / add-fr / add-ds /
                                     add-tc / add-nfr add an item where `write` would
                                     have put it; update-fr changes an existing FR in
                                     place (its page, its row in the version and
-                                    feature FR tables, one change line). --dry-run
-                                    (update-fr only) prints the old → new plan and
-                                    writes nothing. Reads patch JSON from stdin when
+                                    feature FR tables, one change line and, for its
+                                    references, the feature's UR / DS / TC rows); update-epic
+                                    rewords the Scope / Business Value of a feature
+                                    or version. Both take `ticket` (an srs:update
+                                    ticket: the change is recorded for it). --dry-run
+                                    (update-fr, update-epic) prints the old → new plan
+                                    and writes nothing. Reads patch JSON from stdin when
                                     --patch is omitted. Used by the `sf-srs` eval
                                     hook after user accepts the proposed diff — see
                                     SKILL.md.
+  resync-story --fr <FR-ID> [--page <fr-page-id>] [--ticket <n>] [--dry-run] [--manifest]
+                                    Bring the Story spawned from an amended FR back in line
+                                    with the FR page. A Story in the first status of the
+                                    workflow has the sections the SRS wrote rewritten (what
+                                    the developer wrote is held and quoted in a comment);
+                                    any other open Story only gets a comment. Every change
+                                    is recorded in a comment first. --dry-run writes nothing.
   eval  [--path <dir>] [--root-page <id>] [--threshold <pct>] [--json] [--manifest]
                                     Score SRS freshness vs. codebase (batch).
                                     Lists FR pages under the configured root,
@@ -213,6 +230,8 @@ run_normalize() { run_bin normalize "$@"; }
 
 run_apply_update() { run_bin apply-srs-update "$@"; }
 
+run_resync_story() { run_bin resync-story "$@"; }
+
 run_eval() { run_bin eval-srs "$@"; }
 
 run_draft() {
@@ -248,6 +267,7 @@ case "$ACTION" in
   spawn) run_spawn "$@" ;;
   normalize) run_normalize "$@" ;;
   apply-update) run_apply_update "$@" ;;
+  resync-story) run_resync_story "$@" ;;
   eval) run_eval "$@" ;;
   *)
     echo "sf-srs: unknown action '$ACTION'" >&2

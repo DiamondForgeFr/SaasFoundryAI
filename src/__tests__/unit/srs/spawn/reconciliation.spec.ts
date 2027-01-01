@@ -1,6 +1,8 @@
 import {
   canonicalSrsIdentity,
   ExistingSrsTicket,
+  findTicketsForFr,
+  isAmendmentTicket,
   matchExistingTickets,
   parseReconciliationPlan,
   reconcileRequirements,
@@ -308,6 +310,64 @@ describe('matching existing tickets without a plan', () => {
       expect(result[0]).toMatchObject({ action: 'reuse', ticket: { number: '100' } })
       expect(result[0].ignored.map((item) => item.number)).toEqual(['200'])
       expect(result[1].ignored).toEqual([])
+    })
+  })
+
+  // #1445 — a Story spawned for an amendment links the FR pages it amends, and is nobody's Story
+  describe('a Story spawned for an amendment', () => {
+    const kept = ticket({ number: '100', state: 'OPEN', stateReason: null, boardStatus: 'Backlog', parentNumber: '645' })
+    const amendment = ticket({
+      number: '300',
+      title: 'SRS amendment #2964 — FR-MAH-009, FR-MAH-010',
+      state: 'OPEN',
+      stateReason: null,
+      boardStatus: 'Backlog',
+      parentNumber: '645',
+      frIds: ['FR-MAH-009', 'FR-MAH-010'],
+      srsLinks: [requirements[0].frPageUrl, requirements[1].frPageUrl],
+      amends: '2964'
+    })
+
+    it('does not make the FR ambiguous with its own Story', () => {
+      const match = matchOf('FR-MAH-009', [kept, amendment])
+
+      expect(match.blocked).toBeUndefined()
+      expect(match.ticket?.number).toBe('100')
+    })
+
+    it('is not the Story of the FR it amends: the FR is left to be created when no other ticket carries its page', () => {
+      const match = matchOf('FR-MAH-010', [amendment])
+
+      expect(match.ticket).toBeUndefined()
+      expect(match.blocked).toBeUndefined()
+    })
+
+    it('is not mistaken for an id-only collision, though its title names the FR id', () => {
+      const idOnly = ticket({ number: '301', title: 'FR-MAH-011: Parity', frIds: ['FR-MAH-011'], srsLinks: ['https://example.test/another-page'], amends: '2964' })
+
+      expect(matchOf('FR-MAH-011', [idOnly]).blocked).toBeUndefined()
+    })
+
+    it('is left out of the match with a reconciliation plan too, and of the tickets an amended FR names', () => {
+      const result = reconcileRequirements(requirements, plan(), [kept, amendment], '645')
+
+      expect(result[0]).toMatchObject({ action: 'reuse', ticket: { number: '100' } })
+      expect(result[1]).toMatchObject({ action: 'create' })
+      expect(findTicketsForFr(requirements[0], [kept, amendment]).map((found) => found.number)).toEqual(['100'])
+    })
+
+    it('does not show up among the duplicates left out, closed as not planned or not', () => {
+      const closed = { ...amendment, state: 'CLOSED' as const, stateReason: 'not_planned' }
+
+      expect(matchOf('FR-MAH-009', [kept, closed]).ignored).toEqual([])
+      expect(isAmendmentTicket(closed)).toBe(true)
+    })
+
+    it('counts a ticket from a CLI that does not report the field as it always did', () => {
+      const unreported = { ...amendment, amends: undefined }
+
+      expect(matchOf('FR-MAH-009', [kept, unreported]).blocked).toMatch(/ambiguous.*#100, #300/)
+      expect(isAmendmentTicket({ ...amendment, amends: null })).toBe(false)
     })
   })
 

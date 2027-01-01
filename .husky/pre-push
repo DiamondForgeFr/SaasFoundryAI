@@ -20,8 +20,9 @@ echo "Preparing to push branch: $current_branch"
 remote="$1"
 url="$2"
 
-# RC pushes are validation-only. Version changes must already be committed,
-# and release tags are created from the verified master commit after merge.
+# RC pushes are validation-only. Version changes must already be committed. A public release tag is
+# created from the verified master commit after merge; a release candidate tag (vX.Y.Z-N, #1401) is
+# created on the rc branch itself and publishes under the next dist-tag.
 # Husky runs hooks with sh (dash on most Linux images): match with a POSIX case and grep -E,
 # no bash-only test.
 is_rc_branch=false
@@ -38,21 +39,58 @@ if [ "$is_rc_branch" = true ]; then
     exit 1
   fi
 
-  if [ "$current_version" != "$expected_version" ]; then
-    echo "❌ Release version mismatch: $current_branch expects $expected_version, package.json contains $current_version."
-    echo "Prepare and commit the version before pushing the RC branch:"
-    echo "  npm version $expected_version --no-git-tag-version"
+  # rc-X.Y.Z holds the public X.Y.Z or one of its release candidates X.Y.Z-N (N from 1, no leading zero).
+  # A branch named with a prerelease of its own keeps the exact match, and nothing else is accepted.
+  is_plain_version=false
+  if printf '%s\n' "$expected_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    is_plain_version=true
+  fi
+  version_ok=false
+  is_candidate=false
+  if [ "$current_version" = "$expected_version" ]; then
+    version_ok=true
+  elif [ "$is_plain_version" = true ]; then
+    case "$current_version" in
+      "$expected_version"-*)
+        candidate_number="${current_version#"$expected_version"-}"
+        if printf '%s\n' "$candidate_number" | grep -Eq '^[1-9][0-9]*$'; then
+          version_ok=true
+          is_candidate=true
+        fi
+        ;;
+    esac
+  fi
+
+  if [ "$version_ok" != true ]; then
+    if [ "$is_plain_version" = true ]; then
+      echo "❌ Release version mismatch: $current_branch expects $expected_version or a release candidate $expected_version-N (N from 1), package.json contains $current_version."
+      echo "Prepare and commit the version before pushing the RC branch:"
+      echo "  npm version $expected_version --no-git-tag-version        # the public release"
+      echo "  npm version $expected_version-1 --no-git-tag-version      # or its first release candidate"
+    else
+      echo "❌ Release version mismatch: $current_branch expects $expected_version, package.json contains $current_version."
+      echo "Prepare and commit the version before pushing the RC branch:"
+      echo "  npm version $expected_version --no-git-tag-version"
+    fi
     echo "  git commit -am 'chore(#<ticket>): prepare v$expected_version'"
     exit 1
   fi
 
   if git ls-remote --exit-code --tags "$remote" "refs/tags/v$current_version" >/dev/null 2>&1; then
     echo "❌ Tag v$current_version already exists on $remote; refusing to reuse a published version."
+    if [ "$is_candidate" = true ]; then
+      echo "Bump the candidate (npm version $expected_version-N --no-git-tag-version, N above $candidate_number) before pushing the next one."
+    fi
     exit 1
   fi
 
-  echo "✅ RC version is committed and v$current_version is still available."
-  echo "Create the tag only after this RC is merged and the master commit is verified."
+  if [ "$is_candidate" = true ]; then
+    echo "✅ Release candidate $current_version is committed and v$current_version is still available."
+    echo "Tag this head v$current_version on this branch to publish it to npm under next, after the npm-production approval; latest does not move."
+  else
+    echo "✅ RC version is committed and v$current_version is still available."
+    echo "Create the tag only after this RC is merged and the master commit is verified."
+  fi
 else
   # Not a RC branch
   echo "This is not a release candidate branch."

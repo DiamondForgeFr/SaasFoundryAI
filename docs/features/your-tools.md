@@ -30,12 +30,12 @@ These choices are intentionally independent. You can run the delivery workflow i
 
 ### Delivery workflow
 
-| Tracker             | Status in v1            | What that means                                                                                                         |
-| ------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| **GitHub Projects** | **Fully supported**     | Native sub-issues, board statuses, complexity/nature labels, issue types, PR state, review sync, milestones and rollups |
-| Jira                | Experimental adapter    | Ticket creation and transitions exist; full hierarchy, guard, PR and milestone parity is not yet guaranteed             |
-| Linear              | Experimental adapter    | Issue and sub-issue operations exist; it does not yet implement every workflow guard required by the v1 contract        |
-| Notion              | Not a v1 tracker choice | The shipped Notion CLI manages pages and databases for SRS; it is not equivalent to the GitHub Projects adapter         |
+| Tracker             | Status in v1            | What that means                                                                                                                               |
+| ------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GitHub Projects** | **Fully supported**     | Native sub-issues, board statuses, complexity/nature labels, issue types, PR state, review sync, milestones and rollups                       |
+| Jira                | In part                 | Tickets are created and go through the whole workflow with its guards; [what does not work yet](/skills/tool-skills#what-works-on-jira-today) |
+| Linear              | Experimental adapter    | Issue and sub-issue operations exist; it does not yet implement every workflow guard required by the v1 contract                              |
+| Notion              | Not a v1 tracker choice | The shipped Notion CLI manages pages and databases for SRS; it is not equivalent to the GitHub Projects adapter                               |
 
 ::: warning Choose GitHub Projects for the complete v1 workflow
 

@@ -122,6 +122,22 @@ Path filters do not decide whether the workflow exists. The classifier always ru
 | Scheduled or manual run                    | Forced full validation                                                                        |
 | Classifier unavailable on the trusted base | Full bootstrap fallback                                                                       |
 
+The workflow runs on a push, a pull request and a merge group into the working branch, the main branch and every line: `rc-*`, `milestone/**` and `stream/**`, derived from `workflow.branchNaming`. A
+pull request into a line is a ready pull request like any other: selective, with a three-dot diff from its base, so the checks the project requires are reported on it.
+
+**Where the workflow runs the checks follows the placement.** A project that has not chosen where its checks run gets the workflow above, on GitHub-hosted runners. `sf ci generate` writes the workflow
+for a project that did (`ci.placement`, see [`sf ci`](/cli/sf-ci#definitions)): the validation placed on this computer or on a machine an executor drives is replaced by a job that waits for the commit
+statuses of the local CI, and the validation placed on a self-hosted runner runs there. The classification, the merge queue, a manual run and every pull request that is not a branch of the repository
+stay on GitHub-hosted runners.
+
+**A lent machine says yes before a heavy job starts.** When the machine records a window, a load per core or a disk limit, the workflow gains a job, `CI / Commitment gate`, that runs on the machine
+and reads its clock (or the recorded time zone), its load and the work folder of its runner. The heavy jobs wait for it. When it refuses, the pull request is **blocked and reads as action required,
+never as a pass**: the heavy jobs are skipped, `CI / Validation result` and `CI / Required gate` fail, and a check named `CI / Commitment` is published with the conclusion `action_required`, the
+machine, the reason, when the window opens next and what to do (re-run the failed jobs once it opens). A real failure of the tests stays a failure. Only `CI / Required gate` is required: a heavy job
+that a commitment holds back is skipped, and GitHub counts a skipped required check as a success. The details, the fields of the check, the permission it needs (`checks: write`, on one job) and the
+limits (the workflow file is pull-request code, and a container escapes the cgroup of the runner) are in [`sf ci`](/cli/sf-ci#the-commitment-of-a-lent-machine); `sf ci generate` warns about a heavy
+job that is a required check.
+
 For pull requests and merge groups, GitHub Actions loads the classifier from the trusted base commit. A pull request cannot weaken its own classification rules and then use those weaker rules to skip
 tests. The first rollout into a repository without the classifier deliberately runs full.
 
@@ -135,6 +151,10 @@ job that fails or disappears fails the gate; an unexpected job result also fails
 The required gate starts without job dependencies and stays pending while `CI / Validation result` verifies the current run's plan. It reads only the current run attempt's jobs, so an earlier draft
 success cannot authorize a newly promoted PR. Cancelled, skipped, ambiguous, unavailable or timed-out verdicts never become success. If the polling job alone is retried without its verdict, rerun the
 full workflow. The polling deadline is 80 minutes (90-minute job budget); unusually long custom pipelines must adjust this bound. The gate needs only `actions: read` and checks out no repository code.
+
+A transient GitHub API error does not fail the gate. A read that fails with a 5xx (502, 503, 504) or a network error is tried up to five times, waiting 5, 10, 20 and 40 seconds between the tries, and
+each retry is logged as a warning with its reason. The gate fails when the error persists after the last try, with its status code in the log, and at once on a 4xx (403, 404): a rejected request is
+not retried. The script owns this policy, so the `retries` input of `actions/github-script` stays off.
 
 ## How the savings are proved
 

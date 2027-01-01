@@ -3,7 +3,9 @@ import { lstat, mkdir, open, readFile, rename, unlink } from 'fs/promises'
 import { join } from 'path'
 
 import { withLock } from './delegation-ledger'
-import { isRoutingProvider, ROUTING_PROVIDERS, TASK_KINDS, type AutoKinds, type RoutingOverrides, type RoutingProvider, type TaskKind } from './routing-grid'
+import type { PriceEstimate } from './model-prices'
+import { isRoutingProvider, resolveRoute, resolveTierCandidate, ROUTING_PROVIDERS, TASK_KINDS, type AutoKinds, type RoutingOverrides, type RoutingProvider, type TaskKind } from './routing-grid'
+import { candidateId, sameMovedCandidate } from './routing-versions'
 import { renderTierAgents } from './tier-agents'
 import type { HarnessAgent } from '../types'
 
@@ -37,6 +39,13 @@ export interface AdjustmentEvidence {
   /** Expected cost of delivering the work on each candidate, failures included; null where a candidate has no priced run. */
   expectedFeatureCost: { from: string | null; to: string | null; currency: 'USD' }
   durationP95Ms: { from: number | null; to: number | null }
+  /**
+   * The versions the expected costs above are an estimate for (#1518): a version the price table does not list, priced as the newest listed version of
+   * its family. Absent when every cost it rests on is a real price, which is what every line written before this field says.
+   */
+  estimatedCosts?: PriceEstimate[]
+  /** How many runs behind the expected costs above are priced at today's prices at an amount other than the one their lines recorded (#1518). Absent when none is. */
+  repricedRuns?: number
   /** Ledger run ids, at most 30. */
   runs: string[]
 }
@@ -313,12 +322,72 @@ export async function updateLocalRouting<T>(dir: string, change: (state: LocalRo
   )
 }
 
-/** The automatic moves of one provider, in the shape `resolveRoute` takes. */
-export function autoKindsFor(local: LocalRouting, provider: RoutingProvider): AutoKinds {
+/** A tier a move was made between that runs another candidate now than it did then. */
+export interface ReplacedCandidate {
+  tier: string
+  was: string
+  now: string
+}
+
+/**
+ * A move is a fact about two candidates: the one it left and the one it went to, on the outcomes or the trials of this clone. When a tier of the
+ * move runs another candidate (a grid change, a project change), the move **lapses**: it is not applied (`appliedMove` says what applies instead)
+ * and what runs then is measured from then on. A tier that now names the family of the version it pinned runs the same candidate. Read, never
+ * written: the move applies again wherever its tiers run what they ran, as in a worktree of the same clone that still carries the former grid.
+ * Empty for a move that still holds.
+ */
+export function replacedCandidates(entry: LocalAdjustment, provider: RoutingProvider, shared: RoutingOverrides | undefined): ReplacedCandidate[] {
+  return [entry.evidence.from, entry.evidence.to].flatMap((side) => {
+    if (typeof side?.tier !== 'string' || typeof side.candidate !== 'string') return []
+    const current = resolveTierCandidate(side.tier, provider, shared)
+    return current && !sameMovedCandidate(side.candidate, current) ? [{ tier: side.tier, was: side.candidate, now: candidateId(current) }] : []
+  })
+}
+
+/** `edit ran claude-haiku-5-5/high then and runs sonnet/medium now`, for each tier of a lapsed move. */
+export const describeReplaced = (replaced: readonly ReplacedCandidate[]): string => replaced.map((entry) => `${entry.tier} ran ${entry.was} then and runs ${entry.now} now`).join(', ')
+
+/**
+ * The moves the log holds for a kind, newest first, as far back as they still stand: not past a promotion or a reset, which shared or undid what
+ * came before, nor past a move back to the shipped candidate, which left no move in force.
+ */
+function loggedMoves(local: LocalRouting, kind: TaskKind, provider: RoutingProvider, shared: RoutingOverrides | undefined): LocalAdjustment[] {
+  // The adjustment drops the entry of a move back to the shipped candidate, under whatever tier name that candidate is reached
+  const shipped = resolveRoute(kind, provider, undefined)
+  const isShipped = (tier: string) => {
+    const candidate = resolveTierCandidate(tier, provider, shared)
+    return tier === shipped.tier || (candidate !== undefined && candidateId(candidate) === candidateId(shipped.candidate))
+  }
+  const moves: LocalAdjustment[] = []
+  for (const line of [...local.log].reverse()) {
+    if (line.kind !== kind) continue
+    if (line.action === 'promote' || (line.action === 'reset' && line.provider === provider)) break
+    if (line.provider !== provider || (line.action !== 'escalate' && line.action !== 'deescalate')) continue
+    if (isShipped(line.to)) break
+    if (line.evidence) moves.push({ tier: line.to, from: line.from, action: line.action, at: line.at, evidence: line.evidence })
+  }
+  return moves
+}
+
+/**
+ * The move of a kind that applies: the one in force, or when it lapsed the last earlier one whose tiers still run what they ran. A kind that moved
+ * twice does not go back to the tier it left first, which failed, because its second move lapsed. Undefined when the kind has none that holds.
+ */
+export function appliedMove(local: LocalRouting, kind: TaskKind, provider: RoutingProvider, shared: RoutingOverrides | undefined): LocalAdjustment | undefined {
+  const current = local.kinds[kind]?.[provider]
+  if (!current) return undefined
+  const holds = (move: LocalAdjustment) => !replacedCandidates(move, provider, shared).length
+  if (holds(current)) return current
+  // The log records the move in force too: the entry says what it was made on, so its own line is no earlier move
+  return loggedMoves(local, kind, provider, shared).find((move) => !(move.at === current.at && move.tier === current.tier) && holds(move))
+}
+
+/** The automatic moves of one provider that apply, in the shape `resolveRoute` takes. */
+export function autoKindsFor(local: LocalRouting, provider: RoutingProvider, shared: RoutingOverrides | undefined): AutoKinds {
   const auto: AutoKinds = {}
   for (const kind of TASK_KINDS) {
-    const entry = local.kinds[kind]?.[provider]
-    if (entry) auto[kind] = { tier: entry.tier }
+    const move = appliedMove(local, kind, provider, shared)
+    if (move) auto[kind] = { tier: move.tier }
   }
   return auto
 }
@@ -346,7 +415,7 @@ export function withLogEntry(state: LocalRouting, entry: LocalLogEntry): LocalRo
  */
 export function staleTierAgentPaths(agents: readonly HarnessAgent[], shared: RoutingOverrides | undefined, local: LocalRouting): string[] {
   const declared = ROUTING_PROVIDERS.filter((candidate) => agents.includes(candidate))
-  const auto = Object.fromEntries(declared.map((provider) => [provider, autoKindsFor(local, provider)]))
+  const auto = Object.fromEntries(declared.map((provider) => [provider, autoKindsFor(local, provider, shared)]))
   if (!Object.values(auto).some((kinds) => Object.keys(kinds).length)) return []
   const committed = new Map(renderTierAgents(declared, shared).map((file) => [file.path, file.content]))
   const effective = new Map(renderTierAgents(declared, shared, auto).map((file) => [file.path, file.content]))

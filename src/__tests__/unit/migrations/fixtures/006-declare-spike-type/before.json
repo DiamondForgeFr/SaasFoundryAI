@@ -1,0 +1,36 @@
+{
+  "$schema": "https://raw.githubusercontent.com/DiamondForgeFr/SaasFoundryAI/master/schemas/saasfoundry-manifest.schema.json",
+  "manifestVersion": 5,
+  "version": "1.5.0",
+  "generatedAt": "2026-12-10T09:00:00.000Z",
+  "structure": "monorepo",
+  "projectName": "spike-pilot",
+  "mainBranch": "master",
+  "modules": {
+    "email": { "provider": "none", "version": 1 },
+    "s3Setup": "manual",
+    "dbSetup": "docker",
+    "includeAnalytics": false,
+    "advancedSkills": [],
+    "harness": { "version": 7, "managed": true }
+  },
+  "workflow": {
+    "tool": "github-projects",
+    "projectUrl": "https://github.com/orgs/your-organisation/projects/1",
+    "workingBranch": "develop",
+    "template": "SaaSFoundry Solo",
+    "issueTypes": [
+      { "name": "sf-epic", "description": "Grouper for related sf-stories/sf-tasks (no PR, no branch)", "color": "PURPLE" },
+      { "name": "sf-story", "description": "Delivers user-observable value", "color": "GREEN" },
+      { "name": "sf-task", "description": "Work nobody outside the team sees", "color": "GRAY" },
+      { "name": "sf-issue", "description": "Defect or unexpected behavior to investigate and fix", "color": "RED" },
+      { "name": "sf-incident", "description": "Production is down", "color": "ORANGE" }
+    ],
+    "branchNaming": { "feature": "feature/{N}-{description}", "fix": "fix/{N}-{description}", "release": "rc-{version}" }
+  },
+  "ci": {
+    "resources": { "github": {}, "local": {} },
+    "policy": { "mode": "fixed" },
+    "placement": { "agentTests": "local", "prReady": "local", "nightly": "github", "release": "github" }
+  }
+}

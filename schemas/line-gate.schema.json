@@ -1,0 +1,111 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/DiamondForgeFr/SaasFoundryAI/master/schemas/line-gate.schema.json",
+  "title": "sf workflow line gate --json",
+  "description": "The verdict of the milestone gate of a line, as printed by `sf workflow line gate <freeze|release> --json`: whether the milestone of a line still holds an open ticket before the line is frozen or released. Mirrors the MilestoneGateResult TypeScript type in src/lines/gate.ts, which a test keeps equal to this file. MoltenTerm and `sf workflow line create --freeze` read it: a field is never renamed or removed without a new schemaVersion.",
+  "type": "object",
+  "required": ["schemaVersion", "action", "target", "verdict", "reason", "milestone", "openTickets", "excluded", "waysOut", "detail", "remediation"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Bumped when a field is renamed, removed or changes meaning. Adding an optional field is not a bump."
+    },
+    "action": {
+      "type": "string",
+      "enum": ["freeze", "release"],
+      "description": "freeze: the release branch of the version is about to be cut. release: the release branch is about to be released."
+    },
+    "target": {
+      "type": "object",
+      "required": ["branch", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "branch": {
+          "type": ["string", "null"],
+          "description": "The release branch the gate is about (a release). null for a freeze, which cuts it, and when no line was named."
+        },
+        "version": {
+          "type": ["string", "null"],
+          "description": "The version the gate is about, without a leading v. null when the working branch has no active milestone, or when the ticket tool has no milestones and none was named."
+        }
+      }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["pass", "refused", "unknown"],
+      "description": "pass: the line may go ahead (the exit code is 0). refused: a rule says no (2). unknown: the gate could not tell, which refuses for a project that has milestones (1)."
+    },
+    "reason": {
+      "type": "string",
+      "enum": ["no-milestones", "no-milestone", "milestone-clear", "open-tickets", "milestone-duplicate", "milestones-unreadable", "open-tickets-unreadable", "lines-unreadable"],
+      "description": "pass: no-milestones (the ticket tool has none), no-milestone (no open milestone is titled for the version, or the working branch has no active one), milestone-clear (nothing is open). refused: open-tickets, milestone-duplicate (two open milestones for the version). unknown: milestones-unreadable, open-tickets-unreadable, lines-unreadable (git cannot be read to find the default target)."
+    },
+    "milestone": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["title", "version"],
+          "additionalProperties": false,
+          "properties": {
+            "title": { "type": "string", "minLength": 1, "description": "The title of the milestone as the forge spells it." },
+            "version": { "type": "string", "minLength": 1, "description": "The version the title names, without a leading v." }
+          }
+        }
+      ],
+      "description": "The open milestone of the version. null when there is none, when two stand for it, and when the ticket tool has no milestones."
+    },
+    "openTickets": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/ticket" },
+      "description": "The tickets that hold the line back. Empty unless the reason is open-tickets."
+    },
+    "excluded": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 },
+      "description": "The identifiers of the open tickets that were not counted: the release ticket (--ticket) and every ticket that holds it up the parent chain, inside the milestone."
+    },
+    "waysOut": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/wayOut" },
+      "description": "What can be done about each open ticket, one entry per kind. Empty unless the reason is open-tickets."
+    },
+    "detail": {
+      "type": ["string", "null"],
+      "description": "What was found, in a sentence. May hold text written on the forge: print it as plain text."
+    },
+    "remediation": {
+      "type": ["string", "null"],
+      "description": "What to do next. null for a pass."
+    }
+  },
+  "definitions": {
+    "ticket": {
+      "type": "object",
+      "required": ["ticket", "title", "url", "parent"],
+      "additionalProperties": false,
+      "properties": {
+        "ticket": { "type": "string", "minLength": 1, "description": "The identifier the ticket tool gives it: opaque (a GitHub issue number, a Jira key)." },
+        "title": { "type": "string", "description": "Written on the forge: print it as plain text." },
+        "url": { "type": ["string", "null"], "description": "Where a person opens the ticket." },
+        "parent": { "type": ["string", "null"], "description": "The identifier of the ticket that holds this one (its Epic), or null." }
+      }
+    },
+    "wayOut": {
+      "type": "object",
+      "required": ["kind", "instruction"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["move", "cancel", "finish"],
+          "description": "move: assign the ticket to another milestone. cancel: close it as not planned in the ticket tool. finish: deliver it until it is Done."
+        },
+        "instruction": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

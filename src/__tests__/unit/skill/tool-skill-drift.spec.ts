@@ -1,6 +1,8 @@
 import { readFileSync } from 'fs'
 import path from 'path'
 
+import { ciRulesBlockOf, withCiRulesBlock } from '../../../ci/agent-rules'
+
 // Drift guard for tool skills whose in-repo dogfooding copy must stay
 // byte-identical with the scaffolded template shipped to new projects.
 // If a developer fixes a bug in one copy and forgets the other, new SaaSFoundryAI
@@ -21,6 +23,24 @@ const PAIRS = [
     name: 'sf-workflow CLI',
     inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/workflow-cli.sh'),
     scaffolded: path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/workflow-cli.sh')
+  },
+  // The code-host script the pull request commands moved to (#1513): a copy that drifts would hand new projects another gate than this one
+  {
+    name: 'sf-workflow github-pr-cli.sh',
+    inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/github-pr-cli.sh'),
+    scaffolded: path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/github-pr-cli.sh')
+  },
+  // The rules of ticket creation (#1543): a copy that drifts would refuse, or let through, another ticket than this repository's does
+  {
+    name: 'sf-workflow ticket-rules.sh',
+    inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/ticket-rules.sh'),
+    scaffolded: path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/ticket-rules.sh')
+  },
+  // The ticket key grammar (#1575): the conformance spec runs the template, this repository runs its own copy
+  {
+    name: 'sf-workflow lib/ticket-key.sh',
+    inRepo: path.resolve(__dirname, '../../../../.claude/skills/sf-workflow/lib/ticket-key.sh'),
+    scaffolded: path.resolve(__dirname, '../../../../scaffolds/skills-templates/workflow/lib/ticket-key.sh')
   },
   {
     name: 'sf-workflow ui-checklist.md',
@@ -158,7 +178,10 @@ describe('tool-skill drift guard', () => {
   for (const pair of PAIRS) {
     it(`${pair.name} — in-repo dogfood copy matches scaffolded template byte-for-byte`, () => {
       const a = readFileSync(pair.inRepo, 'utf8')
-      const b = readFileSync(pair.scaffolded, 'utf8')
+      const shipped = readFileSync(pair.scaffolded, 'utf8')
+      // The block between the ci-rules markers follows the placement this repository records (#1507); agent-rules-docs.spec.ts pins it.
+      const placed = ciRulesBlockOf(a)
+      const b = placed === undefined ? shipped : withCiRulesBlock(shipped, placed)
       if (a !== b) {
         throw new Error(
           [
@@ -167,7 +190,8 @@ describe('tool-skill drift guard', () => {
             `  Scaffolded: ${pair.scaffolded}`,
             '',
             'Run the sync step so new projects inherit the same behaviour:',
-            `  cp "${pair.inRepo}" "${pair.scaffolded}"`
+            `  cp "${pair.inRepo}" "${pair.scaffolded}"`,
+            ...(placed === undefined ? [] : ['Keep the block between the saasfoundry:ci-rules markers of the scaffolded file: it is the default one.'])
           ].join('\n')
         )
       }

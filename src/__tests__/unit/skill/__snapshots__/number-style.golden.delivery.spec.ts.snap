@@ -1,0 +1,1212 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`number style: content, lines and facts base-branch, milestone line 1`] = `
+"$ workflow-cli base-branch 42
+exit 0
+[stdout]
+rc-1.2.0
+[stderr]
+→ Ticket #42 is in the milestone v1.2.0, whose line is rc-1.2.0: it branches from it and its pull request targets it.
+[calls]
+tool get-labels 42
+tool milestone of 42
+cli workflow line list --json
+"
+`;
+
+exports[`number style: content, lines and facts base-branch, several streams 1`] = `
+"$ workflow-cli base-branch 42
+exit 2
+[stderr]
+✗ Ticket #42 belongs to several streams (api, ui), by its labels or its milestone: no base can be chosen.
+  Keep one of them on the ticket (workflow.lines.streams in .saasfoundry.json), then retry.
+[calls]
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: content, lines and facts base-branch, stream 1`] = `
+"$ workflow-cli base-branch 42
+exit 0
+[stdout]
+stream/ui
+[stderr]
+→ Ticket #42 belongs to the stream ui: it branches from stream/ui and its pull request targets it.
+[calls]
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: content, lines and facts base-branch, stream not pushed 1`] = `
+"$ workflow-cli base-branch 42
+exit 2
+[stderr]
+✗ Ticket #42 belongs to the stream ui, whose branch stream/ui is not on origin: there is nothing to branch from.
+  Create and push stream/ui (the line the stream grows out of), then retry. A pull request into develop would deliver the stream's work to the wrong line.
+[calls]
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: content, lines and facts base-branch, unreadable 1`] = `
+"$ workflow-cli base-branch 42
+exit 0
+[stdout]
+develop
+[stderr]
+⚠ Ticket #42: its labels could not be read, so a line it belongs to may be missed.
+⚠ Ticket #42 is in the milestone v1.2.0, but its line is unknown (no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH)): develop is used. If the milestone has a line, branch from it and open the pull request against it.
+[calls]
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: content, lines and facts base-branch, working branch 1`] = `
+"$ workflow-cli base-branch 42
+exit 0
+[stdout]
+develop
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+[calls]
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: content, lines and facts content-behind 1`] = `
+"$ workflow-cli content-behind develop feature/42-work
+exit 0
+[stdout]
+1 commit(s) of feature/42-work missing from develop by content (1 by commit id)
+"
+`;
+
+exports[`number style: content, lines and facts milestone assign leaves work 1`] = `
+"$ workflow-cli milestone assign 42 v1.2.0
+exit 0
+[stdout]
+milestone milestone assign 42 v1.2.0
+[stderr]
+⚠ #42 is now in v1.2.0, whose line is rc-1.2.0, and its open pull request #100 still goes into develop: \`milestone assign\` moves the ticket only.
+  To move the ticket and its work together: sf workflow line move 42 v1.2.0
+[calls]
+tool milestone assign 42 v1.2.0
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr view 100 --json baseRefName --jq .baseRefName
+cli workflow line list --json
+"
+`;
+
+exports[`number style: content, lines and facts ticket-facts 1`] = `
+"$ workflow-cli ticket-facts 42
+exit 0
+[stdout]
+{"ticket":{"number":"42","title":"Delivery","state":"open","status":"In progress","issueType":"sf-story","milestone":"v1.0.0","labels":["complexity: low"]},"openPullRequests":[{"number":100,"title":"[#42] Delivery","head":"feature/42-work","base":"develop","draft":false,"crossRepository":false,"url":"https://github.com/FakeOrg/FakeRepo/pull/100"}],"mergedPullRequests":[{"number":90,"head":"feature/42-work","base":"develop","mergedAt":"2026-01-02T00:00:00Z","mergeCommit":"cccccccccccccccccccccccccccccccccccccccc","patchId":null}],"children":[{"number":"43","title":"child","status":"Backlog","bundled":true,"milestone":"v1.0.0"}]}
+[calls]
+tool get-ticket 42 --json
+tool milestone of 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isCrossRepository,isDraft,url,body,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit
+gh pr diff 90
+tool list-incomplete-children 42
+tool get-labels 43
+tool milestone of 43
+"
+`;
+
+exports[`number style: content, lines and facts work-present, merged on the branch 1`] = `
+"$ workflow-cli work-present 42 feature/42-work
+exit 0
+[stdout]
+Work of #42 on feature/42-work:
+  #42, pull request #100 (merged 2026-01-02T00:00:00Z): on feature/42-work
+#42 is on feature/42-work.
+[calls]
+gh pr list --state merged --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit
+"
+`;
+
+exports[`number style: content, lines and facts work-present, no merged pull request 1`] = `
+"$ workflow-cli work-present 42
+exit 1
+[stdout]
+Work of #42 on develop:
+#42 has no merged pull request, so none of its work is on develop.
+#42 is not (fully) on develop.
+[calls]
+gh pr list --state merged --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences,mergedAt,mergeCommit
+"
+`;
+
+exports[`number style: merged guard merged guard, bootstrap ticket 1`] = `
+"$ workflow-cli update-status 1 Done
+exit 2
+[stderr]
+✗ Ticket #1 has no verified merged PR into its configured working or release branch, or into its line — cannot transition to 'Done'.
+  Open and merge the ticket PR before marking the ticket Done.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR merged guard").
+[calls]
+tool get-labels 1
+tool status 1 --json
+tool list-incomplete-children 1
+tool get-labels 1
+tool get-labels 1
+tool get-labels 1
+tool get-issue-type 1
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: merged guard merged guard, into another stream 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Ticket #42 has no verified merged PR into its line — cannot transition to 'Done'. Its own pull requests merged into other lines:
+  #100 merged into stream/ui: stream/ui is the line of the stream ui, and the ticket belongs to no stream and no milestone
+  A line is the ticket's when it is the stream the ticket belongs to, or, with no stream, the release or milestone line of the version of its milestone.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR merged guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: merged guard merged guard, into its stream 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[stderr]
+→ Ticket #42: pull request #100 merged into stream/ui, the line of the stream ui.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool get-labels 42
+tool milestone of 42
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: merged guard merged guard, into the line of another milestone 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Ticket #42 has no verified merged PR into its line — cannot transition to 'Done'. Its own pull requests merged into other lines:
+  #100 merged into milestone/1.2.0: milestone/1.2.0 is the line of version 1.2.0, and the ticket is in the milestone v1.3.0 (version 1.3.0)
+  A line is the ticket's when it is the stream the ticket belongs to, or, with no stream, the release or milestone line of the version of its milestone.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR merged guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: merged guard merged guard, into the line of its milestone 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[stderr]
+→ Ticket #42: pull request #100 merged into rc-1.2.0, the line of version 1.2.0, the milestone v1.2.0.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool get-labels 42
+tool milestone of 42
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: merged guard merged guard, merged 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: merged guard merged guard, merged, another ticket 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Ticket #42 has no verified merged PR into its configured working or release branch, or into its line — cannot transition to 'Done'.
+  Open and merge the ticket PR before marking the ticket Done.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR merged guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: merged guard merged guard, none 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Ticket #42 has no verified merged PR into its configured working or release branch, or into its line — cannot transition to 'Done'.
+  Open and merge the ticket PR before marking the ticket Done.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR merged guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: merged guard merged guard, open 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Ticket #42 has an open PR (#100) — cannot transition to 'Done'.
+
+  An open PR means its configured target branch doesn't have the commits yet.
+  The PR merge event is what should trigger 'Done' — not reviewer approval.
+
+  Current ticket should stay in 'In review'. After PR merge:
+    .claude/skills/sf-workflow/workflow-cli.sh update-status 42 Done
+
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR merged guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: merged guard merged guard, release, brackets 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+gh pr list --state merged --base develop --head master --limit 100 --json number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,body,closingIssuesReferences,isCrossRepository
+gh api repos/FakeOrg/FakeRepo/git/commits/ffffffffffffffffffffffffffffffffffffffff
+gh api repos/FakeOrg/FakeRepo/compare/ffffffffffffffffffffffffffffffffffffffff...develop --jq .status
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: merged guard merged guard, release, closing directive 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Release PR body and immutable merge title do not agree on ticket #42 — cannot transition to 'Done'.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+"
+`;
+
+exports[`number style: merged guard merged guard, release, no closes line 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Ticket #42 has no verified merged PR into its configured working or release branch, or into its line — cannot transition to 'Done'.
+  Open and merge the ticket PR before marking the ticket Done.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR merged guard").
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: merged guard merged guard, release, no synchronization 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ No unique clean master → develop synchronization PR preserves release commit cccccccccccccccccccccccccccccccccccccccc — cannot transition to 'Done'.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+gh pr list --state merged --base develop --head master --limit 100 --json number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,body,closingIssuesReferences,isCrossRepository
+"
+`;
+
+exports[`number style: merged guard merged guard, release, other title 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Release PR body and immutable merge title do not agree on ticket #42 — cannot transition to 'Done'.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+"
+`;
+
+exports[`number style: merged guard merged guard, release, synchronization closes a ticket 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ No unique clean master → develop synchronization PR preserves release commit cccccccccccccccccccccccccccccccccccccccc — cannot transition to 'Done'.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+gh pr list --state merged --base develop --head master --limit 100 --json number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,body,closingIssuesReferences,isCrossRepository
+"
+`;
+
+exports[`number style: merged guard merged guard, release, synchronization without the release commit 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Release synchronization was not integrated with a two-parent merge commit whose second parent is the release commit — cannot transition to 'Done'.
+  Merged without merging the release commit (rebase, squash or fast-forward): #201.
+  Open a master → develop pull request and have it merged with: gh pr merge <N> --merge
+  (name the method: the GitHub button keeps the last one used).
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+gh pr list --state merged --base develop --head master --limit 100 --json number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,body,closingIssuesReferences,isCrossRepository
+gh api repos/FakeOrg/FakeRepo/git/commits/ffffffffffffffffffffffffffffffffffffffff
+"
+`;
+
+exports[`number style: merged guard merged guard, release, titled merge commit 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+gh pr list --state merged --base develop --head master --limit 100 --json number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,body,closingIssuesReferences,isCrossRepository
+gh api repos/FakeOrg/FakeRepo/git/commits/ffffffffffffffffffffffffffffffffffffffff
+gh api repos/FakeOrg/FakeRepo/compare/ffffffffffffffffffffffffffffffffffffffff...develop --jq .status
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: merged guard merged guard, release, verified 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+gh pr list --state merged --base develop --head master --limit 100 --json number,headRefName,headRefOid,baseRefName,mergedAt,mergeCommit,body,closingIssuesReferences,isCrossRepository
+gh api repos/FakeOrg/FakeRepo/git/commits/ffffffffffffffffffffffffffffffffffffffff
+gh api repos/FakeOrg/FakeRepo/compare/ffffffffffffffffffffffffffffffffffffffff...develop --jq .status
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: merged guard merged guard, resolved from another branch 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 0
+[stdout]
+✓ Ticket #42 → Done
+▶ AI: do done
+⏳ Dev: wait done
+milestone milestone progress 42
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+tool update-status 42 Done
+tool get-parent 42
+tool milestone progress 42
+"
+`;
+
+exports[`number style: merged guard merged guard, unusable naming 1`] = `
+"$ workflow-cli update-status 42 Done
+exit 2
+[stderr]
+✗ Ticket #42 has no verified merged PR into its configured working or release branch, or into its line — cannot transition to 'Done'.
+  Open and merge the ticket PR before marking the ticket Done.
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "PR merged guard").
+  No branch can match: workflow.branchNaming.feature and .fix in .saasfoundry.json carry no ticket placeholder ({N}).
+  Run sf update to apply manifest migration 004, or set them to feature/{N}-{description} and fix/{N}-{description}.
+[calls]
+tool get-labels 42
+tool status 42 --json
+tool list-incomplete-children 42
+tool get-labels 42
+tool get-labels 42
+tool get-labels 42
+tool get-issue-type 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: merged guard release ticket shipped, PR guard 1`] = `
+"$ workflow-cli update-status 42 "In review"
+exit 0
+[stdout]
+✓ Ticket #42 → In review
+▶ AI: do in-review
+⏳ Dev: wait in-review
+[stderr]
+→ Ticket #42 is a release ticket and its pull request #200 (rc-1.0.0) is verified merged: 'In Review' needs no open PR.
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,title,headRefName,baseRefName,isDraft,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+gh api repos/FakeOrg/FakeRepo/compare/cccccccccccccccccccccccccccccccccccccccc...master --jq .status
+tool update-status 42 In review
+"
+`;
+
+exports[`number style: merged guard release ticket shipped, pushed guard 1`] = `
+"$ workflow-cli update-status 42 "AI testing"
+exit 0
+[stdout]
+✓ Ticket #42 → AI testing
+▶ AI: do ai-testing
+⏳ Dev: wait ai-testing
+[stderr]
+→ Ticket #42 is a release ticket and its RC branch is gone from origin: its pull request is verified merged into the release branch (#200, rc-1.0.0 at dddddddd).
+[calls]
+tool get-labels 42
+tool get-issue-type 42
+tool get-labels 42
+tool get-issue-type 42
+tool status 42 --json
+tool get-labels 42
+gh pr list --state open --limit 1000 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr list --state merged --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh repo view --json nameWithOwner --jq .nameWithOwner
+gh api repos/FakeOrg/FakeRepo/git/commits/cccccccccccccccccccccccccccccccccccccccc
+gh api repos/FakeOrg/FakeRepo/git/commits/dddddddddddddddddddddddddddddddddddddddd
+gh api repos/FakeOrg/FakeRepo/compare/cccccccccccccccccccccccccccccccccccccccc...master --jq .status
+tool update-status 42 AI testing
+"
+`;
+
+exports[`number style: pull request commands ai-status, first comment 1`] = `
+"$ workflow-cli ai-status 42 lint success green
+exit 0
+[stdout]
+AI testing / lint: success — green (PR #100)
+[calls]
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+gh pr view 100 --json headRefOid --jq .headRefOid
+gh api repos/FakeOrg/FakeRepo/issues/100/comments --paginate --jq [.[] | select(.body | contains("<!-- sf-ai-testing-progress -->"))] | last // empty | {id, html_url, body}
+gh api -X POST repos/FakeOrg/FakeRepo/issues/100/comments -F body=@<tmp> --jq {id, html_url}
+  | <!-- sf-ai-testing-progress -->
+  | ## AI Testing — live progress
+  | 
+  | | Step | State |
+  | | --- | --- |
+  | | lint | ✅ green |
+gh api -X POST repos/FakeOrg/FakeRepo/statuses/4241e3558435a329cd79fdde6b05b30baeb97fb1 -f state=success -f context=AI testing / lint -f description=green -f target_url=https://github.com/c/1
+"
+`;
+
+exports[`number style: pull request commands ai-status, none 1`] = `
+"$ workflow-cli ai-status 42 lint pending x
+exit 2
+[stderr]
+Error: ticket #42 has no open pull request — open one first: workflow-cli.sh create-pr 42 --draft
+[calls]
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request commands ai-status, several pull requests 1`] = `
+"$ workflow-cli ai-status 42 lint success green
+exit 2
+[stderr]
+Error: several open pull requests match ticket #42: #100, #101. Close or merge the extra ones, then retry: the status goes on the head of the ticket's one pull request.
+[calls]
+gh pr list --state open --limit 1000 --json number,title,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName,body,mergedAt,mergeCommit,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request commands create-pr, draft 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 0
+[stdout]
+branch 'feature/42-work' set up to track 'origin/feature/42-work'.
+✓ Pull request created
+https://github.com/FakeOrg/FakeRepo/pull/101
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+Everything up-to-date
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+gh issue view 42 --json title --jq .title
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr create --title [#42] Delivery of the thing --body Resolves #42 --base develop --draft
+"
+`;
+
+exports[`number style: pull request commands create-pr, epic 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 2
+[stderr]
+Error: aggregate Epic #42 owns no branch or pull request; deliver work through its child tickets.
+[calls]
+tool get-issue-type 42
+"
+`;
+
+exports[`number style: pull request commands create-pr, existing 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 0
+[stdout]
+branch 'feature/42-work' set up to track 'origin/feature/42-work'.
+✓ Pull request already exists; its draft state was preserved.
+https://github.com/FakeOrg/FakeRepo/pull/100
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+Everything up-to-date
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+gh issue view 42 --json title --jq .title
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request commands create-pr, head of another ticket 1`] = `
+"$ workflow-cli create-pr 42 --draft --head feature/43-x
+exit 1
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+Error: --head feature/43-x does not match ticket #42's configured branch naming.
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: pull request commands create-pr, head option 1`] = `
+"$ workflow-cli create-pr 42 --draft --head feature/42-work
+exit 1
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+Error: --head feature/42-work: origin/feature/42-work is at 4241e355, not at the local HEAD af7f0506. Push the work first: git push origin HEAD:feature/42-work
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: pull request commands create-pr, host branch 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 0
+[stdout]
+→ This checkout is on worktree-agent-1: using origin/feature/42-work as ticket #42's branch, it holds the same commit as HEAD (4241e355).
+✓ Pull request created
+https://github.com/FakeOrg/FakeRepo/pull/101
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+gh issue view 42 --json title --jq .title
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr create --title [#42] Delivery of the thing --body Resolves #42 --base develop --head feature/42-work --draft
+"
+`;
+
+exports[`number style: pull request commands create-pr, not a draft, green 1`] = `
+"$ workflow-cli create-pr 42
+exit 0
+[stdout]
+branch 'feature/42-work' set up to track 'origin/feature/42-work'.
+✓ Local CI green on 4241e355: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub)
+  where each ran, as its publisher states (not verified):
+    AI testing / Local CI: this computer (not stated)
+✓ Pull request created
+https://github.com/FakeOrg/FakeRepo/pull/101
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+Everything up-to-date
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+gh issue view 42 --json title --jq .title
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+gh pr create --title [#42] Delivery of the thing --body Resolves #42 --base develop
+"
+`;
+
+exports[`number style: pull request commands create-pr, not a draft, red 1`] = `
+"$ workflow-cli create-pr 42
+exit 1
+[stdout]
+branch 'feature/42-work' set up to track 'origin/feature/42-work'.
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+Everything up-to-date
+✗ The project's local CI is not green on 4241e355 (feature/42-work):
+    AI testing / Local CI: pending, this computer (not stated)
+  Required statuses: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub).
+  Run npm test on this exact commit, then publish the verdict and retry:
+    workflow-cli.sh ai-status 42 "Local CI" success "<command, commit, result>"
+  A pull request must exist to carry that status: open it first with workflow-cli.sh create-pr 42 --draft.
+  A project with no local CI records that with: sf workflow set-local-ci --none
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Local CI guard").
+  No pull request was created.
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+gh issue view 42 --json title --jq .title
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+"
+`;
+
+exports[`number style: pull request commands create-pr, release 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 0
+[stdout]
+branch 'rc-1.0.0' set up to track 'origin/rc-1.0.0'.
+✓ Pull request created
+https://github.com/FakeOrg/FakeRepo/pull/101
+[stderr]
+Everything up-to-date
+[calls]
+tool get-issue-type 42
+gh issue view 42 --json title --jq .title
+gh pr list --head rc-1.0.0 --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr create --title [#42] Delivery of the thing --body Closes #42 --base master --draft
+"
+`;
+
+exports[`number style: pull request commands create-pr, release naming without version 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 1
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+jq: error (at <input>): release branch pattern requires exactly one {version}
+Error: invalid workflow.branchNaming contract: feature/fix require exactly one ticket placeholder and at most one description placeholder; release requires exactly one {version}.
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: pull request commands create-pr, skipped gate 1`] = `
+"$ workflow-cli create-pr 42 --skip-local-ci "developer said so"
+exit 0
+[stdout]
+branch 'feature/42-work' set up to track 'origin/feature/42-work'.
+✓ Pull request created
+https://github.com/FakeOrg/FakeRepo/pull/101
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+Everything up-to-date
+⚠ Local CI gate skipped: developer said so
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+gh issue view 42 --json title --jq .title
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr create --title [#42] Delivery of the thing --body Resolves #42 \\n Local CI gate skipped: developer said so --base develop
+"
+`;
+
+exports[`number style: pull request commands create-pr, spike 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 2
+[stderr]
+Error: spike #42 owns no branch or pull request: it ends on a decision, and what it leads to is delivered by another ticket.
+  This project does not declare sf-spike in workflow.issueTypes: if #42 is typed sf-spike by mistake, give it its real type.
+[calls]
+tool get-issue-type 42
+"
+`;
+
+exports[`number style: pull request commands create-pr, stream base 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 0
+[stdout]
+branch 'feature/42-work' set up to track 'origin/feature/42-work'.
+✓ Pull request created
+https://github.com/FakeOrg/FakeRepo/pull/101
+[stderr]
+→ Ticket #42 belongs to the stream ui: it branches from stream/ui and its pull request targets it.
+Everything up-to-date
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+gh issue view 42 --json title --jq .title
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr create --title [#42] Delivery of the thing --body Resolves #42 --base stream/ui --draft
+"
+`;
+
+exports[`number style: pull request commands create-pr, unknown issue 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 1
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+gh issue view 42 --json title --jq .title
+"
+`;
+
+exports[`number style: pull request commands create-pr, unusable naming 1`] = `
+"$ workflow-cli create-pr 42 --draft
+exit 1
+[stderr]
+→ Ticket #42 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+jq: error (at <input>): delivery branch pattern requires exactly one ticket placeholder
+Error: invalid workflow.branchNaming contract: feature/fix require exactly one ticket placeholder and at most one description placeholder; release requires exactly one {version}.
+[calls]
+tool get-issue-type 42
+tool get-labels 42
+tool milestone of 42
+"
+`;
+
+exports[`number style: pull request commands create-pr, wrong branch 1`] = `
+"$ workflow-cli create-pr 43 --draft
+exit 1
+[stderr]
+→ Ticket #43 belongs to no stream and to no milestone: it branches from develop and its pull request targets it.
+Error: current branch does not match ticket #43's configured branch naming, and no branch of origin that matches it is at the local HEAD 4241e355. Push the work to the ticket branch (git push origin HEAD:<branch>) or name that branch with --head <branch>.
+[calls]
+tool get-issue-type 43
+tool get-labels 43
+tool milestone of 43
+"
+`;
+
+exports[`number style: pull request commands draft-pr 1`] = `
+"$ workflow-cli draft-pr 42
+exit 0
+[stdout]
+✓ Pull request #100 is a draft for Human Testing.
+https://github.com/FakeOrg/FakeRepo/pull/100
+[calls]
+tool get-issue-type 42
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr ready 100 --undo
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request commands local-ci-gate, by number 1`] = `
+"$ workflow-cli local-ci-gate 42 --pr 100
+exit 0
+[stdout]
+→ This checkout is on develop: using origin/feature/42-work, the head of ticket #42's open pull request #100.
+✓ Local CI green on 4241e355: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub)
+  where each ran, as its publisher states (not verified):
+    AI testing / Local CI: this computer (not stated)
+[calls]
+tool get-issue-type 42
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+"
+`;
+
+exports[`number style: pull request commands local-ci-gate, missing 1`] = `
+"$ workflow-cli local-ci-gate 42
+exit 1
+[stderr]
+✗ The project's local CI is not green on 4241e355 (feature/42-work, PR #100):
+    AI testing / Local CI: missing
+  Required statuses: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub).
+  Run npm test on this exact commit, then publish the verdict and retry:
+    workflow-cli.sh ai-status 42 "Local CI" success "<command, commit, result>"
+  A project with no local CI records that with: sf workflow set-local-ci --none
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Local CI guard").
+  Pull request #100 has not passed the local CI gate.
+[calls]
+tool get-issue-type 42
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+"
+`;
+
+exports[`number style: pull request commands pr script, create-pr called directly 1`] = `
+"$ pr-cli create-pr 42 --draft
+exit 0
+[stdout]
+branch 'feature/42-work' set up to track 'origin/feature/42-work'.
+✓ Pull request created
+https://github.com/FakeOrg/FakeRepo/pull/101
+[stderr]
+Everything up-to-date
+[calls]
+gh issue view 42 --json title --jq .title
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr create --title [#42] Delivery of the thing --body Resolves #42 --base develop --draft
+"
+`;
+
+exports[`number style: pull request commands pr script, local-ci-gate bad ticket 1`] = `
+"$ pr-cli local-ci-gate #42
+exit 1
+[stderr]
+Error: ticket must be a positive issue number.
+"
+`;
+
+exports[`number style: pull request commands ready-pr, --pr of another ticket 1`] = `
+"$ workflow-cli ready-pr 43 --pr 100
+exit 1
+[stderr]
+Error: --pr 100: its head branch feature/42-work does not match ticket #43's configured branch naming, and its body has no line that reads exactly 'Resolves #43'.
+[calls]
+tool get-issue-type 43
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request commands ready-pr, from the primary checkout 1`] = `
+"$ workflow-cli ready-pr 42
+exit 0
+[stdout]
+→ This checkout is on develop: using origin/feature/42-work, the head of ticket #42's open pull request #100.
+✓ Local CI green on 4241e355: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub)
+  where each ran, as its publisher states (not verified):
+    AI testing / Local CI: this computer (not stated)
+✓ Pull request #100 is ready for review.
+https://github.com/FakeOrg/FakeRepo/pull/100
+[calls]
+tool get-issue-type 42
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+gh pr ready 100
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request commands ready-pr, green 1`] = `
+"$ workflow-cli ready-pr 42
+exit 0
+[stdout]
+✓ Local CI green on 4241e355: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub)
+  where each ran, as its publisher states (not verified):
+    AI testing / Local CI: this computer (not stated)
+✓ Pull request #100 is ready for review.
+https://github.com/FakeOrg/FakeRepo/pull/100
+[calls]
+tool get-issue-type 42
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+gh pr ready 100
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request commands ready-pr, none 1`] = `
+"$ workflow-cli ready-pr 42
+exit 1
+[stderr]
+Error: this checkout is on develop, and no open pull request of this repository has a head branch that follows ticket #42's configured branch naming. Open it first with create-pr 42 --draft, or name it with --pr <number>.
+[calls]
+tool get-issue-type 42
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request commands ready-pr, red 1`] = `
+"$ workflow-cli ready-pr 42
+exit 1
+[stderr]
+✗ The project's local CI is not green on 4241e355 (feature/42-work, PR #100):
+    AI testing / Local CI: pending, this computer (not stated)
+  Required statuses: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub).
+  Run npm test on this exact commit, then publish the verdict and retry:
+    workflow-cli.sh ai-status 42 "Local CI" success "<command, commit, result>"
+  A project with no local CI records that with: sf workflow set-local-ci --none
+  If this guard cannot be satisfied, stop and ask the developer: an escape hatch is theirs to apply (.claude/skills/sf-workflow/escape-hatches.md, "Local CI guard").
+  Pull request #100 stays a draft.
+[calls]
+tool get-issue-type 42
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+"
+`;
+
+exports[`number style: pull request commands ready-pr, release 1`] = `
+"$ workflow-cli ready-pr 42 --head rc-1.0.0
+exit 2
+[stderr]
+✗ Pull request #200 (rc-1.0.0) is not marked ready: the milestone gate refused it (output above). Move, cancel or finish what it lists, then run ready-pr again.
+[calls]
+tool get-issue-type 42
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+cli workflow line gate release rc-1.0.0 --ticket 42
+"
+`;
+
+exports[`number style: pull request commands ready-pr, release title wrong 1`] = `
+"$ workflow-cli ready-pr 42 --pr 200
+exit 1
+[stdout]
+→ This checkout is on rc-1.0.0: using origin/rc-1.0.0, the head of ticket #42's open pull request #200.
+[stderr]
+⚠ The milestone gate was not run: no SaaSFoundryAI CLI was found (node_modules/.bin/saasfoundryai, bin/sf.js or saasfoundryai on the PATH). Run it before the release goes out: sf workflow line gate release rc-1.0.0 --ticket 42
+Error: release PR must target master, use a [#42] or type(#42): title, and contain exactly 'Closes #42'.
+[calls]
+tool get-issue-type 42
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head rc-1.0.0 --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request commands ready-pr, resolved from another branch 1`] = `
+"$ workflow-cli ready-pr 43
+exit 0
+[stdout]
+→ This checkout is on develop: using origin/feature/42-work, the head of open pull request #100, which resolves ticket #43.
+✓ Local CI green on 4241e355: AI testing / Local CI (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub)
+  where each ran, as its publisher states (not verified):
+    AI testing / Local CI: this computer (not stated)
+✓ Pull request #100 is ready for review.
+https://github.com/FakeOrg/FakeRepo/pull/100
+[calls]
+tool get-issue-type 43
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+gh api repos/FakeOrg/FakeRepo/commits/4241e3558435a329cd79fdde6b05b30baeb97fb1/status?per_page=100 --jq [.statuses[] | {context, state, description}]
+gh pr ready 100
+gh pr list --head feature/42-work --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;
+
+exports[`number style: pull request commands ready-pr, two candidates 1`] = `
+"$ workflow-cli ready-pr 42
+exit 1
+[stderr]
+Error: several open pull requests match ticket #42: #100 (feature/42-work), #101 (fix/42-x). Name the one to use with --pr <number>.
+[calls]
+tool get-issue-type 42
+gh pr list --state open --base master --limit 1000 --json number,headRefName,body,isCrossRepository
+gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences
+"
+`;

@@ -1,10 +1,11 @@
 import { execFile } from 'child_process'
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { mkdir, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { stubDeclares } from '../../helpers/board-contract'
 import { initPushedRepo, sandboxGitEnv, type PushedRepo } from '../../helpers/pushed-git-sandbox'
 
 const execFileP = promisify(execFile)
@@ -51,7 +52,7 @@ async function buildSandbox(options: { natureLabel?: 'bundled-pr' | 'internal'; 
   writeFileSync(
     toolPath,
     `#!/bin/bash
-printf '%s\\n' "$*" >> '${toolLogPath}'
+${stubDeclares()}printf '%s\\n' "$*" >> '${toolLogPath}'
 case "$1" in
   get-labels)
     ${labelsBlock}
@@ -194,6 +195,61 @@ describe('sf-workflow CLI — pushed-commits guard (→ AI testing)', () => {
       expect(res.stderr).toContain('git pull --rebase')
     })
 
+    // #1441 — a rebase gives the pushed commits new ids: integrating origin first would duplicate every one of them
+    describe('a branch that was rebased here', () => {
+      /** develop moves on at origin, and the ticket branch is replayed on it: its commit is pushed, and now has another id. */
+      const rebaseOnMovedDevelop = () => {
+        const { repo } = sandbox
+        const pushed = repo.git(['rev-parse', 'HEAD'])
+        repo.git(['checkout', 'develop'])
+        repo.commit('moved-on.txt')
+        repo.git(['push', 'origin', 'develop'])
+        repo.git(['checkout', 'feature/42-add-stuff'])
+        repo.git(['rebase', 'develop'])
+        expect(repo.git(['rev-parse', 'HEAD'])).not.toBe(pushed)
+        return pushed
+      }
+
+      it('names git push --force-with-lease, pinned to origin copy, and not an integration of origin', async () => {
+        sandbox = await buildSandbox()
+        const pushed = rebaseOnMovedDevelop()
+        const res = await toAiTesting()
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('holds the same work under other commit ids')
+        expect(res.stderr).toContain(`git push --force-with-lease=feature/42-add-stuff:${pushed} origin HEAD:feature/42-add-stuff`)
+        expect(res.stderr).not.toContain('Integrate origin first')
+        expect(statusCalls()).toEqual([])
+      })
+
+      it('says the same when it also carries a commit of its own after the rebase', async () => {
+        sandbox = await buildSandbox()
+        rebaseOnMovedDevelop()
+        sandbox.repo.commit('after-rebase.txt')
+        const res = await toAiTesting()
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('holds the same work under other commit ids')
+      })
+
+      it('still asks to integrate origin first when origin has a commit that this branch does not hold, whatever its ids', async () => {
+        sandbox = await buildSandbox()
+        const { repo } = sandbox
+        const pushed = repo.git(['rev-parse', 'HEAD'])
+        repo.commit('theirs.txt')
+        repo.git(['push', 'origin', 'feature/42-add-stuff'])
+        repo.git(['reset', '--hard', pushed])
+        repo.git(['checkout', 'develop'])
+        repo.commit('moved-on.txt')
+        repo.git(['push', 'origin', 'develop'])
+        repo.git(['checkout', 'feature/42-add-stuff'])
+        repo.git(['rebase', 'develop'])
+        const res = await toAiTesting()
+        expect(res.code).toBe(2)
+        expect(res.stderr).toContain('does not contain')
+        expect(res.stderr).toContain('Integrate origin first')
+        expect(res.stderr).not.toContain('--force-with-lease')
+      })
+    })
+
     it('refuses when origin cannot be read: an unverifiable push is not a push', async () => {
       sandbox = await buildSandbox()
       sandbox.repo.git(['remote', 'set-url', 'origin', path.join(sandbox.repo.dir, 'no-such-origin.git')])
@@ -331,6 +387,70 @@ describe('sf-workflow CLI — pushed-commits guard (→ AI testing)', () => {
       const res = await toAiTesting()
       expect(res.code).toBe(2)
       expect(res.stderr).toContain('several branches of #42')
+    })
+  })
+
+  // #1439 — `sf workflow line move` reopens a Done ticket whose work is applied again on an earlier line: origin holds the merged head of the ticket next to the
+  // new branch (`<head>-<version>`). The command runs the status move from a worktree on the new branch, because no other checkout satisfies this guard.
+  describe('a ticket reopened by sf workflow line move: the merged head and the new branch are both on origin', () => {
+    const NEW_BRANCH = 'feature/42-add-stuff-1.7.0'
+    let extra: string[] = []
+    afterEach(() => {
+      for (const dir of extra) rmSync(dir, { recursive: true, force: true })
+      extra = []
+    })
+
+    const movedTicket = async (): Promise<void> => {
+      sandbox = await buildSandbox()
+      sandbox.repo.git(['checkout', '-b', NEW_BRANCH, 'develop'])
+      sandbox.repo.commit('moved.txt')
+      sandbox.repo.git(['push', '-u', 'origin', NEW_BRANCH])
+      sandbox.repo.git(['checkout', 'develop'])
+    }
+    /** A checkout of the new branch, with what a tracked project carries into every checkout of it: the manifest and the skills. */
+    const worktreeWith = (add: string[], name: string): string => {
+      const target = `${sandbox.repo.dir}-${name}`
+      extra.push(target)
+      sandbox.repo.git(['worktree', 'add', '-q', ...add.map((word) => (word === '<dir>' ? target : word))])
+      cpSync(path.join(sandbox.repo.dir, '.saasfoundry.json'), path.join(target, '.saasfoundry.json'))
+      cpSync(path.join(sandbox.repo.dir, '.claude'), path.join(target, '.claude'), { recursive: true })
+      return target
+    }
+
+    it('refuses from the primary checkout: it finds several branches of the ticket and none that has the work', async () => {
+      await movedTicket()
+      const res = await toAiTesting()
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('origin holds several branches of #42')
+      expect(statusCalls()).toEqual([])
+    })
+
+    it('refuses from a detached checkout of the pushed commit', async () => {
+      await movedTicket()
+      const dir = worktreeWith(['--detach', '<dir>', sandbox.repo.git(['rev-parse', NEW_BRANCH])], 'detached')
+      const res = await toAiTesting({ cwd: dir })
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('HEAD is detached')
+    })
+
+    it('lets a worktree on a local branch of the new name, at the pushed commit, through, whatever else origin holds of the ticket', async () => {
+      await movedTicket()
+      // as the move makes it: the clone has no local branch of that name, the worktree creates it at the commit origin holds
+      const pushed = sandbox.repo.git(['rev-parse', NEW_BRANCH])
+      sandbox.repo.git(['branch', '-q', '-D', NEW_BRANCH])
+      const dir = worktreeWith(['-b', NEW_BRANCH, '<dir>', pushed], 'branch')
+      const res = await toAiTesting({ cwd: dir })
+      expect({ code: res.code, stderr: res.stderr }).toEqual({ code: 0, stderr: '' })
+      expect(statusCalls()).toEqual(['update-status 42 AI testing'])
+    })
+
+    it('still refuses that worktree when the branch is not what origin holds', async () => {
+      await movedTicket()
+      const dir = worktreeWith(['<dir>', NEW_BRANCH], 'branch')
+      sandbox.repo.commit('later.txt', 'later\n', dir)
+      const res = await toAiTesting({ cwd: dir })
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain('are not on origin')
     })
   })
 

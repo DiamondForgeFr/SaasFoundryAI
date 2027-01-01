@@ -43,6 +43,7 @@ import { classifyProjectCapabilities, hasTechnicalStack } from '../project-capab
 import { recoverTechnicalStackTransition, TECHNICAL_TRANSITION_JOURNAL, TECHNICAL_TRANSITION_LOCK, TECHNICAL_TRANSITION_RECOVERY_LOCK } from '../scaffold/technical-stack.transaction'
 import { acquireManifestMutationLock } from '../scaffold/technical-stack.transaction'
 import { createManifestFileSafe, readManifestFileSafe, replaceManifestFileSafe } from '../manifest-file'
+import { parseManifestText } from '../manifest-text'
 import { detectLegacyAdoption, type LegacyAdoptionReport } from '../legacy-adoption/legacy-adoption'
 import { Answers, HarnessAgent, SaaSFoundryManifest, SrsToolConfig, isScaffoldManifest } from '../types'
 import { hasEnvKey, upsertEnvKey } from '../utils/env-file'
@@ -62,6 +63,8 @@ import {
   validateTechnicalTransitionOptions,
   validateUpdateOutputOptions
 } from './update.options'
+import { ensureSpikeTypeOnBoard, logSpikeTypeLeftUndone, logSpikeTypeReport, spikeTypeReport } from './update.issue-types'
+import { followTicketKey, logTicketKeyReport } from './update.ticket-key'
 import { handleProfileTransition } from './update.profile-transition'
 import {
   groupByLockfileRoot,
@@ -92,6 +95,7 @@ import {
   type SelectedAgentInstructionsSummary
 } from '../installers/agent-topology'
 import type { AgentInstructionsPreview } from '../harness/agent-instructions'
+import { renderPlacedWorkflows, type PlacedWorkflowsReport } from '../ci/definitions'
 import { renderTechnicalStack } from '../renderers/technical-stack.renderer'
 import { readLivePackageIdentity } from '../utils/package-identity'
 import { legacyRenderSettings, readLiveRenderSettings, sameRenderSettings, type RenderSettings } from '../utils/live-render-settings'
@@ -517,7 +521,7 @@ export async function regenerateInTempDir(
   manifest: SaaSFoundryManifest,
   liveRoot = '.',
   renderSettings?: RenderSettings
-): Promise<{ tempDir: string; hashes: Record<string, string>; settings: RenderSettings }> {
+): Promise<{ tempDir: string; hashes: Record<string, string>; settings: RenderSettings; placedWorkflows: PlacedWorkflowsReport }> {
   // Template regeneration only applies to projects scaffolded by `sf new`.
   // Harness-only manifests carry a `modules` block too, but have no stack to regenerate.
   if (!isScaffoldManifest(manifest)) {
@@ -599,6 +603,10 @@ export async function regenerateInTempDir(
 
     await renderTechnicalStack({ targetDir: projectDir, config, ports, externalEffects: false })
 
+    // Where the checks run follows the placement the manifest records: the workflow is rendered the way `sf ci generate` renders it (#1419),
+    // so a project that chose a place for its checks is not offered the default workflow back as a template update.
+    const placedWorkflows = await renderPlacedWorkflows({ projectRoot: projectDir, manifest, liveRoot })
+
     // Re-run skills installer
     const apiPath = manifest.structure === 'monorepo' ? 'apps/api' : `apps/${manifest.projectName}-api`
     const webPath = manifest.structure === 'monorepo' ? 'apps/web' : `apps/${manifest.projectName}-web`
@@ -623,7 +631,7 @@ export async function regenerateInTempDir(
     // Compute hashes of the regenerated project
     const hashes = await computeFileHashes(projectDir)
 
-    return { tempDir, hashes, settings }
+    return { tempDir, hashes, settings, placedWorkflows }
   } catch (error) {
     await rm(tempDir, { recursive: true, force: true }).catch(() => {})
     throw error
@@ -1440,13 +1448,30 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
 
   let manifestSnapshot = await readManifestFileSafe(manifestPath)
   const manifestBytes = manifestSnapshot.bytes
-  let manifest: SaaSFoundryManifest = JSON.parse(manifestBytes.toString('utf8'))
+  let manifest = parseManifestText(manifestBytes.toString('utf8'))
   validateManifestProjectName(manifest.projectName, { technicalStack: isScaffoldManifest(manifest) })
   // Capability decisions and technical adoption must see the current schema
   // even when the on-disk manifest predates the migration registry. Keep the
   // original bytes for the transaction compare-and-swap, while building the
   // candidate manifest from this pure in-memory migration result.
   const migrationResult = runManifestMigrations(manifest)
+  // The board side of the migration that declares sf-spike (#1533), run once the manifest that declares it is written
+  const spikeType = spikeTypeReport(manifest, migrationResult.manifest, migrationResult.appliedMigrations)
+  // The migration does not run again once saved: an update that stops between the two says what is left on the board.
+  let spikeTypeOwed = false
+  const bringSpikeTypeToBoard = async (requestedModules: string[] = []): Promise<void> => {
+    if (!spikeType) return
+    await ensureSpikeTypeOnBoard(spikeType, {
+      interactive: !nonInteractive && process.stdin.isTTY === true,
+      onInterrupt: () => {
+        if (requestedModules.length > 0) console.log(chalk.yellow(`  Not added: ${requestedModules.join(', ')}. Run the same sf update command again to add them.\n`))
+      }
+    })
+    spikeTypeOwed = false
+  }
+  const manifestAsRead = manifest
+  // What the key of a Jira project changes beside the manifest (#1577), foreseen on a dry run and done once the manifest that declares it is written
+  const ticketKeyForeseen = dryRun ? await followTicketKey({ before: manifest, after: migrationResult.manifest, dryRun }) : undefined
   manifest = migrationResult.manifest
   let requestedProfileTransition: UpdateDryRunReport['profileTransition'] | undefined
   const recoveryPending =
@@ -1471,7 +1496,24 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
     if (extraModules.length > 0) {
       throw new Error(`--target-profile cannot be combined with other module additions (${extraModules.join(', ')}). Run a second sf update command for those modules.`)
     }
-    const transition = await handleProfileTransition({ opts, targetProfile, manifest, manifestPath, manifestBytes, cliVersion, conflictStrategy, recoveryPending })
+    const transition = await handleProfileTransition({
+      opts,
+      targetProfile,
+      manifest,
+      manifestPath,
+      manifestBytes,
+      cliVersion,
+      conflictStrategy,
+      recoveryPending,
+      spikeType,
+      ticketKey: ticketKeyForeseen
+    })
+    // The transition commits the migrated manifest itself, and a later update finds no migration left to run
+    if (transition.applied) {
+      const committed = parseManifestText((await readManifestFileSafe(manifestPath)).bytes.toString('utf8'))
+      await followTicketKey({ before: manifestAsRead, after: committed, dryRun: false })
+      await bringSpikeTypeToBoard()
+    }
     if (transition.handled) return
     requestedProfileTransition = transition.profileTransition
     if (transition.addHarness) prefill.selectedModules = [...new Set([...(prefill.selectedModules ?? []), 'harness'])]
@@ -1514,7 +1556,28 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
       }
       if (!dryRun) {
         await persistManifest()
+        spikeTypeOwed = spikeType !== undefined
       }
+    }
+
+    // Before anything that renders from the manifest, and on every update: one that was cut short here is finished by the next (#1577)
+    if (!dryRun) {
+      await followTicketKey({
+        before: manifestAsRead,
+        after: manifest,
+        dryRun,
+        // The lock of the manifest is held here, so the change goes through this update's own snapshot
+        mutate: async (change) => {
+          const current = manifest
+          const next = JSON.parse(JSON.stringify(current)) as SaaSFoundryManifest
+          await change(next)
+          manifest = next
+          await persistManifest().catch((error) => {
+            manifest = current
+            throw error
+          })
+        }
+      })
     }
 
     // The answer to the scan question, applied before the module migrations: the harness migration then reads the recorded choice, and
@@ -1578,6 +1641,16 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
         }
       : null
     if (languageBackfilled) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'language')
+    if (dryRunReport && spikeType) {
+      dryRunReport.spikeType = spikeType
+      if (spikeType.addedToManifest) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'workflow.issueTypes')
+    }
+    if (dryRunReport && ticketKeyForeseen) {
+      dryRunReport.ticketKey = ticketKeyForeseen
+      if (ticketKeyForeseen.fromUrl) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'workflow.ticketKey')
+      if (ticketKeyForeseen.urlRemoved) noteManifestWrite(dryRunReport, '.saasfoundry.json', 'workflow.projectUrl')
+      logTicketKeyReport(ticketKeyForeseen)
+    }
     if (dryRunReport) {
       const dependencyScan = await dependencyScanReport(manifest, prefill.selectedModules?.includes('harness') === true)
       if (dependencyScan) dryRunReport.dependencyScan = dependencyScan
@@ -1669,6 +1742,13 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
             if (conflictCount) console.log(chalk.yellow(`    ${conflictCount} conflict(s) — strategy: ${conflictStrategy}`))
             if (obsolete.length) console.log(chalk.yellow(`    ${obsolete.length} obsolete template file(s) to remove — unchanged since they were generated`))
             console.log()
+
+            // Where the checks run (#1419): what the placed workflow warns of, or why the placement was not rendered into it, before the developer is asked to apply it.
+            const workflowNotes = result.placedWorkflows
+            if (workflowNotes.lines.length > 0 && updates.some((update) => workflowNotes.paths.includes(update.path))) {
+              for (const line of workflowNotes.lines) console.log(chalk.yellow(`  ${line}`))
+              console.log()
+            }
 
             if (dryRunReport) {
               dryRunReport.templateUpdate = {
@@ -1816,6 +1896,7 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
 
     if (!dryRun && manifest.adoption?.refreshPending) {
       console.log(chalk.yellow('  The initial legacy template refresh still has unresolved changes. Resolve them and rerun sf update before adding modules.\n'))
+      await bringSpikeTypeToBoard()
       return
     }
 
@@ -1893,8 +1974,12 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
       }
     }
 
-    // ─── FLOW 2: Module addition ───
+    // Last of what every update does: the manifest, the skills and the instructions are written, so that nothing depends on GitHub's answer
     const availableModules = getAvailableModules(manifest)
+    if (!dryRun) await bringSpikeTypeToBoard(prefill.selectedModules?.filter((module) => availableModules.some(({ value }) => value === module)))
+    else if (spikeType) logSpikeTypeReport(spikeType)
+
+    // ─── FLOW 2: Module addition ───
     if (dryRunReport) dryRunReport.moduleAddition.available = availableModules.map((m) => m.value)
 
     // Guard against --add-modules re-requesting an already-installed module.
@@ -2391,6 +2476,9 @@ async function updateCommandInternal(opts: UpdateCommandOptions = {}) {
       console.log(chalk.blue('  While MAIL_CATCHER_URL is set in the API .env, emails go there instead of to MailerSend.'))
       console.log()
     }
+  } catch (error) {
+    if (spikeType && spikeTypeOwed) logSpikeTypeLeftUndone(spikeType)
+    throw error
   } finally {
     await manifestLock?.close()
   }

@@ -2,6 +2,7 @@ import { access, readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 
 import { BrowserFailureBridge, type BrowserCapability } from './browser'
+import { attachProductPhaseEvidence, describeEndDetail, describeProcessEnd, lockedPrismaClientVersion, prismaEngineFor, runtimeFacts, type ProductRuntimeFacts } from './crash-evidence'
 import { NPM_NETWORK_RETRY_ENV, withNpmNetworkRetry } from './npm-network'
 import { lifecycleProcessApi, type LifecycleProcessApi, type PrivatePostgres } from './postgres'
 import { validateApiHealth, validateWebDocument, waitForHttpProbe, type HttpProbeResult } from './probes'
@@ -59,6 +60,7 @@ export interface ProductPhaseResult {
   apiProcess: SupervisedProcessResult
   webProcess: SupervisedProcessResult
   browserFailureCount: number
+  runtime: ProductRuntimeFacts
 }
 
 export async function resolveProductLayout(projectRoot: string, manifest?: Record<string, unknown>): Promise<ProductLayout> {
@@ -99,8 +101,14 @@ export async function runProductPhase(options: ProductPhaseOptions): Promise<Pro
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1',
     ...NPM_NETWORK_RETRY_ENV
   }
+  const packageRoot = layout.topology === 'monorepo' ? options.projectRoot : layout.apiRoot
+  // Read from the lockfile before `npm ci`: its postinstall and `prisma generate` fix the engine type (#1422)
+  const prismaClient = await lockedPrismaClientVersion(packageRoot)
+  const engine = prismaEngineFor(prismaClient)
+  const runtime = runtimeFacts(prismaClient, engine.prismaEngine)
   const apiEnv: NodeJS.ProcessEnv = {
     ...common,
+    ...engine.env,
     DATABASE_URL: options.postgres.databaseUrl,
     DIRECT_URL: options.postgres.directUrl,
     PORT: String(apiPort),
@@ -127,7 +135,6 @@ export async function runProductPhase(options: ProductPhaseOptions): Promise<Pro
   const run = (label: string, executable: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv = common) =>
     processApi.run({ label, executable, args, cwd, env, deadline: options.deadline, signal: options.signal })
 
-  const packageRoot = layout.topology === 'monorepo' ? options.projectRoot : layout.apiRoot
   // A registry reset is retried; any other npm failure still fails the lane at once (#908)
   const npmCi = (label: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv) => withNpmNetworkRetry(() => run(label, 'npm', args, cwd, env))
   if (layout.topology === 'monorepo') {
@@ -242,12 +249,14 @@ export async function runProductPhase(options: ProductPhaseOptions): Promise<Pro
     }
   }
   if (primaryFailure !== undefined || cleanupFailures.length > 0) {
-    const processEvidence = [apiResult, webResult]
-      .filter((result): result is SupervisedProcessResult => result !== undefined)
-      .map((result) => `${result.label} (status=${String(result.status)}, signal=${String(result.signal)})\n${[result.stdout, result.stderr].filter(Boolean).join('\n').slice(-8_192)}`)
+    const processes = [apiResult, webResult].filter((result): result is SupervisedProcessResult => result !== undefined)
+    const processEvidence = processes
+      .map((result) => `${describeProcessEnd(result)}\n${[result.stdout, result.stderr].filter(Boolean).join('\n').slice(-8_192)}`)
       .filter((value) => value.trim().length > 0)
     const failures = [...(primaryFailure === undefined ? [] : [primaryFailure]), ...cleanupFailures, ...(processEvidence.length === 0 ? [] : [new Error(processEvidence.join('\n\n'))])]
-    throw failures.length === 1 ? failures[0] : new AggregateError(failures, `${options.phase} product runtime and teardown failed.`)
+    const failure = failures.length === 1 ? failures[0] : new AggregateError(failures, `${options.phase} product runtime and teardown failed.`)
+    // The caller keeps the full logs and the runtime as artifacts: the message above carries only their tail (#1422)
+    throw attachProductPhaseEvidence(failure, { phase: options.phase, runtime, processes })
   }
   return {
     phase: options.phase,
@@ -258,7 +267,8 @@ export async function runProductPhase(options: ProductPhaseOptions): Promise<Pro
     webProbe,
     apiProcess: apiResult!,
     webProcess: webResult!,
-    browserFailureCount: bridge.failures.length
+    browserFailureCount: bridge.failures.length,
+    runtime
   }
 }
 
@@ -283,7 +293,7 @@ async function whileRunning<T>(process: SupervisedProcessHandle, operation: Prom
   return Promise.race([
     operation,
     process.exited.then((result) => {
-      throw new Error(`${result.label} exited before its readiness probe completed (status=${String(result.status)}, signal=${String(result.signal)}).`)
+      throw new Error(`${result.label} exited before its readiness probe completed: it ${describeEndDetail(result)}`)
     })
   ])
 }
@@ -293,7 +303,7 @@ async function whileProcessesRunning<T>(processes: readonly SupervisedProcessHan
     operation,
     ...processes.map((process) =>
       process.exited.then((result) => {
-        throw new Error(`${result.label} exited during ${activity} (status=${String(result.status)}, signal=${String(result.signal)}).`)
+        throw new Error(`${result.label} exited during ${activity}: it ${describeEndDetail(result)}`)
       })
     )
   ])
@@ -316,7 +326,7 @@ async function assertStableAfterReadiness(processes: readonly SupervisedProcessH
       settled,
       ...processes.map((process) =>
         process.exited.then((result) => {
-          throw new Error(`${result.label} exited during the post-readiness stability window (status=${String(result.status)}, signal=${String(result.signal)}).`)
+          throw new Error(`${result.label} exited during the post-readiness stability window: it ${describeEndDetail(result)}`)
         })
       )
     ])

@@ -1,7 +1,8 @@
 # sf status
 
 Présentez l'état courant du projet SaaSFoundryAI et les préconditions du workflow : manifest, workflow, module SRS, Git, CLI qui répond, fichiers d'instructions des agents, routage, agents de palier,
-skills personnelles qui masquent celles du projet et, facultativement, CLI GitHub. Le rapport énonce des faits ; les règles pour le lire sont dans les instructions du projet.
+lignes de release, de milestone et de stream avec leurs pull requests ouvertes, skills personnelles qui masquent celles du projet et, facultativement, CLI GitHub. Le rapport énonce des faits ; les
+règles pour le lire sont dans les instructions du projet.
 
 ## Utilisation
 
@@ -25,13 +26,41 @@ sf status [--json] [--agent-friendly | --claude-friendly] [--check-gh] [--no-net
 
 Ce que déclare le manifest et la présence des outils nécessaires autour de lui.
 
-| Nom        | Vérification                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------- |
-| `manifest` | `.saasfoundry.json` existe à la racine du projet                                                        |
-| `workflow` | `workflow.tool` est défini et différent de `none`                                                       |
-| `srs`      | `tools.srs.enabled` est actif avec un `rootPage` configuré ; ignoré si le module SRS n'est pas installé |
-| `git`      | Le projet est un dépôt Git et son arbre de travail est propre                                           |
-| `gh`       | Le CLI GitHub est présent dans `$PATH` ; contrôlé uniquement avec `--check-gh`                          |
+| Nom                | Vérification                                                                                                                                                                                                                      |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `manifest`         | `.saasfoundry.json` existe à la racine du projet                                                                                                                                                                                  |
+| `workflow`         | `workflow.tool` est défini et différent de `none`, et son adaptateur déclare un contrat (voir ci-dessous)                                                                                                                         |
+| `jira-site`        | avec `workflow.tool: jira` seulement : aucune URL dans `workflow.projectUrl`, ni de ligne `Project URL` dans la section workflow des instructions (racine et applications). L'avertissement dit où il y en a une, jamais laquelle |
+| `jira-credentials` | avec `workflow.tool: jira` seulement : quelle source porte les identifiants Jira et, avec le réseau, si Jira les accepte (voir ci-dessous)                                                                                        |
+| `srs`              | `tools.srs.enabled` est actif avec un `rootPage` configuré ; ignoré si le module SRS n'est pas installé                                                                                                                           |
+| `git`              | Le projet est un dépôt Git et son arbre de travail est propre                                                                                                                                                                     |
+| `gh`               | Le CLI GitHub est présent dans `$PATH` ; contrôlé uniquement avec `--check-gh`                                                                                                                                                    |
+
+La précondition `workflow` lit l'adaptateur de l'outil de workflow comme du texte, et ne l'exécute jamais (le rapport est produit à chaque ouverture de session). Elle est en `fail` quand l'adaptateur
+de l'outil, dans le projet comme dans ce CLI, n'a pas de commande `capabilities`, ce qui est aujourd'hui le cas de `notion` et `linear` : les scripts du workflow refusent toute commande de ticket d'un
+tel projet, avec le code 2. Sa remédiation nomme les outils utilisables. Elle suit les scripts sans exécuter l'adaptateur : un adaptateur installé qui ne déclare aucun contrat et n'est pas
+l'adaptateur GitHub, ou qui déclare un contrat que les scripts ne savent pas lire (une autre version, une forme qu'ils refusent), est lui aussi en `fail`. Elle est en `warn` quand l'adaptateur GitHub
+du projet est antérieur au contrat (une copie gardée à côté de son fichier `.saasfoundry.new`) : les scripts continuent de fonctionner avec lui, comme ils ne le font que pour cet adaptateur, et le
+disent à chaque exécution, et `sf update` le rafraîchit. Un adaptateur qui a une commande `capabilities` et déclare quelque chose qui n'est pas un contrat n'est pas ce cas : les scripts le refusent,
+et le rapport aussi. Elle est aussi en `warn`, en nommant la commande, quand l'adaptateur déclare son contrat sans une commande du socle que seuls certains passages lisent : les commandes dont une
+garde la lit sont refusées et les autres fonctionnent. Elle est en `fail` quand la commande manquante est une de celles que tout passage de ticket lit (`update-status`, `status`, `get-labels`),
+puisqu'aucun ticket ne peut bouger, sans attendre qu'un board soit rattaché pour le dire. Quand le texte d'un adaptateur ne dit pas ce qu'il déclare (une réponse construite à l'exécution), le rapport
+reste `ok` et précise que la déclaration n'est connue qu'une fois l'adaptateur exécuté. Voir [le contrat d'adaptateur](/fr/workflow/github-integration#le-contrat-d-adaptateur).
+
+La précondition `jira-credentials` n'existe que sur un projet Jira. Elle interroge l'adaptateur livré avec ce CLI, jamais un script du projet, et dit quelle
+[source](/fr/skills/tool-skills#se-connecter) porte les identifiants : l'environnement, le trousseau du système, l'entrée de `sf tools add atlassian` ou le `.env`. Elle ne nomme jamais le compte, le
+site, l'e-mail ni le jeton, en texte comme en JSON.
+
+| Ce qu'elle trouve                                              | `--no-network` (début de session)                                                    | Avec le réseau (`sf status` seul)                      |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| Des identifiants utilisables                                   | `ok`, avec la source. On demande au trousseau s'il a l'élément, sans lire son secret | `whoami`, puis `verify` : `ok` si les deux réussissent |
+| Une entrée dont le mode n'est pas 0600                         | `fail`                                                                               | `fail`, et rien n'est envoyé                           |
+| Des identifiants inutilisables, un e-mail manquant par exemple | `fail`                                                                               | `fail`, et rien n'est envoyé                           |
+| Aucun identifiant, ou un adaptateur sans réponse claire        | `warn`                                                                               | `fail`, et rien n'est envoyé                           |
+| `whoami` ou `verify` ne réussit pas                            | pas essayé                                                                           | `fail`, avec le message ou les contrôles à corriger    |
+| Aucune réponse de Jira en 30 secondes pour les deux            | pas essayé                                                                           | `fail`                                                 |
+
+Sur un projet Jira, `sf status` seul appelle donc Jira à chaque fois, prend quelques secondes et sort avec `1` quand Jira est en panne. `--no-network` n'envoie rien.
 
 ### Instructions des agents
 
@@ -57,14 +86,19 @@ package installé, `cli: 1.1.0 (development checkout: /chemin/vers/SaaSFoundry @
 output » d'impératifs : ce qu'il faut faire d'un `fail`, d'un `warn` ou d'un `skip`, et la règle selon laquelle la langue de la conversation n'est pas le signal de la langue des artefacts, se lisent
 dans la section **Reading the project status** de la région générée d'`AGENTS.md`, là où se trouvent les autres règles.
 
-Deux préconditions lisent cet objet `cli`. Aucune n'exécute de processus.
+Une release candidate (`X.Y.Z-N`, publiée sous le dist-tag `next`) dit son canal npm sur cette ligne : `cli: 1.6.0-1 (package, next channel)`. Le canal se lit dans la seule version qui s'exécute, il
+est donc connu hors ligne : `--json` le porte sous `cli.release.channel` (`latest` ou `next`), de façon additive, pour un package publié. Un checkout de développement suit ses sources et n'a pas de
+canal. Avec le réseau, `cli.release.distTags` porte aussi les tags `latest` et `next` du registre npm public (`null` quand il n'a pas répondu en trois secondes environ).
 
-| Nom          | Vérification                                                                                                                                                                                                                                                                                                                                                                                                    | Remédiation                                                                                                                                                                                    |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cliVersion` | Le CLI n'est pas plus ancien que ce qui a écrit le projet en dernier : sa version est au moins le `version` du projet (le CLI qui l'a mis à jour en dernier), et la version du harness du projet ne dépasse pas celle que ce CLI installe. Les préversions se comparent comme le fait semver (`1.1.0-rc.1` est plus ancienne que `1.1.0`). Le détail nomme les deux numéros et le canal                         | `npm install -D saasfoundryai-cli@<version>` dans le projet (ou `npm install -g saasfoundryai-cli@latest`) ; pour un checkout de développement, le mettre à jour puis y lancer `npm run build` |
-| `cliBuild`   | Dans le dépôt du CLI SaaSFoundryAI uniquement : `dist/index.js` existe et est plus récent que chaque fichier de `src/` (tests exclus), car `bin/sf.js` exécute `dist/` et rien ne le reconstruit après un pull. Elle compare les dates de modification : un pull, un checkout ou une modification locale se voient, et un build commité ensuite ne déclenche pas de fausse alerte. Absente de tout autre projet | `npm run build`                                                                                                                                                                                |
+Trois préconditions lisent cet objet `cli`. Aucune n'exécute de processus.
 
-Les deux sont absentes quand l'appelant ne dit pas quel CLI s'exécute. Un CLI plus ancien que ces contrôles ne peut pas les rapporter, c'est pourquoi le hook de début de session ci-dessous cesse
+| Nom          | Vérification                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Remédiation                                                                                                                                                                                                                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cliVersion` | Le CLI n'est pas plus ancien que ce qui a écrit le projet en dernier : sa version est au moins le `version` du projet (le CLI qui l'a mis à jour en dernier), et la version du harness du projet ne dépasse pas celle que ce CLI installe. Les préversions se comparent comme le fait semver (`1.1.0-rc.1` est plus ancienne que `1.1.0`). Le détail nomme les deux numéros et le canal                                                                                                                                                                                                                                                                                                                 | `npm install -D saasfoundryai-cli@<version>` dans le projet (ou `npm install -g saasfoundryai-cli@latest`, ou `@next` quand une release candidate a mis le projet à jour en dernier) ; pour un checkout de développement, le mettre à jour puis y lancer `npm run build`            |
+| `cliRelease` | Le CLI est sur la dernière release du canal npm qu'il suit. Sur `next` (une release candidate), `warn` quand la release publique de cette version, ou une plus récente, est sortie (`latest` est au moins le `X.Y.Z` de la candidate), et `warn` quand une candidate plus récente est sortie. Sur `latest`, une release publique plus récente est `ok`, avec sa commande dans le détail. Les dist-tags viennent du seul registre npm public, pas du registre que le projet configure. Un registre qui ne répond pas donne un `skip`, jamais un `fail`. Absente avec `--no-network` (donc du rapport de début de session), pour un checkout de développement et pour une version qui n'est pas du semver | Quitter `next` avec `npm install -D saasfoundryai-cli@latest` (ou `-g`), ou passer à la candidate plus récente avec `@next`, puis lancer `sf update`. Installer est la décision du développeur : demandez d'abord. `next` reste sur la dernière candidate après la release publique |
+| `cliBuild`   | Dans le dépôt du CLI SaaSFoundryAI uniquement : `dist/index.js` existe et est plus récent que chaque fichier de `src/` (tests exclus), car `bin/sf.js` exécute `dist/` et rien ne le reconstruit après un pull. Elle compare les dates de modification : un pull, un checkout ou une modification locale se voient, et un build commité ensuite ne déclenche pas de fausse alerte. Absente de tout autre projet                                                                                                                                                                                                                                                                                         | `npm run build`                                                                                                                                                                                                                                                                     |
+
+Les trois sont absentes quand l'appelant ne dit pas quel CLI s'exécute. Un CLI plus ancien que ces contrôles ne peut pas les rapporter, c'est pourquoi le hook de début de session ci-dessous cesse
 d'exécuter un `sf` nu.
 
 ### Le hook de début de session
@@ -120,9 +154,15 @@ devient `delegation: declined (local, <date>; shared team default: allowed)`, et
 Sur les mêmes projets, une ligne `routing:` (et un objet `routing` dans `--json`) indique où en est le routage dans ce clone (voir
 [`sf agents routing`](./sf-agents.md#delegations-mesurees-et-routage-ajuste)). Elle commence par la grille et ce que le projet y remplace :
 `grid v1, 2 overrides (multi-file-feature → plan; tier build for claude-code)` donne la version de la grille que ce CLI livre, puis une entrée par type que `modules.harness.routing` envoie vers un
-autre palier et une par palier auquel il donne d'autres candidats (`grid v1, 0 overrides` quand le projet garde le routage livré). `--json` les porte dans l'objet `routing` sous `gridVersion` et
-`overrides` (`{ kinds: [{ kind, tier }], tiers: [{ tier, providers }] }`), à côté de `tierAgents` ([plus bas](#agents-de-palier)). La ligne continue avec les déplacements que l'ajustement a faits et
-que personne n'a encore promus, pour qu'une session sache que la route qu'elle obtient n'est pas celle livrée, par exemple
+autre palier et une par palier auquel il donne d'autres candidats (`grid v1, 0 overrides` quand le projet garde le routage livré). Un palier qui nomme un identifiant de modèle complet pour un agent de
+code dont les candidats livrés nomment une famille (Claude Code : `haiku`, `sonnet`, `opus`) est **fixé** à cette version, pas à la version que Claude Code résout pour la famille, et la ligne le dit :
+`tier plan for claude-code (pinned to claude-opus-5-5)`. Quand la version fixée est plus ancienne qu'une version que le catalogue de prix liste pour sa famille, la ligne dit aussi comment suivre de
+nouveau la famille, comme une information et non un avertissement :
+`tier plan for claude-code (pinned to claude-opus-5-5; claude-opus-5-6 is listed, to follow the family write opus in its place, then sf agents refresh --scope shared)`. Un projet qui voulait seulement
+un autre effort écrit l'alias avec cet effort, et le palier suit de nouveau la famille ; une fixation sur la version listée la plus récente, sur une version que personne ne liste ou sur l'unique
+version listée d'une famille ne dit rien. `--json` les porte dans l'objet `routing` sous `gridVersion` et `overrides` (`{ kinds: [{ kind, tier }], tiers: [{ tier, providers, pinned? }] }`, `pinned`
+valant `[{ provider, model, newer?, family? }]`), à côté de `tierAgents` ([plus bas](#agents-de-palier)). La ligne continue avec les déplacements que l'ajustement a faits et que personne n'a encore
+promus, pour qu'une session sache que la route qu'elle obtient n'est pas celle livrée, par exemple
 `routing: grid v1, 0 overrides; 1 local automatic adjustment not promoted (multi-file-feature → fix for claude-code, escalate on 2026-10-20; sf agents routing report, promote or reset)`. Elle nomme un
 type que l'ajustement a examiné et ne peut pas déplacer (`terminal-ci (claude-code) held: top-of-ladder since 2026-10-20`) et compte ceux qui attendent seulement des preuves. Elle dit aussi, pour
 chaque agent de code déclaré, si les hooks qui enregistrent chaque délégation sont en place **et peuvent s'exécuter** : `claude-code capture enforced` seulement quand le hook est déclaré et que le CLI
@@ -189,6 +229,32 @@ sortir en silence.
 Il ne fait que lire le journal : rien n'est écrit, et un journal absent ou illisible compte pour vide, si bien que le statut n'échoue jamais à cause de lui. Hors d'un dépôt Git il n'y a pas de
 journal.
 
+### Exécutions sans version
+
+Un palier qui nomme une famille (Claude Code : `opus`, `sonnet`, `haiku`) est mesuré par la version exacte que l'hôte dit avoir fait tourner. Une exécution pour laquelle l'hôte n'a déclaré aucune
+version (une transcription absente, un identifiant qui ne peut pas être converti, un ARN Amazon Bedrock) est gardée dans le registre et le rapport mais n'est comptée dans aucune fenêtre : le routage
+n'en apprend donc rien. `sf status` le dit quand cela arrive, en une ligne et seulement alors : la ligne `routing:` gagne
+`; claude-code: 2 of its 5 runs of the last 7 days carry no version, so nothing is learnt from them (sf agents routing report)` pour chaque agent de code qui a au moins une telle exécution parmi
+celles qu'un hook de l'hôte a enregistrées dans les 7 derniers jours (une exécution enregistrée à la main, et une remplacée par un arrêt plus tardif de son agent, sont laissées de côté). `--json`
+porte `routing.versionless` sous la forme `[{ provider, runs, unversioned }]`, absent quand chaque exécution récente nomme sa version. Un palier qui fixe un modèle n'est pas concerné : une exécution
+sans modèle se rabat sur lui. Comme pour les erreurs de capture, il ne fait que lire le registre, et un registre illisible ne dit rien.
+
+### Versions valorisées comme une autre version
+
+Une version que la table de prix de ce CLI ne liste pas (une version plus récente que le CLI) est valorisée, à la lecture du registre, comme la plus récente version listée de sa famille, et ce coût
+est une estimation (voir [Un prix estimé](./sf-agents.md#un-prix-estime-pour-une-version-que-la-table-ne-liste-pas)). `sf status` nomme une telle version, en une ligne et seulement alors : la ligne
+`routing:` gagne
+`; estimated prices: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet), 2 runs of the last 7 days (the price table of this CLI does not list it, so their cost is an estimate: sf agents routing report)`
+pour les versions qui ont une exécution enregistrée dans les 7 derniers jours (une exécution remplacée par un arrêt plus tardif de son agent est laissée de côté). `--json` porte
+`routing.estimatedPrices` sous la forme `[{ version, pricedAs, family, runs }]`, absent quand chaque exécution récente est valorisée pour sa propre version. Une version que le projet valorise lui-même
+dans `modules.harness.routing.adjust.prices` n'est pas concernée, ni une version d'une famille que la table ne liste pas, qui reste sans prix. Les prix et les surcharges de palier avec lesquels les
+coûts sont lus sont ceux que **la branche de travail commitée** déclare, exactement comme `sf agents routing report` les lit, et non le manifeste du worktree où `sf status` s'exécute : un prix que
+seul ce worktree déclare n'en est pas encore un, pour le statut comme pour le rapport. Une version dont le nom est clairement d'une autre famille que celle que son palier nomme (un `claude-opus-5-7`
+non listé sur un palier qui nomme `sonnet`, ce que le paramètre `model` de l'outil Agent peut provoquer) n'est pas estimée : la ligne gagne
+`; not estimated: claude-opus-5-7, 2 runs of the last 7 days on a tier of the sonnet family (it is of another family, so unpriced: declare its price in modules.harness.routing.adjust.prices; sf agents routing report)`,
+et `--json` porte `routing.notEstimatedPrices` sous la forme `[{ version, family, ofFamily, runs }]`, absent quand il n'y en a pas. Comme les autres, il ne fait que lire le registre, et un registre
+illisible ne dit rien.
+
 ### Agents de palier
 
 Les agents de délégation que [`sf agents refresh`](./sf-agents.md#agents-de-palier) écrit sous `.claude/agents/`, `.codex/agents/` et `.kimi-code/agents/` portent chacun un modèle et un effort (un
@@ -218,11 +284,17 @@ pipeline.
 Un pipeline ne compte que si `ci.jobs` liste au moins un job. Un `.molten/project.json` qui ne contient que le nom et l'icône du projet, ou un `ci.jobs` vide, ne déclare aucun pipeline : la ligne
 indique `local-ci: npm suite (.molten/project.json declares no CI job)` (`{ "runner": "npm", "reason": "no-ci-jobs" }` dans `--json`), et l'étape AI testing lance la suite npm.
 
-Avec le workflow GitHub Projects, une ligne `local-ci gate:` (`local-ci-gate:` dans le rapport pour agents, `localCiGate` dans `--json`) indique quels statuts de commit une pull request exige avant la
-revue et d'où vient cette liste : `workflow.localCi.requiredStatuses` (`2 statuses from workflow.localCi.requiredStatuses`), les jobs du pipeline Molten
-(`11 local-<job> statuses derived from .molten/project.json`), ou le statut que l'agent publie une fois la suite du projet verte (`AI testing / Local CI, published by ai-status…`).
+Quand le projet a un workflow et que son code est sur GitHub, quel que soit l'outil des tickets, une ligne `local-ci gate:` (`local-ci-gate:` dans le rapport pour agents, `localCiGate` dans `--json`)
+indique quels statuts de commit une pull request exige avant la revue et d'où vient cette liste : `workflow.localCi.requiredStatuses` (`2 statuses from workflow.localCi.requiredStatuses`), les jobs du
+pipeline Molten (`11 local-<job> statuses derived from .molten/project.json`), ou le statut que l'agent publie une fois la suite du projet verte (`AI testing / Local CI, published by ai-status…`).
 `{ "source": "manifest" | "manifest-none" | "molten" | "agent", "requiredStatuses": [...] }` dans `--json` ; une déclaration illisible s'affiche `unreadable (…)`. `sf workflow set-local-ci` enregistre
 la liste.
+
+La ligne suit l'endroit où la vérification « prête pour la revue » est placée (`ci.placement.prReady`, voir [`sf ci`](/fr/cli/sf-ci#placement)). Placée sur une machine qu'un exécuteur pilote, elle
+ajoute d'où les statuts sont publiés (`2 statuses from workflow.localCi.requiredStatuses, published from mac-mini (ci.placement.prReady: mac-mini)`) ; placée sur GitHub, ou sur un runner auto-hébergé,
+elle nomme à la place les vérifications obligatoires de la branche de base (`the required checks of the base branch on GitHub (ci.placement.prReady: github)`) ; et un placement que la porte ne peut
+pas utiliser montre les statuts locaux avec la raison. `--json` ajoute `prReadyGate`
+(`{ "resource", "mode": "statuses" | "forge", "via", "statuses", "overflow", "allowedProvenance", "recorded", "fallback" }`) à côté de `localCiGate`, qui garde sa forme.
 
 ### Contrôle des dépendances
 
@@ -261,6 +333,55 @@ Dans un projet où le harness installe un contrôle, la ligne dit aussi à qui e
 `--json` porte `choice` (`{ "scan", "decidedAt" }`) et `found` (`[{ "repository", "source": "workflow" | "declaration", "path", "check", "scanner" }]`). Avec des contrôles trouvés et aucun choix
 enregistré, la précondition `dependencyScan` est un `warn` dont la remédiation est de demander au développeur, puis de lancer `sf security scan keep` ou `sf security scan replace`. Elle ne lit que des
 fichiers locaux, donc elle tient avec `--no-network`, et elle disparaît une fois que le développeur a décidé, ainsi que dans un projet que le harness ne gère pas.
+
+### Lignes
+
+Dans un projet qui a une ligne en plus de sa branche de travail (une branche de release, de milestone ou de stream : voir [Trouver les lignes](/fr/guide/workflow-system#trouver-les-lignes)),
+`sf status` liste les lignes dans l'ordre où elles sortent : la ligne de release, la branche de travail, les lignes de milestone, puis les streams. Le rapport pour agents a une puce par ligne sous
+`## Lines`, le rapport humain les mêmes lignes sous `Lines`, et `--json` un objet `lines` :
+
+```text
+## Lines
+- release rc-1.6.0: milestone v1.6.0, due 2026-12-31; open PRs: #1450 (draft)
+- working develop: milestone v1.7.0, due 2027-01-31; 3 commits behind rc-1.6.0, 2 ahead; open PRs: #1452, #1453
+- milestone milestone/1.8.0: milestone v1.8.0, due 2027-02-28; not behind develop; open PRs: none
+- [warn] order-disagreement — The due dates order the open milestones 1.6.0, 1.8.0, 1.7.0, but their versions order them 1.6.0, 1.7.0, 1.8.0. The lines follow the due dates.
+  - remediation: Fix the due date of the milestone that is wrong on the forge (or its title, when the version is): …
+```
+
+Chaque ligne dit, dans cet ordre et seulement quand il y a quelque chose à dire :
+
+| Fait                 | Sens                                                                                                                                                                                                                                                     |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `milestone <titre>`  | Le milestone ouvert de la ligne avec son échéance (`no due date` s'il n'en a pas) ; pour la branche de travail, le milestone actif, ou `no active milestone` ; pour un stream, son libellé et les milestones qu'il possède                               |
+| `local only`         | La branche existe dans ce clone et pas sur `origin` (ou `origin only`) ; `branch not created yet` pour une branche de travail qui n'existe nulle part. Dit seulement quand elle n'est pas à la fois ici et sur `origin`                                  |
+| `3 commits behind X` | L'écart de la ligne avec la ligne qui la précède, par contenu : les commits de X dont le patch n'est pas sur la ligne, puis `, 2 ahead` pour ceux de la ligne. `not behind X` si rien ne manque ; `distance from X unknown` quand on ne peut pas le dire |
+| `open PRs: #1, #2`   | Les pull requests ouvertes dont la base est la branche de la ligne, la plus ancienne d'abord, `(draft)` quand elles le sont ; `none` ; `not read` quand la forge n'a pas été interrogée ou n'a pas répondu. Au-delà de cinq, on compte (`and 2 more`)    |
+
+**L'écart se mesure par contenu.** C'est le compte que fait `workflow-cli.sh content-behind`, avec la même primitive git (`git rev-list --left-right --count --cherry-pick --no-merges`), une fois pour
+chaque paire de lignes : un rebase donne à un commit un nouvel identifiant et un squash atterrit en un seul commit neuf, donc comparer les identifiants lirait du travail rebasé comme manquant. La
+ligne qui précède une ligne est celle au-dessus d'elle dans l'ordre ; un stream est hors du train de releases et se mesure à la branche de travail. Une ligne est lue comme `origin` l'a, à la date du
+dernier fetch, et comme ce clone l'a quand elle n'est qu'ici ; rien n'est récupéré, donc `--no-network` les compte tout de même. Une première ligne n'a pas d'écart, ni une branche qui n'existe nulle
+part, un historique que git ne sait pas lire, ou un clone superficiel, dont l'historique tronqué fausserait chaque compte : l'écart est alors `distance from X unknown`, et `null` dans `--json`.
+
+**Ce qu'il interroge.** Le résolveur une fois (les branches via git, les milestones via l'outil de tickets du projet : [`sf workflow line list`](./sf-workflow.md#trouver-les-lignes-line-list) donne le
+même rapport), et les pull requests ouvertes en un seul appel (`gh pr list --state open`, dix secondes au plus), seulement pour un projet dont le workflow est GitHub Projects et seulement quand il a
+des lignes. Une forge qui échoue, ne répond pas à temps ou répond autre chose laisse les pull requests `not read`, et une note sous les lignes dit pourquoi ; le statut n'échoue jamais pour cela.
+
+- **`--no-network`** n'interroge ni l'outil de tickets ni la forge. Les lignes sont déduites des noms de branches, dans l'ordre des versions, aucune n'est confirmée, chaque liste de pull requests dit
+  `not read`, et une note le dit. Les écarts sont toujours là : git est local. Le hook de début de session tourne avec `--no-network` : les pull requests se lisent quand vous lancez `sf status`
+  vous-même.
+- **Pas de ligne, pas de section.** Un projet dont la seule ligne est sa branche de travail n'a pas de section `Lines`, `lines` vaut `null` dans `--json`, et la forge n'est pas interrogée pour les
+  pull requests. Une branche qui correspond à un motif sans être une ligne (deux branches de release à la fois, un `milestone/next` égaré) est signalée par `sf workflow line list` ; elle ne crée pas
+  de section.
+- **Ce qui est dit.** Les erreurs (`[fail]`) et les avertissements (`[warn]`) du résolveur viennent après les lignes, chacun avec ce qu'il faut en faire, dont les avertissements d'ordre :
+  `order-disagreement` (les échéances et les versions ordonnent les milestones différemment) et `line-out-of-order` (une ligne du mauvais côté de la branche de travail). Les informations sont laissées
+  à `sf workflow line list`.
+- **Texte non fiable.** Une branche, un titre de milestone, un message et un titre de pull request sont écrits par celui qui les a poussés ou ouverts : les caractères de contrôle de chacun sont
+  remplacés par `?` et un nom est coupé à 80 caractères. Le rapport pour agents désigne une pull request par son numéro et n'en montre jamais le titre ; le rapport humain montre les deux.
+- **`--json`** porte `lines` : le rapport de `sf workflow line list --json` (voir [Trouver les lignes](/fr/guide/workflow-system#trouver-les-lignes)), dont `sources` gagne `pullRequests`
+  (`{ "source": "read" | "offline" | "unsupported" | "failed", "detail": string | null }`) et dont les lignes gagnent `pullRequests` (`[{ number, title, draft, url }]`, `null` quand elles n'ont pas
+  été lues). Une erreur qui empêche de lire les lignes s'affiche `{ "error": "…" }`, et le reste du statut continue.
 
 ### Skills personnelles
 

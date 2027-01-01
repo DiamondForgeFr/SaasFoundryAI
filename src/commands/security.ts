@@ -3,10 +3,18 @@ import { join } from 'node:path'
 import chalk from 'chalk'
 import { Command } from 'commander'
 
+import { readPushRepository } from '../ci/repo-context'
 import type { ExistingScan } from '../installers/dependency-scan-detection'
 import { assertRemovable, readScanChoice, scanGate } from '../installers/dependency-security-choice'
+import type { GithubRepository } from '../lines/protection'
 import { readManifestFileSafe, replaceManifestFileSafe } from '../manifest-file'
+import { parseManifestText } from '../manifest-text'
 import { acquireManifestMutationLock } from '../scaffold/technical-stack.transaction'
+import { classifyBlocker } from '../security/blocker/classify'
+import { CLASSIFY_VERSION, type ClassifyFailure } from '../security/blocker/contract'
+import { ghApiIn, type GhApi } from '../security/blocker/forge'
+import { describeAnswer } from '../security/blocker/render'
+import { clean } from '../security/blocker/text'
 import { declareNotices, declareProjectScan, MOLTEN_CHOICES, promptMoltenChoice, type MoltenChoice } from '../security/declare'
 import { applyScanChoice, askConfirm, clearChoice, confirmRemovals, describeChoiceResult, planScanChoice, scanLine } from '../security/scan-choice'
 import { describeDeclaration, harnessScanInstalled, type ScanChoiceKind } from '../security/scan-declaration'
@@ -14,6 +22,8 @@ import { collectDependencyScan } from '../status/collect'
 import { dependencyScanSummary } from '../status/render'
 import type { SaaSFoundryManifest } from '../types'
 import { fileExists } from '../utils'
+import { securityTicketCommand, type SecurityTicketOptions } from './security-ticket'
+import { securityUnblockListCommand, securityUnblockVerifyCommand, type SecurityUnblockOptions } from './security-unblock'
 
 const MANIFEST_FILE = '.saasfoundry.json'
 
@@ -56,7 +66,7 @@ export async function securityDeclareCommand(options: SecurityDeclareOptions = {
     const lock = dryRun ? undefined : await acquireManifestMutationLock(process.cwd())
     try {
       const snapshot = await readManifestFileSafe(MANIFEST_FILE)
-      const manifest = JSON.parse(snapshot.bytes.toString('utf8')) as SaaSFoundryManifest
+      const manifest = parseManifestText(snapshot.bytes.toString('utf8'))
       const mode = dryRun ? 'dry-run' : 'apply'
       const declaration = await declareProjectScan({
         projectRoot: '.',
@@ -110,7 +120,7 @@ export async function securityStatusCommand(options: SecurityStatusOptions = {})
   try {
     if (!(await fileExists(MANIFEST_FILE))) throw new Error(`No ${MANIFEST_FILE} found in the current directory: run this from the root of a SaaSFoundryAI project.`)
     const snapshot = await readManifestFileSafe(MANIFEST_FILE)
-    const manifest = JSON.parse(snapshot.bytes.toString('utf8')) as SaaSFoundryManifest
+    const manifest = parseManifestText(snapshot.bytes.toString('utf8'))
     const scan = await collectDependencyScan(process.cwd(), manifest)
     if (options.json) {
       process.stdout.write(`${JSON.stringify({ securityStatusVersion: 1, dependencyScan: scan }, null, 2)}\n`)
@@ -145,7 +155,7 @@ const jsonScan = (scan: ExistingScan) => ({ repository: scan.repository, source:
 async function readManifest(): Promise<{ snapshot: Awaited<ReturnType<typeof readManifestFileSafe>>; manifest: SaaSFoundryManifest }> {
   if (!(await fileExists(MANIFEST_FILE))) throw new Error(`No ${MANIFEST_FILE} found in the current directory: run this from the root of a SaaSFoundryAI project.`)
   const snapshot = await readManifestFileSafe(MANIFEST_FILE)
-  return { snapshot, manifest: JSON.parse(snapshot.bytes.toString('utf8')) as SaaSFoundryManifest }
+  return { snapshot, manifest: parseManifestText(snapshot.bytes.toString('utf8')) }
 }
 
 /** Write the manifest when it differs from what was read. Returns whether it was written. */
@@ -316,6 +326,60 @@ export async function securityScanStatusCommand(options: SecurityScanReadOptions
   }
 }
 
+export interface SecurityClassifyOptions {
+  /** The pull request, as the text of its number. */
+  pr?: string
+  /** The failing check, as the pull request shows it. */
+  check?: string
+  json?: boolean
+}
+
+/** What the command reads from outside the project: `gh`, and the repository `origin` names. The specs stand in for both. */
+export interface SecurityClassifyDeps {
+  gh?: GhApi
+  repository?: () => Promise<GithubRepository | null>
+}
+
+/**
+ * `sf security classify` (#1522, FR-WORKFLOW-09): is a failing check of a pull request the project's declared dependency scan, and if so which of the
+ * blocking advisories of its report are the pull request's own and which are shared. It reads the declaration in `.saasfoundry.json`, then the pull
+ * request, its check, the report in the artifact of the run and the diff, on the repository `origin` names. It writes nothing, anywhere.
+ *
+ * The answer is a versioned document (`securityClassifyVersion`, `contract.ts`); a shared blocker is a verdict (`shared`), never the default: whatever
+ * cannot be said safely is `not-classified`, with its reason, and the agent goes on as for an ordinary red check. The exit code is `0` for every answer,
+ * `not-classified` ones included, so that an agent reads the verdict and not the failure of a command; it is `1` only when the command cannot be used
+ * (no manifest, a pull request that is not a number, no check) (.claude/docs/exit-codes.md).
+ */
+export async function securityClassifyCommand(options: SecurityClassifyOptions = {}, deps: SecurityClassifyDeps = {}): Promise<void> {
+  try {
+    if (options.pr === undefined || !/^[1-9]\d{0,8}$/.test(options.pr.trim())) throw new Error('--pr takes the number of a pull request, for example --pr 123.')
+    const check = options.check?.trim() ?? ''
+    if (check === '' || check.length > 500) throw new Error('--check takes the name of a check, as the pull request shows it, for example --check "Dependency security / Dependency security".')
+    const { manifest } = await readManifest()
+    const answer = await classifyBlocker(
+      { scan: manifest.security?.scan, repository: await (deps.repository ?? (() => readPushRepository(process.cwd())))(), pullRequest: Number(options.pr.trim()), check },
+      { gh: deps.gh ?? ghApiIn(process.cwd()) }
+    )
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(answer, null, 2)}\n`)
+      return
+    }
+    for (const line of describeAnswer(answer)) console.log(line)
+  } catch (error) {
+    failClassify(error instanceof Error ? error.message : String(error), options.json)
+  }
+}
+
+/** The command cannot be used: exit `1`. With `--json` the failure is a document too, and it says which version of the answer it belongs to; its text is cleaned like every other one. */
+function failClassify(message: string, json: boolean | undefined): void {
+  const text = clean(message, 400)
+  if (json) {
+    const failure: ClassifyFailure = { securityClassifyVersion: CLASSIFY_VERSION, error: text }
+    process.stdout.write(`${JSON.stringify(failure)}\n`)
+  } else console.error(chalk.red(`Error: ${text}`))
+  process.exitCode = 1
+}
+
 /** Register `sf security`. */
 export function registerSecurityCommands(security: Command): void {
   security
@@ -364,4 +428,43 @@ export function registerSecurityCommands(security: Command): void {
     .description('Take the recorded scan choice back, so the developer is asked again on the next sf update. Installs and removes nothing')
     .option('--json', 'Output the result as JSON')
     .action((options: SecurityScanReadOptions) => securityScanClearCommand(options))
+  security
+    .command('classify')
+    .description(
+      "Say whether a failing check of a pull request is the declared dependency scan and, if so, which blocking advisories of its report are the pull request's own and which are shared (a shared blocker). Reads GitHub and writes nothing; exits 0 with a verdict, whatever it is"
+    )
+    .requiredOption('--pr <number>', 'The pull request whose check failed')
+    .requiredOption('--check <name>', 'The failing check, as the pull request shows it: "<workflow> / <job>", or the name of the job')
+    .option('--json', 'Output the versioned answer as JSON (securityClassifyVersion)')
+    .action((options: SecurityClassifyOptions) => securityClassifyCommand(options))
+  security
+    .command('ticket')
+    .description(
+      "File a shared blocker once: classify the failing check of a pull request and, for a shared blocker, add the advisories and the pull request to the open ticket that already lists them, or create one bug in the milestone being prepared. Writes tickets through the project's ticket tool; exits 0 with an answer, 2 when the tool cannot or a rule says no"
+    )
+    .requiredOption('--pr <number>', 'The pull request whose check failed')
+    .requiredOption('--check <name>', 'The failing check, as the pull request shows it: "<workflow> / <job>", or the name of the job')
+    .option('--dry-run', 'Say what would be created or changed, write nothing')
+    .option('--json', 'Output the versioned answer as JSON (securityTicketVersion)')
+    .action((options: SecurityTicketOptions) => securityTicketCommand(options))
+
+  const unblock = security
+    .command('unblock')
+    .description(
+      'Once the fix pull request of a shared blocker is ready: the merge message, then, after the merge, a new reading of each blocked pull request. Neither step merges, pushes or re-runs; each exits 0 with an answer, 2 when the ticket tool cannot or a rule says no'
+    )
+  const unblockOptions = (command: Command): Command =>
+    command
+      .requiredOption('--ticket <ticket>', 'The ticket of the shared blocker, as sf security ticket wrote it (its number, or its key on Jira)')
+      .requiredOption('--fix <number>', 'The pull request that fixes it')
+      .option('--json', 'Output the versioned answer as JSON (securityUnblockVersion)')
+  unblockOptions(unblock.command('list'))
+    .description(
+      'Before the merge: "merge #F, it unblocks #A, #B", said only when the fix is out of draft and green on its exact head; the other pull requests the ticket lists apart, with what each needs. Writes nothing'
+    )
+    .action((options: SecurityUnblockOptions) => securityUnblockListCommand(options))
+  unblockOptions(unblock.command('verify'))
+    .description('After the merge: read each blocked pull request with the runs proven to hold the fix, and record in the ticket the run that turned green or the advisory still blocking it')
+    .option('--dry-run', 'Say what would be recorded, write nothing')
+    .action((options: SecurityUnblockOptions) => securityUnblockVerifyCommand(options))
 }

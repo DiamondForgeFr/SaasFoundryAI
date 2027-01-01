@@ -53,10 +53,19 @@ const forbiddenFixtureArtifacts = [...files].filter(
 // These ceilings deliberately leave substantial room above the current package.
 // They catch an accidentally published project fixture or build tree while keeping
 // ordinary documentation and scaffold growth reviewable instead of brittle.
+// #1405 raised the unpacked ceiling from 24 to 28 MiB: the monorepo lock it ships (1.2 MB, about
+// 0.1 MB packed) took the package from 24.0 to 25.3 MB unpacked.
+// #1502 raised the entry ceiling from 2000 to 2200: each module of src/ ships two entries (its .js
+// and its .d.ts), and ordinary growth had brought the package to exactly 2000.
+// #1420 raised the unpacked ceiling from 28 to 32 MiB: `sf ci machine` and its pages in two languages took the
+// package to 28.1 MB unpacked, most of it (about 18 MB) the built documentation; 7.2 MB packed, under its own ceiling.
+// #1579 raised the unpacked ceiling from 32 to 36 MiB and the entry ceiling from 2200 to 2400: the Jira adapter, its
+// commands and their pages in two languages took the package to 33.6 MB unpacked and 2202 entries, by ordinary growth.
+// The packed ceiling goes from 8 to 9 MiB with them: 8.33 MB were packed, 0.6 % below it.
 const packageBudgets = {
-  size: 8 * 1024 * 1024,
-  unpackedSize: 24 * 1024 * 1024,
-  entryCount: 2000
+  size: 9 * 1024 * 1024,
+  unpackedSize: 36 * 1024 * 1024,
+  entryCount: 2400
 }
 const invalidReportFields = Object.keys(packageBudgets).filter((field) => !Number.isSafeInteger(packageReport?.[field]) || packageReport[field] < 0)
 const exceededBudgets = Object.entries(packageBudgets).filter(([field, maximum]) => Number.isSafeInteger(packageReport?.[field]) && packageReport[field] > maximum)

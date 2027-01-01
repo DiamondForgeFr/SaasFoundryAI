@@ -5,11 +5,24 @@ import { join } from 'path'
 import { createInterface } from 'readline'
 
 import { agentsWith, type HookProvider } from './agent-registry'
-import { costOfUsage, type ModelPrice, type PricedCost, type TokenUsage } from './model-prices'
+import {
+  costAtRead,
+  costOfUsage,
+  familyInTable,
+  getModelPriceCatalogue,
+  type ModelPrice,
+  type PriceEstimate,
+  type PriceRefusal,
+  type PricedCost,
+  type PriceTable,
+  type TokenUsage
+} from './model-prices'
+import { isFamilyAlias, mapReportedModel } from './model-versions'
 import { resolveGitCommonDir } from './git-agent-scope'
-import { ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingProvider, type TaskKind } from './routing-grid'
+import { resolveTierCandidate, ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingOverrides, type RoutingProvider, type TaskKind } from './routing-grid'
 import { CHECKS, OUTCOMES, SECRET_LIKE, type ExecutionActualOutcomeCode } from '../execution/calibration'
 import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
+import { isTicketRef, showTicket, type TicketRef } from '../workflow/ticket-key'
 
 /**
  * The delegation ledger (#1035, FR-AEX-014): one append-only JSONL file that records what every routed
@@ -44,9 +57,48 @@ const LOCK_FILE = 'delegations.lock'
  * latest stop the delegation counts for nothing: only the final stop's verdict reaches the routing.
  */
 export const INTERIM_STOP_REF = 'interim-stop'
+/** The evidence ref of an interim stop the host's task list showed: some of the agent's own background work was still running. */
+export const BACKGROUND_WORK_REF = 'background-work-running'
+/** The evidence ref of an interim stop whose message carried a verdict all the same: a fact, never the outcome. */
+export const interimVerdictRef = (verdict: 'pass' | 'fail'): string => `interim-verdict-${verdict}`
+
+/**
+ * The evidence ref of a `fail` a shared blocker caused (#1524), `shared-blocker:<ticket>`, written only when the claim held against what this clone filed
+ * (`shared-blockers.ts`). The run is censored, never a failure; a claim that did not hold is `shared-blocker-unverified:<ticket>:<why>` and stays a failure.
+ */
+export const SHARED_BLOCKER_REF = 'shared-blocker:'
+const UNVERIFIED_BLOCKER_REF = 'shared-blocker-unverified:'
+
+/**
+ * A `pass` or `fail` hand-back sent while background work the agent launched still ran (#1449): a monitor left armed
+ * on `molten ci run` kept such an agent alive for hours after its hand-back, and the session had to stop it by hand.
+ * The capture can tell only where the host lists its running tasks in the stop payload (Claude Code); a host that does
+ * not (Codex) never shows one. `sf agents routing report` counts them, so the leftover is not silent.
+ */
+export const isLeftoverHandBack = (run: Pick<DelegationRunRecord, 'evidenceRefs'>): boolean =>
+  run.evidenceRefs.includes(BACKGROUND_WORK_REF) && (run.evidenceRefs.includes(interimVerdictRef('pass')) || run.evidenceRefs.includes(interimVerdictRef('fail')))
+/**
+ * The evidence ref of a run whose host reported no usable version (#1517): it said none, or an id that cannot be mapped to an Anthropic one (an
+ * ARN names an inference profile, not a model). The run keeps the model of its tier next to it and counts in no version's window. The ref is an
+ * ordinary evidence reference, not a new field: the format of a line is the same, and a line written before it reads as it always did.
+ */
+export const VERSION_UNKNOWN_REF = 'version-unknown'
+
+/**
+ * Whether a run says which version ran. A model that is a family alias names no version (it is what a tier asked for, not what ran), and neither
+ * does a run that carries the ref. A run with no model at all is not asserted to be unknown here: a reader may still fall back to the model of the
+ * tier it ran on, as it always did for a tier that pins one.
+ */
+export const reportsNoVersion = (run: Pick<DelegationRunRecord, 'candidate' | 'evidenceRefs'>): boolean =>
+  run.evidenceRefs.includes(VERSION_UNKNOWN_REF) || (run.candidate.model !== null && isFamilyAlias(run.candidate.model))
 const LOCK_WAIT_MS = 5_000
 /** A lock older than this is broken even when its pid looks alive (the pid may have been reused). */
 const LOCK_HARD_STALE_MS = 10 * 60_000
+/**
+ * A lock is created empty and its holder writes its token a moment later. One that is still empty after this was left by a holder killed between the two,
+ * so it is broken at once instead of after the long wait a held lock gets (its pid is unknown, so the hard limit above was all that could free it).
+ */
+const LOCK_EMPTY_STALE_MS = 5_000
 
 /** Who recorded a run: a host whose capture hook the harness installs (its profile declares `capabilities.hooks`), or the session by hand. */
 export type LedgerHost = HookProvider | 'manual'
@@ -100,7 +152,7 @@ export interface DelegationRunRecord {
   retryOf: string | null
   /** The route record the delegate echoed: where the task kind, the ticket and the trial flag come from. */
   route: string | null
-  ticket: number | null
+  ticket: TicketRef | null
   /** Null when no route says what the delegate was doing: the run is kept, but censored. */
   taskKind: TaskKind | null
   complexity: Complexity | null
@@ -126,7 +178,7 @@ export interface DelegationSignalRecord {
   id: string
   at: string
   /** A run by id, or the runs of a ticket (optionally of one task kind) that were done by then. */
-  target: { run: string } | { ticket: number; taskKind: TaskKind | null }
+  target: { run: string } | { ticket: TicketRef; taskKind: TaskKind | null }
   signal: OutcomeSignal
   note: string | null
 }
@@ -142,7 +194,7 @@ export interface DelegationRouteRecord {
   provider: RoutingProvider
   tier: string
   trial: boolean
-  ticket: number | null
+  ticket: TicketRef | null
   complexity: Complexity | null
   nature: Nature | null
   retryOf: string | null
@@ -167,7 +219,7 @@ export interface TicketStatusRecord {
   type: 'status'
   id: string
   at: string
-  ticket: number
+  ticket: TicketRef
   status: string
 }
 
@@ -183,9 +235,29 @@ export class LedgerValidationError extends Error {
 }
 
 export class LedgerLockTimeout extends Error {
-  constructor() {
-    super('The delegation ledger is locked by another process (delegations.lock). Retry in a moment.')
+  constructor(message = 'The delegation ledger is locked by another process (delegations.lock). Retry in a moment.') {
+    super(message)
     this.name = 'LedgerLockTimeout'
+  }
+}
+
+/**
+ * What stands where a lock file should be, when it is not a file: a directory, a link (whatever it points to), a pipe. Waiting cannot free it and nothing
+ * here may remove it (a folder may hold somebody's files, and a link is never followed), so the writer is told at once what it is and what to do. It is a
+ * `LedgerLockTimeout` all the same: a caller that spools a line when the lock stays taken (the delegation ledger) keeps doing so, only without waiting
+ * for nothing.
+ */
+export class LedgerLockNotAFile extends LedgerLockTimeout {
+  /** The name of the lock, and what stands in its place (`a directory`, `a link`, `something that is not a file`). */
+  readonly lock: string
+  readonly found: string
+  constructor(lock: string, found: string) {
+    super(
+      `The lock ${lock} is not a lock file: it is ${found}. Nothing can take the lock while it stands there. Remove it from the private folder of this clone (in its Git directory), then run the command again.`
+    )
+    this.name = 'LedgerLockNotAFile'
+    this.lock = lock
+    this.found = found
   }
 }
 
@@ -264,7 +336,7 @@ export function assertRunRecord(value: unknown): asserts value is DelegationRunR
   for (const key of ['continues', 'route'] as const)
     if (value[key] !== null && value[key] !== undefined && !(typeof value[key] === 'string' && ID.test(value[key]))) issues.push(`${key} must be null or an id`)
   if (value.retryOf !== null && value.retryOf !== undefined && !(typeof value.retryOf === 'string' && ID.test(value.retryOf))) issues.push('retryOf must be null or an id')
-  if (value.ticket !== null && !(typeof value.ticket === 'number' && Number.isSafeInteger(value.ticket) && value.ticket > 0)) issues.push('ticket must be null or a positive integer')
+  if (value.ticket !== null && !isTicketRef(value.ticket)) issues.push('ticket must be null, a positive integer or a ticket key')
   if (value.taskKind !== null && !isTaskKind(value.taskKind)) issues.push(`taskKind must be null or one of ${TASK_KINDS.join(', ')}`)
   if (value.complexity !== null && !isOneOf(COMPLEXITIES, value.complexity)) issues.push(`complexity must be null or one of ${COMPLEXITIES.join(', ')}`)
   if (value.nature !== null && !isOneOf(NATURES, value.nature)) issues.push(`nature must be null or one of ${NATURES.join(', ')}`)
@@ -309,7 +381,7 @@ export function assertSignalRecord(value: unknown): asserts value is DelegationS
   if (!object(target)) issues.push('target must be { run } or { ticket, taskKind }')
   else if ('run' in target) {
     if (Object.keys(target).length !== 1 || typeof target.run !== 'string' || !ID.test(target.run)) issues.push('target.run must be a run id')
-  } else if (Object.keys(target).some((key) => key !== 'ticket' && key !== 'taskKind') || !(typeof target.ticket === 'number' && Number.isSafeInteger(target.ticket) && target.ticket > 0)) {
+  } else if (Object.keys(target).some((key) => key !== 'ticket' && key !== 'taskKind') || !isTicketRef(target.ticket)) {
     issues.push('target must be { run } or { ticket, taskKind }')
   } else if (target.taskKind !== null && !isTaskKind(target.taskKind)) issues.push('target.taskKind must be null or a task kind')
   if (issues.length) throw new LedgerValidationError(issues)
@@ -328,7 +400,7 @@ export function assertRouteRecord(value: unknown): asserts value is DelegationRo
   if (!isProvider(value.provider)) issues.push(`provider must be a routed coding agent (${ROUTING_PROVIDERS.join(', ')})`)
   if (typeof value.tier !== 'string' || !TIER.test(value.tier)) issues.push('tier must be a lowercase identifier')
   if (typeof value.trial !== 'boolean') issues.push('trial must be a boolean')
-  if (value.ticket !== null && !(typeof value.ticket === 'number' && Number.isSafeInteger(value.ticket) && value.ticket > 0)) issues.push('ticket must be null or a positive integer')
+  if (value.ticket !== null && !isTicketRef(value.ticket)) issues.push('ticket must be null, a positive integer or a ticket key')
   if (value.complexity !== null && !isOneOf(COMPLEXITIES, value.complexity)) issues.push(`complexity must be null or one of ${COMPLEXITIES.join(', ')}`)
   if (value.nature !== null && !isOneOf(NATURES, value.nature)) issues.push(`nature must be null or one of ${NATURES.join(', ')}`)
   if (value.retryOf !== null && !(typeof value.retryOf === 'string' && ID.test(value.retryOf))) issues.push('retryOf must be null or an id')
@@ -359,7 +431,7 @@ export function assertStatusRecord(value: unknown): asserts value is TicketStatu
   if (value.v !== LEDGER_VERSION || value.type !== 'status') issues.push(`a status is { v: ${LEDGER_VERSION}, type: 'status' }`)
   if (typeof value.id !== 'string' || !ID.test(value.id)) issues.push('id must be 20 hex characters')
   if (!iso(value.at)) issues.push('at must be an ISO-8601 UTC time with milliseconds')
-  if (!(typeof value.ticket === 'number' && Number.isSafeInteger(value.ticket) && value.ticket > 0)) issues.push('ticket must be a positive integer')
+  if (!isTicketRef(value.ticket)) issues.push('ticket must be a positive integer or a ticket key')
   if (!(typeof value.status === 'string' && /^[a-z][a-z -]{0,40}$/.test(value.status))) issues.push('status must be a lowercase status name')
   if (issues.length) throw new LedgerValidationError(issues)
 }
@@ -374,7 +446,7 @@ export interface RunInput {
   continues?: string | null
   retryOf?: string | null
   route?: string | null
-  ticket?: number | null
+  ticket?: TicketRef | null
   taskKind?: string | null
   complexity?: string | null
   nature?: string | null
@@ -466,7 +538,7 @@ export function buildRouteRecord(input: {
   provider: RoutingProvider
   tier: string
   trial: boolean
-  ticket?: number | null
+  ticket?: TicketRef | null
   complexity?: string | null
   nature?: string | null
   retryOf?: string | null
@@ -513,7 +585,7 @@ export function buildDetailRecord(
   return record
 }
 
-export function buildStatusRecord(input: { ticket: number; status: string; at?: string }, now: () => Date = () => new Date()): TicketStatusRecord {
+export function buildStatusRecord(input: { ticket: TicketRef; status: string; at?: string }, now: () => Date = () => new Date()): TicketStatusRecord {
   const record: TicketStatusRecord = { v: LEDGER_VERSION, type: 'status', id: newId(), at: input.at ?? now().toISOString(), ticket: input.ticket, status: input.status.trim().toLowerCase() }
   assertStatusRecord(record)
   return record
@@ -535,10 +607,32 @@ export interface LedgerRun extends DelegationRunRecord {
    * wrote `SF-DELEGATION: pending`. The delegation has no verdict until a final stop: censored, an earlier verdict included.
    */
   interim: boolean
+  /**
+   * What a claim of a shared blocker did to the outcome of this delegation (#1524), on its last stop only: `excused`, it has no verdict because of one;
+   * `unverified`, its failure names one that did not hold. `null` when none did either.
+   */
+  blockerClaim: 'excused' | 'unverified' | null
   /** The outcome the rates use: the agent's latest verdict, and a success the session reworked, a Human Testing defect or a retry on a higher tier is a failure. */
   effectiveOutcome: ExecutionActualOutcomeCode
-  /** What a rate counts for this run: the cost of every segment of the agent (null when one has none), the active time of all of them. */
+  /**
+   * What a rate counts for this run: the cost of every segment of the agent (null when one has none), the active time of all of them. Folded, it is
+   * the cost the lines recorded; `repriceLedger` reads it again from the tokens at the price of today (#1518), which is what every report and decision uses.
+   */
   countedCost: PricedCost | null
+  /** The cost the lines recorded for every segment of the agent (null when one has none): what is kept in the ledger, never edited. */
+  recordedCost: PricedCost | null
+  /** The cost of this stop alone, read at the price of today (the cost its line recorded while the ledger is only folded). */
+  readCost: PricedCost | null
+  /**
+   * The versions `countedCost` is an estimate for (#1518): a version the price table does not list, priced as the newest listed version of its family.
+   * Empty when every segment is priced for its own version, which is the case of a cost the lines recorded.
+   */
+  estimates: PriceEstimate[]
+  /**
+   * The versions left unpriced on purpose (#1518): not listed, and plainly of another family than the one their tier names, so no estimate was made for
+   * them. Empty when none is, and in a ledger that is only folded.
+   */
+  notEstimated: PriceRefusal[]
   countedDurationMs: number | null
   /** No usable outcome, no route to say what it was, or superseded: kept and reported, never counted as a success or a failure. */
   censored: boolean
@@ -608,6 +702,28 @@ function sumCosts(costs: (PricedCost | null)[]): PricedCost | null {
   return { amount: exactCostEvidence(total, 'USD', 8).amount, currency: 'USD' }
 }
 
+/** The ticket of the blocker a failure was put on, when the claim did not hold. */
+const refusedBlocker = (run: LedgerRun): string | undefined => run.evidenceRefs.find((ref) => ref.startsWith(UNVERIFIED_BLOCKER_REF))?.split(':')[1]
+
+/**
+ * The stop whose verdict a delegation is judged on: the latest one that gave one. A failure put on a blocker the claim did not hold for is left out once a
+ * later stop of the same agent is excused on that same blocker (#1524): the claim was early, not false. A success, and any other failure, stands.
+ */
+function latestVerdict(stops: readonly LedgerRun[]): { verdict: LedgerRun | undefined; claim: LedgerRun['blockerClaim'] } {
+  const excused = new Set<string>()
+  let verdict: LedgerRun | undefined
+  for (const stop of [...stops].reverse()) {
+    const refused = refusedBlocker(stop)
+    if (stop.outcome !== 'outcome-unknown' && (refused === undefined || !excused.has(refused))) {
+      verdict = stop
+      break
+    }
+    for (const ref of stop.evidenceRefs) if (ref.startsWith(SHARED_BLOCKER_REF)) excused.add(ref.slice(SHARED_BLOCKER_REF.length))
+  }
+  if (verdict) return { verdict, claim: verdict.outcome !== 'success' && refusedBlocker(verdict) !== undefined ? 'unverified' : null }
+  return { verdict, claim: excused.size > 0 ? 'excused' : null }
+}
+
 const byTime = (left: { at: string; id: string }, right: { at: string; id: string }): number => (left.at < right.at ? -1 : left.at > right.at ? 1 : left.id.localeCompare(right.id))
 const FAILED_TOOL_STATUS = new Set(['failed', 'error', 'timeout', 'timed_out'])
 const CANCELLED_TOOL_STATUS = new Set(['killed', 'cancelled', 'canceled'])
@@ -634,8 +750,13 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
     superseded: false,
     chainSegments: 1,
     interim: record.evidenceRefs.includes(INTERIM_STOP_REF),
+    blockerClaim: null,
     effectiveOutcome: record.outcome,
     countedCost: record.cost,
+    recordedCost: record.cost,
+    readCost: record.cost,
+    estimates: [],
+    notEstimated: [],
     countedDurationMs: record.durationMs,
     censored: false,
     decisive: false
@@ -656,13 +777,23 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
 
   // What the host's tool result adds goes to the first segment, whichever line arrived first.
   for (const detail of [...details.values()].sort(byTime)) {
-    const first = chains.get(`${detail.host}:${detail.agentId}`)?.[0]
-    if (!first) continue
+    const chain = chains.get(`${detail.host}:${detail.agentId}`)
+    const first = chain?.[0]
+    if (!chain || !first) continue
     if (detail.durationMs !== null) {
       first.durationMs = detail.durationMs
       first.countedDurationMs = detail.durationMs
     }
-    if (detail.model && !first.candidate.model) first.candidate = { ...first.candidate, model: detail.model }
+    // The version the tool result reports fills a stop that has none (#1517): no model, the alias of its tier, or a model the host reported
+    // unreadably. A stop that already names a version keeps it, as before: what the transcript says it ran is not overridden.
+    const reported = detail.model ? mapReportedModel(detail.model) : null
+    if (reported && !isFamilyAlias(reported)) {
+      for (const segment of chain) {
+        if (segment.candidate.model && !reportsNoVersion(segment)) continue
+        segment.candidate = { ...segment.candidate, model: reported }
+        segment.evidenceRefs = segment.evidenceRefs.filter((ref) => ref !== VERSION_UNKNOWN_REF)
+      }
+    }
     if (detail.status && first.outcome === 'outcome-unknown') {
       if (FAILED_TOOL_STATUS.has(detail.status)) first.outcome = 'execution-failed'
       else if (CANCELLED_TOOL_STATUS.has(detail.status)) first.outcome = 'cancelled'
@@ -670,24 +801,29 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
     }
   }
 
+  for (const run of runs) if (!run.agentId && !run.interim) run.blockerClaim = latestVerdict([run]).claim
+
   const finals = new Map<string, LedgerRun>()
   for (const chain of chains.values()) {
     const last = chain[chain.length - 1]
     for (const run of chain) finals.set(run.id, last)
     last.chainSegments = chain.length
+    const { verdict, claim } = latestVerdict(chain)
+    if (!last.interim) last.blockerClaim = claim
     if (chain.length === 1) continue
     for (const run of chain.slice(0, -1)) run.superseded = true
     // The agent's latest verdict is its outcome, and its cost is every segment's. An agent whose latest stop is interim
     // is still working (#1241): no verdict counts until its final stop, not even one an earlier stop gave.
-    last.effectiveOutcome = last.interim ? 'outcome-unknown' : ([...chain].reverse().find((run) => run.outcome !== 'outcome-unknown')?.outcome ?? last.outcome)
+    last.effectiveOutcome = last.interim ? 'outcome-unknown' : (verdict?.outcome ?? 'outcome-unknown')
     last.countedCost = sumCosts(chain.map((run) => run.cost))
+    last.recordedCost = last.countedCost
     const spans = chain.flatMap((run) => (run.durationMs === null ? [] : [run.durationMs]))
     last.countedDurationMs = spans.length ? spans.reduce((sum, span) => sum + span, 0) : null
   }
   const final = (run: LedgerRun): LedgerRun => finals.get(run.id) ?? run
 
   // A signal reaches the agent's final segment: by id, or the latest run of each kind of a ticket that was done by then.
-  const byTicket = new Map<number, LedgerRun[]>()
+  const byTicket = new Map<TicketRef, LedgerRun[]>()
   for (const run of runs) {
     if (run.ticket === null || run.taskKind === null || run.superseded) continue
     const list = byTicket.get(run.ticket)
@@ -725,6 +861,11 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
     const retried = run.escalated || run.signals.length > 0
     if (run.interim) run.effectiveOutcome = 'outcome-unknown'
     run.effectiveOutcome = run.effectiveOutcome === 'success' && retried ? 'validation-failed' : run.effectiveOutcome
+    // A run excused by a shared blocker (#1524) is censored, until the session says its own work did not hold (a mark, or a retry)
+    if (retried && run.blockerClaim === 'excused') {
+      run.effectiveOutcome = 'validation-failed'
+      run.blockerClaim = null
+    }
     run.censored = run.taskKind === null || run.superseded || !RATED_OUTCOMES.includes(run.effectiveOutcome)
     run.decisive = !run.censored && run.host !== 'manual'
   }
@@ -733,6 +874,121 @@ export function foldLedger(entries: readonly LedgerEntry[], skipped = 0): Ledger
   for (const run of runs) if (run.route) consumed.set(run.route, run.id)
   const routes: LedgerRoute[] = [...routeRecords.values()].sort(byTime).map((route) => ({ ...route, consumedBy: consumed.get(route.id) ?? null }))
   return { runs, routes, statuses: [...statuses.values()].sort(byTime), skipped, unmatchedSignals }
+}
+
+// --- the cost, read again at the price of today (#1518) --------------------------------------------------
+
+/**
+ * What the cost of a ledger is read with: the project's own prices (`routing.adjust.prices`), the routing overrides that say which family a tier
+ * names (the alias of a tier is how a version nobody lists gets its family), and the price table, which is the shipped catalogue unless a spec stands in
+ * for another release of the CLI.
+ */
+export interface ReadPricing {
+  prices?: Record<string, ModelPrice>
+  shared?: RoutingOverrides
+  table?: PriceTable
+}
+
+const sameEstimate = (left: PriceEstimate, right: PriceEstimate): boolean => left.model === right.model && left.pricedAs === right.pricedAs
+export const distinctEstimates = (estimates: readonly PriceEstimate[]): PriceEstimate[] =>
+  estimates.filter((estimate, index) => estimates.findIndex((other) => sameEstimate(other, estimate)) === index)
+export const distinctRefusals = (refusals: readonly PriceRefusal[]): PriceRefusal[] =>
+  refusals.filter((refusal, index) => refusals.findIndex((other) => other.model === refusal.model && other.family === refusal.family) === index)
+
+const noTokens = (tokens: TokenUsage): boolean => tokens.input === 0 && tokens.output === 0 && tokens.cacheRead === 0 && tokens.cacheWrite === 0
+
+/**
+ * Whether a stop's token counts are known to be whole, which is what a cost read from them needs. A recorded cost proves it, and so does a complete
+ * metering. A **missing duration** is no reason to doubt the tokens (#1518): the stop of a host that measured no time still has its counts. A line
+ * keeps no flag for it, but a count that was not given is stored as 0, so a stop whose input and output are both above zero had both given.
+ */
+const tokensKnownComplete = (run: Pick<DelegationRunRecord, 'metering' | 'tokens'>): boolean => run.metering === 'complete' || (run.tokens !== null && run.tokens.input > 0 && run.tokens.output > 0)
+
+/** What a stop is worth when read at the price of today: its cost, and whether that cost is an estimate, or an estimate was refused. */
+export interface RunCostRead {
+  cost: PricedCost | null
+  estimate: PriceEstimate | null
+  refusal: PriceRefusal | null
+}
+
+type ReadableRun = Pick<DelegationRunRecord, 'tokens' | 'candidate' | 'evidenceRefs' | 'cost' | 'metering'>
+
+/**
+ * The cost of one stop read from its tokens (`repriceLedger` applies it to every stop): `family` is the one its tier names, or undefined. Every rule
+ * of the reading is here, so that the report, `sf status` and the line `sf agents outcome record` prints say the same thing about a run.
+ */
+function readRunCostIn(run: ReadableRun, pricing: ReadPricing, table: PriceTable, family: string | undefined): RunCostRead {
+  const recorded = { cost: run.cost, estimate: null, refusal: null }
+  const model = run.candidate.model
+  if (!run.tokens || model === null || reportsNoVersion(run) || mapReportedModel(model) !== model) return recorded
+  if (run.cost === null && !tokensKnownComplete(run)) return recorded
+  const read = costAtRead(model, run.tokens, { overrides: pricing.prices, family, table })
+  if (read.refusal) return run.cost === null ? { ...recorded, refusal: read.refusal } : recorded
+  if (!read.found || read.partial || read.cost === null || (read.estimate && (run.cost !== null || noTokens(run.tokens)))) return recorded
+  return { cost: read.cost, estimate: read.estimate ?? null, refusal: null }
+}
+
+/** The cost one stop is read at, with the family its tier names taken from the routing the pricing carries. */
+export function readRunCost(run: ReadableRun & Pick<DelegationRunRecord, 'tier' | 'provider'>, pricing: ReadPricing = {}): RunCostRead {
+  const table = pricing.table ?? getModelPriceCatalogue().models
+  return readRunCostIn(run, pricing, table, familyInTable(table, resolveTierCandidate(run.tier, run.provider, pricing.shared)?.model))
+}
+
+/**
+ * The ledger with every cost **read again from its tokens at the price of today** (#1518, DS-AEX-015): a price the table corrects, a version it lists
+ * later, a price the project declares, all reach the lines already written, which are never edited (`recordedCost` keeps what they say, for audit).
+ *
+ * A line is priced again only when its tokens are known to be complete (a recorded cost proves it, and so does a complete metering with none, which
+ * says the model had no price then; a stop that measured no duration is no less complete, see `tokensKnownComplete`) and it names the version it
+ * ran. Then, for each stop:
+ *
+ * - **a price exists for the exact version** (the project's, then the table's): the cost is the tokens at that price. For the lines the table has not
+ *   changed this is the very amount they recorded;
+ * - **none does, and the line recorded a cost**: that cost stands. A price the project declared and later removed does not turn a priced run unpriced,
+ *   and an estimate never replaces a cost that was recorded;
+ * - **none does, and the line has none**: the version is an **estimate** when the family of its tier, or the table's, lists a version
+ *   (`readPrice`): the newest listed one of the family. Without a family it stays unpriced, as it always was; so it does when its name is plainly
+ *   of another family the table lists (`notEstimated`: an Opus a Sonnet tier ran is no Sonnet) and when the stop has no token at all (an estimate
+ *   is no priced run at 0.00);
+ * - **the price has a long-prompt rate**: it needs the usage of each call, which the ledger does not keep, so the recorded cost, if any, stands.
+ *
+ * A run with no version (the host reported none, an ARN, a family alias) is never priced from a guess. A resumed agent's cost is the sum over its
+ * stops, and it is an estimate when one of them is. The state returned is a copy: the one given is left as it was.
+ */
+export function repriceLedger(state: LedgerState, pricing: ReadPricing = {}): LedgerState {
+  const table = pricing.table ?? getModelPriceCatalogue().models
+  const tierFamilies = new Map<string, string | undefined>()
+  const familyOfRun = (run: LedgerRun): string | undefined => {
+    const key = `${run.provider}\u0000${run.tier}`
+    if (!tierFamilies.has(key)) tierFamilies.set(key, familyInTable(table, resolveTierCandidate(run.tier, run.provider, pricing.shared)?.model))
+    return tierFamilies.get(key)
+  }
+  const runs = state.runs.map((run) => ({ ...run }))
+  const own = new Map(runs.map((run) => [run.id, readRunCostIn(run, pricing, table, familyOfRun(run))]))
+  for (const run of runs) {
+    const read = own.get(run.id)!
+    run.countedCost = read.cost
+    run.readCost = read.cost
+    run.estimates = read.estimate ? [read.estimate] : []
+    run.notEstimated = read.refusal ? [read.refusal] : []
+  }
+  // The stops of one agent are one piece of work: the last one carries the sum of what every stop cost, and the estimates among them.
+  const chains = new Map<string, LedgerRun[]>()
+  for (const run of runs) {
+    if (!run.agentId) continue
+    const key = `${run.host}:${run.agentId}`
+    const chain = chains.get(key)
+    if (chain) chain.push(run)
+    else chains.set(key, [run])
+  }
+  for (const chain of chains.values()) {
+    const last = chain.length > 1 ? chain.find((run) => !run.superseded) : undefined
+    if (!last) continue
+    last.countedCost = sumCosts(chain.map((run) => own.get(run.id)!.cost))
+    last.estimates = distinctEstimates(chain.flatMap((run) => (own.get(run.id)!.estimate ? [own.get(run.id)!.estimate!] : [])))
+    last.notEstimated = distinctRefusals(chain.flatMap((run) => (own.get(run.id)!.refusal ? [own.get(run.id)!.refusal!] : [])))
+  }
+  return { ...state, runs }
 }
 
 // --- the file ---------------------------------------------------------------------------------------
@@ -770,12 +1026,31 @@ function alive(pid: number): boolean {
   }
 }
 
-/** A lock is broken only when its holder is gone: a dead pid, or a hold so old the pid must have been reused. */
+/**
+ * What stands at the place of a lock, when it is not a regular file: `undefined` for a file (or nothing), else what it is, as a phrase for the message.
+ * Judged without following a link: a lock behind a link is not a lock, whatever the link points to.
+ */
+async function notALockFile(path: string): Promise<string | undefined> {
+  const info = await lstat(path).catch(() => undefined)
+  if (!info || info.isFile()) return undefined
+  if (info.isSymbolicLink()) return 'a link'
+  if (info.isDirectory()) return 'a directory'
+  return 'something that is not a file'
+}
+
+/**
+ * A lock is broken only when its holder is gone: a dead pid, a hold so old the pid must have been reused, or a lock its holder never wrote a token in (it was
+ * killed between the creation of the file and the write). What is not a regular file is never judged: it is neither read (a pipe would block the read) nor
+ * removed.
+ */
 async function lockIsStale(path: string): Promise<boolean> {
+  if ((await notALockFile(path)) !== undefined) return false
   const [content, info] = await Promise.all([readFile(path, 'utf8').catch(() => undefined), stat(path).catch(() => undefined)])
   if (content === undefined || !info) return false
+  const age = Date.now() - info.mtimeMs
+  if (age > LOCK_HARD_STALE_MS) return true
+  if (content === '') return age > LOCK_EMPTY_STALE_MS
   const pid = Number(content.split(':')[0])
-  if (Date.now() - info.mtimeMs > LOCK_HARD_STALE_MS) return true
   return Number.isInteger(pid) && pid > 0 && !alive(pid)
 }
 
@@ -807,9 +1082,11 @@ async function breakStaleLock(path: string): Promise<void> {
  * Run `action` holding an exclusive lock file in the clone-private directory. The ledger and the local
  * routing layer each take their own lock (`name`), so appending a run never waits for an adjustment to
  * be written. The lock names its holder (`pid:token`): a lock is broken only when that pid is gone (or the
- * hold is so old the pid must have been reused), and a holder releases only the lock that still carries its
- * own token, so a late release never frees somebody else's lock. A writer that cannot get the lock in
- * `waitMs` gets a `LedgerLockTimeout`.
+ * hold is so old the pid must have been reused, or the lock was left empty by a holder killed before it wrote
+ * its token), and a holder releases only the lock that still carries its own token, so a late release never
+ * frees somebody else's lock. A writer that cannot get the lock in `waitMs` gets a `LedgerLockTimeout`; one
+ * that finds something that is not a file at the place of the lock (a directory, a link) gets, at once, a
+ * `LedgerLockNotAFile` (a `LedgerLockTimeout` that says what to do).
  */
 export async function withLock<T>(dir: string, action: () => Promise<T>, name = LOCK_FILE, waitMs = LOCK_WAIT_MS): Promise<T> {
   await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -827,6 +1104,9 @@ export async function withLock<T>(dir: string, action: () => Promise<T>, name = 
       break
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      // a directory or a link at the place of the lock never frees by waiting: say so now instead of at the end of the wait, with a message no retry fixes
+      const found = await notALockFile(path)
+      if (found !== undefined) throw new LedgerLockNotAFile(name, found)
       if (await lockIsStale(path)) {
         await breakStaleLock(path)
         continue
@@ -918,10 +1198,14 @@ async function snapshot(dir: string): Promise<{ entries: LedgerEntry[]; skipped:
   return { entries: [...entries, ...spool.filter((entry) => entry.type === 'run' || !inFile.has(keyOf(entry)))], skipped }
 }
 
-/** The folded history of the ledger in `dir`; an absent ledger is an empty one. */
-export async function readLedger(dir: string): Promise<LedgerState> {
+/**
+ * The folded history of the ledger in `dir`; an absent ledger is an empty one. With `pricing`, every cost is read from the tokens at the price of
+ * today (`repriceLedger`, #1518); without it the costs are the ones the lines recorded, which is what a reader that needs no cost asks for.
+ */
+export async function readLedger(dir: string, pricing?: ReadPricing): Promise<LedgerState> {
   const { entries, skipped } = await snapshot(dir)
-  return foldLedger(entries, skipped)
+  const state = foldLedger(entries, skipped)
+  return pricing ? repriceLedger(state, pricing) : state
 }
 
 async function appendLines(file: string, entries: readonly LedgerEntry[]): Promise<void> {
@@ -1096,7 +1380,9 @@ function describeUnmatched(record: DelegationSignalRecord, state: LedgerState): 
   if ('run' in record.target) return `No delegation run ${record.target.run} in the ledger.`
   const ticket = record.target.ticket
   const known = state.runs.filter((run) => run.ticket === ticket).length
-  return known ? `No run of ticket #${ticket}${record.target.taskKind ? ` for ${record.target.taskKind}` : ''} was recorded before now.` : `No delegation run is recorded for ticket #${ticket}.`
+  return known
+    ? `No run of ticket ${showTicket(ticket)}${record.target.taskKind ? ` for ${record.target.taskKind}` : ''} was recorded before now.`
+    : `No delegation run is recorded for ticket ${showTicket(ticket)}.`
 }
 
 // --- cheap lookups for a capture: no fold of the whole ledger ---------------------------------------

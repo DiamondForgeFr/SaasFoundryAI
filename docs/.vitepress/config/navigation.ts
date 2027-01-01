@@ -252,7 +252,7 @@ const createSidebar = (locale: DocumentationLocale, translatedRoutes: readonly s
     ]),
     [prefixPath(locale, '/cli/')]: group(
       groups.cli,
-      ['new', 'update', 'resume', 'status', 'security', 'agents', 'docs', 'modules', 'skill', 'srs', 'feedback', 'tools', 'workflow', 'uninstall'].map((command) =>
+      ['new', 'update', 'resume', 'status', 'security', 'agents', 'docs', 'modules', 'skill', 'srs', 'feedback', 'tools', 'workflow', 'worktree', 'ci', 'uninstall'].map((command) =>
         page(`sf ${command}`, `/cli/sf-${command}`)
       )
     ),
@@ -340,7 +340,7 @@ export const createThemeConfig = (locale: DocumentationLocale, translatedRoutes:
         ]
       },
       {
-        text: 'v1.5.0',
+        text: 'v1.6.0',
         items: [
           { text: nav.changelog, link: documentationLink(locale, '/changelog', translatedRoutes) },
           { text: labels[locale].pages.troubleshooting, link: documentationLink(locale, '/troubleshooting', translatedRoutes) },

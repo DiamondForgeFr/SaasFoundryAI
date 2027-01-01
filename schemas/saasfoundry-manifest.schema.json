@@ -236,6 +236,18 @@
                   "description": "What the guard does with a shell line that is not one plain command (a chain, a substitution, a loop, an inline script, a file written through a heredoc). refuse: deny it and name the split to make. warn: let the host's own permission flow go on and say the same to the agent. off: do not look at the shape of a line. Omission means refuse."
                 }
               }
+            },
+            "tests": {
+              "type": "object",
+              "description": "How the full test runs of delegated agents share the machine. Written only by sf ci queue limit. Omission means 1.",
+              "properties": {
+                "maxConcurrentFullRuns": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16,
+                  "description": "How many full runs (sf ci queue run) may go at once in this clone, across its worktrees and hosts. Omission means 1."
+                }
+              }
             }
           }
         },
@@ -302,6 +314,9 @@
     },
     "security": {
       "$ref": "#/definitions/securityConfig"
+    },
+    "ci": {
+      "$ref": "#/definitions/ciConfig"
     }
   },
   "definitions": {
@@ -432,6 +447,45 @@
         "releaseBranch": {
           "type": "string"
         },
+        "ticketKey": {
+          "type": ["object", "null"],
+          "description": "How a ticket is written (#1575): `number` (`#12`, a GitHub issue) or `key` (`PROJ-12`, one project key per repository, as Jira numbers its issues). Absent means number style, so a manifest written before it keeps validating and needs no migration. `key` requires `projectKey` and cannot be used with the tool `github-projects`.",
+          "required": ["style"],
+          "additionalProperties": false,
+          "properties": {
+            "style": { "type": "string", "enum": ["number", "key"] },
+            "projectKey": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]+$" }
+          },
+          "if": { "properties": { "style": { "const": "key" } } },
+          "then": { "required": ["style", "projectKey"] }
+        },
+        "jira": {
+          "$ref": "#/definitions/jiraMapping"
+        },
+        "lines": {
+          "type": "object",
+          "description": "The stable settings of lines (#1432): how a line is kept current and how a milestone lands, never the lines themselves (each line branch carries its own copy of the manifest, so a transient line recorded here would make the copies diverge). Every key is optional and absence means the default, so a manifest written before them keeps validating and needs no migration.",
+          "additionalProperties": false,
+          "properties": {
+            "sync": {
+              "type": "string",
+              "enum": ["rebase", "merge"],
+              "description": "How a line is updated on the line before it. Absent means rebase."
+            },
+            "land": {
+              "type": "string",
+              "enum": ["merge", "rebase"],
+              "description": "How a milestone line lands on the working branch: a merge commit after a final rebase (merge), or a rebase for a fully linear history (rebase). Absent means merge. A ticket pull request into a line keeps the project's merge method."
+            },
+            "streams": {
+              "type": "array",
+              "description": "The work streams of the project. Absent means none. A stream name is unique in the list, which this schema cannot say: `sf workflow validate` reports a repeated one.",
+              "items": {
+                "$ref": "#/definitions/lineStream"
+              }
+            }
+          }
+        },
         "requireCodeReview": {
           "type": "boolean"
         },
@@ -449,6 +503,16 @@
             },
             "release": {
               "type": "string"
+            },
+            "milestone": {
+              "type": "string",
+              "pattern": "^[^{}\\s]*\\{version\\}[^{}\\s]*$",
+              "description": "Milestone line branch pattern: exactly one {version}, no other placeholder and no space. Absent means milestone/{version}. A release line stays release (rc-{version})."
+            },
+            "stream": {
+              "type": "string",
+              "pattern": "^[^{}\\s]*\\{name\\}[^{}\\s]*$",
+              "description": "Stream line branch pattern: exactly one {name} (the name of a workflow.lines.streams entry), no other placeholder and no space. Absent means stream/{name}."
             }
           }
         },
@@ -510,6 +574,81 @@
         }
       }
     },
+    "jiraMapping": {
+      "type": "object",
+      "description": "Which Jira status and issue type stand for each logical one (#1577). Ids decide; a name is for the reader and no code compares it. Optional and additive, so it needs no migration. `sf workflow validate` reports what this schema cannot say: a status of workflow.statuses with no entry or an entry for none, two statuses on one id, sf-epic, sf-spike or subtaskType on the id of another type, two spellings of one type (its case is ignored), and a block beside a tool other than jira.",
+      "required": ["statuses", "types", "subtaskType"],
+      "additionalProperties": false,
+      "properties": {
+        "statuses": {
+          "type": "object",
+          "description": "One entry for each status of workflow.statuses, under its name.",
+          "propertyNames": { "$ref": "#/definitions/jiraLabel" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["id"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "$ref": "#/definitions/jiraId" },
+              "name": { "$ref": "#/definitions/jiraLabel" }
+            }
+          }
+        },
+        "types": {
+          "type": "object",
+          "description": "One entry for each type of workflow.issueTypes. The four required ones aside, a type with no entry cannot be created in Jira.",
+          "required": ["sf-epic", "sf-story", "sf-task", "sf-issue"],
+          "propertyNames": { "$ref": "#/definitions/jiraLabel" },
+          "additionalProperties": { "$ref": "#/definitions/jiraTypeEntry" }
+        },
+        "subtaskType": { "$ref": "#/definitions/jiraTypeEntry" }
+      }
+    },
+    "jiraTypeEntry": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/definitions/jiraId" }
+      }
+    },
+    "jiraId": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$"
+    },
+    "jiraLabel": {
+      "type": "string",
+      "description": "A name with no control character, and nothing that looks like a URL, a site (a dot, then a word of letters: the name Node.js is refused too), an email or an Atlassian token (ATATT, in any case).",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^(?![\\s\\S]*(://|@|[^ .]\\.[A-Za-z]{2,}(?![A-Za-z0-9])|[Aa][Tt][Aa][Tt][Tt]))[^\\u0000-\\u001f\\u007f-\\u009f\\u200b\\u200e\\u200f\\u202a-\\u202e\\u2060\\u2066-\\u2069\\ufeff]+$"
+    },
+    "lineStream": {
+      "type": "object",
+      "required": ["name", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$",
+          "description": "The slug of the stream, the {name} of its branch: lower-case letters and digits, joined by one '.', '_' or '-', so it is safe in a ref and in a label."
+        },
+        "label": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "The label that the tickets of the stream carry in the ticket tool, such as 'stream:skylode': base-branch matches a ticket to its stream by it."
+        },
+        "milestones": {
+          "type": "array",
+          "description": "The titles of the forge milestones the stream owns, as the forge spells them (a stream milestone is a free title, such as 'Skylode 1').",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
     "workflowIssueType": {
       "type": "object",
       "required": ["name"],
@@ -556,6 +695,282 @@
         },
         "choice": {
           "$ref": "#/definitions/dependencyScanChoice"
+        }
+      }
+    },
+    "ciConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The project's CI resources, what each kind of work needs of them, where each kind runs, and where the local CI may overflow. Optional: a manifest without it behaves as before (the agent's tests and the pull-request-ready check on this computer, the nightly and release builds on GitHub, nothing overflows). sf update records that default through migration 005 (declare-ci-placement), and the CLI still reads its absence as the same default.",
+      "properties": {
+        "resources": {
+          "$ref": "#/definitions/ciResources"
+        },
+        "needs": {
+          "$ref": "#/definitions/ciNeeds"
+        },
+        "policy": {
+          "$ref": "#/definitions/ciPolicy"
+        },
+        "placement": {
+          "$ref": "#/definitions/ciPlacement"
+        },
+        "overflow": {
+          "$ref": "#/definitions/ciOverflow"
+        }
+      }
+    },
+    "ciResources": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where the project's CI can run: GitHub, this computer, and the machines the developer lends. github and local are always resources; their keys only record what is known about them. A machine is named and never located: no address, host name, user, key or token is recorded here.",
+      "properties": {
+        "github": {
+          "$ref": "#/definitions/ciGithubResource"
+        },
+        "local": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "This computer, whichever one drives the ticket. Nothing is recorded about it, since in a team it differs per developer."
+        },
+        "machines": {
+          "type": "array",
+          "description": "The machines the developer lends to the CI. Two machines never share a label, with or without regard to case: the CLI checks it, a schema cannot.",
+          "items": {
+            "$ref": "#/definitions/ciMachine"
+          }
+        }
+      }
+    },
+    "ciGithubResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "GitHub as a resource: the repository's own runners. The visibility of the repository is read from GitHub, never recorded.",
+      "properties": {
+        "plan": {
+          "type": "string",
+          "enum": ["free", "pro", "team", "enterprise"],
+          "description": "The GitHub plan of the repository's owner. Absent means not stated."
+        },
+        "trusted": {
+          "type": "boolean",
+          "description": "Whether the project keeps the secrets of its jobs (signing certificates, keys) in GitHub's encrypted secrets, so that a job that uses secrets may run on GitHub's runners. Absent means false: such a job goes only where a resource is trusted."
+        }
+      }
+    },
+    "ciNeeds": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What each kind of work needs of the resource it runs on, so that the hard constraints of a placement can keep it where it may run. Absent means no kind needs anything. The schema cannot say that a need is met by a declared resource: the CLI checks it (sf ci placement, sf workflow validate).",
+      "properties": {
+        "agentTests": { "$ref": "#/definitions/ciKindNeeds" },
+        "prReady": { "$ref": "#/definitions/ciKindNeeds" },
+        "nightly": { "$ref": "#/definitions/ciKindNeeds" },
+        "release": { "$ref": "#/definitions/ciKindNeeds" }
+      }
+    },
+    "ciKindNeeds": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What one kind of work needs. Every key is optional: absence means no need of that kind.",
+      "properties": {
+        "secrets": {
+          "type": "boolean",
+          "description": "The job uses secrets (signing certificates, keys): it runs only on a resource where they may go (this computer, a trusted machine, or GitHub when ci.resources.github.trusted is true)."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["linux", "macos", "windows"],
+          "description": "The job runs only on this platform."
+        },
+        "arch": {
+          "type": "string",
+          "enum": ["x64", "arm64"],
+          "description": "The job runs only on this architecture."
+        }
+      }
+    },
+    "ciMachineLabel": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^(?![0-9]+$)[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$",
+      "not": { "pattern": "^([Gg][Ii][Tt][Hh][Uu][Bb]|[Ll][Oo][Cc][Aa][Ll])$" },
+      "description": "Which machine, never where: at most 32 letters and digits joined by one underscore or hyphen, never only digits. It has no dot, so a host name or an address cannot be one. github and local are reserved, in any case."
+    },
+    "ciMachine": {
+      "type": "object",
+      "required": ["label", "platform", "trusted"],
+      "additionalProperties": false,
+      "description": "A machine the developer lends to the CI. It holds a label, a platform, a trust flag and a commitment, and never an address or credentials: how to reach the machine stays on the developer's computer (SSH configuration, the executor's own configuration).",
+      "properties": {
+        "label": {
+          "$ref": "#/definitions/ciMachineLabel"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["linux", "macos", "windows"]
+        },
+        "arch": {
+          "type": "string",
+          "enum": ["x64", "arm64"]
+        },
+        "trusted": {
+          "type": "boolean",
+          "description": "Whether secrets (signing certificates, keys) may go to this machine."
+        },
+        "commitment": {
+          "$ref": "#/definitions/ciCommitment"
+        },
+        "via": {
+          "type": "string",
+          "enum": ["executor", "runner"],
+          "description": "How the machine is driven. executor (the default when absent): an executor such as MoltenTerm drives it over SSH and publishes the local-<job> commit statuses of the jobs that ran there. runner: the machine is registered as a self-hosted runner of the repository, so its verdicts are the forge's own checks. The pull-request-ready gate reads the first as local statuses and the second as the forge's required checks."
+        }
+      }
+    },
+    "ciCommitment": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What the owner of a machine lends to the CI. Every key is optional: absence means no limit of that kind.",
+      "properties": {
+        "maxCores": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The most cores the CI may use."
+        },
+        "maxMemoryGb": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The most memory, in gigabytes."
+        },
+        "maxDiskGb": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The most disk, in gigabytes."
+        },
+        "windows": {
+          "type": "array",
+          "minItems": 1,
+          "description": "When the CI may run on the machine, in its local time (or in timezone when it is given). Absent means at any time. A window belongs to the day it opens.",
+          "items": {
+            "$ref": "#/definitions/ciWindow"
+          }
+        },
+        "timezone": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z]+(/[A-Za-z0-9_+-]+){0,2}$",
+          "description": "The IANA time zone the windows are written in, such as Europe/Paris or UTC. Absent means the clock of the machine itself. The schema holds the shape of the name, and the CLI checks that the zone exists."
+        },
+        "lowPriority": {
+          "type": "boolean",
+          "description": "Run the CI at low priority, so that the owner's own work comes first."
+        },
+        "maxLoadPerCore": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 16,
+          "description": "The one-minute load average per logical core above which no job starts. Absent means the load does not stop a job."
+        },
+        "protect": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The sites the machine serves and the CI must not slow down, each named by a label with its response-time threshold. The URL or host name of a site resolves to the machine, so it never enters the manifest: it stays on the developer's computer, keyed by the same label.",
+          "items": {
+            "$ref": "#/definitions/ciProtectedSite"
+          }
+        },
+        "whenBusy": {
+          "type": "string",
+          "enum": ["wait", "next"],
+          "description": "What an executor does with a job when this machine is busy. wait (the default when absent): the job waits for this machine. next: the job goes to the next resource that sf ci placement --json lists for its kind (kinds[].allowed), never to another one, and the executor says so in its journal. Only an executor reads it: a machine registered as a self-hosted runner is queued by GitHub, so the CLI reports the key there and ignores it."
+        }
+      }
+    },
+    "ciProtectedSite": {
+      "type": "object",
+      "required": ["label", "maxResponseMs"],
+      "additionalProperties": false,
+      "description": "A site that the machine also serves and that the CI must not slow down. It holds a label and a threshold, never a URL or a host name. Two sites of one machine never have the same label, in any case (the CLI checks it).",
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^(?![0-9]+$)[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$",
+          "description": "Which site, never where: at most 32 letters and digits joined by one underscore or hyphen, never only digits. It has no dot, so a host name or an address cannot be one."
+        },
+        "maxResponseMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 60000,
+          "description": "The response time of the site, in milliseconds, past which it is slowed down and the CI gives way."
+        }
+      }
+    },
+    "ciWindow": {
+      "type": "object",
+      "required": ["days", "from", "to"],
+      "additionalProperties": false,
+      "description": "A time window, in the local time of the machine (or the timezone of its commitment). to before from crosses midnight; from and to are never the same (the CLI checks it). A window belongs to the day it opens: fri 20:00-07:00 covers Friday from 20:00 and Saturday until 07:00. from is inside the window and to is not.",
+      "properties": {
+        "days": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }
+        },
+        "from": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "HH:MM, 24 hours." },
+        "to": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "HH:MM, 24 hours." }
+      }
+    },
+    "ciResourceId": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^(?![0-9]+$)[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$",
+      "description": "github, local, or the label of a machine that ci.resources.machines declares. The shape is checked here, and that the machine is declared by the CLI: a schema cannot say that a value names an entry of another list."
+    },
+    "ciPolicy": {
+      "type": "object",
+      "required": ["mode"],
+      "additionalProperties": false,
+      "description": "How the placement was chosen. fixed puts every kind of work on one resource, whatever the visibility of the repository. auto, where the placement follows the repository and the machines, comes with a later release and is refused by the CLI.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["fixed", "auto"]
+        },
+        "resource": {
+          "$ref": "#/definitions/ciResourceId"
+        }
+      }
+    },
+    "ciPlacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "For each kind of work, the resource it runs on. A kind that is missing runs where it ran before the placement existed: agentTests and prReady on local, nightly and release on github.",
+      "properties": {
+        "agentTests": { "$ref": "#/definitions/ciResourceId" },
+        "prReady": { "$ref": "#/definitions/ciResourceId" },
+        "nightly": { "$ref": "#/definitions/ciResourceId" },
+        "release": { "$ref": "#/definitions/ciResourceId" }
+      }
+    },
+    "ciOverflow": {
+      "type": "object",
+      "required": ["to", "when"],
+      "additionalProperties": false,
+      "description": "Where the jobs of the local CI may run when this computer is loaded. SaaSFoundry never measures the load: the executor that runs the jobs decides when the condition holds. Absent means nothing overflows.",
+      "properties": {
+        "to": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^(?![0-9]+$)[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$",
+          "description": "github (the repository's own runners, in lowercase) or the label of a machine that ci.resources.machines declares: at most 32 letters and digits joined by one underscore or hyphen, never only digits. The shape is checked here, and that the machine is declared by the CLI (sf workflow validate reports a target that is not): a schema cannot say that a value names an entry of another list. local is refused."
+        },
+        "when": {
+          "type": "string",
+          "enum": ["loaded"],
+          "description": "The condition under which the jobs go to the target: loaded, this computer is busy."
         }
       }
     },

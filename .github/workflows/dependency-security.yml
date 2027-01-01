@@ -5,7 +5,7 @@ name: Dependency security
 
 on:
   pull_request:
-    branches: ["develop","master"]
+    branches: ["develop","master","rc-*","milestone/**","stream/**"]
   push:
     branches: ["develop"]
   schedule:

@@ -1,6 +1,6 @@
 import { execFile } from 'child_process'
 import { existsSync } from 'fs'
-import { mkdtemp, rm, symlink } from 'fs/promises'
+import { mkdtemp, rm, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
@@ -59,16 +59,26 @@ describe('skill/bootstrap-scripts', () => {
   })
 
   describe('detect-env.sh', () => {
-    it('emits a JSON object with the expected shape', async () => {
-      const { stdout, code } = await run('detect-env.sh')
-      expect(code).toBe(0)
-      const payload = JSON.parse(stdout)
-      expect(Object.keys(payload).sort()).toEqual(['ghAuthed', 'ghInstalled', 'nodeVersion', 'os', 'sfGlobalInstalled'])
-      expect(['darwin', 'linux', 'windows', 'unknown']).toContain(payload.os)
-      expect(typeof payload.ghInstalled).toBe('boolean')
-      expect(typeof payload.ghAuthed).toBe('boolean')
-      expect(typeof payload.sfGlobalInstalled).toBe('boolean')
-      expect(payload.nodeVersion === null || typeof payload.nodeVersion === 'string').toBe(true)
+    // The script asks gh whether it is signed in: a stand-in answers, never the gh of this computer (#1556).
+    it.each([
+      ['signed in', 0, true],
+      ['signed out', 1, false]
+    ])('emits a JSON object with the expected shape, for a gh that is %s', async (_, exitCode, authed) => {
+      const binDir = await mkdtemp(path.join(tmpdir(), 'sf-detect-env-'))
+      try {
+        await writeFile(path.join(binDir, 'gh'), `#!/bin/sh\n[ "$*" = "auth status" ] || exit 64\nexit ${exitCode}\n`, { mode: 0o755 })
+        const { stdout, code } = await run('detect-env.sh', { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` })
+        expect(code).toBe(0)
+        const payload = JSON.parse(stdout)
+        expect(Object.keys(payload).sort()).toEqual(['ghAuthed', 'ghInstalled', 'nodeVersion', 'os', 'sfGlobalInstalled'])
+        expect(['darwin', 'linux', 'windows', 'unknown']).toContain(payload.os)
+        expect(payload.ghInstalled).toBe(true)
+        expect(payload.ghAuthed).toBe(authed)
+        expect(typeof payload.sfGlobalInstalled).toBe('boolean')
+        expect(payload.nodeVersion === null || typeof payload.nodeVersion === 'string').toBe(true)
+      } finally {
+        await rm(binDir, { recursive: true, force: true })
+      }
     })
 
     it('reports all booleans false when gh/node/sf are absent from PATH', async () => {

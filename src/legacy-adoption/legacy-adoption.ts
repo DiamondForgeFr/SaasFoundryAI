@@ -5,6 +5,7 @@ import { lstat, open, readdir } from 'node:fs/promises'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 
+import { defaultCiBlock } from '../ci/placement'
 import { targetManifestVersion } from '../migrations/manifest/registry'
 import { manifestSchemaUrl, type SaaSFoundryManifest } from '../types'
 import { validateProjectName } from '../utils'
@@ -415,7 +416,9 @@ export async function detectLegacyAdoption(options: DetectLegacyAdoptionOptions)
         layout: 'multirepo',
         planFingerprint: fingerprint,
         refreshPending: true
-      }
+      },
+      // Where each kind of CI work runs (#1415): the default, which is what a project without the block does
+      ci: defaultCiBlock()
     }
     return {
       report: {

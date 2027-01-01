@@ -24,7 +24,7 @@ const STATUS_DESCRIPTION =
 export function fullManifestFixture(): Record<string, unknown> {
   return {
     $schema: 'https://raw.githubusercontent.com/DiamondForgeFr/SaasFoundryAI/master/schemas/saasfoundry-manifest.schema.json',
-    manifestVersion: 4,
+    manifestVersion: 5,
     version: '1.0.1',
     generatedAt: '2026-11-02T09:14:31.000Z',
     structure: 'monorepo',
@@ -83,6 +83,11 @@ export function fullManifestFixture(): Record<string, unknown> {
       tracker: { name: 'github-projects', account: 'work-account' },
       docs: { name: 'notion', account: 'work-account' },
       design: [{ name: 'figma', account: 'design-account' }]
+    },
+    ci: {
+      resources: { github: {}, local: {} },
+      policy: { mode: 'fixed' },
+      placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' }
     },
     fileHashes: generatedFileHashes(FULL_MANIFEST_FILE_COUNT)
   }

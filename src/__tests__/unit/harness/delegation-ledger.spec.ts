@@ -1,5 +1,5 @@
 import { execFile } from 'child_process'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { promisify } from 'util'
@@ -18,13 +18,23 @@ import {
   findAgentSegments,
   findRoute,
   foldLedger,
+  LedgerLockTimeout,
   LedgerValidationError,
   readLedger,
+  repriceLedger,
+  reportsNoVersion,
   resolveLedgerDir,
+  VERSION_UNKNOWN_REF,
   withLock,
   type LedgerEntry,
+  type ReadPricing,
   type RunInput
 } from '../../../harness/delegation-ledger'
+import { getModelPriceCatalogue, type PriceTable } from '../../../harness/model-prices'
+import type { RoutingOverrides } from '../../../harness/routing-grid'
+
+// The ledger, on the ladder the mechanism specs share (frozen-grid.ts): what a run of a tier is priced as follows the family the tier names
+jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
 
 const exec = promisify(execFile)
 // A commit hook exports GIT_* variables: a fixture repository must never inherit them.
@@ -61,8 +71,8 @@ describe('the delegation ledger (#1035)', () => {
   describe('building a record', () => {
     it('prices the whole usage exactly from the shipped catalogue, cache included', () => {
       const record = buildRunRecord(run({ tokens: { input: 1_000_000, output: 100_000, cacheRead: 500_000, cacheWrite: 200_000 } }))
-      // 1M x $2 + 100k x $10 + 500k x $0.20 + 200k x ($2 x 1.25) per million
-      expect(record.cost).toEqual({ amount: '3.60000000', currency: 'USD' })
+      // 1M x $2 + 100k x $10 + 500k x $0.10 + 200k x ($2 x 1.25) per million
+      expect(record.cost).toEqual({ amount: '3.55000000', currency: 'USD' })
       expect(record.metering).toBe('complete')
       expect(record.outcome).toBe('success')
     })
@@ -315,6 +325,380 @@ describe('the delegation ledger (#1035)', () => {
     })
   })
 
+  // FR-AEX-017: the ledger format does not change, a version a host did not report is one more word in the list of evidence refs
+  // #1524, AC-4: an agent can stop several times, and a claim of a shared blocker can be early before it holds
+  describe('the verdict of an agent that was stopped by a shared blocker', () => {
+    const excused = (blocker = 41) => ({ outcome: undefined, evidenceRefs: [`shared-blocker:${blocker}`] })
+    const refused = (blocker = 41) => ({ outcome: 'fail', evidenceRefs: [`shared-blocker-unverified:${blocker}:not-filed`] })
+    const fold = (...stops: Partial<RunInput>[]) =>
+      foldLedger(
+        stops.map((stop, index) =>
+          buildRunRecord(run({ eventKey: `claude-code:${AGENT}:${index}`, agentId: AGENT, segment: { from: index * 10, to: (index + 1) * 10 }, at: at(index * 10), outcome: undefined, ...stop }))
+        )
+      ).runs.at(-1)!
+
+    it('takes the later excuse over an earlier failure on the same blocker: censored, the tier is not charged', () => {
+      expect(fold(refused(), excused())).toMatchObject({ effectiveOutcome: 'outcome-unknown', censored: true, decisive: false, blockerClaim: 'excused' })
+    })
+
+    it.each<[string, Partial<RunInput>[], string, string | null]>([
+      ['a success stays a success', [{ outcome: 'pass' }, excused()], 'success', null],
+      ['a failure that claimed nothing stays', [{ outcome: 'fail' }, excused()], 'validation-failed', null],
+      ['a failure put on another blocker stays', [refused(42), excused(41)], 'validation-failed', 'unverified'],
+      ['a failure after the excuse stays', [excused(), { outcome: 'fail' }], 'validation-failed', null],
+      ['a success after a refused claim is a success', [refused(), { outcome: 'pass' }], 'success', null],
+      ['an earlier failure is left out, the success before it is the verdict', [{ outcome: 'pass' }, refused(), excused()], 'success', null],
+      ['a stop with nothing to say leaves the excuse standing', [excused(), {}], 'outcome-unknown', 'excused']
+    ])('%s', (_what, stops, effectiveOutcome, blockerClaim) => {
+      expect(fold(...stops)).toMatchObject({ effectiveOutcome, blockerClaim })
+    })
+
+    it('says it on the last stop only, and on no other', () => {
+      const { runs } = foldLedger([
+        buildRunRecord(run({ eventKey: `claude-code:${AGENT}:0`, agentId: AGENT, segment: { from: 0, to: 10 }, ...excused() })),
+        buildRunRecord(run({ eventKey: `claude-code:${AGENT}:1`, agentId: AGENT, segment: { from: 10, to: 20 }, at: at(10), ...excused() }))
+      ])
+      expect(runs.map((stop) => stop.blockerClaim)).toEqual([null, 'excused'])
+    })
+  })
+
+  describe('the version a run ran (#1517)', () => {
+    const stop = (overrides: Partial<RunInput> = {}) => buildRunRecord(run({ eventKey: `claude-code:${AGENT}:100`, agentId: AGENT, segment: { from: 0, to: 100 }, ...overrides }))
+    const detailOf = (model: string | null) => buildDetailRecord({ host: 'claude-code', agentId: AGENT, durationMs: 7_806, model, status: null, at: at(1) })
+
+    it('knows a run that reports no version: it carries the mark, or it names a family where a version belongs', () => {
+      expect(reportsNoVersion(stop({ evidenceRefs: [VERSION_UNKNOWN_REF] }))).toBe(true)
+      expect(reportsNoVersion(stop({ model: 'sonnet' }))).toBe(true)
+      expect(reportsNoVersion(stop({ model: 'haiku', evidenceRefs: [VERSION_UNKNOWN_REF] }))).toBe(true)
+      expect(reportsNoVersion(stop({ model: 'claude-sonnet-5-5' }))).toBe(false)
+      // A run with no model at all asserts nothing: it is the model of its tier, as it always was
+      expect(reportsNoVersion(stop({ model: null }))).toBe(false)
+      expect(VERSION_UNKNOWN_REF).toBe('version-unknown')
+    })
+
+    it('writes the mark as an ordinary evidence ref: the line has the keys of every other run, and is read back whole', async () => {
+      const plain = stop({ eventKey: 'plain' })
+      const marked = stop({ eventKey: 'marked', at: at(5), model: 'sonnet', evidenceRefs: ['agent:a71a1dfc', VERSION_UNKNOWN_REF] })
+      expect(() => assertRunRecord(marked)).not.toThrow()
+      await appendRun(dir, plain)
+      const before = await readFile(join(dir, 'delegations.jsonl'), 'utf8')
+      await appendRun(dir, marked)
+      const text = await readFile(join(dir, 'delegations.jsonl'), 'utf8')
+      // Appended: the line that was there is not touched
+      expect(text.startsWith(before)).toBe(true)
+      const [first, second] = text
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+      expect(Object.keys(second)).toEqual(Object.keys(first))
+      expect(second.evidenceRefs).toEqual(['agent:a71a1dfc', VERSION_UNKNOWN_REF])
+      const { runs, skipped } = await readLedger(dir)
+      expect(skipped).toBe(0)
+      expect(runs.map((entry) => entry.candidate.model)).toEqual(['claude-sonnet-5-5', 'sonnet'])
+    })
+
+    it.each([
+      ['an alias with the mark', { model: 'sonnet', evidenceRefs: [VERSION_UNKNOWN_REF] }],
+      ['an alias alone', { model: 'sonnet' }],
+      ['a pinned model with the mark', { model: 'claude-sonnet-5-5', evidenceRefs: [VERSION_UNKNOWN_REF] }]
+    ])('gives the version the tool result reports to a stop that has none, whichever line arrives first: %s', (_, overrides) => {
+      const one = stop(overrides)
+      const detail = detailOf('global.anthropic.claude-sonnet-5-6-v1:0')
+      for (const lines of [
+        [one, detail],
+        [detail, one]
+      ]) {
+        const [filled] = foldLedger(lines).runs
+        expect(filled.candidate.model).toBe('claude-sonnet-5-6')
+        expect(filled.evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
+        expect(reportsNoVersion(filled)).toBe(false)
+      }
+    })
+
+    it('does not override a version the stop itself reported', () => {
+      const [kept] = foldLedger([stop({ model: 'claude-sonnet-5-5' }), detailOf('claude-sonnet-5-6')]).runs
+      expect(kept.candidate.model).toBe('claude-sonnet-5-5')
+    })
+
+    // What cannot be mapped (an ARN, a placeholder) never reaches a detail record: the capture writes none, and the ledger refuses an id that is not one
+    it.each([
+      ['a family alias', 'sonnet'],
+      ['nothing', null]
+    ])('leaves the stop without a version when the tool result reports %s', (_, reported) => {
+      const [unfilled] = foldLedger([stop({ model: 'sonnet', evidenceRefs: [VERSION_UNKNOWN_REF] }), detailOf(reported)]).runs
+      expect(unfilled.candidate.model).toBe('sonnet')
+      expect(unfilled.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+      expect(reportsNoVersion(unfilled)).toBe(true)
+    })
+
+    it('fills every stop of a resumed agent that has no version, and keeps the one that has', () => {
+      const one = stop({ model: 'sonnet', evidenceRefs: [VERSION_UNKNOWN_REF] })
+      const second = buildRunRecord(
+        run({ eventKey: `claude-code:${AGENT}:250`, agentId: AGENT, segment: { from: 100, to: 250 }, continues: one.id, at: at(30), model: 'claude-sonnet-5-5', outcome: 'fail' })
+      )
+      const third = buildRunRecord(
+        run({ eventKey: `claude-code:${AGENT}:400`, agentId: AGENT, segment: { from: 250, to: 400 }, continues: second.id, at: at(40), model: 'sonnet', evidenceRefs: [VERSION_UNKNOWN_REF] })
+      )
+      const { runs } = foldLedger([one, second, third, detailOf('claude-sonnet-5-6')])
+      expect(runs.map((entry) => entry.candidate.model)).toEqual(['claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-6'])
+      expect(runs.map((entry) => reportsNoVersion(entry))).toEqual([false, false, false])
+    })
+
+    it('does not touch the record it folds from: the fill is in memory, and the file keeps what the hook wrote', async () => {
+      const one = stop({ model: 'sonnet', evidenceRefs: [VERSION_UNKNOWN_REF] })
+      await appendRun(dir, one)
+      await appendEntry(dir, detailOf('claude-sonnet-5-6'))
+      const lines = (await readFile(join(dir, 'delegations.jsonl'), 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { type: string; candidate?: { model: string }; evidenceRefs?: string[] })
+      expect(lines[0]).toMatchObject({ type: 'run', candidate: { model: 'sonnet' }, evidenceRefs: [VERSION_UNKNOWN_REF] })
+      const { runs } = await readLedger(dir)
+      expect(runs[0].candidate.model).toBe('claude-sonnet-5-6')
+    })
+  })
+
+  // FR-AEX-018 (DS-AEX-015): the cost is read from the tokens when the ledger is read, so a line is never edited and a later table reaches it
+  describe('the cost read again at the price of today (#1518)', () => {
+    const NEW_VERSION = 'claude-sonnet-5-7'
+    const stop = (overrides: Partial<RunInput> = {}) => buildRunRecord(run({ eventKey: `claude-code:${AGENT}:100`, agentId: AGENT, segment: { from: 0, to: 100 }, ...overrides }))
+    const priced = (record: ReturnType<typeof buildRunRecord>, amount: string): ReturnType<typeof buildRunRecord> => ({ ...record, cost: { amount, currency: 'USD' } })
+    const reprice = (records: LedgerEntry[], pricing: ReadPricing = {}) => repriceLedger(foldLedger(records), pricing)
+    const ESTIMATE = { model: NEW_VERSION, pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }
+    // 100K input and 20K output tokens, at 2.00 and 10.00 per million
+    const SONNET_COST = { amount: '0.40000000', currency: 'USD' }
+
+    describe('a version the table does not list', () => {
+      it('is priced as the newest listed version of the family its tier names, marked as an estimate that names the version', () => {
+        const [read] = reprice([stop({ model: NEW_VERSION })]).runs
+        expect(read.countedCost).toEqual(SONNET_COST)
+        expect(read.readCost).toEqual(SONNET_COST)
+        expect(read.estimates).toEqual([ESTIMATE])
+        // What the line recorded is what it says: no cost, since nothing priced the version when it ran
+        expect(read.recordedCost).toBeNull()
+        expect(read.cost).toBeNull()
+      })
+
+      // A host that measured no time still has its token counts: a missing duration must not decide the cost
+      it('is priced by estimate when its stop has no duration but its tokens are whole', () => {
+        const [read] = reprice([stop({ model: NEW_VERSION, durationMs: null })]).runs
+        expect(read.metering).toBe('partial')
+        expect(read.countedCost).toEqual(SONNET_COST)
+        expect(read.estimates).toEqual([ESTIMATE])
+      })
+
+      it('takes the family from the alias of the tier, not from the shape of the id', () => {
+        const odd = stop({ model: 'claude-nova-1' })
+        expect(reprice([odd]).runs[0].estimates).toEqual([{ model: 'claude-nova-1', pricedAs: 'claude-sonnet-5-6', family: 'sonnet' }])
+        // The project routes the tier to another family: the same line is priced as that one (4.00 and 20.00 per million)
+        const shared: RoutingOverrides = { tiers: { build: { 'claude-code': { model: 'opus', effort: 'xhigh' } } } }
+        const read = reprice([odd], { shared }).runs[0]
+        expect(read.estimates).toEqual([{ model: 'claude-nova-1', pricedAs: 'claude-opus-5-6', family: 'opus' }])
+        expect(read.countedCost).toEqual({ amount: '0.80000000', currency: 'USD' })
+      })
+
+      it('stays unpriced when its family is unknown to the table, as before: a Codex or a Kimi version, no family', () => {
+        for (const provider of ['codex', 'kimi'] as const) {
+          const [read] = reprice([stop({ provider, model: 'gpt-6.2-sol' })]).runs
+          expect({ provider, cost: read.countedCost, estimates: read.estimates }).toEqual({ provider, cost: null, estimates: [] })
+        }
+      })
+
+      it('is priced the same way for Codex where the table lists a family', () => {
+        const table: PriceTable = { 'gpt-6.1-sol': { ...getModelPriceCatalogue().models['claude-sonnet-5-5'], family: 'gpt', input: '1.00', output: '4.00' } }
+        const [read] = reprice([stop({ provider: 'codex', model: 'gpt-6.2-sol' })], { table }).runs
+        expect(read.estimates).toEqual([{ model: 'gpt-6.2-sol', pricedAs: 'gpt-6.1-sol', family: 'gpt' }])
+        // 100K x 1.00 + 20K x 4.00
+        expect(read.countedCost).toEqual({ amount: '0.18000000', currency: 'USD' })
+      })
+
+      it('never prices from the cache rates of one version and the input rate of another', () => {
+        const tokens = { input: 100_000, output: 20_000, cacheRead: 1_000_000, cacheWrite: 200_000 }
+        const [read] = reprice([stop({ model: NEW_VERSION, tokens })]).runs
+        // 5-6: 100K x 2.00 + 20K x 10.00 + 1M x 0.10 + 200K x 2.50 (the write rate derived from its own input rate)
+        expect(read.countedCost).toEqual({ amount: '1.00000000', currency: 'USD' })
+      })
+
+      it('is priced at the price the project declared for the exact version, which is no estimate', () => {
+        const prices = { [NEW_VERSION]: { input: '1.00', output: '1.00' } }
+        const read = reprice([stop({ model: NEW_VERSION })], { prices }).runs[0]
+        expect(read.estimates).toEqual([])
+        // 100K x 1.00 + 20K x 1.00
+        expect(read.countedCost).toEqual({ amount: '0.12000000', currency: 'USD' })
+      })
+
+      it('is priced at the real price once a later table lists it, with the line left as it was (AC-4)', async () => {
+        const models = getModelPriceCatalogue().models
+        const later: PriceTable = { ...models, [NEW_VERSION]: { ...models['claude-sonnet-5-6'], succeeds: 'claude-sonnet-5-6', input: '3.00', output: '15.00' } }
+        await appendRun(dir, stop({ model: NEW_VERSION }))
+        const before = await readFile(join(dir, 'delegations.jsonl'), 'utf8')
+        const estimated = (await readLedger(dir, {})).runs[0]
+        const real = (await readLedger(dir, { table: later })).runs[0]
+        expect(estimated).toMatchObject({ countedCost: SONNET_COST, estimates: [ESTIMATE] })
+        // 100K x 3.00 + 20K x 15.00
+        expect(real).toMatchObject({ countedCost: { amount: '0.60000000', currency: 'USD' }, estimates: [] })
+        expect(await readFile(join(dir, 'delegations.jsonl'), 'utf8')).toBe(before)
+        expect(JSON.parse(before.trim()).cost).toBeNull()
+      })
+
+      it('follows the table of the CLI that reads it: once a later version is listed, it is the reference of the versions above it', () => {
+        const models = getModelPriceCatalogue().models
+        const later: PriceTable = { ...models, 'claude-sonnet-5-7': { ...models['claude-sonnet-5-6'], succeeds: 'claude-sonnet-5-6', input: '3.00', output: '15.00' } }
+        const [read] = reprice([stop({ model: 'claude-sonnet-5-8' })], { table: later }).runs
+        expect(read.estimates).toEqual([{ model: 'claude-sonnet-5-8', pricedAs: 'claude-sonnet-5-7', family: 'sonnet' }])
+        expect(read.countedCost).toEqual({ amount: '0.60000000', currency: 'USD' })
+      })
+    })
+
+    describe('a version the table lists', () => {
+      it('is priced from its tokens at the price of today, whatever its line recorded, which is kept apart (the Sonnet 5.5 cache read, #1519)', () => {
+        const tokens = { input: 100_000, output: 20_000, cacheRead: 1_000_000, cacheWrite: 0 }
+        // The cache read was listed at 0.20 when this line was written: 0.20 + 0.20 + 0.20
+        const [read] = reprice([priced(stop({ model: 'claude-sonnet-5-5', tokens }), '0.60000000')]).runs
+        expect(read.recordedCost).toEqual({ amount: '0.60000000', currency: 'USD' })
+        expect(read.cost).toEqual({ amount: '0.60000000', currency: 'USD' })
+        // 0.20 + 0.20 + 1M x 0.10
+        expect(read.countedCost).toEqual({ amount: '0.50000000', currency: 'USD' })
+        expect(read.estimates).toEqual([])
+      })
+
+      it('keeps the very amount of a line the table has not changed', () => {
+        const record = stop({ model: 'claude-opus-5-5' })
+        const [read] = reprice([record]).runs
+        expect(read.countedCost).toEqual(record.cost)
+        expect(read.recordedCost).toEqual(record.cost)
+      })
+    })
+
+    describe('what is never priced from a guess', () => {
+      it('leaves the cost a line recorded when nothing prices the version now, and never replaces it with an estimate', () => {
+        const [read] = reprice([priced(stop({ model: NEW_VERSION }), '0.77000000')]).runs
+        expect(read.countedCost).toEqual({ amount: '0.77000000', currency: 'USD' })
+        expect(read.estimates).toEqual([])
+      })
+
+      it.each([
+        ['a family alias', { model: 'sonnet' }],
+        ['a version the host did not report', { model: NEW_VERSION, evidenceRefs: [VERSION_UNKNOWN_REF] }],
+        ['a raw cloud identifier, as old lines stored it', { model: 'global.anthropic.claude-sonnet-5-7-v1:0' }],
+        ['no model', { model: null }]
+      ])('does not price a run with %s', (_, overrides) => {
+        const read = reprice([stop(overrides)]).runs[0]
+        expect({ cost: read.countedCost, estimates: read.estimates }).toEqual({ cost: null, estimates: [] })
+      })
+
+      it('does not price a run whose tokens are not known to be complete', () => {
+        expect(reprice([stop({ model: NEW_VERSION, tokens: null })]).runs[0].countedCost).toBeNull()
+        // Only the input, or only the output, was given: the other count is stored as 0, and pricing half a run would understate it
+        expect(reprice([stop({ model: NEW_VERSION, tokens: { input: 100_000 } })]).runs[0].countedCost).toBeNull()
+        expect(reprice([stop({ model: NEW_VERSION, tokens: { output: 20_000 } })]).runs[0].countedCost).toBeNull()
+        expect(reprice([stop({ model: NEW_VERSION, tokens: { input: 100_000 }, durationMs: null })]).runs[0].countedCost).toBeNull()
+      })
+
+      // The Agent tool's `model` parameter, or a forced variable, runs another family than the one the tier names
+      describe('a version plainly of another family than the one its tier names', () => {
+        const OPUS_ON_SONNET = { model: 'claude-opus-5-7' }
+        const REFUSAL = { model: 'claude-opus-5-7', family: 'sonnet', ofFamily: 'opus' }
+
+        it('stays unpriced, and says why: an Opus a Sonnet tier ran is not priced as the newest Sonnet', () => {
+          const [read] = reprice([stop(OPUS_ON_SONNET)]).runs
+          expect({ cost: read.countedCost, readCost: read.readCost, estimates: read.estimates, notEstimated: read.notEstimated }).toEqual({
+            cost: null,
+            readCost: null,
+            estimates: [],
+            notEstimated: [REFUSAL]
+          })
+        })
+
+        it('is the same for a dated snapshot, and for an Opus that a tier naming Opus ran: that one is estimated as usual', () => {
+          expect(reprice([stop({ model: 'claude-opus-5-7-20261224' })]).runs[0].notEstimated).toEqual([REFUSAL])
+          const shared: RoutingOverrides = { tiers: { build: { 'claude-code': { model: 'opus', effort: 'xhigh' } } } }
+          const read = reprice([stop(OPUS_ON_SONNET)], { shared }).runs[0]
+          expect({ estimates: read.estimates, notEstimated: read.notEstimated }).toEqual({ estimates: [{ model: 'claude-opus-5-7', pricedAs: 'claude-opus-5-6', family: 'opus' }], notEstimated: [] })
+        })
+
+        it('says nothing when the line recorded a cost, or when a price exists for the exact version: it is priced', () => {
+          const kept = reprice([priced(stop(OPUS_ON_SONNET), '0.77000000')]).runs[0]
+          expect({ cost: kept.countedCost, notEstimated: kept.notEstimated }).toEqual({ cost: { amount: '0.77000000', currency: 'USD' }, notEstimated: [] })
+          const own = reprice([stop(OPUS_ON_SONNET)], { prices: { 'claude-opus-5-7': { input: '1.00', output: '1.00' } } }).runs[0]
+          expect({ cost: own.countedCost, estimates: own.estimates, notEstimated: own.notEstimated }).toEqual({ cost: { amount: '0.12000000', currency: 'USD' }, estimates: [], notEstimated: [] })
+        })
+
+        it('is carried by the last stop of a resumed agent, with the cost unknown as one stop cannot be priced', () => {
+          const one = stop({ model: 'claude-sonnet-5-5' })
+          const next = buildRunRecord(run({ eventKey: `claude-code:${AGENT}:250`, agentId: AGENT, segment: { from: 100, to: 250 }, continues: one.id, at: at(30), ...OPUS_ON_SONNET }))
+          const [, last] = reprice([one, next]).runs
+          expect({ cost: last.countedCost, notEstimated: last.notEstimated }).toEqual({ cost: null, notEstimated: [REFUSAL] })
+        })
+      })
+
+      // The stop of an agent that did nothing: an estimate of 0.00 would be a priced run that never ran
+      it('is not a priced run at 0.00 when it has no token at all', () => {
+        const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        for (const durationMs of [60_000, null]) {
+          const read = reprice([stop({ model: NEW_VERSION, tokens: zero, durationMs })]).runs[0]
+          expect({ durationMs, cost: read.countedCost, estimates: read.estimates }).toEqual({ durationMs, cost: null, estimates: [] })
+        }
+      })
+
+      it('does not price a version whose price has a long-prompt rate from totals, an estimate included', () => {
+        for (const model of ['claude-haiku-5-5', 'claude-haiku-5-6']) {
+          const read = reprice([stop({ tier: 'edit', model })]).runs[0]
+          expect({ model, cost: read.countedCost, estimates: read.estimates }).toEqual({ model, cost: null, estimates: [] })
+        }
+      })
+    })
+
+    describe('an agent resumed over several stops', () => {
+      const next = (continues: string, overrides: Partial<RunInput> = {}) =>
+        buildRunRecord(
+          run({
+            eventKey: `claude-code:${AGENT}:250`,
+            agentId: AGENT,
+            segment: { from: 100, to: 250 },
+            continues,
+            at: at(30),
+            tokens: { input: 200_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+            ...overrides
+          })
+        )
+
+      it('sums the stops on the last one, and is an estimate when one of them is', () => {
+        const one = stop({ model: 'claude-sonnet-5-5' })
+        const [, last] = reprice([one, next(one.id, { model: NEW_VERSION })]).runs
+        // 0.40 for the first stop, 200K x 2.00 + 10K x 10.00 = 0.50 for the second
+        expect(last.countedCost).toEqual({ amount: '0.90000000', currency: 'USD' })
+        expect(last.estimates).toEqual([ESTIMATE])
+      })
+
+      it('cannot price the chain when one stop cannot be priced, as before', () => {
+        const one = stop({ model: 'claude-sonnet-5-5' })
+        expect(reprice([one, next(one.id, { model: 'sonnet' })]).runs[1].countedCost).toBeNull()
+      })
+
+      it('keeps the cost the lines recorded, summed, apart', () => {
+        const one = stop({ model: 'claude-sonnet-5-5' })
+        const [, last] = reprice([one, next(one.id, { model: NEW_VERSION })]).runs
+        expect(last.recordedCost).toBeNull()
+        const both = reprice([one, next(one.id)]).runs[1]
+        expect(both.recordedCost).toEqual(both.countedCost)
+      })
+    })
+
+    it('returns a copy and leaves the state it was given as the fold made it', () => {
+      const state = foldLedger([stop({ model: NEW_VERSION })])
+      const read = repriceLedger(state)
+      expect(read.runs[0]).not.toBe(state.runs[0])
+      expect(state.runs[0]).toMatchObject({ countedCost: null, estimates: [] })
+      expect(read.runs[0]).toMatchObject({ countedCost: SONNET_COST })
+    })
+
+    it('reads the costs as the lines recorded them when no price is asked for: the fold alone is the older reading', async () => {
+      await appendRun(dir, stop({ model: NEW_VERSION }))
+      expect((await readLedger(dir)).runs[0]).toMatchObject({ countedCost: null, estimates: [] })
+    })
+  })
+
   describe('concurrent writers (one worktree and one hook per delegated ticket)', () => {
     it('keeps every line whole when many appends race', async () => {
       const records = Array.from({ length: 30 }, (_, index) => buildRunRecord(run({ eventKey: `host:${index}`, at: at(index) })))
@@ -418,6 +802,97 @@ describe('the delegation ledger (#1035)', () => {
       await utimes(lock, old, old)
       await appendRun(dir, buildRunRecord(run()))
       expect((await readLedger(dir)).runs).toHaveLength(1)
+    })
+
+    describe('a lock that is not a held lock (#1420)', () => {
+      const lockOf = () => join(dir, 'delegations.lock')
+      const aMomentAgo = async (path: string, seconds: number) => {
+        const old = new Date(Date.now() - seconds * 1000)
+        await utimes(path, old, old)
+      }
+      const caught = async (waitMs: number) => {
+        const started = Date.now()
+        const error = await withLock(dir, async () => 'ran', undefined, waitMs).then(
+          () => undefined,
+          (thrown: Error) => thrown
+        )
+        return { error, elapsedMs: Date.now() - started }
+      }
+
+      it('clears an empty lock that is older than a few seconds: its holder was killed before it wrote its token', async () => {
+        await mkdir(dir, { recursive: true })
+        await writeFile(lockOf(), '')
+        await aMomentAgo(lockOf(), 60)
+        const started = Date.now()
+        expect(await appendRun(dir, buildRunRecord(run()), { waitMs: 2000 })).toMatchObject({ status: 'appended' })
+        expect(Date.now() - started).toBeLessThan(1500)
+        expect((await readLedger(dir)).runs).toHaveLength(1)
+        await expect(stat(lockOf())).rejects.toMatchObject({ code: 'ENOENT' })
+      })
+
+      it('waits for an empty lock that is a moment old: its holder may be between the creation of the file and the write of its token', async () => {
+        await mkdir(dir, { recursive: true })
+        await writeFile(lockOf(), '')
+        const { error, elapsedMs } = await caught(200)
+        expect(error).toBeInstanceOf(LedgerLockTimeout)
+        expect(error?.name).toBe('LedgerLockTimeout')
+        expect(elapsedMs).toBeGreaterThanOrEqual(190)
+        expect(await readFile(lockOf(), 'utf8')).toBe('')
+      })
+
+      it('still waits for a lock a live process holds, and breaks nothing', async () => {
+        await mkdir(dir, { recursive: true })
+        await writeFile(lockOf(), `${process.pid}:live-holder`)
+        const { error, elapsedMs } = await caught(200)
+        expect(error).toBeInstanceOf(LedgerLockTimeout)
+        expect(error?.name).toBe('LedgerLockTimeout')
+        expect(elapsedMs).toBeGreaterThanOrEqual(190)
+        expect(await readFile(lockOf(), 'utf8')).toBe(`${process.pid}:live-holder`)
+      })
+
+      it('says at once that a lock which is a directory is not a lock file, and what to do, without waiting and without touching it', async () => {
+        await mkdir(lockOf(), { recursive: true })
+        await writeFile(join(lockOf(), 'keep.txt'), 'somebody')
+        const { error, elapsedMs } = await caught(5000)
+        expect(error?.name).toBe('LedgerLockNotAFile')
+        expect(error).toBeInstanceOf(LedgerLockTimeout)
+        expect(error?.message).toMatch(/delegations\.lock is not a lock file/)
+        expect(error?.message).toMatch(/directory/)
+        expect(error?.message).toMatch(/remove it/i)
+        expect(elapsedMs).toBeLessThan(1500)
+        expect(await readFile(join(lockOf(), 'keep.txt'), 'utf8')).toBe('somebody')
+      })
+
+      it('says the same of a link that points nowhere, and leaves the link as it is', async () => {
+        await mkdir(dir, { recursive: true })
+        await symlink(join(dir, 'nowhere'), lockOf())
+        const { error, elapsedMs } = await caught(5000)
+        expect(error?.name).toBe('LedgerLockNotAFile')
+        expect(error?.message).toMatch(/delegations\.lock is not a lock file/)
+        expect(error?.message).toMatch(/link/)
+        expect(elapsedMs).toBeLessThan(1500)
+        await expect(stat(join(dir, 'nowhere'))).rejects.toMatchObject({ code: 'ENOENT' })
+        expect(await readlink(lockOf())).toBe(join(dir, 'nowhere'))
+      })
+
+      it('does not follow a link to a lock that looks held either: a lock is a file, never a link', async () => {
+        await mkdir(dir, { recursive: true })
+        const target = join(dir, 'elsewhere.lock')
+        await writeFile(target, `${2 ** 22 + 12345}:dead`)
+        await symlink(target, lockOf())
+        const { error } = await caught(5000)
+        expect(error?.name).toBe('LedgerLockNotAFile')
+        expect(await readFile(target, 'utf8')).toBe(`${2 ** 22 + 12345}:dead`)
+      })
+
+      it('spools the line of a ledger writer at once when the lock is not a lock file: nothing is lost, and the writer does not wait for nothing', async () => {
+        await mkdir(lockOf(), { recursive: true })
+        const record = buildRunRecord(run())
+        const started = Date.now()
+        expect(await appendRun(dir, record)).toMatchObject({ status: 'spooled', id: record.id })
+        expect(Date.now() - started).toBeLessThan(2500)
+        expect((await readLedger(dir)).runs.map((entry) => entry.id)).toEqual([record.id])
+      })
     })
 
     it('never frees a lock another writer took after the holder was done', async () => {

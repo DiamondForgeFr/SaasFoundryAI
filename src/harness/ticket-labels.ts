@@ -4,6 +4,7 @@ import { join } from 'path'
 
 import { COMPLEXITIES, NATURES, type Complexity, type Nature } from './delegation-ledger'
 import { readManifest } from '../utils'
+import { showTicket, type TicketRef } from '../workflow/ticket-key'
 
 /**
  * What a ticket says about itself, read through the workflow tool the project configured (#1105). A route record
@@ -63,7 +64,7 @@ async function toolCli(root: string, tool: string): Promise<string | undefined> 
  * The `complexity:` and `nature:` labels of a ticket. A failure is a value, never a throw: `reason` says what
  * could not be done, for a warning, and a ticket that simply has no such label reads as `null`.
  */
-export async function readTicketLabels(root: string, ticket: number, { exec = defaultLabelExec }: { exec?: LabelExec } = {}): Promise<TicketLabelsResult> {
+export async function readTicketLabels(root: string, ticket: TicketRef, { exec = defaultLabelExec }: { exec?: LabelExec } = {}): Promise<TicketLabelsResult> {
   const tool = (await readManifest(root))?.workflow?.tool
   if (typeof tool !== 'string' || !tool || tool === 'none') return { ok: false, reason: 'no workflow tool is configured in .saasfoundry.json' }
   if (!TOOL_NAME.test(tool)) return { ok: false, reason: `the workflow tool ${JSON.stringify(tool)} is not a tool name` }
@@ -106,7 +107,7 @@ export interface RouteFacts {
  */
 export async function resolveRouteFacts(
   root: string,
-  input: { ticket: number | null; complexity?: Complexity | null; nature?: Nature | null },
+  input: { ticket: TicketRef | null; complexity?: Complexity | null; nature?: Nature | null },
   { exec }: { exec?: LabelExec } = {}
 ): Promise<RouteFacts> {
   const facts: RouteFacts = {
@@ -119,12 +120,12 @@ export async function resolveRouteFacts(
   if (input.ticket === null || (facts.complexity !== null && facts.nature !== null)) return facts
   const read = await readTicketLabels(root, input.ticket, { exec })
   if (!read.ok) {
-    if (facts.complexity === null) facts.warnings.push(`the complexity of #${input.ticket} could not be read (${read.reason}): the route record carries none; pass --complexity <level>`)
+    if (facts.complexity === null) facts.warnings.push(`the complexity of ${showTicket(input.ticket)} could not be read (${read.reason}): the route record carries none; pass --complexity <level>`)
     return facts
   }
   if (facts.complexity === null) {
     if (read.complexity) Object.assign(facts, { complexity: read.complexity, complexitySource: 'label' })
-    else facts.warnings.push(`the complexity of #${input.ticket} could not be read (the ticket has no complexity label): the route record carries none; pass --complexity <level>`)
+    else facts.warnings.push(`the complexity of ${showTicket(input.ticket)} could not be read (the ticket has no complexity label): the route record carries none; pass --complexity <level>`)
   }
   if (facts.nature === null && read.nature) Object.assign(facts, { nature: read.nature, natureSource: 'label' })
   return facts

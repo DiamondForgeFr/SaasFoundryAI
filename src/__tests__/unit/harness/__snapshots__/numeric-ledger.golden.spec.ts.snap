@@ -1,0 +1,810 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`a ledger of numeric tickets (#1575, AC-4) appends a run, a mark and a status of a number as the same bytes as before, after the lines that were there: appended lines 1`] = `
+"{"v":1,"type":"run","id":"79836791f19286dd3f31","eventKey":"claude-code:a9:10","at":"2026-10-22T11:00:00.000Z","host":"claude-code","agentId":null,"segment":null,"continues":null,"retryOf":null,"route":null,"ticket":12,"taskKind":"tests","complexity":null,"nature":null,"provider":"claude-code","tier":"build","candidate":{"model":null,"effort":null},"trial":false,"durationMs":null,"tokens":null,"cost":null,"metering":"unknown","outcome":"success","checks":["type-check"],"evidenceRefs":[]}
+{"v":1,"type":"signal","id":"c0000000000000000009","at":"2026-10-22T12:00:00.000Z","target":{"ticket":12,"taskKind":"tests"},"signal":"rework","note":null}
+{"v":1,"type":"status","id":"d0000000000000000009","at":"2026-10-22T13:00:00.000Z","ticket":12,"status":"done"}
+"
+`;
+
+exports[`a ledger of numeric tickets (#1575, AC-4) reads as before, and reading writes nothing: folded history 1`] = `
+"{
+  "runs": [
+    {
+      "v": 1,
+      "type": "run",
+      "id": "b0000000000000000001",
+      "eventKey": "claude-code:a1:10",
+      "at": "2026-10-20T09:00:00.000Z",
+      "host": "claude-code",
+      "agentId": "1111111111111111",
+      "segment": {
+        "from": 0,
+        "to": 10
+      },
+      "continues": null,
+      "retryOf": null,
+      "route": "a0000000000000000001",
+      "ticket": 12,
+      "taskKind": "multi-file-feature",
+      "complexity": "medium",
+      "nature": "internal",
+      "provider": "claude-code",
+      "tier": "build",
+      "candidate": {
+        "model": "claude-sonnet-5-5",
+        "effort": "xhigh"
+      },
+      "trial": false,
+      "durationMs": 60000,
+      "tokens": {
+        "input": 500000,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "cost": {
+        "amount": "1.00000000",
+        "currency": "USD"
+      },
+      "metering": "complete",
+      "outcome": "outcome-unknown",
+      "checks": [],
+      "evidenceRefs": [],
+      "signals": [],
+      "escalated": false,
+      "superseded": true,
+      "chainSegments": 1,
+      "interim": false,
+      "blockerClaim": null,
+      "effectiveOutcome": "outcome-unknown",
+      "countedCost": {
+        "amount": "1.00000000",
+        "currency": "USD"
+      },
+      "recordedCost": {
+        "amount": "1.00000000",
+        "currency": "USD"
+      },
+      "readCost": {
+        "amount": "1.00000000",
+        "currency": "USD"
+      },
+      "estimates": [],
+      "notEstimated": [],
+      "countedDurationMs": 60000,
+      "censored": true,
+      "decisive": false
+    },
+    {
+      "v": 1,
+      "type": "run",
+      "id": "b0000000000000000002",
+      "eventKey": "claude-code:a1:20",
+      "at": "2026-10-20T10:00:00.000Z",
+      "host": "claude-code",
+      "agentId": "1111111111111111",
+      "segment": {
+        "from": 10,
+        "to": 20
+      },
+      "continues": "b0000000000000000001",
+      "retryOf": null,
+      "route": "a0000000000000000001",
+      "ticket": 12,
+      "taskKind": "multi-file-feature",
+      "complexity": "medium",
+      "nature": "internal",
+      "provider": "claude-code",
+      "tier": "build",
+      "candidate": {
+        "model": "claude-sonnet-5-5",
+        "effort": "xhigh"
+      },
+      "trial": false,
+      "durationMs": 30000,
+      "tokens": {
+        "input": 500000,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "cost": {
+        "amount": "1.00000000",
+        "currency": "USD"
+      },
+      "metering": "complete",
+      "outcome": "success",
+      "checks": [
+        "type-check"
+      ],
+      "evidenceRefs": [],
+      "signals": [
+        {
+          "signal": "human-defect",
+          "at": "2026-10-22T08:00:00.000Z",
+          "note": "wrong default"
+        }
+      ],
+      "escalated": false,
+      "superseded": false,
+      "chainSegments": 2,
+      "interim": false,
+      "blockerClaim": null,
+      "effectiveOutcome": "validation-failed",
+      "countedCost": {
+        "amount": "2.00000000",
+        "currency": "USD"
+      },
+      "recordedCost": {
+        "amount": "2.00000000",
+        "currency": "USD"
+      },
+      "readCost": {
+        "amount": "1.00000000",
+        "currency": "USD"
+      },
+      "estimates": [],
+      "notEstimated": [],
+      "countedDurationMs": 90000,
+      "censored": false,
+      "decisive": true
+    },
+    {
+      "v": 1,
+      "type": "run",
+      "id": "b0000000000000000003",
+      "eventKey": null,
+      "at": "2026-10-20T11:00:00.000Z",
+      "host": "manual",
+      "agentId": null,
+      "segment": null,
+      "continues": null,
+      "retryOf": null,
+      "route": null,
+      "ticket": 12,
+      "taskKind": "review",
+      "complexity": "medium",
+      "nature": null,
+      "provider": "claude-code",
+      "tier": "fix",
+      "candidate": {
+        "model": "claude-opus-5-5",
+        "effort": "medium"
+      },
+      "trial": false,
+      "durationMs": null,
+      "tokens": null,
+      "cost": null,
+      "metering": "unknown",
+      "outcome": "success",
+      "checks": [
+        "independent-review"
+      ],
+      "evidenceRefs": [],
+      "signals": [],
+      "escalated": false,
+      "superseded": false,
+      "chainSegments": 1,
+      "interim": false,
+      "blockerClaim": null,
+      "effectiveOutcome": "success",
+      "countedCost": null,
+      "recordedCost": null,
+      "readCost": null,
+      "estimates": [],
+      "notEstimated": [],
+      "countedDurationMs": null,
+      "censored": false,
+      "decisive": false
+    },
+    {
+      "v": 1,
+      "type": "run",
+      "id": "b0000000000000000004",
+      "eventKey": "claude-code:a2:10",
+      "at": "2026-10-21T09:00:00.000Z",
+      "host": "claude-code",
+      "agentId": "2222222222222222",
+      "segment": {
+        "from": 0,
+        "to": 10
+      },
+      "continues": null,
+      "retryOf": null,
+      "route": null,
+      "ticket": 2,
+      "taskKind": "scoped-edit",
+      "complexity": "low",
+      "nature": null,
+      "provider": "claude-code",
+      "tier": "edit",
+      "candidate": {
+        "model": "claude-sonnet-5-5",
+        "effort": "medium"
+      },
+      "trial": false,
+      "durationMs": 20000,
+      "tokens": {
+        "input": 100000,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "cost": {
+        "amount": "0.20000000",
+        "currency": "USD"
+      },
+      "metering": "complete",
+      "outcome": "success",
+      "checks": [
+        "type-check"
+      ],
+      "evidenceRefs": [],
+      "signals": [],
+      "escalated": false,
+      "superseded": false,
+      "chainSegments": 1,
+      "interim": false,
+      "blockerClaim": null,
+      "effectiveOutcome": "success",
+      "countedCost": {
+        "amount": "0.20000000",
+        "currency": "USD"
+      },
+      "recordedCost": {
+        "amount": "0.20000000",
+        "currency": "USD"
+      },
+      "readCost": {
+        "amount": "0.20000000",
+        "currency": "USD"
+      },
+      "estimates": [],
+      "notEstimated": [],
+      "countedDurationMs": 20000,
+      "censored": false,
+      "decisive": true
+    },
+    {
+      "v": 1,
+      "type": "run",
+      "id": "b0000000000000000005",
+      "eventKey": "claude-code:a3:10",
+      "at": "2026-10-21T10:00:00.000Z",
+      "host": "claude-code",
+      "agentId": "3333333333333333",
+      "segment": {
+        "from": 0,
+        "to": 10
+      },
+      "continues": null,
+      "retryOf": null,
+      "route": null,
+      "ticket": null,
+      "taskKind": null,
+      "complexity": null,
+      "nature": null,
+      "provider": "claude-code",
+      "tier": "build",
+      "candidate": {
+        "model": "claude-sonnet-5-5",
+        "effort": "xhigh"
+      },
+      "trial": false,
+      "durationMs": 1000,
+      "tokens": null,
+      "cost": null,
+      "metering": "partial",
+      "outcome": "outcome-unknown",
+      "checks": [],
+      "evidenceRefs": [
+        "no-route"
+      ],
+      "signals": [],
+      "escalated": false,
+      "superseded": false,
+      "chainSegments": 1,
+      "interim": false,
+      "blockerClaim": null,
+      "effectiveOutcome": "outcome-unknown",
+      "countedCost": null,
+      "recordedCost": null,
+      "readCost": null,
+      "estimates": [],
+      "notEstimated": [],
+      "countedDurationMs": 1000,
+      "censored": true,
+      "decisive": false
+    }
+  ],
+  "routes": [
+    {
+      "v": 1,
+      "type": "route",
+      "id": "a0000000000000000001",
+      "at": "2026-10-20T08:00:00.000Z",
+      "expiresAt": "2026-10-27T08:00:00.000Z",
+      "taskKind": "multi-file-feature",
+      "provider": "claude-code",
+      "tier": "build",
+      "trial": false,
+      "ticket": 12,
+      "complexity": "medium",
+      "nature": "internal",
+      "retryOf": null,
+      "consumedBy": "b0000000000000000002"
+    }
+  ],
+  "statuses": [
+    {
+      "v": 1,
+      "type": "status",
+      "id": "d0000000000000000001",
+      "at": "2026-10-20T08:01:00.000Z",
+      "ticket": 12,
+      "status": "in progress"
+    },
+    {
+      "v": 1,
+      "type": "status",
+      "id": "d0000000000000000002",
+      "at": "2026-10-20T12:01:00.000Z",
+      "ticket": 12,
+      "status": "human testing"
+    }
+  ],
+  "skipped": 1,
+  "unmatchedSignals": 1
+}"
+`;
+
+exports[`a ledger of numeric tickets (#1575, AC-4) reports as before: report, JSON 1`] = `
+"{
+  "reportVersion": 3,
+  "generatedAt": "2026-10-23T08:00:00.000Z",
+  "ledger": {
+    "runs": 4,
+    "stops": 5,
+    "rated": 3,
+    "censored": 1,
+    "interim": 0,
+    "leftover": 0,
+    "blockerExcused": 0,
+    "blockerUnverified": 0,
+    "manual": 1,
+    "unattributed": 1,
+    "versionUnknown": 0,
+    "skippedLines": 1,
+    "unmatchedSignals": 1
+  },
+  "policy": {
+    "enabled": true,
+    "window": 20,
+    "escalateFailures": 3,
+    "escalateOf": 10,
+    "deescalateSuccesses": 8,
+    "deescalateFailures": 0,
+    "trialShare": 0.1,
+    "trialCooldownDays": 14,
+    "costBand": 0.1,
+    "maxDurationMs": null,
+    "declaredPrices": []
+  },
+  "unpricedModels": [],
+  "costs": {
+    "estimated": [],
+    "notEstimated": [],
+    "repriced": {
+      "runs": 0,
+      "recorded": null,
+      "read": null
+    }
+  },
+  "capture": [
+    {
+      "agent": "claude-code",
+      "state": "missing"
+    }
+  ],
+  "captureErrors": {
+    "count": 0,
+    "since": "2026-10-16T08:00:00.000Z"
+  },
+  "kinds": [
+    {
+      "kind": "scoped-edit",
+      "provider": "claude-code",
+      "routedTier": "edit",
+      "source": "shipped",
+      "tiers": [
+        {
+          "kind": "scoped-edit",
+          "provider": "claude-code",
+          "tier": "edit",
+          "candidate": {
+            "model": "claude-sonnet-5-5",
+            "effort": "medium"
+          },
+          "runs": 1,
+          "rated": 1,
+          "censored": 0,
+          "successes": 1,
+          "failures": 0,
+          "successRate": 1,
+          "trialRuns": 0,
+          "cost": {
+            "priced": 1,
+            "mean": "0.200000",
+            "median": "0.200000",
+            "p95": "0.200000",
+            "estimated": null
+          },
+          "durationMs": {
+            "median": 20000,
+            "p95": 20000
+          },
+          "currentVersion": null,
+          "versions": [
+            {
+              "version": "claude-sonnet-5-5",
+              "current": false,
+              "windowSince": null,
+              "runs": 1,
+              "rated": 1,
+              "censored": 0,
+              "successes": 1,
+              "failures": 0,
+              "successRate": 1,
+              "trialRuns": 0,
+              "cost": {
+                "priced": 1,
+                "mean": "0.200000",
+                "median": "0.200000",
+                "p95": "0.200000",
+                "estimated": null
+              },
+              "durationMs": {
+                "median": 20000,
+                "p95": 20000
+              },
+              "lastAt": "2026-10-21T09:00:00.000Z"
+            }
+          ],
+          "expectedFeatureCost": null,
+          "expectedFeatureCostEstimates": []
+        }
+      ]
+    },
+    {
+      "kind": "multi-file-feature",
+      "provider": "claude-code",
+      "routedTier": "build",
+      "source": "shipped",
+      "tiers": [
+        {
+          "kind": "multi-file-feature",
+          "provider": "claude-code",
+          "tier": "build",
+          "candidate": {
+            "model": "claude-sonnet-5-5",
+            "effort": "xhigh"
+          },
+          "runs": 1,
+          "rated": 1,
+          "censored": 0,
+          "successes": 0,
+          "failures": 1,
+          "successRate": 0,
+          "trialRuns": 0,
+          "cost": {
+            "priced": 1,
+            "mean": "2.000000",
+            "median": "2.000000",
+            "p95": "2.000000",
+            "estimated": null
+          },
+          "durationMs": {
+            "median": 90000,
+            "p95": 90000
+          },
+          "currentVersion": "claude-sonnet-5-5",
+          "versions": [
+            {
+              "version": "claude-sonnet-5-5",
+              "current": true,
+              "windowSince": null,
+              "runs": 1,
+              "rated": 1,
+              "censored": 0,
+              "successes": 0,
+              "failures": 1,
+              "successRate": 0,
+              "trialRuns": 0,
+              "cost": {
+                "priced": 1,
+                "mean": "2.000000",
+                "median": "2.000000",
+                "p95": "2.000000",
+                "estimated": null
+              },
+              "durationMs": {
+                "median": 90000,
+                "p95": 90000
+              },
+              "lastAt": "2026-10-20T10:00:00.000Z"
+            }
+          ],
+          "expectedFeatureCost": null,
+          "expectedFeatureCostEstimates": []
+        }
+      ]
+    },
+    {
+      "kind": "review",
+      "provider": "claude-code",
+      "routedTier": "fix",
+      "source": "shipped",
+      "tiers": [
+        {
+          "kind": "review",
+          "provider": "claude-code",
+          "tier": "fix",
+          "candidate": {
+            "model": "claude-opus-5-5",
+            "effort": "medium"
+          },
+          "runs": 1,
+          "rated": 1,
+          "censored": 0,
+          "successes": 1,
+          "failures": 0,
+          "successRate": 1,
+          "trialRuns": 0,
+          "cost": {
+            "priced": 0,
+            "mean": null,
+            "median": null,
+            "p95": null,
+            "estimated": null
+          },
+          "durationMs": {
+            "median": null,
+            "p95": null
+          },
+          "currentVersion": null,
+          "versions": [
+            {
+              "version": "claude-opus-5-5",
+              "current": false,
+              "windowSince": null,
+              "runs": 1,
+              "rated": 1,
+              "censored": 0,
+              "successes": 1,
+              "failures": 0,
+              "successRate": 1,
+              "trialRuns": 0,
+              "cost": {
+                "priced": 0,
+                "mean": null,
+                "median": null,
+                "p95": null,
+                "estimated": null
+              },
+              "durationMs": {
+                "median": null,
+                "p95": null
+              },
+              "lastAt": "2026-10-20T11:00:00.000Z"
+            }
+          ],
+          "expectedFeatureCost": null,
+          "expectedFeatureCostEstimates": []
+        }
+      ]
+    }
+  ],
+  "tickets": {
+    "byComplexity": [
+      {
+        "complexity": "low",
+        "tickets": 1,
+        "withCost": 1,
+        "cost": {
+          "tickets": 1,
+          "median": "0.200000",
+          "p95": "0.200000"
+        },
+        "incompleteCost": {
+          "tickets": 0,
+          "median": null,
+          "p95": null
+        },
+        "estimatedCost": {
+          "tickets": 0,
+          "median": null,
+          "p95": null
+        },
+        "delegationMs": {
+          "median": 20000,
+          "p95": 20000
+        },
+        "ticketMs": {
+          "median": null,
+          "p95": null
+        },
+        "runs": {
+          "median": 1,
+          "p95": 1
+        },
+        "byNature": [
+          {
+            "nature": null,
+            "tickets": 1,
+            "withCost": 1,
+            "cost": {
+              "tickets": 1,
+              "median": "0.200000",
+              "p95": "0.200000"
+            },
+            "incompleteCost": {
+              "tickets": 0,
+              "median": null,
+              "p95": null
+            },
+            "estimatedCost": {
+              "tickets": 0,
+              "median": null,
+              "p95": null
+            },
+            "delegationMs": {
+              "median": 20000,
+              "p95": 20000
+            },
+            "ticketMs": {
+              "median": null,
+              "p95": null
+            },
+            "runs": {
+              "median": 1,
+              "p95": 1
+            }
+          }
+        ]
+      },
+      {
+        "complexity": "medium",
+        "tickets": 1,
+        "withCost": 0,
+        "cost": {
+          "tickets": 0,
+          "median": null,
+          "p95": null
+        },
+        "incompleteCost": {
+          "tickets": 1,
+          "median": "2.000000",
+          "p95": "2.000000"
+        },
+        "estimatedCost": {
+          "tickets": 0,
+          "median": null,
+          "p95": null
+        },
+        "delegationMs": {
+          "median": 90000,
+          "p95": 90000
+        },
+        "ticketMs": {
+          "median": 14400000,
+          "p95": 14400000
+        },
+        "runs": {
+          "median": 2,
+          "p95": 2
+        },
+        "byNature": [
+          {
+            "nature": "internal",
+            "tickets": 1,
+            "withCost": 0,
+            "cost": {
+              "tickets": 0,
+              "median": null,
+              "p95": null
+            },
+            "incompleteCost": {
+              "tickets": 1,
+              "median": "2.000000",
+              "p95": "2.000000"
+            },
+            "estimatedCost": {
+              "tickets": 0,
+              "median": null,
+              "p95": null
+            },
+            "delegationMs": {
+              "median": 90000,
+              "p95": 90000
+            },
+            "ticketMs": {
+              "median": 14400000,
+              "p95": 14400000
+            },
+            "runs": {
+              "median": 2,
+              "p95": 2
+            }
+          }
+        ]
+      }
+    ],
+    "perTicket": [
+      {
+        "ticket": 2,
+        "complexity": "low",
+        "nature": null,
+        "runs": 1,
+        "failures": 0,
+        "escalated": 0,
+        "cost": "0.200000",
+        "costComplete": true,
+        "costEstimated": false,
+        "delegationMs": 20000,
+        "ticketMs": null,
+        "lastAt": "2026-10-21T09:00:00.000Z"
+      },
+      {
+        "ticket": 12,
+        "complexity": "medium",
+        "nature": "internal",
+        "runs": 2,
+        "failures": 1,
+        "escalated": 0,
+        "cost": "2.000000",
+        "costComplete": false,
+        "costEstimated": false,
+        "delegationMs": 90000,
+        "ticketMs": 14400000,
+        "lastAt": "2026-10-20T11:00:00.000Z"
+      }
+    ]
+  },
+  "localAdjustments": [],
+  "holds": [],
+  "staleTierAgents": []
+}"
+`;
+
+exports[`a ledger of numeric tickets (#1575, AC-4) reports as before: report, text 1`] = `
+"Delegation report (this clone, all its worktrees)
+
+Delegations recorded: 4 (3 rated, 1 censored, 1 without a route, 1 recorded by hand and never moving the routing). A censored run has no usable outcome: it is kept, and never counts as a success.
+1 further stop of resumed agents are counted in their delegation.
+1 ledger line was not a valid record and skipped.
+Capture: claude-code missing.
+Capture errors: none in 7 days.
+Adjustment: on (escalate 3 failures in 10, de-escalate 8 trial successes with at most 0 failures, trials at most 10% of the runs).
+
+Per task kind and tier
+  kind                agent        tier             runs  success    censored  p95 cost  p95 time  feature cost
+  scoped-edit         claude-code  edit (shipped)   1     100% of 1  0         $0.2      20s       -
+  multi-file-feature  claude-code  build (shipped)  1     0% of 1    0         $2        90s       -
+  review              claude-code  fix (shipped)    1     100% of 1  0         -         -         -
+Feature cost: the cost of delivering the work on that tier, failures included (cost per run + failure rate x the feature cost of the next tier up; at the top, cost per run / success rate).
+
+Per version (the version in use is the one the last three runs agree on: only its window moves the routing, another version stays here as it was)
+  kind                agent        tier   version                      runs  success    censored  p95 cost  p95 time
+  scoped-edit         claude-code  edit   claude-sonnet-5-5            1     100% of 1  0         $0.2      20s
+  multi-file-feature  claude-code  build  claude-sonnet-5-5 (current)  1     0% of 1    0         $2        90s
+  review              claude-code  fix    claude-opus-5-5              1     100% of 1  0         -         -
+
+Per ticket, by complexity (the cost and active time of its delegations; the session orchestration is not metered)
+  complexity  tickets  cost median / p95                                delegated active time median / p95  in progress to testing median / p95
+  low         1        $0.2 / $0.2                                      20s / 20s                           - / -
+  medium      1        - / - (+1 with an unpriced delegation, from $2)  90s / 90s                           4.0h / 4.0h
+
+No local adjustment: the routing is the shared one.
+"
+`;

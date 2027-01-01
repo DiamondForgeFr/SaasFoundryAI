@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from '../helpers/bounded-child'
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'fs/promises'
+import { mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 
@@ -76,6 +76,60 @@ describe('compiled sf agents outcome record | mark (#1035)', () => {
     expect(unmeasured.stdout).toContain('censored and never counts as a success')
   })
 
+  // #1518: the ledger never stores an estimate, but the report reads one from the tokens: the line says what the report will say
+  it('says the report estimates the cost of a version the price table does not list, instead of calling it an unpriced model', async () => {
+    const result = run(
+      'record',
+      '--provider',
+      'claude-code',
+      '--tier',
+      'build',
+      '--kind',
+      'multi-file-feature',
+      '--outcome',
+      'pass',
+      '--model',
+      'claude-opus-5-7',
+      '--input-tokens',
+      '1000000',
+      '--output-tokens',
+      '100000'
+    )
+    expect(result.status).toBe(0)
+    // No duration was given: the tokens are whole, and that decides the cost. 1M x 4.00 + 100K x 20.00, the price of claude-opus-5-6
+    expect(result.stdout).toContain(
+      'outcome success, no cost stored; the report estimates ~$6.00000000, claude-opus-5-7 priced as claude-opus-5-6 (opus) (the price table does not list claude-opus-5-7; the estimate is shown apart).'
+    )
+    expect(result.stdout).not.toContain('unpriced model')
+    // The line of the ledger is what it was: no cost
+    expect((await lines())[0]).toMatchObject({ cost: null })
+  })
+
+  it('says a version of another family than its tier is not estimated, and why, where the report leaves it unpriced', () => {
+    const result = run(
+      'record',
+      '--provider',
+      'claude-code',
+      '--tier',
+      'build',
+      '--kind',
+      'multi-file-feature',
+      '--outcome',
+      'pass',
+      '--model',
+      'claude-sonnet-5-7',
+      '--input-tokens',
+      '1000000',
+      '--output-tokens',
+      '100000',
+      '--duration-ms',
+      '60000'
+    )
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('unpriced model (claude-sonnet-5-7 is of the sonnet family, not the opus one its tier names, so the report does not estimate it')
+    expect(result.stdout).not.toContain('estimates ~$')
+  })
+
   it('marks a ticket after the fact: the success becomes a failure in the ledger folding, the run line is untouched', async () => {
     run('record', '--provider', 'claude-code', '--tier', 'build', '--kind', 'multi-file-feature', '--ticket', '1035', '--outcome', 'pass')
     const before = await readFile(ledger(), 'utf8')
@@ -128,6 +182,75 @@ describe('compiled sf agents outcome record | mark (#1035)', () => {
     expect(result.status).toBe(1)
     expect(JSON.parse(result.stdout).error).toContain(message)
     await expect(stat(ledger())).rejects.toThrow()
+  })
+
+  // #1575: a project whose tickets are named by a key
+  describe('in key style', () => {
+    const style = (ticketKey: unknown) =>
+      writeFile(
+        join(project, '.saasfoundry.json'),
+        JSON.stringify({ version: 'test', projectName: 'outcome-demo', structure: 'cli', workflow: { tool: 'jira', ticketKey }, modules: { harness: { version: 4, agents: ['claude-code'] } } })
+      )
+    const record = (ticket: string) => run('record', '--provider', 'claude-code', '--tier', 'build', '--kind', 'tests', '--ticket', ticket, '--outcome', 'pass', '--json')
+
+    it('records, marks and times a ticket by its key, and names it as it is', async () => {
+      await style({ style: 'key', projectKey: 'PROJ' })
+      expect(record('PROJ-7').status).toBe(0)
+      expect(record('PROJ-70').status).toBe(0)
+      const marked = run('mark', 'PROJ-7', 'rework')
+      expect(marked.status).toBe(0)
+      expect(marked.stdout).toContain('ticket PROJ-7 (tests)')
+      expect(run('status-event', 'PROJ-7', 'Done').status).toBe(0)
+      expect(await lines()).toEqual([
+        expect.objectContaining({ type: 'run', ticket: 'PROJ-7' }),
+        expect.objectContaining({ type: 'run', ticket: 'PROJ-70' }),
+        expect.objectContaining({ type: 'signal', target: { ticket: 'PROJ-7', taskKind: 'tests' } }),
+        expect.objectContaining({ type: 'status', ticket: 'PROJ-7' })
+      ])
+      const unknown = run('mark', 'PROJ-9', 'rework')
+      expect(unknown.status).toBe(1)
+      expect(unknown.stderr).toContain('is recorded for ticket PROJ-9.')
+    })
+
+    // A run of a kind that delivers more surely is there for the same digits under another project, and as a number: neither is this ticket
+    it('marks the kind that delivered this very ticket, not one with the same digits', async () => {
+      const recordKind = (ticket: string, kind: string) => run('record', '--provider', 'claude-code', '--tier', 'build', '--kind', kind, '--ticket', ticket, '--outcome', 'pass').status
+      await style({ style: 'number' })
+      expect(recordKind('7', 'multi-file-feature')).toBe(0)
+      await style({ style: 'key', projectKey: 'OTHER' })
+      expect(recordKind('OTHER-7', 'scoped-edit')).toBe(0)
+      await style({ style: 'key', projectKey: 'PROJ' })
+      expect(run('mark', 'PROJ-7', 'rework').stderr).toContain('is recorded for ticket PROJ-7.')
+      expect(recordKind('PROJ-7', 'tests')).toBe(0)
+      expect(JSON.parse(run('mark', 'PROJ-7', 'rework', '--json').stdout)).toMatchObject({ matched: 1, kind: 'tests' })
+    })
+
+    it('refuses a manifest that is a link to nothing with exit 2, and writes nothing', async () => {
+      await rm(join(project, '.saasfoundry.json'))
+      await symlink(join(project, 'gone.json'), join(project, '.saasfoundry.json'))
+      const result = run('status-event', '12', 'Done', '--json')
+      expect(result.status).toBe(2)
+      expect(JSON.parse(result.stdout).error).toContain('.saasfoundry.json could not be read as a manifest')
+      await expect(stat(ledger())).rejects.toThrow()
+    })
+
+    it.each(['7', 'OTHER-7', 'proj-7', 'PROJ-07'])('refuses %s with exit 1 on every command, and writes nothing', async (ticket) => {
+      await style({ style: 'key', projectKey: 'PROJ' })
+      for (const result of [record(ticket), run('mark', ticket, 'rework', '--kind', 'tests', '--json'), run('status-event', ticket, 'Done', '--json')]) {
+        expect(result.status).toBe(1)
+        expect(JSON.parse(result.stdout).error).toContain(`must be a ticket key such as PROJ-12, got "${ticket}"`)
+      }
+      await expect(stat(ledger())).rejects.toThrow()
+    })
+
+    it('refuses a style that does not hold with exit 2, and writes nothing', async () => {
+      await style({ style: 'key', projectKey: 'proj' })
+      for (const result of [record('7'), run('mark', 'PROJ-7', 'rework', '--json'), run('status-event', '7', 'Done', '--json')]) {
+        expect(result.status).toBe(2)
+        expect(JSON.parse(result.stdout).error).toContain('workflow.ticketKey.projectKey is not a project key')
+      }
+      await expect(stat(ledger())).rejects.toThrow()
+    })
   })
 
   it('refuses outside a Git checkout: the ledger is kept in the Git directory of the clone', async () => {
@@ -200,7 +323,7 @@ describe('compiled sf agents outcome record | mark (#1035)', () => {
       expect(result.stderr).toBe('')
       const written = await lines()
       expect(written.map((line) => line.type)).toEqual(['route', 'run'])
-      expect(written[1]).toMatchObject({ type: 'run', host: 'claude-code', tier: 'build', route, ticket: 1035, taskKind: 'multi-file-feature', outcome: 'success', cost: { amount: '0.01196000' } })
+      expect(written[1]).toMatchObject({ type: 'run', host: 'claude-code', tier: 'build', route, ticket: 1035, taskKind: 'multi-file-feature', outcome: 'success', cost: { amount: '0.01174000' } })
     })
 
     // The hook output reaches the host (#1105): a stop without the closing line is answered with a block, exactly one JSON object on stdout.

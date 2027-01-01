@@ -5,21 +5,24 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { installCreationScripts } from '../../helpers/creation-scripts'
+
 const execFileP = promisify(execFile)
 
-const CLI = path.resolve(__dirname, '../../../../.claude/skills/sf-tool-github-projects/github-projects-cli.sh')
 const BASH = '/bin/bash'
 
-async function buildSandbox(): Promise<{ dir: string; env: NodeJS.ProcessEnv; tracePath: string; cleanup: () => Promise<void> }> {
+// #1543: the type is checked by the rules of the workflow skill, so the creation goes through workflow-cli.sh
+async function buildSandbox(): Promise<{ dir: string; env: NodeJS.ProcessEnv; tracePath: string; workflow: string; cleanup: () => Promise<void> }> {
   const dir = mkdtempSync(path.join(tmpdir(), 'sf-gh-type-flag-'))
   const binDir = path.join(dir, 'bin')
   await mkdir(binDir, { recursive: true })
   const tracePath = path.join(dir, 'gh-trace.txt')
+  const { workflow } = installCreationScripts(dir)
 
   await writeFile(
     path.join(dir, '.saasfoundry.json'),
     JSON.stringify({
-      workflow: { projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop' }
+      workflow: { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop' }
     })
   )
 
@@ -60,7 +63,13 @@ case "$1" in
     esac
     ;;
   api)
-    echo '{"data":{"addSubIssue":{"issue":{"number":42,"title":"p"},"subIssue":{"number":999,"title":"c"}}}}'
+    case "$2" in
+      repos/*) echo "" ;;
+      *) echo '{"data":{"addSubIssue":{"issue":{"number":42,"title":"p"},"subIssue":{"number":999,"title":"c"}}}}' ;;
+    esac
+    ;;
+  repo)
+    echo "FakeOrg/FakeRepo"
     ;;
   *)
     echo '{}'
@@ -77,12 +86,12 @@ esac
     PWD: dir
   }
 
-  return { dir, env, tracePath, cleanup: () => rm(dir, { recursive: true, force: true }) }
+  return { dir, env, tracePath, workflow, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
-async function runCli(args: string[], sandbox: { dir: string; env: NodeJS.ProcessEnv }): Promise<{ stdout: string; stderr: string; code: number }> {
+async function runCli(args: string[], sandbox: { dir: string; env: NodeJS.ProcessEnv; workflow: string }): Promise<{ stdout: string; stderr: string; code: number }> {
   try {
-    const { stdout, stderr } = await execFileP(BASH, [CLI, ...args], { cwd: sandbox.dir, env: sandbox.env })
+    const { stdout, stderr } = await execFileP(BASH, [sandbox.workflow, ...args], { cwd: sandbox.dir, env: sandbox.env })
     return { stdout, stderr, code: 0 }
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number }
@@ -90,7 +99,7 @@ async function runCli(args: string[], sandbox: { dir: string; env: NodeJS.Proces
   }
 }
 
-describe('sf-tool-github-projects — create-subtask --type flag', () => {
+describe('workflow-cli.sh — create-subtask --type flag (#1543)', () => {
   let sandbox: Awaited<ReturnType<typeof buildSandbox>>
 
   beforeEach(async () => {

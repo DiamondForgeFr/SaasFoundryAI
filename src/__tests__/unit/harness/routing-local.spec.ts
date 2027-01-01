@@ -18,6 +18,8 @@ import {
   type LocalAdjustment,
   type LocalRouting
 } from '../../../harness/routing-local'
+import { resolveTierCandidate, type RoutingProvider } from '../../../harness/routing-grid'
+import { candidateId } from '../../../harness/routing-versions'
 
 const AT = '2026-10-20T08:00:00.000Z'
 const evidence = {
@@ -31,6 +33,12 @@ const evidence = {
 }
 const move = (tier: string, from: string, action: LocalAdjustment['action'] = 'escalate'): LocalAdjustment => ({ tier, from, action, at: AT, evidence })
 const layerWith = (kinds: LocalRouting['kinds']): LocalRouting => ({ ...emptyLocalRouting(), kinds })
+
+/** A move applies while its two tiers run what it names (#1520): this one names what the grid gives them for the agent. */
+const holding = (provider: RoutingProvider, tier: string, from: string, action: LocalAdjustment['action'] = 'escalate'): LocalAdjustment => {
+  const side = (name: string) => ({ tier: name, candidate: candidateId(resolveTierCandidate(name, provider, undefined)!) })
+  return { ...move(tier, from, action), evidence: { ...evidence, from: side(from), to: side(tier) } }
+}
 
 describe('the local routing layer (#1035)', () => {
   let dir: string
@@ -78,9 +86,12 @@ describe('the local routing layer (#1035)', () => {
   })
 
   it('gives the moves of one provider in the shape the resolution takes', () => {
-    const layer = layerWith({ tests: { 'claude-code': move('fix', 'build'), codex: move('terminal', 'build') }, prose: { codex: move('edit', 'light', 'deescalate') } })
-    expect(autoKindsFor(layer, 'claude-code')).toEqual({ tests: { tier: 'fix' } })
-    expect(autoKindsFor(layer, 'codex')).toEqual({ tests: { tier: 'terminal' }, prose: { tier: 'edit' } })
+    const layer = layerWith({
+      tests: { 'claude-code': holding('claude-code', 'fix', 'build'), codex: holding('codex', 'terminal', 'build') },
+      prose: { codex: holding('codex', 'edit', 'light', 'deescalate') }
+    })
+    expect(autoKindsFor(layer, 'claude-code', undefined)).toEqual({ tests: { tier: 'fix' } })
+    expect(autoKindsFor(layer, 'codex', undefined)).toEqual({ tests: { tier: 'terminal' }, prose: { tier: 'edit' } })
   })
 
   describe('a file that is not what the CLI wrote', () => {
@@ -116,10 +127,12 @@ describe('the local routing layer (#1035)', () => {
     })
 
     it('names the agents whose text the move changes, for the declared hosts only: every tier says which other tier serves the kind', () => {
-      const layer = layerWith({ 'multi-file-feature': { 'claude-code': move('fix', 'build') } })
+      const layer = layerWith({ 'multi-file-feature': { 'claude-code': holding('claude-code', 'fix', 'build') } })
       expect(staleTierAgentPaths(['claude-code'], shared, layer)).toEqual(['build', 'edit', 'fix', 'light', 'plan', 'terminal'].map((tier) => `.claude/agents/sf-${tier}.md`))
       expect(staleTierAgentPaths(['codex'], shared, layer)).toEqual([])
       expect(staleTierAgentPaths(['gemini-cli'], shared, layer)).toEqual([])
+      // A lapsed move routes nothing, so it leaves no tier agent behind
+      expect(staleTierAgentPaths(['claude-code'], shared, layerWith({ 'multi-file-feature': { 'claude-code': move('fix', 'build') } }))).toEqual([])
     })
 
     it('has none once the move was promoted: the shared routing renders the same agents', () => {

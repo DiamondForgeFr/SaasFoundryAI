@@ -15,18 +15,27 @@ describe('PR review board synchronization workflow', () => {
     expect(readFileSync(resolve(ROOT, '.github/workflows/pr-review-sync.yml'), 'utf8')).toBe(source)
     // #876 — a PR opened ready for review never emits ready_for_review.
     // #845 — and a merge into the PR target moves the ticket to Done.
-    expect(workflow.on).toEqual({ pull_request_target: { types: ['opened', 'reopened', 'ready_for_review', 'closed'] } })
+    expect(workflow.on).toEqual({ pull_request: { types: ['opened', 'reopened', 'ready_for_review', 'closed'] } })
   })
-  it('only checks out trusted default-branch code and never persists an elevated credential', () => {
+  it('never listens to pull_request_target, which GitHub blocks by default in public repositories (#1409)', () => {
+    expect(Object.keys(workflow.on)).not.toContain('pull_request_target')
+    expect(source).not.toMatch(/^\s*pull_request_target:/m)
+  })
+  it('runs only for branches of this repository, never for Dependabot, and never persists a credential', () => {
     expect(workflow.permissions).toEqual({ contents: 'read' })
     const job = workflow.jobs['sync-review']
     expect(job.if).toBe(
-      "github.event.pull_request.head.repo.full_name == github.repository && (github.event.action == 'closed' && github.event.pull_request.merged == true || github.event.action != 'closed' && github.event.pull_request.draft == false)"
+      "github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event.action == 'closed' && github.event.pull_request.merged == true || github.event.action != 'closed' && github.event.pull_request.draft == false)"
     )
     const checkout = job.steps.filter((step) => step.uses?.startsWith('actions/checkout@'))
     expect(checkout).toHaveLength(1)
-    expect(checkout[0].with).toEqual({ ref: '${{ github.workflow_sha }}', 'persist-credentials': false })
-    expect(source).not.toContain('ref: ${{ github.sha }}')
+    // The pull request merged into its target (#808: an RC PR runs the RC's CLI, not its target's),
+    // and once merged the commit the target branch received.
+    expect(checkout[0].with).toEqual({
+      ref: '${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || github.sha }}',
+      'persist-credentials': false
+    })
+    expect(source).not.toContain('github.workflow_sha')
     expect(checkout[0].env).toBeUndefined()
   })
   it('passes event data as arguments, requires the dedicated token and delegates to the guarded CLI', () => {

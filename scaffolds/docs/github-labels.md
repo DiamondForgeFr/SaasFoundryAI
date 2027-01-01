@@ -89,6 +89,22 @@ A ticket that changes the user interface carries the `ui` label. It is a workflo
 gh label create "ui" --repo DiamondForgeFr/SaasFoundryAI --color "5319E7" --description "Workflow: ticket changes the user interface; a validated mockup is required before review" || true
 ```
 
+## Label used by the SRS ticket gate (internal task)
+
+On a project with an SRS backend, a task created with `create-ticket task … --internal` (or `create-subtask … --type task --internal`) carries the `internal` label. It is a marker, **not** a nature
+label: any session sets it, it skips no testing step, and rule 8 lets the task through without an SRS page only when the project exempts `internal-task` (`sf srs ticket-gate`). A ticket that drafts
+the SRS gets its `srs:new` or `srs:update` label the same way, from `--drafting <new|update>`.
+
+| Label      | Color     | Purpose                                   | Workflow effect                                                      |
+| ---------- | --------- | ----------------------------------------- | -------------------------------------------------------------------- |
+| `internal` | `#C5DEF5` | Internal task with no user-visible change | None on the statuses; the task was created as the internal-task kind |
+
+The board CLI creates the label, and the `srs:*` ones, when the repository lacks them. Create it once by hand with:
+
+```bash
+gh label create "internal" --color "C5DEF5" --description "Workflow: internal task, no user-visible change; not a nature label"
+```
+
 ## Labels used by `sf-tool-github-projects` (complexity)
 
 The complexity label sets the rigor applied in each phase (agents, tests, reviews). A ticket carries one at a time: `set-complexity` removes the old label first, and `sf new` creates all four.

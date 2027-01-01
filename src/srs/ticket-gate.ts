@@ -1,19 +1,23 @@
 /**
- * The SRS ticket gate (rule 8 of the workflow skill, #1380). On a project with `tools.srs.backend` set, the board
- * CLI (`create-ticket`, `create-subtask`, `create-epic` of `github-projects-cli.sh`) refuses a ticket that carries a
+ * The SRS ticket gate (rule 8 of the workflow skill, #1380). On a project with `tools.srs.backend` set, the workflow
+ * script (`create-ticket`, `create-subtask`, `create-epic` of `workflow-cli.sh`, which applies `ticket-rules.sh` before it
+ * calls the board adapter, #1543) refuses a ticket that carries a
  * product requirement unless it comes from a drafted SRS page. A ticket that cannot map to an SRS page is one of the
  * kinds below, and the project decides which of them pass without the developer's `--bypass-srs` hatch:
  *
  * - `bug`: type `issue` (the bug report), or a `task` created with `--complexity bug`;
- * - `internal-task`: a `task` created with `--nature internal` (a harness or dependency upgrade, infrastructure);
+ * - `internal-task`: a `task` created with `--internal`, the `internal` label any session may set (#1455), or with the
+ *   developer's `--nature internal` (a harness or dependency upgrade, infrastructure);
  * - `task`: any `task`, whatever its nature. Not exempt by default; a team that does not label the nature widens to it.
  *
- * A story and an epic are never exempt: they hold the product requirements the SRS describes.
+ * A story and an epic are never exempt: they hold the product requirements the SRS describes. A ticket that drafts the
+ * SRS (`--drafting new|update`, #1455) is no kind of this list: it passes on its own case, whatever the list says,
+ * because it writes the SRS page instead of coming from one, and its `srs:*` label puts it under the drafting guards.
  *
  * The value lives in `tools.srs.ticketGate.exempt`, written only by `sf srs ticket-gate`; **absence means the default**
  * (`bug`, `internal-task`), so a project that already runs the harness gets the new behaviour through `sf update`
  * without a manifest change. Optional with a default, so it needs no migration (see .claude/docs/migration-framework.md,
- * "When NOT to add a migration"). The bash CLI reads the same field with the same default.
+ * "When NOT to add a migration"). The rules of the workflow skill read the same field with the same default.
  */
 export const SRS_EXEMPT_KINDS = ['bug', 'internal-task', 'task'] as const
 export type SrsExemptKind = (typeof SRS_EXEMPT_KINDS)[number]

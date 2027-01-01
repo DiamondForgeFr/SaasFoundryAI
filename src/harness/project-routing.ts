@@ -5,6 +5,7 @@ import { declaredAgents } from './agent-registry'
 import { defaultRemoteBranch, readCommittedFile, readHeadFile } from './git-agent-scope'
 import { resolveAdjustPolicy, type AdjustPolicy } from './routing-adjust-config'
 import { routingOverrideIssues, type RoutingOverrides } from './routing-grid'
+import { parseManifestText } from '../manifest-text'
 import type { HarnessAgent, SaaSFoundryManifest } from '../types'
 
 /**
@@ -125,7 +126,7 @@ async function committedRouting(root: string): Promise<CommittedRouting> {
 export async function readProjectRouting(root: string, options: { validate?: boolean } = {}): Promise<ProjectRouting> {
   let manifest: SaaSFoundryManifest | undefined
   try {
-    manifest = JSON.parse(await readFile(join(root, '.saasfoundry.json'), 'utf8')) as SaaSFoundryManifest
+    manifest = parseManifestText(await readFile(join(root, '.saasfoundry.json'), 'utf8'))
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`.saasfoundry.json cannot be read: ${error instanceof Error ? error.message : String(error)}`)
   }

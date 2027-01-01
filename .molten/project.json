@@ -83,7 +83,7 @@
                 "id": "tag",
                 "title": "Commit the candidate on rc-X.Y.Z and tag it there",
                 "phase": "cut",
-                "confirm": "Pushes rc-X.Y.Z with the release commit of {tag} and the tag on its head. No publish workflow starts on the tag (test.yml runs on it), and nothing reaches master or develop.",
+                "confirm": "Pushes rc-X.Y.Z with the release commit of {tag} and the tag on its head. The tag starts publish-stable.yml, which publishes {tag} to npm under the next dist-tag once the environment npm-production is approved on GitHub: latest does not move, and nothing reaches master or develop.",
                 "run": "molten release tag {tag} --rc-branch"
             }
         ],

@@ -87,6 +87,7 @@ data='${dataDir}'
 if [ "$1 $2" = "pr list" ]; then
   case " $* " in
     *" --base develop "*) exec cat "$data/sync" ;;
+    *" --base rc-"*) exec cat "$data/rc-merged" ;;
     *" --state merged "*) exec cat "$data/merged" ;;
     *" --state all "*) exec jq -s add "$data/open" "$data/merged" ;;
     *) exec cat "$data/open" ;;
@@ -149,6 +150,7 @@ exit 1
   answer('open', [])
   answer('merged', [releasePr()])
   answer('sync', [])
+  answer('rc-merged', [])
   answer('repo', REPOSITORY)
   answer('compare-master', 'identical')
   answer(`commits/${mergeSha}`, commitJson(mergeSha))
@@ -242,6 +244,106 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
     expect(moves()).toEqual(['update-status 42 AI testing', 'update-status 42 In review', 'update-status 42 Done'])
   })
 
+  // #1441 — a branch that was rebased holds the same work under other commit ids, so the release checks read content, with
+  // ancestry as the fast path GitHub's own comparison gives. The merge commit of the release is no ancestor of these branches.
+  describe('after the release branch or the working branch was rebased', () => {
+    /** Rewrites `branch` of origin: the work commit of the release is copied after another commit, so nothing of the old history stays. */
+    const rewrite = (s: Sandbox, branch: string, upon: string) => {
+      s.repo.git(['checkout', '-B', `rewritten-${branch}`, upon])
+      s.repo.commit(`later-${branch}.txt`)
+      s.repo.git(['cherry-pick', s.headSha])
+      s.repo.git(['push', '--force', 'origin', `rewritten-${branch}:${branch}`])
+      s.repo.git(['checkout', 'develop'])
+    }
+    const isAncestorOfOrigin = (s: Sandbox, sha: string, branch: string) => {
+      try {
+        s.repo.git(['merge-base', '--is-ancestor', sha, `origin/${branch}`])
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    it('accepts a release whose commits origin master holds as copies, though its merge commit is not on it', async () => {
+      sandbox = await buildSandbox()
+      rewrite(sandbox, 'master', sandbox.developSha)
+      sandbox.answer('compare-master', 'diverged')
+      expect(isAncestorOfOrigin(sandbox, sandbox.mergeSha, 'master')).toBe(false)
+
+      const res = await move('AI testing')
+      expect(res.stderr).toContain('pull request is verified merged into the release branch (#807, rc-1.0.0')
+      expect(res.code).toBe(0)
+      expect(moves()).toEqual(['update-status 42 AI testing'])
+    })
+
+    it('reaches Done when develop holds the commits of the synchronization as copies, though its merge is not on it', async () => {
+      sandbox = await buildSandbox()
+      const { repo, answer, commitJson, mergeSha, developSha } = sandbox
+      repo.git(['branch', '-D', 'rc-1.0.0'])
+      repo.git(['merge', '--no-ff', 'origin/master', '-m', 'Merge pull request #820 from FakeOrg/master'])
+      const syncSha = repo.git(['rev-parse', 'HEAD'])
+      repo.git(['push', 'origin', 'develop'])
+      answer('sync', [
+        {
+          number: 820,
+          headRefName: 'master',
+          headRefOid: mergeSha,
+          baseRefName: 'develop',
+          mergedAt: '2026-09-28T10:00:00Z',
+          mergeCommit: { oid: syncSha },
+          body: 'Brings v1.0.0 back to develop.\n\nPart of #42',
+          closingIssuesReferences: [],
+          isCrossRepository: false
+        }
+      ])
+      answer(`commits/${syncSha}`, commitJson(syncSha))
+      // develop is then rebased: the synchronization merge is gone from it, the release's commit is there again
+      rewrite(sandbox, 'develop', developSha)
+      answer('compare-develop', 'diverged')
+      expect(isAncestorOfOrigin(sandbox, syncSha, 'develop')).toBe(false)
+
+      expect((await move('AI testing')).code).toBe(0)
+      expect((await move('In review')).code).toBe(0)
+      const done = await move('Done')
+      expect(done.stderr).toContain('holds the content of its commits')
+      expect(done.code).toBe(0)
+      expect(moves()).toEqual(['update-status 42 AI testing', 'update-status 42 In review', 'update-status 42 Done'])
+    })
+
+    it('still refuses Done when develop holds neither the merge nor the content of the synchronization', async () => {
+      sandbox = await buildSandbox()
+      const { repo, answer, commitJson, mergeSha, developSha } = sandbox
+      repo.git(['branch', '-D', 'rc-1.0.0'])
+      repo.git(['merge', '--no-ff', 'origin/master', '-m', 'Merge pull request #820 from FakeOrg/master'])
+      const syncSha = repo.git(['rev-parse', 'HEAD'])
+      answer('sync', [
+        {
+          number: 820,
+          headRefName: 'master',
+          headRefOid: mergeSha,
+          baseRefName: 'develop',
+          mergedAt: '2026-09-28T10:00:00Z',
+          mergeCommit: { oid: syncSha },
+          body: 'Brings v1.0.0 back to develop.\n\nPart of #42',
+          closingIssuesReferences: [],
+          isCrossRepository: false
+        }
+      ])
+      answer(`commits/${syncSha}`, commitJson(syncSha))
+      // origin's develop never took the release: it stays where it was
+      repo.git(['push', '--force', 'origin', `${developSha}:refs/heads/develop`])
+      answer('compare-develop', 'diverged')
+
+      expect((await move('AI testing')).code).toBe(0)
+      expect((await move('In review')).code).toBe(0)
+      const done = await move('Done')
+      expect(done.code).toBe(2)
+      expect(done.stderr).toContain('not an ancestor')
+      expect(done.stderr).toContain('content of its commits is not on it either')
+      expect(moves()).toEqual(['update-status 42 AI testing', 'update-status 42 In review'])
+    })
+  })
+
   // What the proof needs. Each of these leaves the guards as they were before: refused.
   const unproven: Array<[string, (s: Sandbox) => void]> = [
     ['it is an ordinary ticket with no pull request', (s) => s.answer('merged', [])],
@@ -269,7 +371,14 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
     ['its release was squashed or rebased', (s) => s.answer(`commits/${s.mergeSha}`, { ...s.commitJson(s.mergeSha), parents: [{ sha: s.developSha }] })],
     ['the merge commit does not keep the RC head', (s) => s.answer(`commits/${s.mergeSha}`, { ...s.commitJson(s.mergeSha), parents: [{ sha: s.developSha }, { sha: 'a'.repeat(40) }] })],
     ['the merge tree differs from the RC tree', (s) => s.answer(`commits/${s.headSha}`, { ...s.commitJson(s.headSha), tree: { sha: 'f'.repeat(40) } })],
-    ['the merge commit is not on the release branch', (s) => s.answer('compare-master', 'diverged')],
+    [
+      'the merge commit is not on the release branch, by ancestry or by content',
+      (s) => {
+        // GitHub says so, and origin's master really is elsewhere: it holds none of the release
+        s.answer('compare-master', 'diverged')
+        s.repo.git(['push', '--force', 'origin', `${s.developSha}:refs/heads/master`])
+      }
+    ],
     ['the merge commit answer is malformed', (s) => s.answer(`commits/${s.mergeSha}`, '{}')],
     ['the repository cannot be resolved', (s) => s.answer('repo', null)],
     ['the merge commit cannot be read', (s) => s.answer(`commits/${s.mergeSha}`, null)],
@@ -345,6 +454,90 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
       const res = await move('AI testing')
       expectRefused(res)
       expect(res.stderr).toContain('rc-1.0.1 (#42, #43) cannot be told apart')
+    })
+
+    // #1441 — the working branch took the late fix of #43 by rebase or cherry-pick: it holds the work under another id
+    it('ties an RC branch to the ticket alone when the working branch already holds the other tickets work as copies', async () => {
+      sandbox = await buildSandbox()
+      pushRc('rc-1.0.1', 'chore(#42): release v1.0.1', 'fix(#43): late fix')
+      const lateFix = sandbox.repo.git(['rev-parse', 'origin/rc-1.0.1'])
+      sandbox.repo.git(['cherry-pick', lateFix])
+      sandbox.repo.git(['push', 'origin', 'develop'])
+      expect(sandbox.repo.git(['rev-parse', 'HEAD'])).not.toBe(lateFix)
+      const res = await move('AI testing')
+      expect(res.stderr).toContain('origin has rc-1.0.1')
+      expect(res.code).toBe(0)
+      expect(moves()).toEqual(['update-status 42 AI testing'])
+    })
+
+    // #1435 — the late fixes of a frozen release are other tickets' pull requests merged into the RC branch itself, by a merge
+    // commit, a squash or a rebase: they name their own tickets in the commits, and they are not the release's
+    describe('with pull requests merged into the RC branch', () => {
+      const RC = 'rc-1.0.1'
+      const fixPr = (number: number, headRefName: string, changes: Record<string, unknown> = {}) => ({
+        number,
+        headRefName,
+        baseRefName: RC,
+        isCrossRepository: false,
+        body: '',
+        state: 'MERGED',
+        mergedAt: '2026-09-28T10:00:00Z',
+        ...changes
+      })
+      const threeFixes = [fixPr(901, 'fix/43-late-fix'), fixPr(902, 'fix/44-squashed'), fixPr(903, 'feature/45-rebased')]
+      const rcWithFixes = (...extra: string[]) =>
+        pushRc(RC, 'chore(#42): release v1.0.1', 'fix(#43): late fix', 'Merge pull request #901 from FakeOrg/fix/43-late-fix', 'fix(#44): squashed fix (#902)', '[#45] rebased fix', ...extra)
+
+      it('ties the RC branch to the release ticket alone after three fix pull requests merged into it', async () => {
+        sandbox = await buildSandbox()
+        rcWithFixes()
+        sandbox.answer('rc-merged', threeFixes)
+        const res = await move('AI testing')
+        expect(res.stderr).toContain('origin has rc-1.0.1')
+        expect(res.code).toBe(0)
+        expect(moves()).toEqual(['update-status 42 AI testing'])
+      })
+
+      it('refuses as before when the merged pull requests of the RC branch cannot be read', async () => {
+        sandbox = await buildSandbox()
+        rcWithFixes()
+        sandbox.answer('rc-merged', null)
+        const res = await move('AI testing')
+        expectRefused(res)
+        expect(res.stderr).toContain('rc-1.0.1 (#42, #43, #44, #45) cannot be told apart')
+      })
+
+      it('keeps a fix pushed straight onto the RC branch ambiguous: no pull request delivers it', async () => {
+        sandbox = await buildSandbox()
+        rcWithFixes('fix(#46): pushed straight')
+        sandbox.answer('rc-merged', threeFixes)
+        const res = await move('AI testing')
+        expectRefused(res)
+        expect(res.stderr).toContain('rc-1.0.1 (#42, #46) cannot be told apart')
+      })
+
+      it('subtracts the ticket of a Resolves line as well as the one of the branch', async () => {
+        sandbox = await buildSandbox()
+        pushRc(RC, 'chore(#42): release v1.0.1', 'fix(#46): resolved by a technical branch')
+        sandbox.answer('rc-merged', [fixPr(904, 'chore/late-fixes', { body: 'Late fixes\n\nResolves #46' })])
+        const res = await move('AI testing')
+        expect(res.stderr).toContain('origin has rc-1.0.1')
+        expect(res.code).toBe(0)
+      })
+
+      it.each([
+        ['a pull request into another branch', { baseRefName: 'develop' }],
+        ['a pull request from a fork', { isCrossRepository: true }],
+        ['a branch of no ticket', { headRefName: 'docs/late-fix' }],
+        ['a pull request that only mentions the ticket', { headRefName: 'docs/late-fix', body: 'See #43' }]
+      ])('does not subtract %s', async (_label, changes) => {
+        sandbox = await buildSandbox()
+        pushRc(RC, 'chore(#42): release v1.0.1', 'fix(#43): late fix')
+        sandbox.answer('rc-merged', [fixPr(901, 'fix/43-late-fix', changes)])
+        const res = await move('AI testing')
+        expectRefused(res)
+        expect(res.stderr).toContain('rc-1.0.1 (#42, #43) cannot be told apart')
+      })
     })
 
     it('refuses when the pull requests of an RC branch cannot be read', async () => {
@@ -431,6 +624,16 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
         expect(res.stderr).toContain('holds work')
       })
 
+      // #1441 — the work of the release, copied under another id, is the release's own
+      it('accepts a commit that is a copy of one of the release by content', async () => {
+        sandbox.repo.git(['cherry-pick', sandbox.headSha])
+        sandbox.repo.git(['commit', '--amend', '-m', 'chore: work.txt, reworded'])
+        expect(sandbox.repo.git(['rev-parse', 'HEAD'])).not.toBe(sandbox.headSha)
+        const res = await move('AI testing')
+        expect(res.stderr).toContain('pull request is verified merged into the release branch')
+        expect(res.code).toBe(0)
+      })
+
       it('refuses a modified tracked file', async () => {
         writeFileSync(path.join(sandbox.repo.dir, 'README.md'), 'changed\n')
         expectRefused(await move('AI testing'))
@@ -479,7 +682,8 @@ describe('sf-workflow CLI — a release ticket whose RC branch is merged and del
       sandbox.answer('open', [openRc(811, 'rc-1.0.2'), openRc(810, 'rc-1.0.1')])
       const res = await move('In review')
       expect(res.code).toBe(2)
-      expect(res.stderr).toContain('ambiguous or unknown PR draft state')
+      // #1403 lets several delivery pull requests through, never two RCs of one release ticket
+      expect(res.stderr).toContain('ambiguous release pull requests: #811 (rc-1.0.2), #810 (rc-1.0.1) all close ticket #42')
       expect(moves()).toEqual([])
     })
 

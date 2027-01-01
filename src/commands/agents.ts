@@ -9,14 +9,17 @@ import { collectAgentDiagnostics, type DiagnosticCheck } from '../harness/agent-
 import { readProjectRouting } from '../harness/project-routing'
 import { COMPLEXITIES, NATURES, type Complexity, type Nature } from '../harness/delegation-ledger'
 import { getRoutingGrid, isRoutingProvider, noRoutedAgentError, parseRoutingProvider, parseTaskKind, ROUTING_PROVIDERS, TASK_KINDS, tierRank, type RoutingProvider } from '../harness/routing-grid'
+import { describeReplaced } from '../harness/routing-local'
 import { issueRoutes, loadRoutingState, type IssuedRoute } from '../harness/routing-runtime'
 import { aliasAdvice, aliasSpecs, aliasStatus, readAliasPool, type AliasAdvice, type AliasPool } from '../harness/kimi-alias-pool'
 import { resolveRouteFacts, type RouteFacts } from '../harness/ticket-labels'
 import { registerGuardCommand } from './agents.guard'
+import { registerKimiPoolCommands } from './agents.kimi-pool'
 import { registerOutcomeCommands } from './agents.outcome'
 import { registerRoutingCommands } from './agents.routing'
 import { registerShellGuardCommand } from './agents.shell-guard'
-import { errorPayload, parsePositiveInteger } from './agents.shared'
+import { errorPayload, exitCodeOf, parseTicketArgument } from './agents.shared'
+import { showTicket } from '../workflow/ticket-key'
 
 interface AgentCommandOptions {
   json?: boolean
@@ -75,7 +78,7 @@ async function routeTask(options: AgentCommandOptions): Promise<void> {
   // The ticket says what the delegation is about (#1105): a value the flags leave out is read from its labels, before
   // the ledger lock is taken. The documented form of the command names no `--complexity`, and every record made that
   // way used to say "unknown". A label that cannot be read is said on stderr, and never holds the delegation up.
-  const ticket = parsePositiveInteger(options.ticket, '--ticket') ?? null
+  const ticket = (await parseTicketArgument(options.ticket, '--ticket')) ?? null
   const facts: RouteFacts | undefined = options.record
     ? await resolveRouteFacts(root, { ticket, complexity: options.complexity as Complexity | undefined, nature: options.nature as Nature | undefined })
     : undefined
@@ -106,7 +109,7 @@ async function routeTask(options: AgentCommandOptions): Promise<void> {
       facts.complexity ? `complexity ${facts.complexity} (${source(facts.complexitySource)})` : 'complexity unknown',
       ...(facts.nature ? [`nature ${facts.nature} (${source(facts.natureSource)})`] : [])
     ]
-    process.stdout.write(`Ticket #${ticket}: ${recorded.join(', ')}.\n`)
+    process.stdout.write(`Ticket ${showTicket(ticket)}: ${recorded.join(', ')}.\n`)
   }
   for (const route of routes) {
     const evidence = route.retry
@@ -117,21 +120,28 @@ async function routeTask(options: AgentCommandOptions): Promise<void> {
           ? `${route.adjustment.action} from ${route.adjustment.from} on ${route.adjustment.at.slice(0, 10)} — ${route.adjustment.rule}`
           : route.evidence
             ? route.evidence.status === 'measured'
-              ? `measured: ${route.evidence.source}, score ${route.evidence.score}, $${route.evidence.costPerTaskUsd} per task`
+              ? `measured${route.evidence.measuredOn ? ` on ${route.evidence.measuredOn}` : ''}: ${route.evidence.source}, score ${route.evidence.score}, $${route.evidence.costPerTaskUsd} per task`
               : `provisional: ${route.evidence.note}`
             : 'project choice, no shipped evidence'
     const label = route.trial ? `${route.source}, trial` : route.source
     const id = route.routeId ? ` route=${route.routeId}` : ''
     const alias = route.alias ? `, alias ${route.alias}` : ''
-    process.stdout.write(`${route.kind} → ${route.tier} (${label}) ${route.provider}: ${route.candidate.model}, effort ${route.candidate.effort}${alias} — ${evidence}${id}\n`)
+    // A family alias (`opus`) is the version of the family the host resolves: the version the last run of a tier that names it ran on is said when this clone's ledger knows one (#1516).
+    const ran = route.lastVersion ? ` (last run on ${route.lastVersion})` : ''
+    // A move of this clone that is not applied any more says why, so the change of route is not a surprise. Reset also undoes an earlier move that still applies.
+    const lapsed = route.lapsed
+      ? `; the move to ${route.lapsed.tier} of ${route.lapsed.at.slice(0, 10)} lapsed (${describeReplaced(route.lapsed.replaced)}; sf agents routing reset ${route.kind} ${route.source === 'auto' ? 'undoes every move of the kind' : 'clears it'})`
+      : ''
+    process.stdout.write(`${route.kind} → ${route.tier} (${label}) ${route.provider}: ${route.candidate.model}${ran}, effort ${route.candidate.effort}${alias} — ${evidence}${lapsed}${id}\n`)
     if (route.excluded)
       process.stderr.write(`Warning: ${route.provider} ${route.candidate.model} (${route.candidate.effort}) is on the exclusion list for ${route.kind}: public scores collapse there.\n`)
   }
 }
 
 /**
- * What a route says about the model alias of a host that binds the model per call, on stderr: the pool of the developer's
- * Kimi Code configuration is read-only, so an alias that is not declared there comes with the TOML to paste, never with a write.
+ * What a route says about the model alias of a host that binds the model per call, on stderr. A route only reads the pool of
+ * the developer's Kimi Code configuration: an alias it does not declare names `sf agents kimi-pool install`, which writes it
+ * (#1331), and the snippet stays for the case the install refuses.
  */
 function writeAliasAdvice(routes: readonly IssuedRoute[], pool: AliasPool | undefined): void {
   if (!pool) return
@@ -144,7 +154,7 @@ function writeAliasAdvice(routes: readonly IssuedRoute[], pool: AliasPool | unde
       aliasStatus(pool, route.alias) === 'unknown'
         ? `sf cannot tell whether the model alias ${route.alias} is declared in ${pool.source}`
         : `the model alias ${route.alias} is not declared in ${pool.source}, so a Kimi Code Agent call with it fails`
-    process.stderr.write(`Warning: ${cause}. Declare it by pasting this (sf never writes your Kimi Code configuration):\n${advice.snippet}`)
+    process.stderr.write(`Warning: ${cause}. Declare it with sf agents kimi-pool install (it backs up the file, shows the change and asks first), or paste this by hand:\n${advice.snippet}`)
   }
 }
 
@@ -163,7 +173,9 @@ async function kimiAliasWarnings(configuredAgents: readonly string[], conflicts:
     return [
       ...advice.warnings,
       ...(advice.snippet
-        ? [`Kimi Code model aliases of the sf-<tier> agents to declare in ${pool.source}: ${aliases}. A delegation that passes an alias which is not declared fails.\n${advice.snippet.trimEnd()}`]
+        ? [
+            `Kimi Code model aliases of the sf-<tier> agents to declare in ${pool.source}: ${aliases}. A delegation that passes an alias which is not declared fails. Run sf agents kimi-pool install to declare them (it backs up the file and asks first), or paste this by hand:\n${advice.snippet.trimEnd()}`
+          ]
         : [])
     ]
   } catch (error) {
@@ -358,7 +370,7 @@ export async function agentsCommand(
       if (payload.report !== undefined) process.stderr.write(`Report: ${JSON.stringify(payload.report, null, 2)}\n`)
       if (payload.recovery !== undefined) process.stderr.write(`Recovery: ${JSON.stringify(payload.recovery, null, 2)}\n`)
     }
-    process.exitCode = 1
+    process.exitCode = exitCodeOf(error)
   }
 }
 
@@ -392,7 +404,7 @@ export function registerAgentCommands(command: Command): void {
     .option('--provider <agent>', ROUTING_PROVIDERS.join(', '))
     .option('--no-trial', 'Answer the routed tier even when a bounded trial of the cheaper tier is due (reading the route for display)')
     .option('--record', 'Issue a route record for a delegation: prints a route id the delegate echoes in its SF-DELEGATION line, and reserves a trial (needs --provider)')
-    .option('--ticket <number>', 'With --record: the ticket the delegation serves')
+    .option('--ticket <ticket>', 'With --record: the ticket the delegation serves, a number or a key such as PROJ-12')
     .option('--complexity <level>', 'With --record: bug, low, medium, complex (default: the complexity: label of --ticket, read through the workflow tool; a failed read is a warning)')
     .option('--nature <nature>', 'With --record: user-facing, internal, bundled-pr (default: the nature: label of --ticket)')
     .option('--retry-of <id>', 'With --record: the route or run id of the delegation this one retries on a stronger tier after it failed')
@@ -434,4 +446,5 @@ export function registerAgentCommands(command: Command): void {
   registerGuardCommand(command)
   registerShellGuardCommand(command)
   registerRoutingCommands(command)
+  registerKimiPoolCommands(command)
 }

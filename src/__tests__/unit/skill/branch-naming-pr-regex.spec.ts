@@ -69,9 +69,12 @@ describe('branchNaming defaults stay in lock-step with the manifest-driven PR re
       expect(source).toContain('workflow.branchNaming.feature')
       expect(source).toContain('workflow.branchNaming.fix')
       expect(source).toContain('workflow.branchNaming.release')
-      expect(source).toContain('N|ticket|number|issue-number')
-      expect(source).toContain('description|name')
-      expect(source).toContain('split("{version}")')
+      expect(source).toContain('lib/ticket-key.sh')
+      // The placeholders are read by the ticket key grammar each CLI loads from the folder next to itself (#1575)
+      const grammar = readFileSync(path.join(path.dirname(cliPath), 'lib/ticket-key.sh'), 'utf8')
+      expect(grammar).toContain('N|ticket|number|issue-number')
+      expect(grammar).toContain('description|name')
+      expect(grammar).toContain('split("{version}")')
     }
   })
 

@@ -40,7 +40,10 @@ export interface ManifestMigration {
    - `before.json` — a manifest at the `from` shape
    - `after.json` — the same manifest after `up()` runs The harness in `src/__tests__/unit/migrations/golden-fixtures.spec.ts` picks them up automatically.
 6. Run `npm run test:pre-commit` to validate the chain end-to-end.
-7. Run `npm run test:docker -- --scenario migration-v0-to-current` to exercise the full dispatcher inside a generated project.
+7. Add the case to `src/__tests__/integration/commands/update.spec.ts` (a project at the `from` version is migrated by `sf update`, `--dry-run` lists the step and writes nothing, a second run is a
+   no-op), and move the drift guard in `src/__tests__/unit/migrations/drift-guard.spec.ts` to the new target version. A migration that changes what `sf new` writes also changes the shared helper that
+   builds that shape (for `005-declare-ci-placement` it is `defaultCiBlock()` in `src/ci/placement.ts`, used by the migration, by `sf new` and by legacy adoption), so that a new project and a migrated
+   one hold the same value.
 
 ### Worked example — renaming a manifest field
 
@@ -56,6 +59,16 @@ See:
   shapes for backward compat with un-migrated projects)
 
 The dispatcher logs `Manifest migrated: vX → vY` per run, with one line per applied migration. Idempotent — a second `sf update` is a no-op.
+
+### A new entry in a list the project owns
+
+`workflow.issueTypes` is read as a closed list, and no step of `sf update` merges defaults into it: a type the harness adds reaches an existing project through a migration only
+(`006-declare-spike-type`, #1533). Append the entry, keep every other one as written, leave alone a list that already names it, and leave an absent or empty list as it is. Take the entry from the
+constant the presets use (`SPIKE_ISSUE_TYPE`, `src/workflow/issue-types.ts`). Because a migration runs once, a project that removes the entry later keeps it out, which a reconciler run on every update
+could not tell.
+
+A migration stays pure: what has to happen outside the project (here, the type of the GitHub organisation) is a step of `sf update` that runs after the manifest is written, asks before it writes
+anything shared, calls nobody on a dry run or a scripted one, and never fails the update (`src/commands/update.issue-types.ts`).
 
 ---
 
@@ -152,6 +165,38 @@ target = fresh deposit) scoped to the tracked paths. Routine template improvemen
 Reserve `ModuleMigration`s on `harnessInstallerMeta` for **structural** changes to the deposits: renaming a skill directory, splitting a script, removing a file (the refresh never auto-deletes —
 `remove` actions are intentionally dropped). Those migrations use `writeMigratedFile` like any module and bump `modules.harness.version`.
 
+A split needs none when **nothing a project holds stops working**: the old script keeps every command it had, the moved ones as forwarding shims, so a call, a permission or a habit that names the old
+path still works, and the refresh deposits the new file (a template addition, three-way merged like any other). #1513 moved the pull request commands from `github-projects-cli.sh` to the new
+`github-pr-cli.sh` this way. A split that leaves the old path without a command, renames a file the project calls, or needs a project's own edited copy rewritten is structural: it ships a migration.
+Say in the pull request which of the two it is, and why.
+
+#1543 moved the rules of ticket creation (rule 8, the nature refusals, a child's milestone) from `github-projects-cli.sh` to a new `ticket-rules.sh` that `workflow-cli.sh` applies, and made the
+adapter refuse a creation that did not come through `workflow-cli.sh`. It ships **no migration**, and the pull request says why. The refresh deposits the new file and the two rewritten scripts
+together, each three-way merged, and a call through `workflow-cli.sh` (the path every caller of this repository and every skill already named) keeps its arguments, messages and exit codes. What stops
+working is one path, the adapter called directly for a creation, on purpose: it refuses with exit `2` and prints the `workflow-cli.sh` command to run. A migration could not mend that, since the
+callers that name the old path are the project's own scripts, which a migration never rewrites. The mixed states of a refresh in part never create a ticket without the rule: a project's edited adapter
+keeps its copy beside a `.saasfoundry.new` sidecar and `workflow-cli.sh` applies the rules before calling it; a project's edited `workflow-cli.sh` keeps its copy and the refreshed adapter refuses,
+saying which command to run and where the sidecar is. `update.harness-refresh.spec.ts` ("a refresh behind (#1543)") holds the three cases.
+
+#1576 replaced the sketch `tools/jira/jira-cli.sh` with a router, `lib/http.sh` and `lib/credentials.sh`, and removed its commands (`create-subtask`, `update-status`, `transition`, `status`, `list`).
+It ships **no migration**. The refresh deposits the new files and three-way merges the script, and no manifest field changes. `sf tools add` could not set the removed commands up (they read secrets it
+did not write), `workflow-cli.sh` refuses the Jira adapter since #1503 and no skill or script of the harness calls them; each one now exits `1` and names what replaces it, rather than "unknown
+command". The secrets the sketch read (`~/.claude/credentials/jira/`, `.claude/skills/sf-tool-jira/.env`) are the user's own files, which a migration does not delete: the documentation says to delete
+them. A project's edited `jira-cli.sh` keeps its copy beside a `.saasfoundry.new` sidecar. `jira-cli.connection.spec.ts` holds the removed commands.
+
+#1575 added `workflow.ticketKey` and the workflow skill's `lib/ticket-key.sh`. It ships **no migration**: the field is optional and its absence is the behaviour a project already has (the case of
+"When NOT to add a migration", as `workflow.lines` in #1432), and the file is a new deposit. `sf workflow set-ticket-key` changes the style at the developer's request
+(`src/workflow/apply-ticket-key.ts`): that is no migration either, and the changed `.husky/workflow-branch-guard.mjs` is a template update that behaves as before without the field. A migration that
+must align `workflow.commitFormat.pattern` with a key calls `commitPatternInStyle` (`src/workflow/commitlint-config.ts`), which is pure and idempotent.
+
+#1577 added `workflow.jira` and the Jira skill's `lib/mapping.sh`, which `jira-cli.sh` sources. It ships **no migration** for the same reason: the block is optional and additive, and only a Jira
+project, which no release can set up yet, is asked for it. The refresh deposits the new file with the script that sources it.
+
+The project key a Jira manifest holds in `workflow.projectUrl` is another matter: the field stops being allowed there, so **migration 007** (`007-jira-project-key`) moves the key to
+`workflow.ticketKey` and removes the URL. It touches the manifest only, and `sf update` then calls `applyTicketKey` (`src/commands/update.ticket-key.ts`) for commitlint, the instructions and the apps
+of a multirepo project. That step runs on every update and compares the files with the key, not with the migration: a run cut short between the two is finished by the next one. A URL that names no
+key, or another one than `workflow.ticketKey`, is kept and reported: a key is never guessed.
+
 Boundaries to respect:
 
 - The `sf-` prefix under `.claude/skills/` is reserved for deposits — user-authored skills outside it are never tracked nor touched.
@@ -184,6 +229,11 @@ src/migrations/
 ├── manifest/
 │   ├── 001-add-schema-url.ts
 │   ├── 002-restructure-email.ts
+│   ├── 003-classify-harness-capability.ts
+│   ├── 004-ticket-scoped-branch-naming.ts
+│   ├── 005-declare-ci-placement.ts
+│   ├── 006-declare-spike-type.ts
+│   ├── 007-jira-project-key.ts
 │   ├── index.ts            # exports `manifestMigrations` array
 │   ├── registry.ts         # `runManifestMigrations`, `targetManifestVersion`
 │   └── types.ts            # `ManifestMigration`

@@ -22,15 +22,16 @@ describe('moduleInstallers registry', () => {
     })
   })
 
-  it('harness installer is at v6 through its migration chain (#831, #425, #938, #935, #1384)', () => {
+  it('harness installer is at v7 through its migration chain (#831, #425, #938, #935, #1384, #1409)', () => {
     expect(getModuleInstaller('harness')).toMatchObject({
-      currentVersion: 6,
+      currentVersion: 7,
       migrations: [
         expect.objectContaining({ from: 1, to: 2, name: 'drop-stack-skills-without-stack' }),
         expect.objectContaining({ from: 2, to: 3, name: 'drop-per-app-claude-in-monorepo' }),
         expect.objectContaining({ from: 3, to: 4, name: 'move-claude-md-to-agents-md' }),
         expect.objectContaining({ from: 4, to: 5, name: 'wire-delegation-capture' }),
-        expect.objectContaining({ from: 5, to: 6, name: 'add-dependency-security' })
+        expect.objectContaining({ from: 5, to: 6, name: 'add-dependency-security' }),
+        expect.objectContaining({ from: 6, to: 7, name: 'move-review-listener-to-pull-request' })
       ]
     })
   })

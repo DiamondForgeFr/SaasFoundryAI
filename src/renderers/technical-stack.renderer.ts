@@ -8,6 +8,8 @@ import { provisionMonorepoRoot, renderMonorepoRoot } from '../builders/monorepo.
 import { provisionWebApp, renderWebApp } from '../builders/web.builder'
 import { mailCatcherPort } from '../ports'
 import type { Answers, ProjectPorts } from '../types'
+import { renderTicketKeyFiles } from '../workflow/commitlint-config'
+import { readTicketKey } from '../workflow/ticket-key'
 
 export interface TechnicalStackRenderOptions {
   /** Explicit project root. Rendering never changes or reads the process cwd. */
@@ -108,6 +110,11 @@ export async function renderTechnicalStack({ targetDir, config, ports, externalE
       ports
     })
   }
+
+  // The templates are in number style; a project whose tickets are keys gets its commitlint and its commit format here (#1575)
+  const ticketKey = readTicketKey({ workflow: config.workflow })
+  if (!ticketKey.ok) throw new Error(`${ticketKey.issue}. ${ticketKey.remediation}`)
+  await renderTicketKeyFiles([targetDir, apiPath, webPath], ticketKey.key)
 
   if (externalEffects) {
     if (config.isMonorepo) {

@@ -1,0 +1,135 @@
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+
+import { WORKFLOW_SKILL_DIR } from '../installers/workflow-skill.installer'
+import { DEFAULT_MILESTONE_TIMEOUT_MS, firstLine, NO_MILESTONES_REFUSAL, runWorkflowCli, seconds, unansweredRead } from './run-workflow-cli'
+
+export { DEFAULT_MILESTONE_TIMEOUT_MS }
+
+/**
+ * The milestones of the forge, the way the line resolver reads them (#1433, FR-LINES-002).
+ *
+ * The resolver never sees GitHub: it asks a `MilestoneSource`, and the source of a project asks its ticket tool through the
+ * adapter contract, `workflow-cli.sh milestone list --state <open|closed|all> --json`. The contract is one JSON array of
+ * `{ id, title, state, dueOn }`: `id` is opaque (the tool's own identifier, as a string), `state` is `open` or `closed`,
+ * `dueOn` is the UTC date `YYYY-MM-DD` or `null`. GitHub projects its milestones onto it; a Jira adapter maps the versions
+ * of its project onto the same four fields.
+ *
+ * The open milestones are asked first, and the closed ones only when a branch names a version that has no open milestone: the
+ * closed list of a long-lived repository is the long one.
+ */
+export interface Milestone {
+  id: string
+  title: string
+  state: 'open' | 'closed'
+  dueOn: string | null
+}
+
+/** Why the milestones could not be read: not asked for (`offline`), not offered by the ticket tool (`unsupported`), or tried and failed (`failed`). */
+export const MILESTONE_UNAVAILABLE = ['offline', 'unsupported', 'failed'] as const
+export type MilestoneUnavailable = (typeof MILESTONE_UNAVAILABLE)[number]
+
+/** `--state` of `milestone list`. */
+export const MILESTONE_STATES = ['open', 'closed', 'all'] as const
+export type MilestoneState = (typeof MILESTONE_STATES)[number]
+
+export type MilestoneRead =
+  | { ok: true; milestones: Milestone[] }
+  /** `remediation` is what to do when the source knows better than the generic advice of its `reason`. */
+  | { ok: false; reason: MilestoneUnavailable; detail: string; remediation?: string }
+
+export interface MilestoneSource {
+  list(state: MilestoneState): Promise<MilestoneRead>
+}
+
+/** A source that answers `offline` without asking anything: what `--no-network` reads. */
+export const offlineMilestoneSource: MilestoneSource = {
+  list: async () => ({ ok: false, reason: 'offline', detail: '--no-network was given' })
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const DUE_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * The milestones in the output of `milestone list --json`, or what is wrong with it. The contract is strict on purpose:
+ * an adapter that answers something else (a different date format, a missing state) would otherwise be read as a
+ * repository with no release in flight.
+ */
+export function parseMilestones(output: string): { ok: true; milestones: Milestone[] } | { ok: false; detail: string } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(output)
+  } catch {
+    return { ok: false, detail: 'the milestone list is not JSON' }
+  }
+  if (!Array.isArray(parsed)) return { ok: false, detail: 'the milestone list is not a JSON array' }
+  const milestones: Milestone[] = []
+  for (const [index, entry] of parsed.entries()) {
+    const at = `milestone ${index + 1}`
+    if (!isRecord(entry)) return { ok: false, detail: `${at} is not an object` }
+    const { id, title, state, dueOn } = entry
+    if (typeof id !== 'string' || id === '') return { ok: false, detail: `${at} has no id (a non-empty string)` }
+    if (typeof title !== 'string' || title === '') return { ok: false, detail: `${at} has no title` }
+    if (state !== 'open' && state !== 'closed') return { ok: false, detail: `${at} (${title}) has state ${JSON.stringify(state)}, not "open" or "closed"` }
+    if (dueOn !== null && !(typeof dueOn === 'string' && DUE_DATE.test(dueOn))) return { ok: false, detail: `${at} (${title}) has dueOn ${JSON.stringify(dueOn)}, not a YYYY-MM-DD date or null` }
+    milestones.push({ id, title, state, dueOn })
+  }
+  return { ok: true, milestones }
+}
+
+export interface WorkflowCliSourceOptions {
+  /** The environment of the call; the process's own by default. */
+  env?: NodeJS.ProcessEnv
+  /** Each call asks the forge, so it is bounded: `DEFAULT_MILESTONE_TIMEOUT_MS` by default. */
+  timeoutMs?: number
+}
+
+/** What an adapter that predates `milestone list --json` says: the flag is unknown to it. */
+const isUnknownJsonFlag = (stderr: string): boolean => /unknown (?:flag|option)/i.test(stderr) && /--json\b/.test(stderr)
+
+/**
+ * The source of a project: `workflow-cli.sh milestone list --state <state> --json`, run from the project root and bounded by
+ * `timeoutMs`. A project with no workflow skill, a ticket tool that has no milestones (`NO_MILESTONES_REFUSAL`, with exit 2), and
+ * an adapter that does not know `--json` (the skills of the project predate this command) are `unsupported`; any other failure,
+ * any other exit 2 (a ticket tool that cannot be read), a timeout and an answer that is not the contract are `failed`.
+ */
+export function workflowCliMilestoneSource(projectRoot: string, options: WorkflowCliSourceOptions = {}): MilestoneSource {
+  const script = path.join(projectRoot, WORKFLOW_SKILL_DIR, 'workflow-cli.sh')
+  const timeoutMs = options.timeoutMs ?? DEFAULT_MILESTONE_TIMEOUT_MS
+  return {
+    list: async (state) => {
+      if (!existsSync(script)) {
+        return { ok: false, reason: 'unsupported', detail: `no workflow skill in this project (${WORKFLOW_SKILL_DIR}/workflow-cli.sh is missing)` }
+      }
+      const outcome = await runWorkflowCli(script, ['milestone', 'list', '--state', state, '--json'], {
+        cwd: projectRoot,
+        env: options.env ?? process.env,
+        timeoutMs,
+        what: 'the milestone list'
+      })
+      if (outcome.kind === 'timeout') {
+        return {
+          ok: false,
+          reason: 'failed',
+          detail: `the call did not answer within ${seconds(timeoutMs)}`,
+          remediation: 'Run the command again, or give the ticket tool more time with --timeout <seconds>.'
+        }
+      }
+      if (outcome.kind === 'error') return { ok: false, reason: 'failed', detail: firstLine(outcome.message) }
+      if (outcome.code === 0) {
+        const parsed = parseMilestones(outcome.stdout)
+        return parsed.ok ? parsed : { ok: false, reason: 'failed', detail: parsed.detail }
+      }
+      if (isUnknownJsonFlag(outcome.stderr)) {
+        return {
+          ok: false,
+          reason: 'unsupported',
+          detail: `the ticket tool adapter of this project does not know "milestone list --json" (${firstLine(outcome.stderr)})`,
+          remediation: 'Run `sf update` to bring the skills of the project up to date, then run the command again.'
+        }
+      }
+      return unansweredRead(outcome, NO_MILESTONES_REFUSAL)
+    }
+  }
+}

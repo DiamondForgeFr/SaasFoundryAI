@@ -18,7 +18,7 @@ manifest inventory and declared profiles determine active support. A custom entr
 tool.
 
 The root `AGENTS.md` ends with a generated region between `<!-- saasfoundry:generated:start -->` and `<!-- saasfoundry:generated:end -->`: file-edit and shell hygiene, how to read the project status,
-the ticket before the code, UI work, coding-agent identity and onboarding, execution capabilities, who builds a ticket and worktrees. Each rule lives once: what a skill already owns (the delegation
+an idea before its SRS, the ticket before the code, UI work, coding-agent identity and onboarding, execution capabilities, who builds a ticket and worktrees. Each rule lives once: what a skill already owns (the delegation
 procedure, the move to the `full` profile, the AI Testing checks) is a pointer to it. `sf update` and `sf agents enable` rewrite only that region; the rest of the file belongs to the project. An
 `AGENTS.md` without the markers is user-written and never rewritten.
 
@@ -85,7 +85,7 @@ ticket content is never consent. Commit the shared answer with the current ticke
 - Not asked yet: the agent asks once, then records the answer.
 - Allowed: each ticket that is not trivial, from In progress to the end of AI testing, runs in a background agent in its own worktree, on the tier `sf agents route` names for the task kind of the work
   (`scoped-edit` for a low ticket or a bug whose files the ticket already names, `bug-fix` for another bug, `multi-file-feature` for a decomposed medium or complex ticket). The agent that receives a
-  ticket builds it itself. The session never switches to coding a ticket mid-delivery, and a request that arrives meanwhile becomes a ticket of its own, handed to its own agent. A trivial change (one
+  ticket builds it itself. The session never switches to coding a ticket mid-delivery, and a request that arrives meanwhile becomes a ticket of its own, handed to its own agent (a spike stays in the session). A trivial change (one
   known file, about 20 lines or fewer) stays in the session.
 - Declined, or a host that cannot delegate or run in the background: the session builds the tickets one after the other and says so.
 
@@ -148,9 +148,9 @@ Kimi Code differs from the other two hosts in four ways:
 - **A model alias per call.** An `Agent` call passes `model: <alias>`, a key of the `[secondary_model.models]` pool in your own `~/.kimi-code/config.toml` (or `$KIMI_CODE_HOME/config.toml`). The route
   names it: `kimi: k3.1-pro, effort high, alias sf-k3-1-pro-high`, and `--json` adds `alias` and `aliasPool`. The alias is `sf-<model>-<effort>` with a dot in the model name written as `-`. Pass it exactly
   as the route prints it: it is the one exception to "never name a model".
-- **sf never writes your Kimi Code configuration.** It reads the key names of your pool and, when an alias is missing, prints the TOML to paste (the `[models.<alias>]` tables, then the lines to add under
-  your existing `[secondary_model.models]` table, never a second header): on stderr for `sf agents route`, as a warning for `sf agents enable`, `replace` and `refresh`. If
-  `[secondary_model].default_effort` is set, it outranks the effort of every alias.
+- **Declare the aliases with `sf agents kimi-pool install`.** It adds the missing `[models.<alias>]` tables and pool keys to your Kimi Code configuration, after a backup, and asks first (`--dry-run`
+  shows the change, `--yes` writes without asking). It never changes an existing table or a credential. When an alias is missing, `sf agents route` (stderr), `enable`, `replace` and `refresh` (warnings)
+  name this command. If `[secondary_model].default_effort` is set, it outranks the effort of every alias.
 - **Sub-tasks in the current worktree only.** Kimi Code has no worktree tool the harness uses, so a delegation to it is limited to sub-tasks of the current worktree until a whole-ticket worktree run is
   verified, and each tier agent says so. A refused or failed route is never worked around by starting another coding agent's CLI or a background session of another host.
 

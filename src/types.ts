@@ -2,6 +2,7 @@ import { resolve } from 'path'
 import type { HarnessAgent } from './harness/agent-registry'
 import type { HarnessDelegation } from './harness/delegation'
 import type { HarnessGuard } from './harness/shell-guard-mode'
+import type { HarnessTests } from './ci/queue-limit'
 import type { RoutingOverrides } from './harness/routing-grid'
 import type { SecurityConfig } from './security/scan-declaration'
 import type { SrsTicketGate } from './srs/ticket-gate'
@@ -211,11 +212,218 @@ export interface WorkflowIssueType {
   color?: GitHubProjectColor
 }
 
+/** How a line is kept current on the line before it (`workflow.lines.sync`, #1432). */
+export type LineSyncMode = 'rebase' | 'merge'
+
+/** How a milestone line lands on the working branch (`workflow.lines.land`, #1432). */
+export type LineLandMode = 'merge' | 'rebase'
+
+/**
+ * A work stream of `workflow.lines.streams` (#1432): `name` is the slug in the stream branch (`stream/{name}`), `label`
+ * is the label its tickets carry in the ticket tool (`stream:{name}` unless chosen otherwise, #1437), `milestones` the forge
+ * milestone titles the stream owns, kept as the forge spells them.
+ */
+export interface LineStream {
+  name: string
+  label: string
+  milestones?: string[]
+}
+
+/**
+ * The stable settings of lines (#1432): never the lines themselves. Each line branch carries its own copy of the
+ * manifest, so a transient line recorded here would make the copies diverge. Every key is optional, absence means
+ * the default (`src/lines/settings.ts`), so a manifest written before them keeps validating and needs no migration.
+ */
+export interface WorkflowLines {
+  sync?: LineSyncMode
+  land?: LineLandMode
+  streams?: LineStream[]
+}
+
+/** When the jobs of the local CI may run elsewhere than on the computer that drives the ticket (`ci.overflow.when`, #1456): the one condition today. */
+export type CiOverflowCondition = 'loaded'
+
+/**
+ * Where the jobs of the local CI go when this computer is loaded (`ci.overflow`, #1456, FR-CIP-001): `to` is `github` (the
+ * repository's own runners) or, once `ci.resources` declares machines (#1415), the label of one of them. SaaSFoundry never
+ * measures the load: the executor that runs the jobs decides when `when` holds.
+ */
+export interface CiOverflow {
+  to: string
+  when: CiOverflowCondition
+}
+
+/** The kinds of work a CI placement places (DS-CIP-002, #1415). */
+export type CiKind = 'agentTests' | 'prReady' | 'nightly' | 'release'
+
+/** A resource id: `github` (the repository's own runners), `local` (this computer) or the label of a machine `ci.resources.machines` declares. */
+export type CiResourceId = string
+
+/** How the placement is chosen: `fixed` is the policy of this release, `auto` is reserved for the next one and refused by the CLI. */
+export type CiPolicyMode = 'fixed' | 'auto'
+
+export interface CiPolicy {
+  mode: CiPolicyMode
+  /** `fixed`: the resource `sf ci policy set fixed <resource>` put every kind on. Absent: nobody chose, and the placement is the default. */
+  resource?: CiResourceId
+}
+
+/** What is known about GitHub as a resource. The visibility of the repository is read from the forge, never recorded. */
+export interface CiGithubResource {
+  /** The GitHub plan of the repository's owner. Absent: not stated. */
+  plan?: 'free' | 'pro' | 'team' | 'enterprise'
+  /**
+   * The project keeps the secrets of its jobs (signing certificates, keys) in GitHub's encrypted secrets, so a job that uses secrets may run on
+   * GitHub's runners (#1416). Absent: false, and a job that uses secrets goes only where a resource is trusted.
+   */
+  trusted?: boolean
+}
+
+export type CiPlatform = 'linux' | 'macos' | 'windows'
+export type CiArch = 'x64' | 'arm64'
+export type CiDay = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun'
+
+/**
+ * A time window of a machine, in the local time of that machine (or of the commitment's `timezone`): `from` and `to` are `HH:MM`, and `to` before
+ * `from` crosses midnight. **A window belongs to the day it opens** (#1420): `fri 20:00-07:00` covers Friday from 20:00 and Saturday until 07:00, so
+ * Saturday 03:00 is inside it and Friday 03:00 is not. `from` is inside the window and `to` is not (`windowCovers`, `src/ci/resources.ts`).
+ */
+export interface CiWindow {
+  days: CiDay[]
+  from: string
+  to: string
+}
+
+/**
+ * A site that a lent machine also serves and that the CI must not slow down (#1420, DS-CIP-004): named by a label, never located. The URL or host
+ * name of a site resolves to the machine, so it stays in the clone's local configuration, keyed by the same label, and never in the manifest.
+ */
+export interface CiProtectedSite {
+  /** Which site, in the shape of a machine label (letters and digits joined by one `_` or `-`, never only digits, no dot). */
+  label: string
+  /** The response time, in milliseconds, past which the site is slowed down and the CI gives way. */
+  maxResponseMs: number
+}
+
+/**
+ * What an executor does with a job when the machine it was meant for is busy (#1423, D9): `wait` (the default) keeps the job for that machine, `next`
+ * sends it to the next resource that `sf ci placement --json` lists for its kind (`kinds[].allowed`), never to another one, and says so in its journal.
+ */
+export type CiWhenBusy = 'wait' | 'next'
+
+/**
+ * What the owner of a machine lends to the CI (#1415, #1420). Every key is optional: absence means no limit of that kind, and a manifest that
+ * holds none of the keys of #1420 (`timezone`, `maxLoadPerCore`, `protect`) or of #1423 (`whenBusy`) reads and prints as it did before them, without a
+ * migration.
+ */
+export interface CiCommitment {
+  maxCores?: number
+  maxMemoryGb?: number
+  maxDiskGb?: number
+  /** When the CI may run on the machine. Absent: at any time. A window belongs to the day it opens (see `CiWindow`). */
+  windows?: CiWindow[]
+  /** The IANA time zone the windows are written in (`Europe/Paris`). Absent: the clock of the machine itself. */
+  timezone?: string
+  lowPriority?: boolean
+  /** The one-minute load average per logical core above which no job starts. Absent: the load does not stop a job. */
+  maxLoadPerCore?: number
+  /** The sites the machine serves and the CI must not slow down, each with its response-time threshold. Absent: none to protect. */
+  protect?: CiProtectedSite[]
+  /**
+   * What an executor does when the machine is busy: `wait` or `next`. Absent: `wait`. Only an executor reads it: a machine registered as a self-hosted runner
+   * is queued by GitHub, which no executor reschedules, so the reader reports the key there and ignores it.
+   */
+  whenBusy?: CiWhenBusy
+}
+
+/**
+ * A machine the developer lends to the CI, named by a label that says which one and never where it is (AC-4): the manifest holds no
+ * address, host name, user, key or token. How to reach the machine stays on the developer's computer (SSH configuration, the executor).
+ */
+export interface CiMachine {
+  label: string
+  platform: CiPlatform
+  arch?: CiArch
+  /** Secrets (signing certificates, keys) may go to this machine. */
+  trusted: boolean
+  commitment?: CiCommitment
+  /**
+   * How the machine is driven (#1417): `executor` (the default) is a machine an executor such as MoltenTerm drives over SSH, which publishes the
+   * `local-<job>` commit statuses of the jobs that ran there; `runner` is a machine registered as a self-hosted runner of the repository, whose
+   * verdicts are the forge's own checks. The pull-request-ready gate reads the first as local statuses and the second as the forge's required checks.
+   */
+  via?: CiMachineVia
+}
+
+/** How a lent machine is driven: by an executor over SSH (`executor`, the default), or as a self-hosted runner of the repository (`runner`). */
+export type CiMachineVia = 'executor' | 'runner'
+
+export interface CiResources {
+  github?: CiGithubResource
+  /** This computer: whichever computer drives the ticket. Nothing about it is recorded, since it differs per developer in a team. */
+  local?: Record<string, never>
+  machines?: CiMachine[]
+}
+
+/**
+ * The project's CI resources and where each kind of work runs on them (#1415, FR-CIP-001), with `overflow` (#1456). Optional, every key of
+ * it too: absent, the placement is the one that held before it existed (`DEFAULT_CI_PLACEMENT`: the agent's tests and the
+ * pull-request-ready check on this computer, the nightly and release builds on GitHub) and nothing overflows. `sf update` records that
+ * default through a numbered migration (005), and the readers still accept its absence. Read with `readCiPlacement` and
+ * `readCiOverflow` (`src/ci/`).
+ */
+export interface CiConfig {
+  resources?: CiResources
+  /** What a kind of work needs, so that the hard constraints can keep it where it may run (#1416). Absent: no kind needs anything. */
+  needs?: Partial<Record<CiKind, CiKindNeeds>>
+  policy?: CiPolicy
+  /**
+   * For each kind of the project's own work, the resource it runs on: the placement as resolved (a kind that a constraint moved is recorded where
+   * it was moved to). It is the placement of the project's own pull requests only: a pull request from a fork of a public repository always runs on
+   * GitHub-hosted runners, whatever is recorded here (the reading derives that, `forkPullRequests`, and never records it). It is authoritative only
+   * while `sf ci placement` reports no issue of kind `state`: a recorded resource that a constraint now refuses stays in the manifest until
+   * `sf ci policy set` records the placement again. A reader that routes work takes the resolved resources from `sf ci placement --json`.
+   */
+  placement?: Partial<Record<CiKind, CiResourceId>>
+  overflow?: CiOverflow
+}
+
+/** What a kind of work needs of the resource it runs on (`ci.needs.<kind>`, #1416, FR-CIP-002). Every key is optional: absence means no need. */
+export interface CiKindNeeds {
+  /** The job uses secrets (signing certificates, keys): it runs only on a resource where they may go. */
+  secrets?: boolean
+  /** The job runs only on this platform. */
+  platform?: CiPlatform
+  /** The job runs only on this architecture. */
+  arch?: CiArch
+}
+
 export interface WorkflowConfig {
   tool: 'github-projects' | 'jira' | 'notion' | 'linear' | 'none'
   projectUrl?: string
   workingBranch?: string
   prTargetBranch?: string
+  releaseBranch?: string
+  /**
+   * How a ticket is written (#1575): an issue number (`#12`, the default) or a key with one project key per repository (`PROJ-12`). Read with
+   * `readTicketKey` (`src/workflow/ticket-key.ts`), which refuses a field that does not hold rather than reading it as number style.
+   */
+  ticketKey?: { style: 'number' | 'key'; projectKey?: string }
+  /**
+   * The Jira mapping (#1577): the Jira status of each status of `statuses`, and the Jira issue type of each type of `issueTypes`. Ids decide, a name is
+   * for people. Read with `readJiraMapping` (`src/workflow/jira-mapping.ts`), which refuses a block that does not hold.
+   */
+  jira?: {
+    statuses: Record<string, { id: string; name?: string }>
+    types: Record<string, { id: string }>
+    subtaskType: { id: string }
+  }
+  /**
+   * The project's lines (#1432): how a line is kept current and how a milestone lands. Read with
+   * `readLineSettings` (`src/lines/settings.ts`), which applies the defaults and reports a hand-edited value it
+   * cannot use.
+   */
+  lines?: WorkflowLines
   /**
    * The project's local CI gate (#918, #1104): the commit statuses its local CI publishes, which must be green
    * on a pull request's head before it is opened for review (`create-pr` without `--draft`), marked ready
@@ -232,6 +440,10 @@ export interface WorkflowConfig {
     feature?: string
     fix?: string
     release?: string
+    /** Milestone line branch, one `{version}` (default `milestone/{version}`, #1432). */
+    milestone?: string
+    /** Stream line branch, one `{name}` (default `stream/{name}`, #1432). */
+    stream?: string
   }
   commitFormat?: {
     pattern?: string
@@ -434,6 +646,12 @@ export interface SaaSFoundryManifest {
        * needs no migration (see .claude/docs/migration-framework.md, "When NOT to add a migration").
        */
       guard?: HarnessGuard
+      /**
+       * How many full test runs of delegated agents (`sf ci queue run`) may go at once in this clone (#1330), written only by
+       * `sf ci queue limit`. Optional with one run at a time as its absence, so an existing manifest keeps validating and
+       * needs no migration (see .claude/docs/migration-framework.md, "When NOT to add a migration").
+       */
+      tests?: HarnessTests
     }
     // PWA module — makes the generated web app installable as a desktop
     // application through the browser's own flow. Versioned shape (not the flat
@@ -463,6 +681,12 @@ export interface SaaSFoundryManifest {
    * harness then writes no second scan beside one it finds. It is optional for the same reason.
    */
   security?: SecurityConfig
+  /**
+   * The project's CI resources, the placement of each kind of work on them (#1415) and where the jobs may overflow when this computer is
+   * loaded (#1456, FR-CIP-001). Optional: absent, the placement is the one that held before it existed and nothing overflows. Migration 005
+   * (`declare-ci-placement`) records that default, so the developer sees it where it can be changed.
+   */
+  ci?: CiConfig
 }
 
 /** Modules block of a project scaffolded by `sf new` (full/stack profile) — the five stack keys are guaranteed. */

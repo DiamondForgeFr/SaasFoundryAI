@@ -2,7 +2,18 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
-import { DEFAULT_SHELL_SHAPE, isShellShapeMode, readShellShapeMode, recordedShellShape, SHELL_SHAPE_MODES, shellShapeNotice, validateGuardConfig } from '../../../harness/shell-guard-mode'
+import {
+  DEFAULT_SHELL_SHAPE,
+  guardSettingsOf,
+  isShellShapeMode,
+  readGuardManifest,
+  readGuardSettings,
+  readShellShapeMode,
+  recordedShellShape,
+  SHELL_SHAPE_MODES,
+  shellShapeNotice,
+  validateGuardConfig
+} from '../../../harness/shell-guard-mode'
 
 // #1251 — what the guard does with a shell line that is not one plain command is read from the manifest, on every
 // call: absence, an unreadable manifest or an unknown value mean `refuse`.
@@ -127,5 +138,33 @@ describe('readShellShapeMode', () => {
     expect(readShellShapeMode('relative/dir', undefined)).toBe('refuse')
     expect(readShellShapeMode('', '')).toBe('refuse')
     expect(readShellShapeMode(join(root, 'missing'), join(root, 'missing-too'))).toBe('refuse')
+  })
+
+  // #1473 — the hook reads the manifest once, and takes the shell shape, the working branch and the lines from the one parse
+  describe('readGuardManifest and guardSettingsOf', () => {
+    it('reads the nearest manifest, in the order readGuardSettings looks for it, and says nothing when there is none', async () => {
+      await write(project, JSON.stringify({ workflow: { workingBranch: 'develop' } }))
+      expect(readGuardManifest(join(project, 'src', 'deep'), undefined)).toEqual({ workflow: { workingBranch: 'develop' } })
+      const elsewhere = join(root, 'elsewhere')
+      await mkdir(elsewhere)
+      expect(readGuardManifest(elsewhere, project)).toEqual({ workflow: { workingBranch: 'develop' } })
+      expect(readGuardManifest(elsewhere, undefined)).toBeUndefined()
+      expect(readGuardManifest('relative/dir', '')).toBeUndefined()
+    })
+
+    it('hands back what is not a manifest as it is, without looking further up', async () => {
+      await write(root, JSON.stringify({ workflow: { workingBranch: 'develop' } }))
+      await write(project, 'not json')
+      expect(readGuardManifest(project, undefined)).not.toEqual({ workflow: { workingBranch: 'develop' } })
+      expect(guardSettingsOf(readGuardManifest(project, undefined))).toEqual({ shellShape: 'refuse' })
+    })
+
+    it('takes the settings of the one parse, as readGuardSettings does', async () => {
+      await write(project, JSON.stringify({ workflow: { workingBranch: 'develop' }, modules: { harness: { guard: { shellShape: 'warn' } } } }))
+      const manifest = readGuardManifest(project, undefined)
+      expect(guardSettingsOf(manifest)).toEqual({ shellShape: 'warn', workingBranch: 'develop' })
+      expect(guardSettingsOf(manifest)).toEqual(readGuardSettings(project, undefined))
+      expect(guardSettingsOf(undefined)).toEqual({ shellShape: 'refuse' })
+    })
   })
 })

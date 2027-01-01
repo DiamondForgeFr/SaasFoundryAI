@@ -1,16 +1,21 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { renderEpicTicketBody } from '../../builders/srs/templates/tickets/epic.tpl'
 import { renderStoryTicketBody } from '../../builders/srs/templates/tickets/story.tpl'
-import { COMPLEXITIES, Complexity, FrItem, isComplexity, PageRef, StoryTicketBodySpec } from '../../builders/srs/types'
+import { isOwnTicket, NUMBER_STYLE, ownTickets, ticketWriter } from '../../builders/srs/ticket-refs'
+import { COMPLEXITIES, Complexity, isComplexity, PageRef } from '../../builders/srs/types'
+import { expectedForm, readTicketKey, showTicket, TicketKeyStyle } from '../../workflow/ticket-key'
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
+import { runAmendmentSpawn } from '../spawn/amendment'
+import { createThroughWorkflow, finishStory, mayExistHint, OLDER_EPIC_LINE, OLDER_SUBTASK_LINE } from '../spawn/creation'
 import { EpicPageContent, FrPageContent, parseEpicPage, parseFrPage } from '../spawn/page-content'
 import {
   canonicalSrsIdentity,
   ExistingSrsTicket,
+  isAmendmentTicket,
   isClosedAsNotPlanned,
+  lacksComplexity,
   loadReconciliationPlan,
   matchExistingTickets,
   reconcileRequirements,
@@ -18,9 +23,13 @@ import {
   ReconciliationError,
   ReconciliationRequirement
 } from '../spawn/reconciliation'
+import { SpawnLock, takeSpawnLock } from '../spawn/lock'
+import { storySpecFromPages } from '../spawn/story-spec'
+import { HeldText, heldStoryBody, heldTextOf } from '../held-text'
 import { samePage } from '../page-key'
+import { appendStoryMarker, FreshStory, freshStory, markerOf } from '../story-body'
 import { parseFrPageTitle } from '../tree/fr-title'
-import { rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
+import { readManifestJson, rejectUnknownOption, runFromCommandLine, SrsUsageError } from './args'
 
 export interface SpawnOptions {
   /**
@@ -67,6 +76,15 @@ export interface SpawnOptions {
   draftingTicket?: string
   /** Complexity for every Story whose FR page states none (#901). */
   complexity?: Complexity
+  /**
+   * Spawn the one Story of the amendments made for `--drafting-ticket` (#1445) instead of the
+   * Stories of a version: the FRs amended for that ticket keep the Story they were spawned with,
+   * so this one says what changed. It follows what the FR pages record, so it takes no
+   * reconciliation plan.
+   */
+  amendment?: boolean
+  /** With `--amendment`, the FRs to cover; every FR whose page records an amendment for the ticket when omitted. */
+  frIds?: string[]
 }
 
 export interface PlannedCreation {
@@ -101,10 +119,17 @@ export interface BoardPlacement {
 export interface SpawnIO {
   stdout: (chunk: string) => void
   stderr: (chunk: string) => void
-  createSubtask: (parent: string, title: string, body: string, bypassReason: string) => { childNumber: string }
-  createEpic: (title: string, body: string, bypassReason: string) => { epicNumber: string }
-  /** Existing tickets for these FRs; `null` while the delivery parent does not exist yet. */
-  inspectTickets: (parent: string | null, requirements: ReconciliationRequirement[]) => ExistingSrsTicket[]
+  /**
+   * Creates a ticket. An empty number is an answer that could not be read: the ticket may exist. `incomplete` says that it does exist
+   * and that a later step of its creation failed (#1575). A creation that throws may have created it or not.
+   */
+  createSubtask: (parent: string, title: string, body: string, bypassReason: string) => { childNumber: string; incomplete?: string }
+  createEpic: (title: string, body: string, bypassReason: string) => { epicNumber: string; incomplete?: string }
+  /**
+   * Existing tickets for these FRs; `null` while the delivery parent does not exist yet. With `withParent`
+   * the parent's own record (`isParent`) is appended, for a caller that has to read its state.
+   */
+  inspectTickets: (parent: string | null, requirements: ReconciliationRequirement[], options?: { withParent?: boolean }) => ExistingSrsTicket[]
   linkSubtask: (parent: string, child: string) => void
   /**
    * Put a ticket on the project board in Backlog; one already there keeps its status, and one
@@ -121,6 +146,10 @@ export interface SpawnIO {
   associateMilestone: (name: string, versionPageUrl: string) => void
   /** Label a Story with its complexity, which the workflow requires before it leaves Backlog. */
   setComplexity: (ticket: string, level: Complexity) => void
+  /** The text as the ticket tool will give it back (#1579), or an error when it cannot hold it. Without one, the text is given back as it is. */
+  heldText?: HeldText
+  /** Taken by a run that writes, before it reads the board (#1579). Without one, or with no clone to keep it in, nothing is locked. */
+  lock?: () => SpawnLock | undefined
 }
 
 function takeValue(argv: string[], i: number, flag: string): string {
@@ -133,6 +162,7 @@ function takeValue(argv: string[], i: number, flag: string): string {
 
 export function parseArgs(argv: string[]): SpawnOptions {
   const opts: SpawnOptions = { epic: '', dryRun: false, manifestPath: '.saasfoundry.json', bypassReason: 'spawned-from-srs' }
+  let reasonGiven = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--ticket') {
@@ -154,6 +184,7 @@ export function parseArgs(argv: string[]): SpawnOptions {
       i++
     } else if (a === '--bypass-reason') {
       opts.bypassReason = takeValue(argv, i, '--bypass-reason')
+      reasonGiven = true
       i++
     } else if (a === '--reconciliation-plan') {
       opts.reconciliationPlanPath = takeValue(argv, i, '--reconciliation-plan')
@@ -166,22 +197,31 @@ export function parseArgs(argv: string[]): SpawnOptions {
       if (!isComplexity(level)) throw new SrsUsageError(`spawn: --complexity must be one of ${COMPLEXITIES.join(', ')} (got "${level}")`)
       opts.complexity = level
       i++
+    } else if (a === '--amendment') {
+      opts.amendment = true
+    } else if (a === '--fr') {
+      const ids = takeValue(argv, i, '--fr')
+        .split(',')
+        .map((id) => id.trim().toUpperCase())
+        .filter(Boolean)
+      if (ids.length === 0) throw new SrsUsageError('spawn: --fr requires at least one FR id (FR-A,FR-B)')
+      opts.frIds = [...new Set([...(opts.frIds ?? []), ...ids])]
+      i++
     } else {
       rejectUnknownOption('spawn', a)
     }
   }
   if (!opts.epic) throw new SrsUsageError('spawn: missing --epic <page-url-or-id>')
-  return opts
-}
-
-function parseManifest(path: string): SrsManifestSubset {
-  const raw = readFileSync(path, 'utf8')
-  try {
-    return JSON.parse(raw) as SrsManifestSubset
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`spawn: failed to parse ${path} as JSON — ${message}`)
+  if (opts.frIds && !opts.amendment) throw new SrsUsageError('spawn: --fr applies to --amendment only: a version spawn covers every FR of the version')
+  if (opts.amendment && !opts.draftingTicket) throw new SrsUsageError('spawn: --amendment needs --drafting-ticket <n>, the ticket the amendments are made for')
+  if (opts.amendment && opts.reconciliationPlanPath) {
+    throw new SrsUsageError('spawn: --reconciliation-plan does not apply to --amendment: an amendment reconciles nothing, it follows what the FR pages record')
   }
+  // The Story of an amendment is created for an SRS ticket whose pages say so: it never needs another reason to skip the SRS gate
+  if (opts.amendment && reasonGiven) {
+    throw new SrsUsageError('spawn: --bypass-reason does not apply to --amendment: the Story is always created as "spawned-from-srs"')
+  }
+  return opts
 }
 
 // The FR title parser lives in `src/srs/tree/fr-title.ts` and is shared with the
@@ -189,30 +229,30 @@ function parseManifest(path: string): SrsManifestSubset {
 // every real id like FR-LIVE-007 failed it and got fabricated into a ticket from
 // its raw title. One grammar, one parser.
 
-function defaultIO(): SpawnIO {
+/** `ticketKey` is asked at each creation, and `heldText` at each body: both are known once the manifest is read. */
+function defaultIO(ticketKey: () => TicketKeyStyle, heldText: HeldText): SpawnIO {
   return {
+    heldText,
+    lock: () => takeSpawnLock(),
     stdout: (chunk) => process.stdout.write(chunk),
     stderr: (chunk) => process.stderr.write(chunk),
     createSubtask: (parent, title, body, bypassReason) => {
-      const output = execFileSync('.claude/skills/sf-workflow/workflow-cli.sh', ['create-subtask', parent, title, body, '--bypass-srs', bypassReason], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'inherit']
-      })
-      const match = output.match(/#(\d+)\s+linked/)
-      return { childNumber: match ? match[1] : '' }
+      const { ticket, incomplete } = createThroughWorkflow(['create-subtask', parent, title, body, '--bypass-srs', bypassReason], ticketKey(), OLDER_SUBTASK_LINE)
+      return { childNumber: ticket, incomplete }
     },
     createEpic: (title, body, bypassReason) => {
-      const output = execFileSync('.claude/skills/sf-workflow/workflow-cli.sh', ['create-epic', title, body, '--bypass-srs', bypassReason], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'inherit']
-      })
-      const match = output.match(/Epic #(\d+) created/)
-      return { epicNumber: match ? match[1] : '' }
+      const { ticket, incomplete } = createThroughWorkflow(['create-epic', title, body, '--bypass-srs', bypassReason], ticketKey(), OLDER_EPIC_LINE)
+      return { epicNumber: ticket, incomplete }
     },
-    inspectTickets: (parent, requirements) => {
+    inspectTickets: (parent, requirements, options) => {
       const output = execFileSync(
         '.claude/skills/sf-workflow/workflow-cli.sh',
-        ['inspect-srs-tickets', parent ?? '--no-parent', ...requirements.flatMap((requirement) => ['--fr', `${requirement.frId}=${requirement.frPageUrl}`])],
+        [
+          'inspect-srs-tickets',
+          parent ?? '--no-parent',
+          ...requirements.flatMap((requirement) => ['--fr', `${requirement.frId}=${requirement.frPageUrl}`]),
+          ...(options?.withParent && parent ? ['--with-parent'] : [])
+        ],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }
       )
       const parsed = JSON.parse(output) as unknown
@@ -324,13 +364,13 @@ async function selectVersion(
 /** ` #77`, or ` #77 (closed)`: a closed ticket is reused as it is, never reopened. */
 function describeTicket(ticket: ExistingSrsTicket | undefined): string {
   if (!ticket) return ''
-  return ` #${ticket.number}${ticket.state === 'CLOSED' ? ' (closed)' : ''}`
+  return ` ${showTicket(ticket.number)}${ticket.state === 'CLOSED' ? ' (closed)' : ''}`
 }
 
 /** `; ignored #1028, #1029 (closed as not planned)`: duplicates the match left out, said rather than silent. */
 function describeIgnored(ignored: ExistingSrsTicket[]): string {
   if (ignored.length === 0) return ''
-  return `; ignored ${ignored.map((ticket) => `#${ticket.number}`).join(', ')} (closed as not planned)`
+  return `; ignored ${ignored.map((ticket) => showTicket(ticket.number)).join(', ')} (closed as not planned)`
 }
 
 /**
@@ -343,7 +383,7 @@ function describeIgnored(ignored: ExistingSrsTicket[]): string {
 function findVersionEpic(tickets: ExistingSrsTicket[], holderTitle: string, holderPageUrl: string | undefined): string | undefined {
   const openEpics = tickets.filter((ticket) => ticket.issueType?.toLowerCase() === 'sf-epic' && ticket.state === 'OPEN')
   const choose = (epics: ExistingSrsTicket[]): string | undefined => {
-    if (epics.length > 1) throw new ReconciliationError(`« ${holderTitle} » has several open Epics (${epics.map((epic) => `#${epic.number}`).join(', ')}); pass --ticket <n> to choose one`)
+    if (epics.length > 1) throw new ReconciliationError(`« ${holderTitle} » has several open Epics (${epics.map((epic) => showTicket(epic.number)).join(', ')}); pass --ticket <n> to choose one`)
     return epics[0]?.number
   }
   const titled = (epic: ExistingSrsTicket): boolean => epic.title.trim() === holderTitle.trim()
@@ -367,15 +407,62 @@ function describeMatch(ticket: ExistingSrsTicket | undefined, blocked: string | 
   return `exists${describeTicket(ticket)}, skipped${ticket.parentNumber ? '' : ' (linked under the delivery parent)'}${describeIgnored(ignored)}`
 }
 
-export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO()): Promise<number> {
-  const manifestPath = resolve(options.manifestPath)
-  let manifest: SrsManifestSubset
+export async function runSpawn(options: SpawnOptions, given?: SpawnIO): Promise<number> {
+  let release: (() => void) | undefined
   try {
-    manifest = parseManifest(manifestPath)
+    return await spawnVersion(options, given, (taken) => (release = taken))
+  } finally {
+    release?.()
+  }
+}
+
+async function spawnVersion(options: SpawnOptions, given: SpawnIO | undefined, onLock: (release: () => void) => void): Promise<number> {
+  let ticketKey = NUMBER_STYLE
+  let tool: HeldText | undefined
+  // The tool is known once the manifest is read
+  const toolHolds = (): HeldText => (tool ??= heldTextOf(manifest.workflow?.tool))
+  const io =
+    given ??
+    defaultIO(
+      () => ticketKey,
+      Object.assign((text: string) => toolHolds()(text), { title: (title: string) => toolHolds().title?.(title) })
+    )
+  const manifestPath = resolve(options.manifestPath)
+  let manifest: SrsManifestSubset & { workflow?: { tool?: string } }
+  try {
+    manifest = readManifestJson(manifestPath, 'spawn')
   } catch (error) {
     io.stderr(`${error instanceof Error ? error.message : String(error)}\n`)
     return 2
   }
+
+  // How the project writes a ticket (#1575), read before any call: a field that does not hold is refused, never read as a number
+  const style = readTicketKey(manifest)
+  if (!style.ok) {
+    io.stderr(`✗ spawn: ${style.issue}.\n  ${style.remediation}\n`)
+    return 2
+  }
+  ticketKey = style.key
+  for (const [flag, ticket] of [
+    ['--ticket', options.ticket],
+    ['--drafting-ticket', options.draftingTicket]
+  ] as const) {
+    if (ticket === undefined || isOwnTicket(ticket, ticketKey)) continue
+    io.stderr(`✗ spawn: ${flag} must be ${expectedForm(ticketKey)} (got ${JSON.stringify(ticket)})\n`)
+    return 2
+  }
+  const show = ticketWriter(ticketKey)
+
+  // Two runs at once would each read a board without the tickets of the other, and create them twice (#1579)
+  const lock = options.dryRun ? undefined : io.lock?.()
+  if (lock && 'heldBy' in lock) {
+    const { pid, files } = lock.heldBy
+    io.stderr(`✗ spawn: another spawn may be running in this clone${pid === undefined ? '' : ` (process ${pid})`}.\n`)
+    io.stderr(`  Nothing was created. Wait until it ends, then run the command again. If none runs, remove ${files.join(' and ')}\n`)
+    return 10
+  }
+  if (lock && 'unwritable' in lock) io.stderr(`Notice: spawn could not write ${lock.unwritable}, so nothing stops a second spawn in this clone. Run one at a time.\n`)
+  if (lock && 'release' in lock) onLock(lock.release)
 
   let adapter
   try {
@@ -412,6 +499,12 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
     const message = error instanceof Error ? error.message : String(error)
     io.stderr(`✗ spawn: listChildren failed — ${message}\n`)
     return 7
+  }
+
+  // The Story of the amendments made for a ticket (#1445): its own flow, which reads the FR pages
+  // for the amendments they record and never touches the Stories of the version
+  if (options.amendment) {
+    return runAmendmentSpawn({ options, io, adapter, ticketKey, feature: { id: epicPageId, title: epicTitle, url: mainSpecUrl }, children })
   }
 
   if (children.length === 0) {
@@ -459,7 +552,7 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
     featureContent = parseEpicPage(await adapter.fetchPage(epicPageId))
     holderContent = holderPageId === epicPageId ? featureContent : parseEpicPage(await adapter.fetchPage(holderPageId))
     for (const child of children) {
-      if (parseFrPageTitle(child.title)) frContents.set(child.id, parseFrPage(await adapter.fetchPage(child.id)))
+      if (parseFrPageTitle(child.title)) frContents.set(child.id, parseFrPage(await adapter.fetchPage(child.id), ticketKey))
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -471,6 +564,8 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
   // Never fabricate. At this point every child must be an FR: either the feature
   // holds them directly, or we descended into the selected version.
   const planned: PlannedCreation[] = []
+  /** What each marker is worked out from again, once it is known which Stories are created (#1579). */
+  const unmarked = new Map<PlannedCreation, { text: string; proposed: FreshStory }>()
   for (const child of children) {
     const parsed = parseFrPageTitle(child.title)
     if (!parsed) {
@@ -478,28 +573,41 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
       io.stderr(`  Nothing was created. Producing a ticket from a raw title is worse than failing: it looks planned and is empty.\n`)
       return 2
     }
-    const page = frContents.get(child.id)
-    const fr: FrItem = {
-      id: parsed.id,
-      title: parsed.title,
-      description: page?.description,
-      priority: page?.priority,
-      complexity: page?.complexity,
-      urRefs: page?.urRefs,
-      dsRefs: page?.dsRefs,
-      tcRefs: page?.tcRefs
-    }
-    const spec: StoryTicketBodySpec = {
-      fr,
+    // The Story is worked out by the function `sf srs resync-story` uses again once the FR is amended (#1057), and carries
+    // the marker that records what the SRS proposed, so a later re-sync can tell what the developer has written since
+    const story = storySpecFromPages({
+      fr: { id: parsed.id, title: parsed.title },
+      page: frContents.get(child.id),
+      feature: featureContent,
       frPageUrl: child.url,
-      mainSpecUrl: holderPageUrl,
-      // The feature page holds the UR narratives and DS titles the FR page only names
-      urRefs: page?.urRefs.map((id) => ({ id, narrative: featureContent.urs.get(id) ?? '' })),
-      acceptanceCriteria: page?.acceptanceCriteria.map((text, index) => ({ id: `AC-${index + 1}`, text, sourceFr: fr.id })),
-      dsRefs: page?.dsRefs.map((id) => ({ id, title: featureContent.ds.get(id) || undefined })),
-      constraints: page ? [...page.validationRules, ...(page.securityRationale ? [page.securityRationale] : [])] : undefined
-    }
-    planned.push({ frId: fr.id, title: `${fr.id}: ${fr.title}`, frPageUrl: child.url, body: renderStoryTicketBody(spec), complexity: fr.complexity ?? options.complexity })
+      holderPageUrl,
+      fallbackComplexity: options.complexity
+    })
+    const text = renderStoryTicketBody(story.spec)
+    const proposed = freshStory(parsed.id, story)
+    const item: PlannedCreation = { frId: parsed.id, title: story.title, frPageUrl: child.url, body: appendStoryMarker(text, markerOf(proposed)), complexity: story.complexity }
+    planned.push(item)
+    unmarked.set(item, { text, proposed })
+  }
+
+  const epicBodyOf = (): string => {
+    // The version states what this Epic delivers; the feature, why, when the version does not
+    const scope = holderContent.scope ?? featureContent.scope
+    const scopeIncluded = [...(scope ? [scope] : []), ...holderContent.changes]
+    const body = renderEpicTicketBody({
+      epic: {
+        title: holderTitle,
+        parentPageId: epicPageId,
+        urs: [],
+        frs: planned.map((p) => ({ id: p.frId, title: p.title })),
+        businessValue: holderContent.businessValue ?? featureContent.businessValue
+      },
+      epicPageUrl: holderPageUrl,
+      frPages: planned.map((p) => ({ frId: p.frId, frTitle: p.title, pageUrl: p.frPageUrl })),
+      scopeIncluded: scopeIncluded.length > 0 ? scopeIncluded : undefined,
+      definitionOfDone: ['Every Story below is Done, its acceptance criteria met.']
+    })
+    return options.draftingTicket ? `${body}\n\n_Drafted in ${show(options.draftingTicket)}._` : body
   }
 
   // The board is read in every mode, plan or not: an FR whose canonical ticket already exists
@@ -515,7 +623,7 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
     // Without --ticket the version Epic is the delivery parent, and spawn creates it below.
     // A re-run finds the one it created before — its body lists these FR pages — and adopts
     // it instead of a second one. The plan used to require --ticket outright (#855).
-    const tickets = io.inspectTickets(options.ticket ?? null, requirements)
+    const tickets = ownTickets(io.inspectTickets(options.ticket ?? null, requirements), ticketKey)
     adoptedEpic = options.ticket ? undefined : findVersionEpic(tickets, holderTitle, holderPageUrl)
     const parentTicket = options.ticket ?? adoptedEpic ?? null
     if (plan) {
@@ -544,7 +652,7 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
     return 10
   }
 
-  const parentLabel = options.ticket ? `#${options.ticket}` : adoptedEpic ? `the existing Epic #${adoptedEpic} « ${holderTitle} »` : `a new Epic « ${holderTitle} »`
+  const parentLabel = options.ticket ? show(options.ticket) : adoptedEpic ? `the existing Epic ${show(adoptedEpic)} « ${holderTitle} »` : `a new Epic « ${holderTitle} »`
   // The header counts what is new against what already has a ticket, and the list names only
   // the Stories this run would create: a re-run after one FR was added plans one Story, not all
   // of them again (#986).
@@ -575,7 +683,7 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
   if (options.milestone) {
     const joining = existingEpic ? 'the Stories of this run join it' : 'the new Epic and the Stories of this run join it'
     io.stdout(`  release: « ${options.milestone} » — created or reused; ${joining}\n`)
-    if (existingEpic) io.stdout(`  Epic #${existingEpic} keeps its milestone: an Epic may span several releases\n`)
+    if (existingEpic) io.stdout(`  Epic ${show(existingEpic)} keeps its milestone: an Epic may span several releases\n`)
   } else {
     // Said out loud rather than left to be discovered later. A version spawned
     // into no release is the state #542 exists to prevent, and the moment to
@@ -588,6 +696,35 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
   if (!options.ticket && !adoptedEpic && decisions.every((decision) => decision.action === 'skip')) {
     io.stdout(`\nspawn: every FR of « ${holderTitle} » is delivered or superseded — no Epic and no Story to create.\n`)
     return 0
+  }
+
+  // The body of the Epic this run creates, if it creates one
+  const epicBody = existingEpic ? undefined : epicBodyOf()
+
+  // Every text goes past the ticket tool before anything is created: it may take no text that long, and what it gives back is what
+  // the marker of a Story must match (#1579). An FR that already has its ticket asks for nothing.
+  if (io.heldText) {
+    const refused: string[] = []
+    const held = io.heldText
+    const check = (what: string, run: () => void): void => {
+      try {
+        run()
+      } catch (error) {
+        refused.push(`${what}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    if (epicBody !== undefined) check(`the Epic « ${holderTitle} »`, () => void held(epicBody))
+    for (const item of fresh) {
+      const { text, proposed } = unmarked.get(item)!
+      check(item.frId, () => {
+        item.body = heldStoryBody(text, proposed, held)
+      })
+    }
+    if (refused.length > 0) {
+      for (const line of refused) io.stderr(`✗ spawn: ${line}\n`)
+      io.stderr(`  Nothing was created. If a text is too long, shorten its SRS page, then spawn again.\n`)
+      return 2
+    }
   }
 
   if (options.dryRun) {
@@ -613,41 +750,37 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
   // Without --ticket, spawn owns the Epic too. Creating it here is what turns the
   // `<feature> - <version>` convention from something the agent has to remember
   // into something the tool guarantees.
-  let parentTicket = options.ticket ?? adoptedEpic
+  let parentTicket = existingEpic
   if (!parentTicket) {
-    // The version states what this Epic delivers; the feature, why, when the version does not
-    const scope = holderContent.scope ?? featureContent.scope
-    const scopeIncluded = [...(scope ? [scope] : []), ...holderContent.changes]
-    const body = renderEpicTicketBody({
-      epic: {
-        title: holderTitle,
-        parentPageId: epicPageId,
-        urs: [],
-        frs: planned.map((p) => ({ id: p.frId, title: p.title })),
-        businessValue: holderContent.businessValue ?? featureContent.businessValue
-      },
-      epicPageUrl: holderPageUrl,
-      frPages: planned.map((p) => ({ frId: p.frId, frTitle: p.title, pageUrl: p.frPageUrl })),
-      scopeIncluded: scopeIncluded.length > 0 ? scopeIncluded : undefined,
-      definitionOfDone: ['Every Story below is Done, its acceptance criteria met.']
-    })
-    const referenced = options.draftingTicket ? `${body}\n\n_Drafted in #${options.draftingTicket}._` : body
+    // The body of the Epic links every FR page: one of them is enough to find it
+    const epicMayExist = mayExistHint(null, planned[0])
     try {
-      const { epicNumber } = io.createEpic(holderTitle, referenced, options.bypassReason)
+      const { epicNumber, incomplete } = io.createEpic(holderTitle, epicBody ?? '', options.bypassReason)
       if (!epicNumber) {
-        io.stderr(`✗ spawn: could not determine the new Epic number from create-epic output\n`)
+        io.stderr(`✗ spawn: could not determine the new Epic number from create-epic output\n${epicMayExist}`)
+        return 8
+      }
+      if (incomplete) {
+        // Not adopted by a later run on its own: the step that failed may be the type an Epic is recognised by
+        io.stderr(`✗ spawn: Epic ${show(epicNumber)} « ${holderTitle} » exists, but its creation did not finish — ${incomplete}\n`)
+        io.stderr(`  No Story was created. Finish the step that failed, then spawn again with --ticket ${epicNumber}, or a second Epic could be created.\n`)
         return 8
       }
       parentTicket = epicNumber
-      io.stdout(`  ✓ Epic #${epicNumber} « ${holderTitle} »\n`)
+      io.stdout(`  ✓ Epic ${show(epicNumber)} « ${holderTitle} »\n`)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      io.stderr(`✗ spawn: failed to create the Epic — ${message}\n`)
+      io.stderr(`✗ spawn: failed to create the Epic — ${message}\n${epicMayExist}`)
       return 8
     }
   }
 
   const created: string[] = []
+  // A run that was cut can leave a Story without its label. It may also have been taken off, so it is said and not written (#1579)
+  const unlabelled = decisions.flatMap(({ action, frId, ticket }) => {
+    const level = planned.find((item) => item.frId === frId)?.complexity
+    return action === 'reuse' && ticket && lacksComplexity(ticket) && level ? [{ ticket: ticket.number, level }] : []
+  })
   const complexityOf = new Map<string, Complexity | undefined>()
   const reused = decisions.filter((decision) => decision.action === 'reuse' && decision.ticket).map((decision) => decision.ticket!.number)
   // A reused ticket with no parent joins the delivery parent: it was counted, never linked
@@ -655,34 +788,30 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
     if (decision.action !== 'reuse' || !decision.ticket || decision.ticket.parentNumber) continue
     try {
       io.linkSubtask(parentTicket, decision.ticket.number)
-      io.stdout(`  ↳ #${decision.ticket.number} linked under #${parentTicket}\n`)
+      io.stdout(`  ↳ ${show(decision.ticket.number)} linked under ${show(parentTicket)}\n`)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      io.stderr(`  ✗ could not link #${decision.ticket.number} under #${parentTicket}: ${message}\n`)
+      io.stderr(`  ✗ could not link ${show(decision.ticket.number)} under ${show(parentTicket)}: ${message}\n`)
       return 8
     }
   }
   const actionable = planned.filter((item) => decisions.find((decision) => decision.frId === item.frId)?.action === 'create')
   for (const p of actionable) {
+    let story: { childNumber: string; incomplete?: string }
     try {
-      const { childNumber } = io.createSubtask(parentTicket, p.title, p.body, options.bypassReason)
-      if (!childNumber) {
-        io.stderr(`  ✗ ${p.frId}: could not determine new ticket number from create-subtask output\n`)
-        return 8
-      }
-      io.stdout(`  ✓ ${p.frId} → #${childNumber}\n`)
-      created.push(childNumber)
-      complexityOf.set(childNumber, p.complexity)
+      story = io.createSubtask(parentTicket, p.title, p.body, options.bypassReason)
     } catch (error) {
       try {
         const requirements = planned.map((item) => ({ frId: item.frId, title: item.title, frPageUrl: item.frPageUrl }))
-        const candidates = io.inspectTickets(parentTicket, requirements)
+        const candidates: ExistingSrsTicket[] = ownTickets(io.inspectTickets(parentTicket, requirements), ticketKey)
         const expected = canonicalSrsIdentity(p.frPageUrl)
-        const recovered = candidates.filter((ticket) => !isClosedAsNotPlanned(ticket) && ticket.srsLinks.some((link) => canonicalSrsIdentity(link) === expected))
+        // An amendment Story links the page too, and is not the FR's Story (#1445)
+        const recovered = candidates.filter((ticket) => !isClosedAsNotPlanned(ticket) && !isAmendmentTicket(ticket) && ticket.srsLinks.some((link) => canonicalSrsIdentity(link) === expected))
         if (recovered.length === 1 && (!recovered[0].parentNumber || recovered[0].parentNumber === parentTicket)) {
           if (!recovered[0].parentNumber) io.linkSubtask(parentTicket, recovered[0].number)
-          io.stdout(`  ↻ ${p.frId} → #${recovered[0].number} recovered after an uncertain create response\n`)
+          io.stdout(`  ↻ ${p.frId} → ${show(recovered[0].number)} recovered after an uncertain create response\n`)
           reused.push(recovered[0].number)
+          if (lacksComplexity(recovered[0]) && p.complexity) unlabelled.push({ ticket: recovered[0].number, level: p.complexity })
           continue
         }
       } catch {
@@ -690,12 +819,28 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
         // best-effort read; it never permits a second blind create.
       }
       const message = error instanceof Error ? error.message : String(error)
-      io.stderr(`  ✗ failed to create ${p.frId}: ${message}\n`)
+      io.stderr(`  ✗ failed to create ${p.frId}: ${message}\n${mayExistHint(parentTicket, p)}`)
       return 8
     }
+    const { childNumber, incomplete } = story
+    if (!childNumber) {
+      io.stderr(`  ✗ ${p.frId}: could not determine new ticket number from create-subtask output\n${mayExistHint(parentTicket, p)}`)
+      return 8
+    }
+    if (incomplete) {
+      // The Story exists: its link is made again, which changes nothing when it was made, and the run goes on with it
+      const refusal = finishStory(io, parentTicket, childNumber, incomplete, show)
+      if (refusal) {
+        io.stderr(`  ✗ ${p.frId}: ${refusal}`)
+        return 8
+      }
+    }
+    io.stdout(`  ✓ ${p.frId} → ${show(childNumber)}\n`)
+    created.push(childNumber)
+    complexityOf.set(childNumber, p.complexity)
   }
 
-  io.stdout(`\nspawn: created ${created.length}, reused ${reused.length}, skipped ${planned.length - created.length - reused.length} Story ticket(s) under #${parentTicket}.\n`)
+  io.stdout(`\nspawn: created ${created.length}, reused ${reused.length}, skipped ${planned.length - created.length - reused.length} Story ticket(s) under ${show(parentTicket)}.\n`)
 
   // The board is where the lifecycle reads a ticket's status: a ticket missing from it can
   // never leave Backlog through `update-status` (#836). Reused Stories keep their status; one
@@ -712,8 +857,8 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
       if (placement.action === 'status-set') statusSet.push(ticket)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      io.stderr(`\n✗ spawn: #${ticket} could not join the project board — ${message}\n`)
-      io.stderr(`  The tickets exist. ${boarded.length} of ${toBoard.length} are on the board: ${boarded.map((t) => `#${t}`).join(', ') || 'none'}\n`)
+      io.stderr(`\n✗ spawn: ${show(ticket)} could not join the project board — ${message}\n`)
+      io.stderr(`  The tickets exist. ${boarded.length} of ${toBoard.length} are on the board: ${boarded.map(show).join(', ') || 'none'}\n`)
       io.stderr(`  Finish with: workflow-cli.sh add-to-project <ticket> --status Backlog${options.milestone ? `, then workflow-cli.sh milestone assign <ticket> "${options.milestone}"` : ''}\n`)
       return 9
     }
@@ -721,7 +866,7 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
   const byStatus = [...boardStatuses.entries()].sort(([, a], [, b]) => b - a).map(([status, count]) => `${count} in ${status}`)
   io.stdout(`spawn: ${boarded.length} ticket(s) on the project board: ${byStatus.join(', ')}.\n`)
   if (statusSet.length > 0) {
-    io.stdout(`spawn: ${statusSet.length} ticket(s) were on the board with no status and are now in Backlog: ${statusSet.map((ticket) => `#${ticket}`).join(', ')}\n`)
+    io.stdout(`spawn: ${statusSet.length} ticket(s) were on the board with no status and are now in Backlog: ${statusSet.map(show).join(', ')}\n`)
   }
 
   // A Story leaves Backlog only with a complexity label; the FR page states it, else
@@ -736,16 +881,20 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
     try {
       io.setComplexity(ticket, level)
     } catch (error) {
-      io.stderr(`  ✗ #${ticket}: complexity ${level} not set — ${error instanceof Error ? error.message : String(error)}\n`)
+      io.stderr(`  ✗ ${show(ticket)}: complexity ${level} not set — ${error instanceof Error ? error.message : String(error)}\n`)
       untagged.push(ticket)
     }
   }
   if (untagged.length > 0) {
     io.stdout(
-      `spawn: ${untagged.length} Story ticket(s) without a complexity — tag each before it leaves Backlog: workflow-cli.sh retag <ticket> <${COMPLEXITIES.join('|')}>: ${untagged.map((ticket) => `#${ticket}`).join(', ')}\n`
+      `spawn: ${untagged.length} Story ticket(s) without a complexity — tag each before it leaves Backlog: workflow-cli.sh retag <ticket> <${COMPLEXITIES.join('|')}>: ${untagged.map(show).join(', ')}\n`
     )
   } else if (created.length > 0) {
     io.stdout(`spawn: every created Story carries its complexity.\n`)
+  }
+  if (unlabelled.length > 0) {
+    io.stdout(`spawn: ${unlabelled.length} Story ticket(s) that already existed have no complexity label. Set the one of the SRS with:\n`)
+    for (const { ticket, level } of unlabelled) io.stdout(`  workflow-cli.sh retag ${ticket} ${level}\n`)
   }
 
   if (options.milestone) {
@@ -761,14 +910,14 @@ export async function runSpawn(options: SpawnOptions, io: SpawnIO = defaultIO())
         assigned.push(ticket)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        io.stderr(`\n✗ spawn: #${ticket} could not join « ${options.milestone} » — ${message}\n`)
-        io.stderr(`  The tickets exist. ${assigned.length} of ${toAssign.length} joined the release: ${assigned.map((t) => `#${t}`).join(', ') || 'none'}\n`)
+        io.stderr(`\n✗ spawn: ${show(ticket)} could not join « ${options.milestone} » — ${message}\n`)
+        io.stderr(`  The tickets exist. ${assigned.length} of ${toAssign.length} joined the release: ${assigned.map(show).join(', ') || 'none'}\n`)
         io.stderr(`  Finish with: workflow-cli.sh milestone assign <ticket> "${options.milestone}"\n`)
         return 9
       }
     }
     io.stdout(`spawn: ${assigned.length} ticket(s) joined « ${options.milestone} ».\n`)
-    if (existingEpic) io.stdout(`spawn: Epic #${existingEpic} keeps its milestone.\n`)
+    if (existingEpic) io.stdout(`spawn: Epic ${show(existingEpic)} keeps its milestone.\n`)
 
     // Last because it is the only step that is idempotent on its own, so it is
     // the safe one to be retried by a re-run.

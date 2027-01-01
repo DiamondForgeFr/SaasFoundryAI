@@ -7,6 +7,7 @@ import { promisify } from 'util'
 import { CHECKS } from '../../../execution/calibration'
 import {
   ASKED_FOR_LINE_REF,
+  BACKGROUND_WORK_REF,
   captureHostEvent,
   missingLineReason,
   parseDelegationLine,
@@ -18,8 +19,12 @@ import {
   summarizeCodexTranscript,
   type HookDecision
 } from '../../../harness/delegation-capture'
-import { agentToken, buildRouteRecord, readLedger, transact } from '../../../harness/delegation-ledger'
+import { agentToken, buildRouteRecord, buildSignalRecord, isLeftoverHandBack, readLedger, reportsNoVersion, transact, VERSION_UNKNOWN_REF } from '../../../harness/delegation-ledger'
 import { issueRoutes, loadRoutingState, runAdjustment } from '../../../harness/routing-runtime'
+import { recordSharedBlocker } from '../../../harness/shared-blockers'
+
+// The capture, on the ladder the mechanism specs share (frozen-grid.ts): what a run of a tier is priced as follows the family the tier names
+jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
 
 const exec = promisify(execFile)
 // A commit hook exports GIT_* variables: a fixture repository must never inherit them.
@@ -63,6 +68,20 @@ describe('the delegate line (#1035)', () => {
       checks: ['type-check'],
       ignored: ['kind', 'ticket', 'trial']
     })
+  })
+
+  // A delegate stopped only by a shared blocker names its ticket (#1524): an older CLI reads the same line and ignores the field
+  it('reads the ticket of the shared blocker a delegate names, with or without the hash', () => {
+    expect(parseDelegationLine('SF-DELEGATION: fail route=0123456789abcdef0123 checks=type-check blocker=1541')).toEqual({
+      verdict: 'fail',
+      route: '0123456789abcdef0123',
+      checks: ['type-check'],
+      ignored: [],
+      blocker: 1541
+    })
+    expect(parseDelegationLine('SF-DELEGATION: fail checks=none blocker=#1541.')).toMatchObject({ blocker: 1541 })
+    for (const value of ['', 'none', '0', '-4', '1.5', '12345678901']) expect(parseDelegationLine(`SF-DELEGATION: fail blocker=${value}`)).not.toHaveProperty('blocker')
+    expect(parseDelegationLine('SF-DELEGATION: fail checks=none')).not.toHaveProperty('blocker')
   })
 
   it('takes the last line when the message quotes an earlier one', () => {
@@ -319,7 +338,7 @@ describe('capturing a host event (#1035)', () => {
         trial: false,
         durationMs: 200_000,
         tokens: { input: 10, output: 850, cacheRead: 2200, cacheWrite: 1200 },
-        cost: { amount: '0.01196000', currency: 'USD' },
+        cost: { amount: '0.01174000', currency: 'USD' },
         metering: 'complete',
         outcome: 'success',
         checks: ['type-check', 'automated-tests'],
@@ -481,8 +500,9 @@ describe('capturing a host event (#1035)', () => {
       await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', join(transcripts, 'missing.jsonl'), {}, route.id), { now: NOW })
       const [run] = (await ledger()).runs
       expect(run).toMatchObject({ tokens: null, cost: null, durationMs: null, metering: 'unknown', outcome: 'success', taskKind: 'multi-file-feature' })
-      // The model is the configured one: the transcript is the only place the observed one would come from.
-      expect(run.candidate).toEqual({ model: 'claude-sonnet-5-5', effort: 'xhigh' })
+      // The model is the configured one, the family the tier names (#1516): the transcript is the only place the observed version would come from.
+      expect(run.candidate).toEqual({ model: 'sonnet', effort: 'xhigh' })
+      expect(run.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
     })
 
     it('does not follow a transcript path that is a link', async () => {
@@ -516,6 +536,73 @@ describe('capturing a host event (#1035)', () => {
       expect(run.evidenceRefs).toContain('pass-without-check')
     })
 
+    // #1524, AC-4: the outcome of a delegation blocked by a shared blocker is not a failure, when the claim can be checked
+    describe('a failure a delegate says a shared blocker caused', () => {
+      const filed = (extra: object = {}) => recordSharedBlocker(ledgerDir(), { ticket: 1541, pullRequest: 12, verdict: 'shared', delivers: [1035], at: NOW().toISOString(), ...extra })
+      const stop = async (verdict: string, blocker: string, extra: Partial<Parameters<typeof buildRouteRecord>[0]> = {}) => {
+        const route = await issue(extra)
+        const message = `Blocked.\nSF-DELEGATION: ${verdict} route=${route.id} checks=type-check ${blocker}`
+        await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', undefined, { last_assistant_message: message }, route.id), { now: NOW })
+        return (await ledger()).runs[0]
+      }
+
+      it('is censored, never a failure, when this clone filed that ticket for a pull request of the delegation', async () => {
+        await filed()
+        const run = await stop('fail', 'blocker=1541')
+        expect(run).toMatchObject({ outcome: 'outcome-unknown', effectiveOutcome: 'outcome-unknown', censored: true, decisive: false })
+        expect(run.evidenceRefs).toContain('shared-blocker:1541')
+      })
+
+      it.each([
+        ['the ticket was never filed', {}, 'blocker=1542', 'not-filed'],
+        ['the filing was for another ticket', { delivers: [999] }, 'blocker=1541', 'other-delivery'],
+        ['the pull request has advisories of its own', { verdict: 'split' }, 'blocker=1541', 'own-advisories'],
+        ['the filing is older than the route', { at: '2026-10-19T08:00:00.000Z' }, 'blocker=1541', 'before-route']
+      ])('stays a failure when %s, and keeps the reason', async (_what, extra, claim, fault) => {
+        await filed(extra)
+        const run = await stop('fail', claim)
+        expect(run).toMatchObject({ outcome: 'validation-failed', censored: false })
+        expect(run.evidenceRefs).toContain(`shared-blocker-unverified:${claim.split('=')[1]}:${fault}`)
+      })
+
+      it('stays a failure without a route that says which ticket the delegation serves', async () => {
+        await filed()
+        await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', undefined, { last_assistant_message: 'SF-DELEGATION: fail checks=none blocker=1541' }), { now: NOW })
+        const [run] = (await ledger()).runs
+        expect(run).toMatchObject({ outcome: 'validation-failed', censored: true })
+        expect(run.evidenceRefs).toContain('shared-blocker-unverified:1541:no-delegation-ticket')
+      })
+
+      // #1579: a blocker is filed under the key of its ticket where tickets are keys
+      it('is censored too when the two tickets are keys', async () => {
+        await filed({ ticket: 'PROJ-1541', delivers: ['PROJ-1035'] })
+        const run = await stop('fail', 'blocker=PROJ-1541', { ticket: 'PROJ-1035' })
+        expect(run).toMatchObject({ ticket: 'PROJ-1035', outcome: 'outcome-unknown', censored: true })
+        expect(run.evidenceRefs).toContain('shared-blocker:PROJ-1541')
+      })
+
+      it('stays a failure when the claim names the number of a key', async () => {
+        await filed({ ticket: 'PROJ-1541', delivers: ['PROJ-1035'] })
+        const run = await stop('fail', 'blocker=1541', { ticket: 'PROJ-1035' })
+        expect(run).toMatchObject({ ticket: 'PROJ-1035', outcome: 'validation-failed', censored: false })
+        expect(run.evidenceRefs).toContain('shared-blocker-unverified:1541:not-filed')
+      })
+
+      it('leaves a pass as it is, claim or not', async () => {
+        await filed()
+        const run = await stop('pass', 'blocker=1541')
+        expect(run).toMatchObject({ outcome: 'success', censored: false })
+        expect(run.evidenceRefs.some((ref) => ref.startsWith('shared-blocker'))).toBe(false)
+      })
+
+      it('counts as a failure again once the session says the delegate has to be reworked', async () => {
+        await filed()
+        await stop('fail', 'blocker=1541')
+        await transact(ledgerDir(), ({ append }) => append(buildSignalRecord({ target: { ticket: 1035, taskKind: null }, signal: 'rework', at: '2026-10-20T09:00:00.000Z' })))
+        expect((await ledger()).runs[0]).toMatchObject({ effectiveOutcome: 'validation-failed', censored: false })
+      })
+    })
+
     it('records a declared failure as a failed validation', async () => {
       const route = await issue()
       await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', undefined, { last_assistant_message: `SF-DELEGATION: fail route=${route.id} checks=type-check` }, route.id), {
@@ -544,6 +631,160 @@ describe('capturing a host event (#1035)', () => {
       await writeFile(path, `${call('m1', 1_000, 500)}\n${call('m2', 150_000, 500)}\n`)
       await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', path, { agent_type: 'sf-edit' }, route.id), { now: NOW })
       expect((await ledger()).runs[0]).toMatchObject({ cost: { amount: '0.07660000', currency: 'USD' }, metering: 'partial' })
+    })
+  })
+
+  // FR-AEX-017: a run is about the version the host says answered, as an Anthropic id; without one it is counted in no window
+  describe('the version a run ran (#1517)', () => {
+    const ALIAS_TIERS = { version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'sonnet', effort: 'xhigh' } } } } }
+    /** A project that pins the version of its build tier on purpose (#1516, AC-4): the shipped grid names the family. */
+    const PINNED_BUILD = { version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'claude-sonnet-5-5', effort: 'xhigh' } } } } }
+    /** The transcript of the fixture, as another model answered it; `null`: a host that wrote no model at all. */
+    const transcriptOf = async (model: string | null) => {
+      const path = join(transcripts, 'versioned.jsonl')
+      const text = await fixture('claude-subagent.jsonl')
+      await writeFile(path, model === null ? text.replaceAll('"model":"claude-sonnet-5-5",', '') : text.replaceAll('claude-sonnet-5-5', model))
+      return path
+    }
+    const capture = async (model: string | null, extra: Record<string, unknown> = {}) => {
+      const route = await issue()
+      await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', await transcriptOf(model), extra, route.id), { now: NOW })
+      return (await ledger()).runs[0]
+    }
+    const toolResult = async (resolvedModel: string) =>
+      payload('claude-post-tool-use.json', undefined, { tool_response: { status: 'completed', agentId: 'a1b2c3', totalDurationMs: 201500, resolvedModel } })
+
+    it('stores the version the host reports, a tier that names its family or a version alike', async () => {
+      const pinned = await capture('claude-sonnet-5-6')
+      expect(pinned.candidate).toEqual({ model: 'claude-sonnet-5-6', effort: 'xhigh' })
+      expect(pinned.evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
+      expect(reportsNoVersion(pinned)).toBe(false)
+
+      await rm(ledgerDir(), { recursive: true, force: true })
+      await mkdir(ledgerDir(), { recursive: true })
+      await manifest(ALIAS_TIERS)
+      const alias = await capture('claude-sonnet-5-6')
+      expect(alias.candidate).toEqual({ model: 'claude-sonnet-5-6', effort: 'xhigh' })
+      expect(reportsNoVersion(alias)).toBe(false)
+    })
+
+    it.each([
+      ['a global cross-region profile', 'global.anthropic.claude-sonnet-5-6-v1:0', 'claude-sonnet-5-6'],
+      ['a regional profile with a dated snapshot', 'us.anthropic.claude-sonnet-5-6-20261201-v1:0', 'claude-sonnet-5-6-20261201'],
+      ['a Vertex id', 'claude-sonnet-5-6@20261201', 'claude-sonnet-5-6-20261201']
+    ])('stores %s as the Anthropic id it names', async (_, reported, stored) => {
+      const run = await capture(reported)
+      expect(run.candidate.model).toBe(stored)
+      expect(run.evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
+    })
+
+    it('marks a run whose host named no version of a tier that names its family: it keeps the alias and counts in no window', async () => {
+      await manifest(ALIAS_TIERS)
+      const run = await capture(null)
+      expect(run.candidate).toEqual({ model: 'sonnet', effort: 'xhigh' })
+      expect(run.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+      expect(reportsNoVersion(run)).toBe(true)
+      // The mark is an evidence ref like any other: the run is the line it always was, only its list carries one more word
+      expect(run).toMatchObject({ taskKind: 'multi-file-feature', outcome: 'success', censored: false, decisive: true })
+    })
+
+    it('marks a run whose host reported an ARN: no version can be read from it', async () => {
+      await manifest(ALIAS_TIERS)
+      const arn = await capture('arn:aws:bedrock:us-east-1:123456789012:inference-profile/abcdef123')
+      expect(arn.candidate.model).toBe('sonnet')
+      expect(arn.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+    })
+
+    it('keeps the pinned id of a tier that pins one and whose host reported an ARN, next to the mark: it is that version no longer', async () => {
+      await manifest(PINNED_BUILD)
+      const run = await capture('arn:aws:bedrock:us-east-1:123456789012:inference-profile/abcdef123')
+      expect(run.candidate.model).toBe('claude-sonnet-5-5')
+      expect(run.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+      expect(reportsNoVersion(run)).toBe(true)
+    })
+
+    it('records a placeholder a host puts where no model answered as no version', async () => {
+      await manifest(ALIAS_TIERS)
+      const run = await capture('<synthetic>')
+      expect(run.candidate.model).toBe('sonnet')
+      expect(run.evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+    })
+
+    it('does not mark a run of a tier that pins a version when the host said nothing: it was that version, as it has always been taken', async () => {
+      await manifest(PINNED_BUILD)
+      const run = await capture(null)
+      expect(run.candidate).toEqual({ model: 'claude-sonnet-5-5', effort: 'xhigh' })
+      expect(run.evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
+      expect(reportsNoVersion(run)).toBe(false)
+    })
+
+    it('stores the Anthropic id a tier that pins a cloud id stands for when the host said nothing: the same key its statistics are read under', async () => {
+      await manifest({ version: 4, agents: ['claude-code'], routing: { tiers: { build: { 'claude-code': { model: 'us.anthropic.claude-sonnet-5-5-v1:0', effort: 'xhigh' } } } } })
+      const run = await capture(null)
+      expect(run.candidate).toEqual({ model: 'claude-sonnet-5-5', effort: 'xhigh' })
+      expect(reportsNoVersion(run)).toBe(false)
+    })
+
+    it('marks a run whose transcript cannot be read and whose tier names its family, and never one of a tier that pins a version', async () => {
+      await manifest(ALIAS_TIERS)
+      const route = await issue()
+      await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', join(transcripts, 'missing.jsonl'), {}, route.id), { now: NOW })
+      expect((await ledger()).runs[0]).toMatchObject({ candidate: { model: 'sonnet' }, tokens: null })
+      expect((await ledger()).runs[0].evidenceRefs).toContain(VERSION_UNKNOWN_REF)
+    })
+
+    describe.each([
+      ['the tool result first', (stop: unknown, tool: unknown) => [tool, stop]],
+      ['the stop first', (stop: unknown, tool: unknown) => [stop, tool]]
+    ])('the model the tool result resolved, with %s', (_, order) => {
+      it('gives a run its version when its stop reported none, whichever event arrives first', async () => {
+        await manifest(ALIAS_TIERS)
+        const route = await issue()
+        const stop = await payload('claude-subagent-stop.json', await transcriptOf(null), {}, route.id)
+        for (const event of order(stop, await toolResult('global.anthropic.claude-sonnet-5-6-v1:0'))) await captureHostEvent('claude-code', event as Record<string, unknown>, { now: NOW })
+        const { runs } = await ledger()
+        expect(runs).toHaveLength(1)
+        expect(runs[0].candidate.model).toBe('claude-sonnet-5-6')
+        expect(runs[0].evidenceRefs).not.toContain(VERSION_UNKNOWN_REF)
+        expect(reportsNoVersion(runs[0])).toBe(false)
+      })
+
+      it('leaves the run without a version when the tool result names none either', async () => {
+        await manifest(ALIAS_TIERS)
+        const route = await issue()
+        const stop = await payload('claude-subagent-stop.json', await transcriptOf(null), {}, route.id)
+        for (const event of order(stop, await toolResult('arn:aws:bedrock:us-east-1:123456789012:inference-profile/abcdef123')))
+          await captureHostEvent('claude-code', event as Record<string, unknown>, { now: NOW })
+        const { runs } = await ledger()
+        expect(runs[0].candidate.model).toBe('sonnet')
+        expect(reportsNoVersion(runs[0])).toBe(true)
+      })
+
+      it('does not overrule the version the stop itself reported', async () => {
+        const route = await issue()
+        const stop = await payload('claude-subagent-stop.json', await transcriptOf('claude-sonnet-5-5'), {}, route.id)
+        for (const event of order(stop, await toolResult('claude-sonnet-5-6'))) await captureHostEvent('claude-code', event as Record<string, unknown>, { now: NOW })
+        expect((await ledger()).runs[0].candidate.model).toBe('claude-sonnet-5-5')
+      })
+    })
+
+    it('appends, and rewrites nothing: the lines already in the ledger are the lines they were, and a run with no version has the keys of any other', async () => {
+      const file = join(ledgerDir(), 'delegations.jsonl')
+      const first = await capture('claude-sonnet-5-5')
+      const before = await readFile(file, 'utf8')
+      await manifest(ALIAS_TIERS)
+      const route = await issue()
+      await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', await transcriptOf(null), { agent_id: 'second' }, route.id), { now: NOW })
+      const after = await readFile(file, 'utf8')
+      expect(after.startsWith(before)).toBe(true)
+      const lines = after
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+      const runs = lines.filter((line) => line.type === 'run')
+      expect(runs).toHaveLength(2)
+      expect(Object.keys(runs[1]).sort()).toEqual(Object.keys(runs[0]).sort())
+      expect(first.id).toBe(runs[0].id)
     })
   })
 
@@ -642,7 +883,7 @@ describe('capturing a host event (#1035)', () => {
       const result = await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', await claudeTranscript(), {}, route.id), { now: NOW })
       expect(result.status).toBe('appended')
       const [run] = (await ledger()).runs
-      expect(run).toMatchObject({ tier: 'build', taskKind: 'multi-file-feature', outcome: 'success', cost: { amount: '0.01196000' } })
+      expect(run).toMatchObject({ tier: 'build', taskKind: 'multi-file-feature', outcome: 'success', cost: { amount: '0.01174000' } })
       expect(run.evidenceRefs).toContain('routing-unreadable')
       await writeFile(join(root, '.saasfoundry.json'), '{ nope')
       expect((await captureHostEvent('claude-code', await payload('claude-subagent-stop.json', undefined, { agent_id: 'second' }), { now: NOW })).status).toBe('appended')
@@ -935,6 +1176,8 @@ describe('capturing a host event (#1035)', () => {
       expect(missingLineReason(null)).toContain('route=<the id from your brief, if it gave one> checks=<codes>')
       expect(missingLineReason('0123456789abcdef0123')).toContain('SF-DELEGATION: <pass|fail> route=0123456789abcdef0123 checks=<codes>')
       expect(missingLineReason(null).split('\n')).toHaveLength(3)
+      // #1524: the answer of a blocked delegate has to carry the ticket, or its block counts as its failure
+      expect(missingLineReason(null)).toContain('add blocker=<ticket> after them only when a shared blocker alone kept you from your check')
     })
   })
 
@@ -962,6 +1205,53 @@ describe('capturing a host event (#1035)', () => {
       expect(run.evidenceRefs).toEqual(expect.arrayContaining(['interim-stop', 'background-work-running', 'interim-verdict-fail']))
       expect(run.evidenceRefs).not.toContain('no-sf-delegation-line')
       expect(run.cost).not.toBeNull()
+    })
+
+    // #1449: the #1433 agent said pass with its monitor on `molten ci run` still armed, and stayed alive for hours.
+    it('flags a pass handed back while a monitor the agent armed still runs, and asks nothing of it', async () => {
+      const route = await fixRoute()
+      const tasks = [
+        { id: 'a1b2c3', type: 'subagent', status: 'running' },
+        { id: 'bjob00001', type: 'shell', status: 'completed' },
+        { id: 'bmon00001', type: 'monitor', status: 'running' },
+        { id: 'bother001', type: 'shell', status: 'running' }
+      ]
+      const handBack = { background_tasks: tasks, last_assistant_message: `Done, PR is a draft.\n\nSF-DELEGATION: pass route=${route.id} checks=automated-tests` }
+      const result = await captureHostEvent('claude-code', await payload('claude-subagent-stop-interim.json', await backgroundTranscript(route.id), handBack, route.id), { now: NOW })
+      expect(decisionOf(result)).toBeUndefined()
+      const [run] = (await ledger()).runs
+      expect(run).toMatchObject({ interim: true, outcome: 'outcome-unknown', effectiveOutcome: 'outcome-unknown', decisive: false, route: route.id })
+      expect(run.evidenceRefs).toEqual(expect.arrayContaining([BACKGROUND_WORK_REF, 'interim-verdict-pass']))
+      expect(isLeftoverHandBack(run)).toBe(true)
+    })
+
+    it('flags no leftover when the jobs the agent started have all ended by its hand-back', async () => {
+      const route = await fixRoute()
+      const tasks = [
+        { id: 'a1b2c3', type: 'subagent', status: 'running' },
+        { id: 'bjob00001', type: 'shell', status: 'completed' },
+        { id: 'bmon00001', type: 'monitor', status: 'killed' },
+        { id: 'bother001', type: 'shell', status: 'running' }
+      ]
+      const handBack = { background_tasks: tasks, last_assistant_message: `SF-DELEGATION: pass route=${route.id} checks=automated-tests` }
+      await captureHostEvent('claude-code', await payload('claude-subagent-stop-interim.json', await backgroundTranscript(route.id), handBack, route.id), { now: NOW })
+      const [run] = (await ledger()).runs
+      expect(run).toMatchObject({ interim: false, effectiveOutcome: 'success', decisive: true })
+      expect(isLeftoverHandBack(run)).toBe(false)
+    })
+
+    it('cannot flag a leftover on a host whose stop lists no tasks: the verdict counts as given (a documented limit)', async () => {
+      const route = await issue({ provider: 'codex', taskKind: 'bug-fix', tier: 'fix' })
+      await captureHostEvent(
+        'codex',
+        await payload('codex-subagent-stop.json', undefined, { agent_type: 'sf-fix', last_assistant_message: `SF-DELEGATION: pass route=${route.id} checks=automated-tests` }),
+        {
+          now: NOW
+        }
+      )
+      const [run] = (await ledger()).runs
+      expect(run).toMatchObject({ host: 'codex', interim: false, effectiveOutcome: 'success' })
+      expect(isLeftoverHandBack(run)).toBe(false)
     })
 
     it('counts only the final stop: the interim one is folded into the delegation, its cost added', async () => {
@@ -1106,7 +1396,9 @@ describe('capturing a host event (#1035)', () => {
       it('escalated when the same stops were read as final, which is what the capture did before (control)', async () => {
         const decision = await replay([])
         expect(decision).toMatchObject({ action: 'escalate', from: 'fix', to: 'plan' })
-        expect(decision!.reason).toContain('3 failures in the last 10 rated runs')
+        // The seven passing stops carry no transcript: their host named no version, so they sit in no window (#1517), and the three failures
+        // are all the window of the version in use holds. The decision is the one the pinned grid took, on ten rated runs.
+        expect(decision!.reason).toContain('3 failures in the last 3 rated runs (threshold 3 of 10)')
       })
     })
   })

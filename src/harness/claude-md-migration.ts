@@ -38,6 +38,7 @@ export const REGION_HEADINGS = [
   'Coding-agent identity and onboarding',
   'Managed project capabilities',
   'Reading the project status',
+  'An idea opens a spike first',
   'Ticket first, and an unreachable tool',
   'UI work: mockup display and design tokens',
   'File edits and shell calls',

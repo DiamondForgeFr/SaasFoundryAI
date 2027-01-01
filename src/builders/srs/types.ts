@@ -1,3 +1,5 @@
+import type { AcChange } from './acceptance-criteria'
+
 export interface PageRef {
   id: string
   url: string
@@ -225,6 +227,27 @@ export interface StoryTicketBodySpec {
   constraints?: string[]
 }
 
+/** One FR of an amendment Story (#1445): the FR as its page reads now, and what the amendment changed in it. */
+export interface AmendmentStoryFr {
+  fr: FrItem
+  frPageUrl: string
+  /** The change lines the FR page records for the ticket (`Changed for #N — <change>`), without their prefix. */
+  changes: string[]
+  /** The criteria the FR page lists now, by id. */
+  acceptanceCriteria: AcceptanceCriterion[]
+  /** What the amendment did to the criteria; a removed one is quoted, since no page holds it any more. */
+  acChanges: AcChange[]
+}
+
+/** The body of the Story spawned for the amendments made for one ticket (#1445). */
+export interface AmendmentStoryBodySpec {
+  /** The ticket the amendments are made for: the Story's identity. */
+  ticket: string
+  frs: AmendmentStoryFr[]
+  /** The page of the version that records the change. */
+  mainSpecUrl?: string
+}
+
 export interface CompletionCriterion {
   id: string
   text: string
@@ -320,6 +343,8 @@ export type SectionAddition =
       /** A missing section is created right before this heading, opened by `intro`. */
       createBefore?: string
       intro?: string
+      /** A missing section is created at the end of the page, when `createBefore` is not set or not found (#1445). */
+      createAtEnd?: boolean
     }
   | {
       kind: 'table-rows'
@@ -360,6 +385,22 @@ export type SectionUpdate =
   | {
       kind: 'title'
       /** The new title of the page itself. */
+      text: string
+    }
+  | {
+      kind: 'list-item'
+      /** The section holding the list: the content under this heading, up to the next heading. */
+      heading: string
+      /** The text of the bullet to rewrite, as the section lists it. */
+      from: string
+      /** What the bullet reads afterwards; a bullet that already reads so is left alone. */
+      text: string
+    }
+  | {
+      kind: 'section-text'
+      /** The section holding the prose: the content under this heading, up to the next heading (an Epic's Scope or Business Value, #1445). */
+      heading: string
+      /** What the section's paragraphs read afterwards, one paragraph per blank line. A section that holds anything but paragraphs is left alone. */
       text: string
     }
 

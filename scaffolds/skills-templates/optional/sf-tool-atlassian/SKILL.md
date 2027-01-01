@@ -44,8 +44,8 @@ All commands use: `~/.claude/skills/tool-atlassian/atlassian-cli.sh`
 ## URL parsing
 
 ```
-Jira:       dnascript.atlassian.net/browse/PROJ-123      -> jira issue PROJ-123
-Confluence: dnascript.atlassian.net/wiki/.../pages/12345  -> confluence page 12345
+Jira:       your-domain.atlassian.net/browse/PROJ-123       -> jira issue PROJ-123
+Confluence: your-domain.atlassian.net/wiki/.../pages/12345  -> confluence page 12345
 ```
 
 ## Handling large JSON output

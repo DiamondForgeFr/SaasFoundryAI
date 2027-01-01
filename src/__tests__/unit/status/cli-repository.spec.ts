@@ -116,6 +116,65 @@ describe('the SaaSFoundryAI CLI source repository in sf status (#1103)', () => {
 
         expect(cli?.build).toEqual({ newestSourceMtimeMs: at('2026-11-05T09:00:00Z').getTime(), newestSource: join('src', 'index.ts') })
       })
+
+      // #1401 — a release candidate follows the next channel of npm, a public release follows latest
+      describe('the npm release channel', () => {
+        const tags = { latest: '1.5.0', next: '1.6.0-1' }
+
+        it('is read from the version alone, so --no-network knows it and asks no registry', async () => {
+          const probe = jest.fn(async () => tags)
+
+          for (const [version, channel] of [
+            ['1.6.0-1', 'next'],
+            ['1.6.0', 'latest']
+          ]) {
+            const { cli } = await collectStatus(root, { checkNetwork: false, cliVersion: version, distTagsProbe: probe })
+            expect(cli?.release).toEqual({ channel })
+          }
+          expect(probe).not.toHaveBeenCalled()
+        })
+
+        it('carries the dist-tags the registry answered when the network may be used', async () => {
+          const probe = jest.fn(async () => tags)
+
+          const { cli } = await collectStatus(root, { checkNetwork: true, cliVersion: '1.6.0-1', distTagsProbe: probe })
+
+          expect(cli?.release).toEqual({ channel: 'next', distTags: tags })
+          expect(probe).toHaveBeenCalledTimes(1)
+        })
+
+        it('records a registry that did not answer, or a probe that failed, as null and never raises', async () => {
+          const silent = await collectStatus(root, { checkNetwork: true, cliVersion: '1.6.0-1', distTagsProbe: async () => undefined })
+          const broken = await collectStatus(root, {
+            checkNetwork: true,
+            cliVersion: '1.6.0-1',
+            distTagsProbe: async () => {
+              throw new Error('socket hang up')
+            }
+          })
+
+          expect(silent.cli?.release).toEqual({ channel: 'next', distTags: null })
+          expect(broken.cli?.release).toEqual({ channel: 'next', distTags: null })
+        })
+
+        it('gives a development checkout no channel, and asks no registry for it', async () => {
+          const probe = jest.fn(async () => tags)
+
+          const { cli } = await collectStatus(root, { checkNetwork: true, cliVersion: '1.6.0-1', cliChannel: { channel: 'checkout', path: '/src/sf' }, distTagsProbe: probe })
+
+          expect(cli).not.toHaveProperty('release')
+          expect(probe).not.toHaveBeenCalled()
+        })
+
+        it('gives a version that is no semver no channel', async () => {
+          const probe = jest.fn(async () => tags)
+
+          const { cli } = await collectStatus(root, { checkNetwork: true, cliVersion: 'next', distTagsProbe: probe })
+
+          expect(cli).not.toHaveProperty('release')
+          expect(probe).not.toHaveBeenCalled()
+        })
+      })
     })
   })
 })

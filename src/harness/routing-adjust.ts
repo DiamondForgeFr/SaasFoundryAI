@@ -1,4 +1,5 @@
-import type { LedgerRoute, LedgerRun } from './delegation-ledger'
+import { distinctEstimates, type LedgerRoute, type LedgerRun } from './delegation-ledger'
+import { describeEstimate, type PriceEstimate } from './model-prices'
 import type { AdjustPolicy } from './routing-adjust-config'
 import { autoKindsFor, NEW_CANDIDATE_DAYS, withLogEntry, type AdjustmentAction, type AdjustmentEvidence, type LocalAdjustment, type LocalLadderEntry, type LocalRouting } from './routing-local'
 import {
@@ -14,6 +15,7 @@ import {
   type RoutingProvider,
   type TaskKind
 } from './routing-grid'
+import { candidateId, DECLARED_VERSIONS, notBefore, runCandidateId, sameLadderCandidate, versionResolverOf, type Takeover, type VersionResolver } from './routing-versions'
 import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
 
 /**
@@ -35,14 +37,28 @@ import { ExactRational, exactCostEvidence } from '../execution/exact-cost'
  * underestimated and the rule would hold a kind on a failing tier. The expected costs of such a move are
  * still recorded in its evidence.
  *
+ * A cost is what a run's tokens cost at the price of today, read when the ledger is read (#1518): a version the price table does not list is priced as
+ * the newest listed version of its family and the cost is an **estimate**. An estimate takes part in the expected costs like any other cost, and a
+ * decision whose evidence stands on one says so (`pricing`, and in its log line): nothing moves on a guessed price without the log saying it. The same
+ * goes for a run priced at today's prices at an amount other than the cost its line recorded (a price the table corrected).
+ *
  * Statistics are keyed by **candidate** (model and effort), not by tier name, so a grid bump keeps the
  * measured history of a candidate that did not change and starts a fresh window for one that did. A
  * candidate that first appears on a **neighbouring** rung is tried by itself, within the same share as
  * a cheaper tier, and adopted by the same expected-cost rule. A candidate that replaces another under the
- * same tier name takes that tier at once: a tier agent runs one candidate, so the previous one cannot stay.
+ * same tier name takes that tier at once: a tier agent runs one candidate, so the previous one cannot stay. A local move made from or to a tier
+ * that was replaced has **lapsed** (`replacedCandidates`): the kind is evaluated on the tier of the last earlier move that still holds
+ * (`appliedMove`), else on the one the project or the grid gives it, on the runs of what that tier runs now.
  *
  * Only decisive runs count: rated, recorded by a host hook (a run recorded by hand asks nothing of the
  * routing), and, for a descent, only the runs the routing itself offered as a trial.
+ *
+ * A tier can name a **family alias** (`sonnet`) instead of a version (#1517, FR-AEX-017): the host runs the version of the family it resolves. A candidate is
+ * then keyed by the **version in use** at its effort, which changes when the last three attributed runs are all of one other version (one or two
+ * odd runs change nothing), so a version that takes over starts an empty window and escalation, de-escalation and trials read only the runs of
+ * the version in use since it took over; the other versions' runs stay in the ledger and the reports. A run whose host reported no
+ * version counts in no window. A run recorded under a pinned id is a run of that version of its family, so changing a tier from the pinned
+ * id to its alias starts no window, no trial, no adoption and no move (`routing-versions.ts`).
  */
 
 // --- statistics ---------------------------------------------------------------------------------------
@@ -59,21 +75,17 @@ export interface WindowStats {
   costP95: ExactRational | null
   durationMedianMs: number | null
   durationP95Ms: number | null
+  /** The versions whose cost in this window is an estimate (#1518): a version the price table does not list, priced as its family's newest listed one. */
+  estimates: PriceEstimate[]
+  /** How many runs of the window are priced at today's prices at an amount other than the cost their lines recorded (a price the table corrected): #1518. */
+  repriced: number
   /** Run ids behind the window, most recent last. */
   runIds: string[]
 }
 
-/** The same model under its dated snapshot is the same candidate. */
-const modelKey = (model: string): string => model.replace(/[-@]\d{8}$/, '')
-export const candidateId = (candidate: { model: string; effort: string }): string => `${modelKey(candidate.model)}/${candidate.effort}`
-
-/** The candidate a run recorded; one that recorded nothing falls back to what its tier runs now. */
-export function runCandidateId(run: LedgerRun, shared: RoutingOverrides | undefined): string | undefined {
-  const fallback = resolveTierCandidate(run.tier, run.provider, shared)
-  const model = run.candidate.model ?? fallback?.model
-  const effort = run.candidate.effort ?? fallback?.effort
-  return model && effort ? candidateId({ model, effort }) : undefined
-}
+// The key a candidate's statistics follow, and the candidate a run belongs to, are in `routing-versions` (#1517): a tier that names a family
+// alias is keyed by the version in use (the one the last three runs agree on), a run by the exact version it ran. For a tier that pins a model nothing differs.
+export { candidateId, runCandidateId }
 
 /** Nearest-rank percentile of an already sorted list. */
 export function nearestRank<T>(sorted: readonly T[], quantile: number): T | null {
@@ -97,6 +109,8 @@ export function windowStats(candidate: string, runs: readonly LedgerRun[]): Wind
     costP95: nearestRank(costs, 0.95),
     durationMedianMs: nearestRank(durations, 0.5),
     durationP95Ms: nearestRank(durations, 0.95),
+    estimates: distinctEstimates(runs.flatMap((run) => (run.countedCost ? (run.estimates ?? []) : []))),
+    repriced: runs.filter((run) => run.recordedCost && run.countedCost && run.recordedCost.amount !== run.countedCost.amount).length,
     runIds: runs.map((run) => run.id)
   }
 }
@@ -119,41 +133,56 @@ export const formatCost = (cost: ExactRational | null): string | null => (cost ?
 
 export interface Rung {
   tier: string
+  /** The candidate the tier names: a pinned model, or a family alias. The grid's exclusions are judged on it. */
   candidate: RoutingCandidate
+  /** The key its statistics follow: `<exact version>/<effort>`, the version a family alias resolved to being the version in use. */
   id: string
+  /** Where its window starts when another version was in use before it: no statistic of the rung reads a run before it. Absent: all its own runs. */
+  since?: Takeover
 }
 
-const rungOf = (tier: string, candidate: RoutingCandidate): Rung => ({ tier, candidate, id: candidateId(candidate) })
+const rungOf = (tier: string, candidate: RoutingCandidate, provider: RoutingProvider, versions: VersionResolver): Rung => {
+  const since = versions.since(provider, candidate)
+  return { tier, candidate, id: versions.candidateId(provider, candidate), ...(since ? { since } : {}) }
+}
 
 /**
  * The next different candidate above or below a tier on the ladder. Tiers that share a candidate (the
  * Codex tiers mostly do) are one rung. Going down, the grid's exclusion for the kind is a hard floor:
  * the first different candidate being excluded ends the descent. Going up, an excluded candidate is skipped.
+ * Two tiers whose candidates resolve to one version at one effort are one rung too, whether they pin it or name its family (#1517).
  */
-export function nextRung(direction: 'up' | 'down', tier: string, kind: TaskKind, provider: RoutingProvider, shared: RoutingOverrides | undefined): Rung | undefined {
+export function nextRung(
+  direction: 'up' | 'down',
+  tier: string,
+  kind: TaskKind,
+  provider: RoutingProvider,
+  shared: RoutingOverrides | undefined,
+  versions: VersionResolver = DECLARED_VERSIONS
+): Rung | undefined {
   const rank = tierRank(tier)
   const here = resolveTierCandidate(tier, provider, shared)
   if (rank < 0 || !here) return undefined
-  const hereId = candidateId(here)
+  const hereId = versions.candidateId(provider, here)
   for (let index = rank + (direction === 'up' ? 1 : -1); index >= 0 && index < TIER_LADDER.length; index += direction === 'up' ? 1 : -1) {
     const candidate = resolveTierCandidate(TIER_LADDER[index], provider, shared)
-    if (!candidate || candidateId(candidate) === hereId) continue
+    if (!candidate || versions.candidateId(provider, candidate) === hereId) continue
     if (isCandidateExcluded(kind, provider, candidate)) {
       if (direction === 'down') return undefined
       continue
     }
-    return rungOf(TIER_LADDER[index], candidate)
+    return rungOf(TIER_LADDER[index], candidate, provider, versions)
   }
   return undefined
 }
 
 /** Every different candidate of the ladder from the lightest to the strongest that the kind may use, one rung each. */
-export function ladderRungs(kind: TaskKind, provider: RoutingProvider, shared: RoutingOverrides | undefined): Rung[] {
+export function ladderRungs(kind: TaskKind, provider: RoutingProvider, shared: RoutingOverrides | undefined, versions: VersionResolver = DECLARED_VERSIONS): Rung[] {
   const rungs: Rung[] = []
   for (const tier of TIER_LADDER) {
     const candidate = resolveTierCandidate(tier, provider, shared)
     if (!candidate || isCandidateExcluded(kind, provider, candidate)) continue
-    const rung = rungOf(tier, candidate)
+    const rung = rungOf(tier, candidate, provider, versions)
     if (!rungs.some((seen) => seen.id === rung.id)) rungs.push(rung)
   }
   return rungs
@@ -221,7 +250,31 @@ export interface Decision {
   evidence: AdjustmentEvidence | null
   /** The decision adopts a candidate that was new on the ladder: it is accepted from now on. */
   adopts: boolean
+  /**
+   * What the costs this decision stands on were priced with, when it is not a plain listed price (#1518): the versions whose price is an **estimate**,
+   * and the runs priced at today's prices at an amount other than the one their lines recorded (**repriced**). Both are said in its log line, so that
+   * nothing moves on a guessed or a corrected price without the log saying it. `restsOnCost` tells a decision that compares costs (a descent, an
+   * adoption, a hold on the comparison) from an escalation on failures, which only shows them. Absent when every cost is a listed price the lines recorded.
+   */
+  pricing?: { estimated: PriceEstimate[]; repriced: number; restsOnCost: boolean }
 }
+
+/** The sentence a log line carries when a decision stands on an estimated or a repriced cost: which versions, and how many runs. Empty when none does. */
+export function pricingNote(decision: Pick<Decision, 'pricing'>): string {
+  const pricing = decision.pricing
+  if (!pricing || (!pricing.estimated.length && !pricing.repriced)) return ''
+  const parts: string[] = []
+  if (pricing.estimated.length)
+    parts.push(`${pricing.restsOnCost ? 'Rests on' : 'The expected costs in its evidence include'} an estimated price, not a listed one: ${pricing.estimated.map(describeEstimate).join('; ')}`)
+  if (pricing.repriced)
+    parts.push(
+      `${pricing.repriced} run${pricing.repriced === 1 ? '' : 's'} of the costs ${pricing.restsOnCost ? 'it rests on are' : 'in its evidence are'} priced at today's prices, which differ from the cost their lines recorded`
+    )
+  return `${parts.join('; ')}${pricing.restsOnCost ? '' : '; the escalation itself does not depend on cost'}.`
+}
+
+const withPricing = (basis: { estimated: PriceEstimate[]; repriced: number }, restsOnCost: boolean): Pick<Decision, 'pricing'> =>
+  basis.estimated.length || basis.repriced ? { pricing: { ...basis, restsOnCost } } : {}
 
 export interface AdjustContext {
   /** The overrides decisions rest on: the committed working branch's routing block. */
@@ -262,23 +315,48 @@ interface WindowOptions {
   trialOnly?: boolean
 }
 
-/** The decisive runs of one candidate for a kind: the last `limit`. */
-function ratedWindow(ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, candidate: string, options: WindowOptions): LedgerRun[] {
+/**
+ * The decisive runs of one candidate for a kind: the last `limit`, after the evidence boundary of the kind when `fresh`, and never from before
+ * the takeover of the version in use (`rung.since`), whichever of the two is later.
+ */
+function ratedWindow(ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, rung: Pick<Rung, 'id' | 'since'>, options: WindowOptions): LedgerRun[] {
   const boundary = options.fresh ? ctx.local.boundaries[kind]?.[provider] : undefined
   const window = kindRuns(ctx, kind, provider).filter(
-    (run) => run.decisive && (boundary === undefined || run.at > boundary) && (!options.trialOnly || run.trial) && runCandidateId(run, ctx.shared) === candidate
+    (run) => run.decisive && (boundary === undefined || run.at > boundary) && notBefore(run, rung.since) && (!options.trialOnly || run.trial) && runCandidateId(run, ctx.shared) === rung.id
   )
   return window.slice(-(options.limit ?? ctx.policy.window))
 }
 
-const stats = (ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, candidate: string, options: WindowOptions): WindowStats =>
-  windowStats(candidate, ratedWindow(ctx, kind, provider, candidate, options))
+const stats = (ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider, rung: Pick<Rung, 'id' | 'since'>, options: WindowOptions): WindowStats =>
+  windowStats(rung.id, ratedWindow(ctx, kind, provider, rung, options))
 
 function hold(kind: TaskKind, provider: RoutingProvider, from: string, reason: HoldReason, evidence: AdjustmentEvidence | null = null): Decision {
-  return { kind, provider, action: 'hold', from, to: null, reason: HOLD_TEXT[reason], hold: reason, evidence, adopts: false }
+  // A hold that carries evidence is a verdict of the cost comparison.
+  return {
+    kind,
+    provider,
+    action: 'hold',
+    from,
+    to: null,
+    reason: HOLD_TEXT[reason],
+    hold: reason,
+    evidence,
+    adopts: false,
+    ...withPricing({ estimated: evidence?.estimatedCosts ?? [], repriced: evidence?.repricedRuns ?? 0 }, true)
+  }
 }
 
-function evidenceOf(rule: string, from: Rung, to: Rung, window: WindowStats, ex: ExactRational | null, et: ExactRational | null, fromStats: WindowStats, toStats: WindowStats): AdjustmentEvidence {
+function evidenceOf(
+  rule: string,
+  from: Rung,
+  to: Rung,
+  window: WindowStats,
+  ex: ExactRational | null,
+  et: ExactRational | null,
+  fromStats: WindowStats,
+  toStats: WindowStats,
+  basis: { estimated: readonly PriceEstimate[]; repriced: number } = { estimated: [], repriced: 0 }
+): AdjustmentEvidence {
   return {
     rule,
     from: { tier: from.tier, candidate: from.id },
@@ -286,15 +364,20 @@ function evidenceOf(rule: string, from: Rung, to: Rung, window: WindowStats, ex:
     window: { rated: window.rated, successes: window.successes, failures: window.failures },
     expectedFeatureCost: { from: formatCost(ex), to: formatCost(et), currency: 'USD' },
     durationP95Ms: { from: fromStats.durationP95Ms, to: toStats.durationP95Ms },
+    ...(basis.estimated.length ? { estimatedCosts: [...basis.estimated] } : {}),
+    ...(basis.repriced ? { repricedRuns: basis.repriced } : {}),
     runs: window.runIds.slice(-30)
   }
 }
 
-/** Whether a tier's candidate appeared after the adjustment first looked at the ladder and has not been adopted yet. */
+/**
+ * Whether a tier's candidate appeared after the adjustment first looked at the ladder and has not been adopted yet. The memory compares
+ * candidates the way `sameLadderCandidate` does: a tier that pinned a version and now names its family runs the candidate it ran (#1517).
+ */
 export function isNewCandidate(local: LocalRouting, provider: RoutingProvider, tier: string, shared: RoutingOverrides | undefined, now: Date): boolean {
   const entry = local.ladders[provider]?.[tier]
   const candidate = resolveTierCandidate(tier, provider, shared)
-  if (!entry || entry.status !== 'new' || !candidate || entry.candidate !== candidateId(candidate)) return false
+  if (!entry || entry.status !== 'new' || !candidate || !sameLadderCandidate(entry.candidate, candidate)) return false
   return now.getTime() - Date.parse(entry.since) < NEW_CANDIDATE_DAYS * DAY_MS
 }
 
@@ -314,27 +397,43 @@ const proven = (policy: AdjustPolicy, trial: WindowStats): boolean => trial.succ
 
 /** What the adjustment would do for one kind and provider, from the ledger and the local layer. Pure: nothing is written. */
 export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: AdjustContext): Decision {
-  const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider))
+  const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider, ctx.shared))
   const tier = route.tier
   // The developer's choice is never changed automatically, and an automatic move never hides it.
   if (ctx.shared?.kinds?.[kind]) return hold(kind, provider, tier, 'developer-override')
   if (!ctx.policy.enabled) return hold(kind, provider, tier, 'disabled')
   if (tierRank(tier) < 0) return hold(kind, provider, tier, 'tier-not-on-ladder')
-  const here = rungOf(tier, route.candidate)
+  // The tier's current version is the version in use at its effort (`currentOf`): its window holds that version's own runs only.
+  const versions = versionResolverOf(ctx.runs, ctx.shared)
+  const here = rungOf(tier, route.candidate, provider, versions)
   const policy = ctx.policy
-  const rungs = ladderRungs(kind, provider, ctx.shared)
-  const hereWindow = stats(ctx, kind, provider, here.id, { fresh: true })
+  const rungs = ladderRungs(kind, provider, ctx.shared, versions)
+  const hereWindow = stats(ctx, kind, provider, here, { fresh: true })
   // The expected costs of every rung, the routed one over its own window since the evidence started.
-  const costs = featureCosts(rungs, (rung) => (rung.id === here.id ? hereWindow : stats(ctx, kind, provider, rung.id, { fresh: false })))
+  const windows = new Map<string, WindowStats>()
+  const costs = featureCosts(rungs, (rung) => {
+    const window = rung.id === here.id ? hereWindow : stats(ctx, kind, provider, rung, { fresh: false })
+    windows.set(rung.id, window)
+    return window
+  })
+  // What the expected cost of the routed tier stands on that is not a listed price the lines recorded (#1518): the versions priced by estimate, and the runs
+  // priced again at today's prices. Its own window counts, and every rung above it, where its failures are paid. `extra` is the window of the candidate it is
+  // compared with, when that one is not one of them.
+  const costsBehind = (...extra: WindowStats[]): { estimated: PriceEstimate[]; repriced: number } => {
+    const at = rungs.findIndex((rung) => rung.id === here.id)
+    const behind = [...(at < 0 ? [hereWindow] : rungs.slice(at).map((rung) => windows.get(rung.id)!)), ...extra]
+    return { estimated: distinctEstimates(behind.flatMap((window) => window.estimates)), repriced: behind.reduce((sum, window) => sum + window.repriced, 0) }
+  }
 
   // Escalate: the failures of the candidate the kind runs on since the evidence started. One rung, whatever the cost.
-  const recent = stats(ctx, kind, provider, here.id, { fresh: true, limit: policy.escalateOf })
+  const recent = stats(ctx, kind, provider, here, { fresh: true, limit: policy.escalateOf })
   if (recent.failures >= policy.escalateFailures) {
-    const up = nextRung('up', tier, kind, provider, ctx.shared)
+    const up = nextRung('up', tier, kind, provider, ctx.shared, versions)
     if (!up) return hold(kind, provider, tier, 'top-of-ladder')
-    const upHistory = stats(ctx, kind, provider, up.id, { fresh: false })
+    const upHistory = stats(ctx, kind, provider, up, { fresh: false })
     const slow = policy.maxDurationMs !== null && upHistory.durationP95Ms !== null && upHistory.durationP95Ms > policy.maxDurationMs
     const rule = `${recent.failures} failures in the last ${recent.rated} rated runs (threshold ${policy.escalateFailures} of ${policy.escalateOf})${slow ? `; the stronger tier's p95 duration is over the ${policy.maxDurationMs} ms ceiling, and a failing tier is left anyway` : ''}`
+    const basis = costsBehind(upHistory)
     return {
       kind,
       provider,
@@ -343,22 +442,24 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
       to: up.tier,
       reason: rule,
       hold: null,
-      evidence: evidenceOf(rule, here, up, recent, costs.get(here.id) ?? null, costs.get(up.id) ?? null, hereWindow, upHistory),
-      adopts: isNewCandidate(ctx.local, provider, up.tier, ctx.shared, ctx.now)
+      evidence: evidenceOf(rule, here, up, recent, costs.get(here.id) ?? null, costs.get(up.id) ?? null, hereWindow, upHistory, basis),
+      adopts: isNewCandidate(ctx.local, provider, up.tier, ctx.shared, ctx.now),
+      ...withPricing(basis, false)
     }
   }
 
   // De-escalate: the cheaper tier, tried on a bounded sample the routing offered, has kept succeeding.
-  const down = nextRung('down', tier, kind, provider, ctx.shared)
+  const down = nextRung('down', tier, kind, provider, ctx.shared, versions)
   if (down) {
-    const trial = stats(ctx, kind, provider, down.id, { fresh: true, trialOnly: true })
+    const trial = stats(ctx, kind, provider, down, { fresh: true, trialOnly: true })
     if (trial.rated > 0 && proven(policy, trial)) {
       if (policy.maxDurationMs !== null && trial.durationP95Ms !== null && trial.durationP95Ms > policy.maxDurationMs) return hold(kind, provider, tier, 'over-duration-ceiling')
       if (!hereWindow.rated) return hold(kind, provider, tier, 'no-evidence')
       // A failure of the trial is paid at the routed tier, which is where the work would go.
       const ex = costs.get(here.id) ?? null
       const et = expectedFeatureCost(trial, ex)
-      const evidence = evidenceOf('', here, down, trial, ex, et, hereWindow, trial)
+      const basis = costsBehind(trial)
+      const evidence = evidenceOf('', here, down, trial, ex, et, hereWindow, trial, basis)
       const verdict = compare(policy, et, ex, trial, hereWindow)
       if (verdict === 'unknown') return hold(kind, provider, tier, 'unpriced', { ...evidence, rule: 'expected feature cost unknown' })
       if (verdict === 'costs-more') return hold(kind, provider, tier, 'cheaper-tier-costs-more', { ...evidence, rule: 'cheaper tier costs more in expectation' })
@@ -373,30 +474,44 @@ export function evaluateKind(kind: TaskKind, provider: RoutingProvider, ctx: Adj
         reason: rule,
         hold: null,
         evidence: { ...evidence, rule },
-        adopts: isNewCandidate(ctx.local, provider, down.tier, ctx.shared, ctx.now)
+        adopts: isNewCandidate(ctx.local, provider, down.tier, ctx.shared, ctx.now),
+        ...withPricing(basis, true)
       }
     }
   }
 
   // Adopt a new stronger candidate: it was tried within the share and delivers the work for less, failures included.
-  const up = nextRung('up', tier, kind, provider, ctx.shared)
+  const up = nextRung('up', tier, kind, provider, ctx.shared, versions)
   if (up && isNewCandidate(ctx.local, provider, up.tier, ctx.shared, ctx.now)) {
-    const trial = stats(ctx, kind, provider, up.id, { fresh: true, trialOnly: true })
+    const trial = stats(ctx, kind, provider, up, { fresh: true, trialOnly: true })
     if (trial.rated > 0 && proven(policy, trial) && hereWindow.rated) {
-      const above = nextRung('up', up.tier, kind, provider, ctx.shared)
+      const above = nextRung('up', up.tier, kind, provider, ctx.shared, versions)
       const aboveCost = above ? (costs.get(above.id) ?? null) : null
       const ex = costs.get(here.id) ?? null
       const eu = expectedFeatureCost(trial, aboveCost)
       const verdict = compare(policy, eu, ex, trial, hereWindow)
       if (verdict === 'cheaper' || verdict === 'tie-faster') {
         const rule = `${trial.successes} trial successes and ${trial.failures} failures of the new stronger candidate; it delivers the work for less in expectation${verdict === 'tie-faster' ? ' (tied within the cost band and faster)' : ''}`
-        return { kind, provider, action: 'escalate', from: tier, to: up.tier, reason: rule, hold: null, evidence: evidenceOf(rule, here, up, trial, ex, eu, hereWindow, trial), adopts: true }
+        const basis = costsBehind(trial)
+        // An adoption is a move that rests on cost, whatever its action says: its note is the one of a descent, not of an escalation that ignores cost.
+        return {
+          kind,
+          provider,
+          action: 'escalate',
+          from: tier,
+          to: up.tier,
+          reason: rule,
+          hold: null,
+          evidence: evidenceOf(rule, here, up, trial, ex, eu, hereWindow, trial, basis),
+          adopts: true,
+          ...withPricing(basis, true)
+        }
       }
     }
   }
 
   if (!down) return hold(kind, provider, tier, 'floor')
-  const trial = stats(ctx, kind, provider, down.id, { fresh: true, trialOnly: true })
+  const trial = stats(ctx, kind, provider, down, { fresh: true, trialOnly: true })
   if (trial.rated === 0) return hold(kind, provider, tier, hereWindow.rated ? 'trial-not-proven' : 'no-evidence')
   return hold(kind, provider, tier, 'trial-not-proven')
 }
@@ -411,7 +526,12 @@ export interface TrialOffer {
   direction: 'down' | 'up'
 }
 
-/** Routes issued for a kind and not echoed by a run yet: each will become a run, and a trial among them holds its share. */
+/**
+ * Routes issued for a kind and not echoed by a run yet: each will become a run, and a trial among them holds its share until it expires,
+ * **whatever version is in use** (#1516). A route issued before a version took over is still pending, and the run that echoes it will happen
+ * after the takeover, in the window of the version then in use: leaving it out of the share would offer one more trial than the cap for each
+ * takeover. Only the runs from before a takeover are left out of the share, as they are left out of every statistic of the new version.
+ */
 function pendingRoutes(ctx: AdjustContext, kind: TaskKind, provider: RoutingProvider): LedgerRoute[] {
   const boundary = ctx.local.boundaries[kind]?.[provider]
   const now = ctx.now.toISOString()
@@ -431,27 +551,36 @@ function pendingRoutes(ctx: AdjustContext, kind: TaskKind, provider: RoutingProv
  * - never below a floor of the grid, never over the duration ceiling, never while the routed tier is itself failing;
  * - not again for the cooldown after a trial of that tier failed, and not once it has proven itself (the
  *   adjustment moves the kind then).
+ *
+ * The evidence of a version in use starts where it took over (#1517): the routed tier's window, the trials of the rung and the share of trials
+ * ignore the runs before the takeover of the version they are about, as they ignore the runs before the evidence boundary of a move. Two things
+ * do not start there (#1516): the **cooldown** of a failed trial follows the version that failed, however its window was cut since, and a **route
+ * issued and not yet recorded** holds its share until it expires, across a takeover.
  */
 export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: AdjustContext): TrialOffer | undefined {
-  const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider))
+  const route = resolveRoute(kind, provider, ctx.shared, autoKindsFor(ctx.local, provider, ctx.shared))
   const policy = ctx.policy
   if (!policy.enabled || ctx.shared?.kinds?.[kind] || tierRank(route.tier) < 0) return undefined
-  const here = candidateId(route.candidate)
+  const versions = versionResolverOf(ctx.runs, ctx.shared)
+  const here = rungOf(route.tier, route.candidate, provider, versions)
   if (stats(ctx, kind, provider, here, { fresh: true, limit: policy.escalateOf }).failures >= policy.escalateFailures) return undefined
   const cutoff = ctx.now.getTime() - policy.trialCooldownDays * DAY_MS
   const eligible = (rung: Rung, direction: 'down' | 'up'): boolean => {
     if (direction === 'down' && policy.maxDurationMs !== null) {
-      const history = stats(ctx, kind, provider, rung.id, { fresh: false })
+      const history = stats(ctx, kind, provider, rung, { fresh: false })
       if (history.durationP95Ms !== null && history.durationP95Ms > policy.maxDurationMs) return false
     }
+    // The cooldown follows the version that failed, not the window (#1516): a version that left and came back is still the one that failed, and
+    // the 14 days run from its failure whatever happened to the version in use in between. It is the candidate that is read (`rung.id`: this
+    // version at this effort), so a failure of another version never holds this one back.
     const failedRecently = kindRuns(ctx, kind, provider).some(
       (run) => run.decisive && run.trial && run.effectiveOutcome !== 'success' && Date.parse(run.at) >= cutoff && runCandidateId(run, ctx.shared) === rung.id
     )
     if (failedRecently) return false
-    return !proven(policy, stats(ctx, kind, provider, rung.id, { fresh: true, trialOnly: true }))
+    return !proven(policy, stats(ctx, kind, provider, rung, { fresh: true, trialOnly: true }))
   }
-  const up = nextRung('up', route.tier, kind, provider, ctx.shared)
-  const down = nextRung('down', route.tier, kind, provider, ctx.shared)
+  const up = nextRung('up', route.tier, kind, provider, ctx.shared, versions)
+  const down = nextRung('down', route.tier, kind, provider, ctx.shared, versions)
   // A new stronger candidate is tried first: it is the one nobody has measured.
   const pick: { rung: Rung; direction: 'down' | 'up' } | undefined =
     up && isNewCandidate(ctx.local, provider, up.tier, ctx.shared, ctx.now) && eligible(up, 'up')
@@ -461,7 +590,8 @@ export function selectTrial(kind: TaskKind, provider: RoutingProvider, ctx: Adju
         : undefined
   if (!pick) return undefined
   const boundary = ctx.local.boundaries[kind]?.[provider]
-  const since = kindRuns(ctx, kind, provider).filter((run) => run.decisive && (boundary === undefined || run.at > boundary))
+  const takeovers = [here.since, pick.rung.since]
+  const since = kindRuns(ctx, kind, provider).filter((run) => run.decisive && (boundary === undefined || run.at > boundary) && takeovers.every((start) => notBefore(run, start)))
   const pending = pendingRoutes(ctx, kind, provider)
   const trials = since.filter((run) => run.trial).length + pending.filter((entry) => entry.trial).length
   const total = since.length + pending.length
@@ -496,10 +626,11 @@ export function reconcileLadders(local: LocalRouting, shared: RoutingOverrides |
     for (const tier of TIER_LADDER) {
       const candidate = resolveTierCandidate(tier, provider, shared)
       if (!candidate) continue
-      const id = candidateId(candidate)
       const entry = known?.[tier]
-      if (entry?.candidate === id) continue
-      next[tier] = { candidate: id, since: at, status: known ? 'new' : 'accepted' }
+      // The memory is left as it is when the tier runs the candidate it ran, however it is spelled now (#1517): a tier that pinned a version and
+      // names its family was not given a new candidate, and nothing is rewritten, so the entry (its status and its date) keeps meaning what it did.
+      if (entry && sameLadderCandidate(entry.candidate, candidate)) continue
+      next[tier] = { candidate: candidateId(candidate), since: at, status: known ? 'new' : 'accepted' }
       changed = true
     }
     if (changed) ladders = { ...ladders, [provider]: next }
@@ -528,7 +659,16 @@ export function adjustRouting(ctx: AdjustContext): AdjustOutcome {
         if (previous?.reason === decision.hold || decision.hold === null) continue
         local = withLogEntry(
           { ...local, holds: { ...local.holds, [kind]: { ...(local.holds[kind] ?? {}), [provider]: { reason: decision.hold!, since: at } } } },
-          { at, action: 'hold', kind, provider, from: decision.from, to: decision.from, evidence: decision.evidence, note: `${decision.hold}: ${decision.reason}` }
+          {
+            at,
+            action: 'hold',
+            kind,
+            provider,
+            from: decision.from,
+            to: decision.from,
+            evidence: decision.evidence,
+            note: `${decision.hold}: ${decision.reason}${pricingNote(decision) ? `. ${pricingNote(decision)}` : ''}`
+          }
         )
         continue
       }
@@ -548,14 +688,23 @@ export function adjustRouting(ctx: AdjustContext): AdjustOutcome {
       if (!Object.keys(holds[kind]!).length) delete holds[kind]
       local = withLogEntry(
         { ...local, kinds, holds, boundaries: { ...local.boundaries, [kind]: { ...(local.boundaries[kind] ?? {}), [provider]: at } } },
-        { at, action: decision.action, kind, provider, from: decision.from, to: decision.to, evidence: decision.evidence, note: null }
+        { at, action: decision.action, kind, provider, from: decision.from, to: decision.to, evidence: decision.evidence, note: pricingNote(decision) || null }
       )
       if (decision.adopts) {
         const entryOf = local.ladders[provider]?.[decision.to]
         if (entryOf?.status === 'new') {
           local = withLogEntry(
             { ...local, ladders: { ...local.ladders, [provider]: { ...local.ladders[provider], [decision.to]: { ...entryOf, status: 'accepted' } } } },
-            { at, action: 'adopt', kind, provider, from: decision.from, to: decision.to, evidence: decision.evidence, note: `the new ${decision.to} candidate (${entryOf.candidate}) is accepted` }
+            {
+              at,
+              action: 'adopt',
+              kind,
+              provider,
+              from: decision.from,
+              to: decision.to,
+              evidence: decision.evidence,
+              note: `the new ${decision.to} candidate (${entryOf.candidate}) is accepted${pricingNote(decision) ? `. ${pricingNote(decision)}` : ''}`
+            }
           )
         }
       }

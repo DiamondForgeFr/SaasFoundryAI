@@ -41,6 +41,7 @@ The agent reads branch and commit policy from the manifest, creates native GitHu
 - A normal child owns its own branch and pull request.
 - A `nature:bundled-pr` child contributes one atomic commit to its delivery parent's branch.
 - An Epic is an aggregate: it owns no branch and no pull request.
+- A spike (`sf-spike`) is an idea to explore: no branch and no pull request. It stays In progress until the developer's decision (see [Spikes](/workflow/github-integration#spikes-the-sf-spike-type)).
 
 Who builds the ticket depends on the project's recorded delegation, which the `delegation:` line of `sf status` reports (the shared answer is the team's default, and a clone may override it). When the
 developer allowed it, the conversational session stays their interlocutor and hands the ticket, from In progress to the end of AI testing, to one background agent in its own worktree. A trivial change
@@ -102,6 +103,7 @@ Not every ticket is a user-facing delivery ticket:
 | `nature:internal`    | May skip the separate feature-testing gate; still requires review policy and merge evidence      |
 | `nature:bundled-pr`  | Child reaches Done after its atomic commit is validated on the parent's branch; no individual PR |
 | Epic                 | Status derives from native children; no branch or PR                                             |
+| Spike                | Never AI testing, Human testing or In review; leaves In progress only through its decision       |
 
 These paths are encoded in the workflow guards. They are not permission to invent arbitrary shortcuts.
 

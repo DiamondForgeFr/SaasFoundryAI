@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { existsSync } from 'fs'
-import { mkdir, readdir, readFile, rmdir, unlink, writeFile } from 'fs/promises'
+import { lstat, mkdir, readdir, readFile, rmdir, unlink, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 
 import { applyClaudeMdMigration, planClaudeMdMigration, previewClaudeMdMigration } from '../harness/claude-md-migration'
@@ -8,7 +8,7 @@ import { logHarnessSettings, previewHarnessSettings, syncHarnessSettingsForProje
 import { writeMigratedFile } from '../migrations/module/conflict'
 import type { ModuleMigration, ModuleMigrationPreview } from '../migrations/module/types'
 import { hasTechnicalStack } from '../project-capabilities'
-import { SaaSFoundryManifest, isScaffoldManifest } from '../types'
+import { SaaSFoundryManifest, isScaffoldManifest, skillsTemplatesPath } from '../types'
 import { hashFileContent } from '../utils'
 import { STACK_SKILLS } from './core-skills.installer'
 import {
@@ -306,7 +306,111 @@ export const addDependencySecurity: ModuleMigration = {
   }
 }
 
-export const harnessMigrations: ModuleMigration[] = [dropStackSkillsWithoutStack, dropPerAppClaudeInMonorepo, moveClaudeMdToAgentsMd, wireDelegationCapture, addDependencySecurity]
+/** Where the GitHub Projects review listener lives, from the project root. */
+export const REVIEW_LISTENER_PATH = '.github/workflows/pr-review-sync.yml'
+
+/**
+ * sha256 of every review listener the workflow template shipped before #1409, all on `pull_request_target`: #658, #808,
+ * #876, #845 and #848 (the bytes releases 1.0.0 to 1.5.0 deposit). A listener with one of these bytes was never edited.
+ */
+export const SHIPPED_TARGET_REVIEW_LISTENERS = [
+  'd671fc9b1a970a70b8ecb0e95db09a3be649874d6d988918bcffafd273744241',
+  '58e653c3b159ee398070e0fb6809263f9c535c9d6c4a45a96492bc09a54010f0',
+  'b8c7695e45f86815ef872aee2b3857fc286a95e2a12f4496783b12a7f2a7fc0c',
+  '1f765c1e3319f90385992ec62a9df45a3fc0a6da8c04ebd05d21cce07f167e47',
+  'a12e811a3a3a17321c9b4e20ebcbde9ab0ed23921b8349122ff6ead2d1315964'
+]
+
+const LISTENS_TO_PULL_REQUEST_TARGET = /^\s*pull_request_target\s*:/m
+
+type ReviewListenerAction = 'absent' | 'unchanged' | 'update' | 'sidecar' | 'keep' | 'unsafe'
+
+/** The listener the workflow template ships today: the bytes `sf new` deposits. */
+async function shippedReviewListener(): Promise<string> {
+  return readFile(join(skillsTemplatesPath, 'workflow', 'github', 'pr-review-sync.yml'), 'utf8')
+}
+
+/** What the v6 → v7 migration does with the review listener of this project. */
+async function planReviewListener(projectDir: string, shipped: string): Promise<ReviewListenerAction> {
+  for (const path of ['.github', '.github/workflows', REVIEW_LISTENER_PATH, `${REVIEW_LISTENER_PATH}.saasfoundry.new`]) {
+    const stat = await lstat(join(projectDir, path)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!stat) {
+      if (path.endsWith('.saasfoundry.new')) continue
+      return 'absent'
+    }
+    if (stat.isSymbolicLink() || (path === REVIEW_LISTENER_PATH && (!stat.isFile() || stat.nlink > 1))) return 'unsafe'
+  }
+  const current = await readFile(join(projectDir, REVIEW_LISTENER_PATH), 'utf8')
+  if (current === shipped) return 'unchanged'
+  if (SHIPPED_TARGET_REVIEW_LISTENERS.includes(hashFileContent(current))) return 'update'
+  // An edited listener that no longer uses pull_request_target was already moved by its owner
+  return LISTENS_TO_PULL_REQUEST_TARGET.test(current) ? 'sidecar' : 'keep'
+}
+
+/**
+ * harness v6 → v7 (#1409). Since 2026-12-02 GitHub blocks `pull_request_target` in public repositories unless an Actions
+ * policy allows it, so the review listener every GitHub Projects harness deposited ends each run in `startup_failure` and
+ * no ticket moves when a pull request leaves draft or is merged. The listener now runs on `pull_request`.
+ *
+ * The first install deposits the listener and no refresh ever replaces it (`installWorkflowSkill` keeps an existing file),
+ * so this is the only way a harness project receives the change. A listener with the bytes of a shipped version is
+ * replaced in place; an edited one that still listens to `pull_request_target` is kept, and the new version goes to
+ * `.github/workflows/pr-review-sync.yml.saasfoundry.new`; an edited one already off that trigger, or no listener at all
+ * (another tool, or one the project deleted), is left alone. A generated project is left alone too: the template refresh
+ * that follows updates the listener `sf new` tracked in `fileHashes`, like any template file. Idempotent: a second run
+ * finds the listener identical.
+ */
+export const moveReviewListenerToPullRequest: ModuleMigration = {
+  from: 6,
+  to: 7,
+  name: 'move-review-listener-to-pull-request',
+  preview: async (projectDir, manifest) => {
+    if (isScaffoldManifest(manifest)) return []
+    const action = await planReviewListener(projectDir, await shippedReviewListener())
+    if (action === 'update') return [{ action: 'update', source: REVIEW_LISTENER_PATH, reason: 'review listener moves from pull_request_target to pull_request' }]
+    if (action === 'sidecar')
+      return [
+        {
+          action: 'sidecar',
+          source: REVIEW_LISTENER_PATH,
+          target: `${REVIEW_LISTENER_PATH}.saasfoundry.new`,
+          reason: 'your edited review listener still uses pull_request_target: the pull_request version goes to a sidecar'
+        }
+      ]
+    if (action === 'unsafe') return [{ action: 'skip', source: REVIEW_LISTENER_PATH, reason: 'review listener not updated: a link is in its path' }]
+    return []
+  },
+  up: async (projectDir, manifest) => {
+    if (isScaffoldManifest(manifest)) return
+    const shipped = await shippedReviewListener()
+    const action = await planReviewListener(projectDir, shipped)
+    if (action === 'update') {
+      await writeFile(join(projectDir, REVIEW_LISTENER_PATH), shipped)
+      console.log(chalk.gray(`  Moved ${REVIEW_LISTENER_PATH} to the pull_request trigger: GitHub blocks pull_request_target in public repositories by default since 2026-12-02.`))
+    } else if (action === 'sidecar') {
+      await writeFile(join(projectDir, `${REVIEW_LISTENER_PATH}.saasfoundry.new`), shipped)
+      console.log(
+        chalk.yellow(
+          `  Kept your edited ${REVIEW_LISTENER_PATH}: it still listens to pull_request_target, which GitHub blocks by default in public repositories. The pull_request version is in ${REVIEW_LISTENER_PATH}.saasfoundry.new — merge it.`
+        )
+      )
+    } else if (action === 'unsafe') {
+      console.log(chalk.yellow(`  ${REVIEW_LISTENER_PATH} was not updated: a link is in its path. Compare it with the listener the CLI ships and move it to pull_request yourself.`))
+    }
+  }
+}
+
+export const harnessMigrations: ModuleMigration[] = [
+  dropStackSkillsWithoutStack,
+  dropPerAppClaudeInMonorepo,
+  moveClaudeMdToAgentsMd,
+  wireDelegationCapture,
+  addDependencySecurity,
+  moveReviewListenerToPullRequest
+]
 
 /** Files under `dir` with no `fileHashes` entry: not deposited by the harness, so never removed. */
 async function untrackedFiles(projectDir: string, dir: string, hashes: Record<string, string>): Promise<string[]> {

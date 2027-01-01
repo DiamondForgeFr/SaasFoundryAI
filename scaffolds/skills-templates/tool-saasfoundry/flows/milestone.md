@@ -2,8 +2,9 @@
 
 A project that chains SRS to tickets and never declares what a version contains cannot say when to cut: nobody frames a release until they are already trying to ship one, and by then the scope is
 whatever happens to be finished. The guardrail applies only when `.saasfoundry.json` declares a workflow tool (without one there is no board to scope), and it informs without blocking: a milestone
-reports where a release stands and asks for an acknowledgement to continue on an incomplete one, and refuses nothing. A gate that blocks a hotfix behind an unfinished milestone gets disabled for good,
-and it would contradict the standing decision that the tag is a joint call.
+reports where a release stands and asks for an acknowledgement to continue on an incomplete one, and refuses nothing. One thing is gated, and only for a line tied to a milestone: its freeze and its
+release wait until the milestone holds no open ticket (`sf workflow line gate`), and an acknowledgement does not pass it. A gate that blocks a hotfix behind an unfinished milestone gets disabled for
+good, so this one holds the line of one milestone and nothing else, and the tag stays a joint call.
 
 ## When to raise it
 

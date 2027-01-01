@@ -264,7 +264,8 @@ describe('generated project smoke tests', () => {
     it('should substitute branch placeholders in CI workflows', async () => {
       const testYml = await readFile(join(paths.apiPath, '.github/workflows/test.yml'), 'utf8')
       const deployYml = await readFile(join(paths.apiPath, '.github/workflows/deployment.yml'), 'utf8')
-      expect(testYml).toContain('branches: ["develop","main"]')
+      // the working and main branches, then the release, milestone and stream lines a ticket's pull request can target (#1434)
+      expect(testYml).toContain('branches: ["develop","main","rc-*","milestone/**","stream/**"]')
       expect(testYml).toContain('MAIN_BRANCH: "main"')
       expect(deployYml).toContain('branches: [main]')
       expect(deployYml).toContain('gh run list --workflow test.yml --event push --commit "$COMMIT_SHA"') // #889: the deploy waits for this commit's Tests
@@ -331,7 +332,7 @@ describe('generated project smoke tests', () => {
     it('should substitute branch placeholders in root CI workflows', async () => {
       const testYml = await readFile(join(paths.projectDir, '.github/workflows/test.yml'), 'utf8')
       const deployApiYml = await readFile(join(paths.projectDir, '.github/workflows/deployment-api.yml'), 'utf8')
-      expect(testYml).toContain('branches: ["develop","main"]')
+      expect(testYml).toContain('branches: ["develop","main","rc-*","milestone/**","stream/**"]')
       expect(testYml).toContain('MAIN_BRANCH: "main"')
       expect(deployApiYml).toContain('branches: [main]')
       expect(deployApiYml).toContain('gh run list --workflow test.yml --event push --commit "$COMMIT_SHA"') // #889: the deploy waits for this commit's Tests

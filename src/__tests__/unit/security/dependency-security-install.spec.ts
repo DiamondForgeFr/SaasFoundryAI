@@ -88,10 +88,12 @@ describe('the dependency security deposit', () => {
       expect(files.map((file) => file.path)).toEqual([DEPENDENCY_SCAN_SCRIPT, DEPENDENCY_POLICY_MODULE, DEPENDENCY_REPORT_SCHEMA, DEPENDENCY_POLICY_FILE])
     })
 
-    it('resolve the branches the one way: the workflow release branch, else the main branch, else main', () => {
-      expect(resolveSecurityBranches({ mainBranch: 'main', workflow: { workingBranch: 'develop', releaseBranch: 'master' } })).toEqual({ mainBranch: 'master', workingBranch: 'develop' })
-      expect(resolveSecurityBranches({ mainBranch: 'trunk', workflow: { workingBranch: 'next' } })).toEqual({ mainBranch: 'trunk', workingBranch: 'next' })
-      expect(resolveSecurityBranches({})).toEqual({ mainBranch: 'main', workingBranch: undefined })
+    it('resolve the branches the one way: the workflow release branch, else the main branch, else main, and the lines the branch patterns name', () => {
+      const lineBranches = ['rc-*', 'milestone/**', 'stream/**']
+      expect(resolveSecurityBranches({ mainBranch: 'main', workflow: { workingBranch: 'develop', releaseBranch: 'master' } })).toEqual({ mainBranch: 'master', workingBranch: 'develop', lineBranches })
+      expect(resolveSecurityBranches({ mainBranch: 'trunk', workflow: { workingBranch: 'next' } })).toEqual({ mainBranch: 'trunk', workingBranch: 'next', lineBranches })
+      expect(resolveSecurityBranches({})).toEqual({ mainBranch: 'main', workingBranch: undefined, lineBranches })
+      expect(resolveSecurityBranches({ mainBranch: 'main', workflow: { branchNaming: { milestone: 'lines/{version}' } } }).lineBranches).toEqual(['rc-*', 'lines/**', 'stream/**'])
     })
   })
 
@@ -211,7 +213,7 @@ describe('the dependency security deposit', () => {
 
         expect(existsSync(join(dir, DEPENDENCY_SCAN_SCRIPT))).toBe(true)
         expect(existsSync(join(dir, DEPENDENCY_POLICY_FILE))).toBe(true)
-        expect(await read(DEPENDENCY_WORKFLOW_FILE)).toContain('branches: ["develop","main"]')
+        expect(await read(DEPENDENCY_WORKFLOW_FILE)).toContain('branches: ["develop","main","rc-*","milestone/**","stream/**"]')
       })
 
       it('installs nothing in a project with no npm lockfile and no go.mod, and says why', async () => {

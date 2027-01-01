@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Prints the GitHub Release notes of a version: its `## [X.Y.Z]` section of docs/changelog.md,
-// then the install command and a link to the full changelog (#904). Exits 1 when the section
-// is missing or empty, which stops the publish before a release without notes.
+// then the install command and a link to the full changelog (#904). A release candidate X.Y.Z-N has
+// its own `## [X.Y.Z-N]` section (#1401). Exits 1 when the section is missing or empty, which stops
+// the publish before a release without notes.
 import { readFileSync } from 'node:fs'
 
 const version = process.argv[2]
-if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) {
-  console.error('Usage: node scripts/release-notes.mjs <X.Y.Z>')
+if (!/^\d+\.\d+\.\d+(-[1-9]\d*)?$/.test(version ?? '')) {
+  console.error('Usage: node scripts/release-notes.mjs <X.Y.Z | X.Y.Z-N>')
   process.exit(2)
 }
 

@@ -1,0 +1,61 @@
+{
+  "ticket": 1479,
+  "title": "ci, ci.policy and ci.overflow keys the manifest never holds are read in silence, and sf ci policy set writes them back",
+  "kind": "multi-file-feature",
+  "preFix": "9b55a41a57a499cd6168a5a6ea221fe7048881c7",
+  "fix": "7a1b30afbb0d160a7f540a5726b21be16151b53e",
+  "issue": "The readers of the `ci` block of `.saasfoundry.json` (`src/ci/`) report a key that an object of the block never holds: in `ci.resources`, in GitHub, in this computer, in a machine, in its commitment and in each window of it. They report it by its name and never by its value (a hand-typed key may be an address or a token), as a `CiConfigIssue`, and `sf ci policy set` refuses a block that carries one.\n\nThree objects of the block are not covered: `ci` itself, `ci.policy` and `ci.overflow`. A key there, whether a later release adds it or somebody typed a secret, is read without a word, and `sf ci policy set` writes it back with the placement, because it writes the rest of the block back as it was recorded.\n\nExpected: `ci`, `ci.policy` and `ci.overflow` report an unlisted key as the other objects do, and `sf ci policy set` refuses a block that carries one, wherever it sits.",
+  "pinned": [
+    "ci.overflow carries \"host\", which the manifest never holds (an overflow names where the jobs may go and when, it does not locate or unlock a machine): the key is ignored.",
+    "ci carries \"token\", which the manifest never holds (",
+    "ci.policy carries \"host\", which the manifest never holds (a policy holds a mode and a resource)",
+    "ci.overflow carries \"host\"",
+    "ci.policy carries \"host\"",
+    "ci carries \"token\"",
+    "ci.overflow.host",
+    "ci.overflow.limit",
+    "ci.policy.host",
+    "ci.token"
+  ],
+  "notes": [
+    "The keys `ci` holds are `resources`, `needs`, `policy`, `placement` and `overflow`; `ci.policy` holds `mode` and `resource`; `ci.overflow` holds `to` and `when`. Any other key of one of the three is one issue of `readCiPlacement(manifest).issues`, and of `readCiOverflow(manifest).issues` for the overflow, with `path` `ci.<key>`, `ci.policy.<key>` or `ci.overflow.<key>` (`ci.token`, `ci.policy.host`, `ci.overflow.host`) and `kind` `key`, a new value of the `kind` of a `CiConfigIssue`. The key is only reported: the reading never carries it, and no issue, in its text or its path, holds the value of the key.",
+    "The `issue` text is the one the other objects already use, with what the object holds in the parentheses: `ci.overflow carries \"host\", which the manifest never holds (an overflow names where the jobs may go and when, it does not locate or unlock a machine): the key is ignored.` for the overflow, `ci.policy carries \"host\", which the manifest never holds (a policy holds a mode and a resource): the key is ignored.` for the policy, and `ci carries \"token\", which the manifest never holds (the ci block names resources and says where the work runs, it holds no address or credential): the key is ignored.` for `ci`.",
+    "An unlisted key does not make the rest of the block unusable: `readCiOverflow` of `{ to: 'github', when: 'loaded', host: 'x' }` still returns the overflow `{ to: 'github', when: 'loaded' }` beside the one issue, a policy `{ mode: 'fixed', resource: 'github', limit: 3 }` is still the fixed policy on GitHub, and the placement follows it, as it would without the key. An object that does not hold for another reason is read as before (the overflow is `null`), and its unlisted keys are reported beside that reason.",
+    "Order of the issues of `readCiPlacement`: the unlisted keys of `ci` first, then what `ci.resources` and `ci.needs` report, then `ci.policy` (its unlisted keys before the issues about its `mode` and `resource`, also when the mode is `auto`, which is not supported yet), then `ci.placement`, then `ci.overflow` (its unlisted keys before the issues about `to` and `when`, also when the overflow does not hold). `readCiOverflow` lists the unlisted keys of the overflow before its other issues too: for `{ to: 'nowhere', when: 'loaded', limit: 3 }` the paths are `ci.overflow.limit`, then `ci.overflow.to`.",
+    "`sf ci policy set` refuses a block that carries such a key wherever it is, `ci.overflow` included although the command never changes the overflow: exit code 2, the message names the key (`ci carries \"token\"`, `ci.policy carries \"host\"`, `ci.overflow carries \"host\"`) and never its value, nothing is written and nothing is printed. An overflow that does not hold for another reason (`{ to: 'nowhere', when: 'loaded' }`) still does not stop the command, and is written back as it was."
+  ],
+  "tests": [
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/ci-config/overflow.spec.ts",
+      "minExecuted": 72
+    },
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/ci-config/placement.spec.ts",
+      "minExecuted": 83
+    },
+    {
+      "project": "unit",
+      "file": "src/__tests__/unit/commands/ci-placement.spec.ts",
+      "minExecuted": 57
+    }
+  ],
+  "fixFiles": ["src/__tests__/unit/ci-config/overflow.spec.ts", "src/__tests__/unit/ci-config/placement.spec.ts", "src/__tests__/unit/commands/ci-placement.spec.ts"],
+  "inScope": ["src/ci/**", "src/commands/**"],
+  "needed": ["src/ci/config-issue.ts", "src/ci/overflow.ts", "src/ci/placement.ts", "src/ci/policy-set.ts", "src/ci/resources.ts"],
+  "mirrors": [],
+  "verification": {
+    "date": "2026-12-24",
+    "node": "v22.15.0",
+    "sandboxed": true,
+    "before": {
+      "executed": 212,
+      "failed": 8
+    },
+    "after": {
+      "executed": 212,
+      "failed": 0
+    }
+  }
+}

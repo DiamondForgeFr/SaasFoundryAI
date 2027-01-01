@@ -5,11 +5,16 @@ import type { HarnessAgent } from '../harness/agent-registry'
 import { CAPTURE_ERROR_WINDOW_DAYS } from '../harness/capture-errors'
 import { hookCliText } from '../harness/hook-cli'
 import { BOOTSTRAP_COMMAND } from '../installers/harness-provisioning'
+import { migration007 } from '../migrations/manifest/007-jira-project-key'
 import { srsTicketGateOf, srsTicketGateSummary } from '../srs/ticket-gate'
-import { boardRemediation, isMissingBoard } from '../utils/workflow-board'
+import { boardAdapterStanding, supportedBoardTools } from '../utils/board-adapter-contract'
+import { boardRemediation, JIRA_PROJECT_KEY_STEP, missingBoardDetail, missingJiraSetup } from '../utils/workflow-board'
+import { holdsJiraSite, legacyJiraUrl } from '../workflow/jira-url'
 import { appPaths, type StatusReport } from './collect'
+import { checkJiraCredentials } from './jira-credentials'
 import { CODEX_INSTRUCTION_LIMIT, compareCliVersions, compareVersions, MIN_CLAUDE_CODE_VERSION } from './instruction-diagnostics'
 import { checkPersonalSkills } from './personal-skills'
+import { releaseAdvice, releaseChannelOf } from './release-channel'
 
 export type PreconditionStatus = 'ok' | 'warn' | 'fail' | 'skip'
 
@@ -34,6 +39,10 @@ function checkManifest(report: StatusReport): Precondition {
   return { name: 'manifest', description: 'Manifest present', status: 'ok', details: `version ${report.manifest.version}` }
 }
 
+const REFRESH_ADAPTER = 'Run `sf update` to refresh the adapter and the workflow skill; a copy you edited is kept as it is and the new one is written next to it as `<file>.saasfoundry.new`: merge it.'
+
+const namesOf = (commands: string[]): string => commands.map((command) => `'${command}'`).join(', ')
+
 function checkWorkflow(report: StatusReport): Precondition {
   const workflow = report.manifest?.workflow
   if (!report.manifest) {
@@ -48,16 +57,110 @@ function checkWorkflow(report: StatusReport): Precondition {
       remediation: 'Run `sf workflow use <template>` to configure a workflow.'
     }
   }
-  if (isMissingBoard(workflow)) {
+  // The workflow scripts refuse every ticket command of a tool whose adapter declares no contract (#1503): that is a
+  // project that cannot move a ticket, not a board to attach, so it comes before the board
+  const standing = boardAdapterStanding(report.projectRoot, workflow.tool)
+  if (standing.state === 'unsupported') {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'fail',
+      details: `tool: ${workflow.tool}, whose adapter declares no contract (no \`capabilities\` command): the workflow scripts refuse every ticket command`,
+      remediation: `Supported today: ${supportedBoardTools().join(', ')}. Select one with \`sf workflow create <name>\`, then \`sf workflow use <name>\`; a tool that is not listed needs an adapter that declares its capabilities first.`
+    }
+  }
+  // The scripts let only the GitHub adapter through without a declaration; any other that predates the contract is refused whole
+  if (standing.state === 'outdated') {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'fail',
+      details: `tool: ${workflow.tool}, whose installed adapter predates the adapter contract (no \`capabilities\` command): the workflow scripts refuse every ticket command, and only the github-projects adapter is let through without a declaration`,
+      remediation: REFRESH_ADAPTER
+    }
+  }
+  if (standing.state === 'invalid') {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'fail',
+      details: `tool: ${workflow.tool}, whose installed adapter declares a contract the workflow scripts cannot read (${standing.why}): they refuse every ticket command`,
+      remediation: `${REFRESH_ADAPTER} The adapter and the workflow skill must come from one release.`
+    }
+  }
+  // A command that every move of a ticket reads: `update-status` is refused for each target, so no ticket moves, which is no warning
+  if (standing.state === 'incomplete' && standing.blocking.length > 0) {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'fail',
+      details: `tool: ${workflow.tool}, whose installed adapter does not declare ${namesOf(standing.missing)}: ${namesOf(standing.blocking)} ${standing.blocking.length === 1 ? 'is' : 'are'} read by every move of a ticket, so no ticket can move`,
+      remediation: `${REFRESH_ADAPTER} The adapter and the workflow skill must come from one release.`
+    }
+  }
+  const missingBoard = missingBoardDetail(workflow)
+  if (missingBoard) {
     return {
       name: 'workflow',
       description: 'Workflow configured',
       status: 'warn',
-      details: `tool: ${workflow.tool}, no board attached (workflow.projectUrl is empty)`,
+      details: `tool: ${workflow.tool}, ${missingBoard}`,
       remediation: boardRemediation(workflow)
     }
   }
-  return { name: 'workflow', description: 'Workflow configured', status: 'ok', details: `tool: ${workflow.tool}` }
+  if (standing.state === 'legacy') {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'warn',
+      details: `tool: ${workflow.tool}, whose installed adapter predates the adapter contract (no \`capabilities\` command): the workflow scripts keep working with it, as they do only for this adapter, and say so on every run`,
+      remediation: REFRESH_ADAPTER
+    }
+  }
+  if (standing.state === 'incomplete') {
+    return {
+      name: 'workflow',
+      description: 'Workflow configured',
+      status: 'warn',
+      details: `tool: ${workflow.tool}, whose installed adapter does not declare ${namesOf(standing.missing)}: the commands whose guards read ${standing.missing.length === 1 ? 'it' : 'them'} are refused, naming ${standing.missing.length === 1 ? 'it' : 'them'}, and the others work`,
+      remediation: REFRESH_ADAPTER
+    }
+  }
+  // The text of an adapter that builds its declaration at run time does not say what it declares, and this check never runs it
+  const unverified = standing.state === 'unverified' ? ', whose adapter declares a contract that is only known once it runs (this check reads text and never runs it)' : ''
+  return { name: 'workflow', description: 'Workflow configured', status: 'ok', details: `tool: ${workflow.tool}${unverified}` }
+}
+
+/**
+ * A Jira manifest written before #1577 may still hold the URL of the site. A check of its own: the `fail` of an unsupported adapter would hide a warning
+ * placed in `checkWorkflow`. The instructions generated then hold it too, in the workflow section. It says where a site is and never which one.
+ */
+function checkJiraSite(report: StatusReport): Precondition | undefined {
+  const workflow = report.manifest?.workflow
+  if (workflow?.tool !== 'jira') return undefined
+  const check = { name: 'jira-site', description: 'No Jira URL in the manifests or in the workflow section of the instructions' }
+  const inManifest = holdsJiraSite(workflow)
+  const migrates = (report.manifest?.manifestVersion ?? 0) < migration007.to && legacyJiraUrl(report.manifest).action === 'remove'
+  const lines = (report.jiraSiteLines ?? []).map(({ file, line }) => `\`${file}\` (line ${line})`)
+  const apps = (report.jiraSiteManifests ?? []).map((file) => `\`${file}\``)
+  if (!inManifest && lines.length === 0 && apps.length === 0) return { ...check, status: 'ok' }
+  const found = [
+    ...(inManifest ? ['`workflow.projectUrl` of `.saasfoundry.json`'] : []),
+    ...apps.map((app) => `\`workflow.projectUrl\` of ${app}`),
+    ...lines.map((line) => `the workflow section of ${line}`)
+  ]
+  return {
+    ...check,
+    status: 'warn',
+    details: `the URL of a Jira project is still in ${found.join(' and in ')}, and the site belongs outside the repository, with the token`,
+    remediation: [
+      // The URL is what named the project, so a manifest without a key needs one in its place. `sf update` does both when it can read the key
+      ...(inManifest && migrates ? ['Run `sf update`: it writes the project key and removes the URL.'] : []),
+      ...(inManifest && !migrates ? ['Remove `workflow.projectUrl` from `.saasfoundry.json`.', ...(missingJiraSetup(workflow).projectKey ? [JIRA_PROJECT_KEY_STEP] : [])] : []),
+      ...(apps.length > 0 ? [`Remove \`workflow.projectUrl\` from ${apps.join(' and ')}.`] : []),
+      ...(lines.length > 0 ? [`Remove the \`Project URL\` line from ${lines.join(' and ')}.`] : [])
+    ].join(' ')
+  }
 }
 
 function checkSrs(report: StatusReport): Precondition {
@@ -197,7 +300,7 @@ function checkDatabase(report: StatusReport): Precondition {
   // Unreached is not unreachable. Under --no-network the honest answer is that nobody asked,
   // which is the distinction recap.sh already draws for the SRS and the board.
   if (!report.database) {
-    return { name: 'database', description, status: 'skip', details: 'Not checked (use --check-network)' }
+    return { name: 'database', description, status: 'skip', details: 'Not checked (run `sf status` without --no-network)' }
   }
 
   if (report.database.reachable) {
@@ -502,6 +605,8 @@ function checkCliVersion(report: StatusReport): Precondition | undefined {
     const noted = comparison === undefined ? `; ${cli.version} and ${report.manifest.version} could not be compared` : ''
     return { name, description, status: 'ok', details: `CLI ${cli.version}; project last updated by ${report.manifest.version}${noted}` }
   }
+  // A project that a release candidate last updated follows the `next` channel: `latest` is older than it (#1401)
+  const npmChannel = releaseChannelOf(report.manifest.version) === 'next' ? 'next' : 'latest'
   return {
     name,
     description,
@@ -509,8 +614,57 @@ function checkCliVersion(report: StatusReport): Precondition | undefined {
     details: `${problems.join('; ')} (running ${cli.version}, ${where})`,
     remediation:
       cli.channel.channel === 'package'
-        ? `Run \`npm install -D saasfoundryai-cli@${report.manifest.version}\` in the project (or \`npm install -g saasfoundryai-cli@latest\`): the project's own node_modules/.bin/saasfoundryai is the first CLI the session-start hook runs.`
+        ? `Run \`npm install -D saasfoundryai-cli@${report.manifest.version}\` in the project (or \`npm install -g saasfoundryai-cli@${npmChannel}\`): the project's own node_modules/.bin/saasfoundryai is the first CLI the session-start hook runs.`
         : `Update the checkout at ${cli.channel.path} (git pull) and run \`npm run build\` there.`
+  }
+}
+
+/**
+ * Whether the CLI is on the newest release of the npm channel it follows (#1401): a release candidate `X.Y.Z-N` follows `next`, a public
+ * `X.Y.Z` follows `latest`. It reads the dist-tags `collectStatus` fetched, so it exists only when the network was used (`--no-network`
+ * leaves it out, and the session-start report gains no line) and only for a published package. A registry that did not answer is a `skip`,
+ * never a `fail`. On `next`, a public release at or above the candidate, or a newer candidate, is a `warn` whose remediation is the
+ * developer's decision to take; on `latest`, a newer public release is reported as `ok` with its details.
+ */
+function checkCliRelease(report: StatusReport): Precondition | undefined {
+  const cli = report.cli
+  const release = cli?.release
+  if (!cli || !release || release.distTags === undefined) return undefined
+  const name = 'cliRelease'
+  const description = 'CLI is on the newest release of its npm channel'
+  if (release.distTags === null) return { name, description, status: 'skip', details: 'npm registry not reached' }
+
+  const tags = release.distTags
+  const seen = `npm: latest ${tags.latest ?? 'none'}, next ${tags.next ?? 'none'}`
+  const advice = releaseAdvice(cli.version, release.channel, tags)
+  switch (advice.kind) {
+    case 'public-release':
+      return {
+        name,
+        description,
+        status: 'warn',
+        details: `the public release ${advice.latest} is out, and this CLI ${cli.version} follows the next channel (${seen})`,
+        remediation:
+          "Leave the next channel with `npm install -D saasfoundryai-cli@latest` in the project (or `npm install -g saasfoundryai-cli@latest`), then run `sf update`. Installing the CLI is the developer's decision: ask before running it. The next dist-tag stays on the last candidate."
+      }
+    case 'newer-candidate':
+      return {
+        name,
+        description,
+        status: 'warn',
+        details: `a newer release candidate ${advice.next} is out, and this CLI is ${cli.version} (${seen})`,
+        remediation:
+          "Move to it with `npm install -D saasfoundryai-cli@next` in the project (or `npm install -g saasfoundryai-cli@next`), then run `sf update`. Installing the CLI is the developer's decision: ask before running it."
+      }
+    case 'newer-public':
+      return {
+        name,
+        description,
+        status: 'ok',
+        details: `a newer public release ${advice.latest} is available: \`npm install -D saasfoundryai-cli@latest\`, then \`sf update\` (CLI ${cli.version}; ${seen})`
+      }
+    case 'current':
+      return { name, description, status: 'ok', details: `CLI ${cli.version} is the newest of the ${release.channel} channel (${seen})` }
   }
 }
 
@@ -563,16 +717,22 @@ export function evaluatePreconditions(report: StatusReport): Precondition[] {
   const dependencyScanChoice = checkDependencyScanChoice(report)
   const ghRepository = checkGhRepository(report)
   const cliVersion = checkCliVersion(report)
+  const cliRelease = checkCliRelease(report)
   const cliBuild = checkCliBuild(report)
   const personalSkills = checkPersonalSkills(report)
+  const jiraSite = checkJiraSite(report)
+  const jiraCredentials = checkJiraCredentials(report)
   return [
     checkManifest(report),
     checkWorkflow(report),
+    ...(jiraSite ? [jiraSite] : []),
+    ...(jiraCredentials ? [jiraCredentials] : []),
     checkSrs(report),
     checkGit(report),
     ...(ghRepository ? [ghRepository] : []),
     checkGh(report),
     ...(cliVersion ? [cliVersion] : []),
+    ...(cliRelease ? [cliRelease] : []),
     ...(cliBuild ? [cliBuild] : []),
     checkInstructionShadowing(report),
     checkClaudeCodeVersion(report),

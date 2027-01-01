@@ -2,6 +2,7 @@ import { Command } from 'commander'
 
 import { runAgentsSubcommand } from './agents.shared'
 import { promoteLocalRouting } from '../harness/agent-support'
+import { pricingNote } from '../harness/routing-adjust'
 import { parseRoutingProvider, parseTaskKind, TASK_KINDS } from '../harness/routing-grid'
 import { buildRoutingReport, renderRoutingReport } from '../harness/routing-report'
 import { loadRoutingState, resetLocalRouting, runAdjustment, type AdjustmentReport } from '../harness/routing-runtime'
@@ -38,11 +39,14 @@ export function describeAdjustment(report: AdjustmentReport, verbose = false): s
   for (const decision of report.decisions) {
     const evidence = decision.evidence
     if (decision.action === 'hold') {
-      if (verbose) lines.push(`Held ${decision.kind} (${decision.provider}) on ${decision.from}: ${decision.reason}.`)
+      if (verbose) lines.push(`Held ${decision.kind} (${decision.provider}) on ${decision.from}: ${decision.reason}.${pricingNote(decision) ? ` ${pricingNote(decision)}` : ''}`)
       continue
     }
     const cost = evidence ? ` Expected feature cost ${money(evidence.expectedFeatureCost.from)} on ${decision.from}, ${money(evidence.expectedFeatureCost.to)} on ${decision.to}.` : ''
-    lines.push(`${decision.action === 'escalate' ? 'Escalated' : 'De-escalated'} ${decision.kind} (${decision.provider}): ${decision.from} → ${decision.to}. ${decision.reason}.${cost}`)
+    // A move that stands on an estimated price says so on its line (#1518): the line is what the session reads after the capture hook adjusted.
+    lines.push(
+      `${decision.action === 'escalate' ? 'Escalated' : 'De-escalated'} ${decision.kind} (${decision.provider}): ${decision.from} → ${decision.to}. ${decision.reason}.${cost}${pricingNote(decision) ? ` ${pricingNote(decision)}` : ''}`
+    )
   }
   return lines
 }
@@ -116,7 +120,12 @@ export async function routingReset(kind: string | undefined, options: RoutingRes
       process.stdout.write(JSON.stringify({ resetVersion: 1, ...result }, null, 2) + '\n')
       return
     }
-    for (const entry of result.reset) process.stdout.write(`Reset ${result.kind} (${entry.provider}): ${entry.from} → ${entry.restoredTo}. The evidence starts over from now.\n`)
+    for (const entry of result.reset)
+      process.stdout.write(
+        entry.lapsed
+          ? `Reset ${result.kind} (${entry.provider}): cleared the lapsed move to ${entry.from}; what was measured since still counts.\n`
+          : `Reset ${result.kind} (${entry.provider}): ${entry.from} → ${entry.restoredTo}. The evidence starts over from now.\n`
+      )
     if (!result.reset.length) process.stdout.write(`There is no automatic move of ${result.kind} to undo.\n`)
     if (result.sharedOverride) process.stdout.write(`modules.harness.routing pins ${result.kind} to ${result.sharedOverride}: that is the developer's choice, a reset never changes it.\n`)
   })

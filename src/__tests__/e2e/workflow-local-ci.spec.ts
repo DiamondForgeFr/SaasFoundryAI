@@ -81,6 +81,19 @@ describe('sf workflow set-local-ci through the compiled CLI', () => {
     expect(validate(await manifest())).toBe(true)
   })
 
+  it.each([
+    ['on GitHub', 'https://github.com/sample/app.git', false],
+    ['elsewhere', 'https://gitlab.com/sample/app.git', true]
+  ])('warns that nothing applies the gate by where the code is, not by the ticket tool: %s', async (_where, origin, warned) => {
+    const { workflow, aiRules } = workflowConfigFromPreset('solo', 'jira')
+    await writeManifest(tempDir, { version: '1.0.0', generatedAt: new Date().toISOString(), structure: 'cli', projectName: 'external', workflow, aiRules })
+    spawnSync('git', ['init', '-q'], { cwd: tempDir })
+    spawnSync('git', ['remote', 'add', 'origin', origin], { cwd: tempDir })
+    const run = workflowCommand('set-local-ci', 'local-unit')
+    expect(run.status).toBe(0)
+    expect(run.stdout.includes('it is not applied')).toBe(warned)
+  })
+
   it('removes the key with --clear, which hands the list back to the derivation', async () => {
     workflowCommand('set-local-ci', 'local-unit')
     const run = workflowCommand('set-local-ci', '--clear')

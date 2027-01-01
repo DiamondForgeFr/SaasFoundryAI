@@ -12,6 +12,8 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..')
 const TEMPLATES = path.join(REPO_ROOT, 'scaffolds/skills-templates')
 const WORKFLOW = path.join(TEMPLATES, 'workflow/workflow-cli.sh')
 const BOARD = path.join(TEMPLATES, 'tools/github-projects/github-projects-cli.sh')
+/** The code-host script the pull request commands moved to (#1513): its refusals and its colours are the ones it had in the board script. */
+const PULL_REQUESTS = path.join(TEMPLATES, 'workflow/github-pr-cli.sh')
 const BASH = '/bin/bash'
 const ESC = '\u001b'
 
@@ -52,7 +54,8 @@ describe('the workflow and board scripts colour a terminal only, and never under
 
   describe.each([
     ['workflow-cli.sh', WORKFLOW],
-    ['github-projects-cli.sh', BOARD]
+    ['github-projects-cli.sh', BOARD],
+    ['github-pr-cli.sh', PULL_REQUESTS]
   ])('%s', (_name, script) => {
     it('prints a refusal with NO_COLOR=1 without any escape sequence', async () => {
       const p = await project()
@@ -111,7 +114,8 @@ describe('the workflow and board scripts colour a terminal only, and never under
 
     describe.each([
       ['workflow-cli.sh', WORKFLOW],
-      ['github-projects-cli.sh', BOARD]
+      ['github-projects-cli.sh', BOARD],
+      ['github-pr-cli.sh', PULL_REQUESTS]
     ])('%s', (_name, script) => {
       it('keeps the colour of both streams', async () => {
         const { terminal } = await onPty(script, 'both')
@@ -147,7 +151,14 @@ describe('the workflow and board scripts colour a terminal only, and never under
   })
 
   it('leaves no colour definition outside the terminal check in any shipped script', () => {
-    const scripts = ['workflow/workflow-cli.sh', 'workflow/scripts/detect-complexity.sh', 'tools/github-projects/github-projects-cli.sh', 'tools/jira/jira-cli.sh', 'tools/linear/linear-cli.sh']
+    const scripts = [
+      'workflow/workflow-cli.sh',
+      'workflow/github-pr-cli.sh',
+      'workflow/scripts/detect-complexity.sh',
+      'tools/github-projects/github-projects-cli.sh',
+      'tools/jira/jira-cli.sh',
+      'tools/linear/linear-cli.sh'
+    ]
     for (const relative of scripts) {
       const source = readFileSync(path.join(TEMPLATES, relative), 'utf8')
       // Every escape code is assigned on the two guarded lines, and nowhere else

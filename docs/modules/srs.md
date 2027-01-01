@@ -117,24 +117,25 @@ The installer will:
 Every SRS operation is available as a deterministic `sf srs` command and through the installed agent skill. The agent path is useful when the task needs repository context or an explanation; the CLI
 path is useful for automation and inspection. Both resolve the same configured adapter and preserve the same preview and human-approval boundaries.
 
-| Goal                                       | CLI path                                       | Agent path                                                                                          |
-| ------------------------------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Check the configured specification backend | `sf srs validate`                              | “Check whether this project's SRS backend is ready, without changing it.”                           |
-| Draft requirements from the codebase       | `sf srs draft --from codebase --path .`        | “Draft the missing requirements from this codebase, then show me the proposal without applying it.” |
-| Preview tickets for an Epic                | `sf srs spawn --epic <url-or-id> --dry-run`    | “Preview the tickets this SRS Epic would create. Do not create them yet.”                           |
-| Apply an approved update                   | `sf srs apply-update --patch <path>`           | “Apply this approved SRS patch and report exactly what changed.”                                    |
-| Preview a change to an existing FR         | `sf srs apply-update --patch <path> --dry-run` | “Show me what this FR amendment would change in the SRS. Do not apply it yet.”                      |
+| Goal                                         | CLI path                                       | Agent path                                                                                          |
+| -------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Check the configured specification backend   | `sf srs validate`                              | “Check whether this project's SRS backend is ready, without changing it.”                           |
+| Draft requirements from the codebase         | `sf srs draft --from codebase --path .`        | “Draft the missing requirements from this codebase, then show me the proposal without applying it.” |
+| Preview tickets for an Epic                  | `sf srs spawn --epic <url-or-id> --dry-run`    | “Preview the tickets this SRS Epic would create. Do not create them yet.”                           |
+| Apply an approved update                     | `sf srs apply-update --patch <path>`           | “Apply this approved SRS patch and report exactly what changed.”                                    |
+| Preview a change to an existing FR           | `sf srs apply-update --patch <path> --dry-run` | “Show me what this FR amendment would change in the SRS. Do not apply it yet.”                      |
+| Preview the re-sync of an amended FR's Story | `sf srs resync-story --fr <id> --dry-run`      | “Show me what re-syncing the Story of this amended FR would change. Do not apply it yet.”           |
 
 Natural-language requests do not waive confirmation. Drafting, previewing and applying remain distinct actions, and the agent must wait at the same approval gates documented by the SRS lifecycle.
 
 ### The four primary flows
 
-| Flow                    | Trigger                                                                                          | Entry point                                                  |
-| ----------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
-| **Draft from notes**    | `pendingIngestion` is set (one-shot) or you explicitly ask for a draft                           | `srs-cli.sh browse` → `srs-cli.sh draft --from notion-pages` |
-| **Draft from codebase** | The code already exists and you want to bootstrap SRS from the source tree                       | `srs-cli.sh draft --from codebase [--path <repo>]`           |
-| **Spawn tickets**       | An Epic page tree (Main spec + FR-001…FR-N) is ready for ticket creation                         | `srs-cli.sh spawn --ticket <parent> --epic <url-or-id>`      |
-| **Evolve the spec**     | A conversation turn looks like a new UR / FR / DS / TC, or a change to an FR → Claude interjects | `srs-cli.sh apply-update` (`add-*`, `update-fr`)             |
+| Flow                    | Trigger                                                                                          | Entry point                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| **Draft from notes**    | `pendingIngestion` is set (one-shot) or you explicitly ask for a draft                           | `srs-cli.sh browse` → `srs-cli.sh draft --from notion-pages`    |
+| **Draft from codebase** | The code already exists and you want to bootstrap SRS from the source tree                       | `srs-cli.sh draft --from codebase [--path <repo>]`              |
+| **Spawn tickets**       | An Epic page tree (Main spec + FR-001…FR-N) is ready for ticket creation                         | `srs-cli.sh spawn --ticket <parent> --epic <url-or-id>`         |
+| **Evolve the spec**     | A conversation turn looks like a new UR / FR / DS / TC, or a change to an FR → Claude interjects | `srs-cli.sh apply-update` (`add-*`, `update-fr`, `update-epic`) |
 
 All three go through the `SrsAdapter` interface — the Notion vs. Confluence vs. local-markdown choice never leaks into the skill or the CLI.
 
@@ -161,15 +162,24 @@ srs-cli.sh write --spec /tmp/candidates.json
 # Spawn GitHub Stories from a drafted Epic
 srs-cli.sh spawn --ticket 57 --epic <epic-page-url>
 
-# Apply a conversational patch: add a UR / FR / DS / TC / NFR, or change an existing FR in place
+# Spawn the one Story of an srs:update ticket, from the "Changed for #N" lines of the FR pages
+srs-cli.sh spawn --epic <feature-page-url> --amendment --drafting-ticket 57 [--fr FR-A,FR-B]
+
+# Apply a conversational patch: add a UR / FR / DS / TC / NFR, or change an FR, a feature or a version in place
 srs-cli.sh apply-update < patch.json
 
-# Preview an update-fr patch first: the old → new value of every cell, nothing written
+# Preview an update-fr or update-epic patch first: the old → new value of every cell, nothing written
 srs-cli.sh apply-update --dry-run < patch.json
+
+# Bring the Story spawned from an amended FR back in line: preview first, nothing written
+srs-cli.sh resync-story --fr FR-AEX-014 --dry-run
 
 # (Coming soon, SUB-16) compute a freshness score across the SRS
 srs-cli.sh eval
 ```
+
+`apply-update` never writes to a ticket: the Story spawned from an amended FR keeps the old text until `resync-story` re-syncs it. It rewrites what the SRS wrote and no one has since, holds what the
+developer wrote, records every change in a comment, and only comments on a Story that is past the first status. See [`sf srs`](/cli/sf-srs#re-syncing-a-story-after-its-fr-is-amended).
 
 Every action honours a shared exit-code contract (`0` success, `2` bad input, `3` missing backend, `4` unknown backend, `5` runtime, `6` partial write, `7` pendingIngestion clear failed).
 `sf srs help` prints it, and the skill's [`SKILL.md`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/skills/sf-srs/SKILL.md) says what an agent does when a write or a spawn exits
@@ -183,11 +193,16 @@ a story or an epic and exit with code 2 unless the developer passes `--bypass-sr
 A ticket that maps to no SRS page passes without the hatch when the project exempts its kind. By default:
 
 - a **bug**: type `issue` (the bug report), or a `task` created with `--complexity bug`;
-- an **internal task**: a `task` created with `--nature internal` (a harness or dependency upgrade, infrastructure, tooling).
+- an **internal task**: a `task` created with `--internal` (a harness or dependency upgrade, infrastructure, tooling), which puts the `internal` label on it. Any session may set it: it is not a nature
+  label, and it skips no testing step. The developer's `--nature internal` counts too.
 
 The CLI posts the kind on the new ticket as a grep-able token (`srs-exempt: bug`, `srs-exempt: internal-task`), so the audit trail stays. A plain `task` and a subtask of type `task` stay refused,
 since nothing says they are internal. The developer narrows or widens the list with `sf srs ticket-gate exempt <bug|internal-task|task...|none>`, which records it in `tools.srs.ticketGate.exempt`
 (`task` exempts every task); `sf srs ticket-gate status` and `sf status` print the effective rule. A story and an epic are never exempt.
+
+A ticket that drafts or amends the SRS cannot come from an SRS page, since it writes one. `create-ticket task "<title>" --drafting <new|update>` (and `create-subtask … --type task --drafting …`)
+creates it with its `srs:new` or `srs:update` label and a body that says it drafts the SRS, whatever the exempt kinds are, and without a hatch. The label puts it under the drafting guards from its
+creation: it moves with `transition-drafting`, never through the testing statuses, and its spawning phase files the delivery tickets.
 
 `--bypass-srs <reason>` stays for the remaining cases. Legitimate reasons are limited to:
 
@@ -227,11 +242,8 @@ The token is created at https://www.notion.so/my-integrations ; the integration 
 - **Local-markdown backend** — file-system backend for teams that want SRS in git instead of a SaaS
 - **Migration command** — `sf srs migrate` to port an existing SRS across backends (#187)
 - **Freshness scoring** — `srs-cli.sh eval` returns a drift report comparing the SRS to the codebase (#202)
-- **Editing a UR / DS / TC / NFR, and the references of an FR, in place** — an existing FR is changed in place by `update-fr` (its page, the version and feature FR tables, one change line); the other
-  requirement types, deletion, and an FR's `urRefs` / `dsRefs` / `tcRefs` (which are also listed in the UR, DS and TC tables, [#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)) are
-  not supported yet
-- **Re-syncing a spawned Story after its FR is amended** — the Story keeps the text the FR had when it was spawned, and `update-fr` names it in its `followUps`
-  ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057))
+- **Editing a UR / DS / TC / NFR in place** — an existing FR is changed in place by `update-fr` (its page, the version and feature FR tables, the Related FR cells of the UR, DS and TC rows its
+  references name, one change line); the other requirement types and deletion are not supported yet
 
 ## Troubleshooting
 

@@ -1,4 +1,8 @@
+import { EPIC_INTENT_HEADINGS } from '../../builders/srs/templates/pages/epic.tpl'
+import { FR_CHANGES_HEADING, FrChangeRecord, parseFrChangeLines } from '../../builders/srs/templates/pages/fr.tpl'
+import { NUMBER_STYLE } from '../../builders/srs/ticket-refs'
 import { Complexity, isComplexity, Priority, RawContent } from '../../builders/srs/types'
+import { TicketKeyStyle } from '../../workflow/ticket-key'
 
 /**
  * Reads back what `sf srs write` put on an FR page and on a feature or version page, so the
@@ -77,6 +81,16 @@ function tableRows(found: Section | undefined): string[][] {
   return (table?.rows ?? []).slice(1).filter((row) => row.slice(1).some((cell) => cell.trim() !== ''))
 }
 
+/** The bullets of a page's Changes section, as written: the lines an amendment leaves on an FR or a feature page (#1445). */
+export function changesSectionItems(raw: RawContent): string[] {
+  return listItems(section(raw, FR_CHANGES_HEADING))
+}
+
+/** The amendments an FR page records, one `Changed for #N` line each, in the order the page lists them (#1445). */
+export function parseFrChanges(raw: RawContent, key: TicketKeyStyle = NUMBER_STYLE): FrChangeRecord[] {
+  return parseFrChangeLines(changesSectionItems(raw), key)
+}
+
 export interface FrPageContent {
   description?: string
   priority?: Priority
@@ -87,10 +101,12 @@ export interface FrPageContent {
   tcRefs: string[]
   validationRules: string[]
   securityRationale?: string
+  /** The `Changed for #N` lines of the page's Changes section: the amendments recorded for tickets (#1445). */
+  changes: FrChangeRecord[]
 }
 
-/** The FR page's Field/Value table, under the heading that names the FR. */
-export function parseFrPage(raw: RawContent): FrPageContent {
+/** The FR page's Field/Value table, under the heading that names the FR. `key` says which tickets its change lines may name. */
+export function parseFrPage(raw: RawContent, key: TicketKeyStyle = NUMBER_STYLE): FrPageContent {
   const fields = new Map<string, string>()
   for (const block of raw.blocks) {
     if (block.kind !== 'table' || !block.rows || block.rows[0]?.[0]?.trim() !== 'Field') continue
@@ -107,7 +123,8 @@ export function parseFrPage(raw: RawContent): FrPageContent {
     dsRefs: cellRefs(fields.get('Related DS')),
     tcRefs: cellRefs(fields.get('Related TC')),
     validationRules: cellList(fields.get('Validation Rules')),
-    securityRationale: text(fields.get('Security Rationale'))
+    securityRationale: text(fields.get('Security Rationale')),
+    changes: parseFrChanges(raw, key)
   }
 }
 
@@ -125,8 +142,8 @@ export interface EpicPageContent {
 /** A feature or version page: its intent sections, what changed, and its UR and DS tables. */
 export function parseEpicPage(raw: RawContent): EpicPageContent {
   return {
-    businessValue: paragraphs(section(raw, 'Business Value')),
-    scope: paragraphs(section(raw, 'Scope')),
+    businessValue: paragraphs(section(raw, EPIC_INTENT_HEADINGS.businessValue)),
+    scope: paragraphs(section(raw, EPIC_INTENT_HEADINGS.scope)),
     changes: listItems(section(raw, 'What changed in this version')),
     urs: new Map(tableRows(section(raw, 'User Requirements (UR)')).map((row) => [row[0].trim(), row[1]?.trim() ?? ''])),
     ds: new Map(tableRows(section(raw, 'Design Specifications (DS)')).map((row) => [row[0].trim(), row[1]?.trim() ?? '']))

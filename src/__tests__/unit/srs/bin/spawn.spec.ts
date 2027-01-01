@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { EpicSpec, FrSpec, PageContent, PageRef, RawContent, ResolvedParent, SrsAdapter } from '../../../../builders/srs/types'
 import { BoardPlacement, parseArgs, runSpawn, SpawnIO, SpawnOptions } from '../../../../srs/bin/spawn'
 import { ExistingSrsTicket } from '../../../../srs/spawn/reconciliation'
+import { hashOf, parseMarker, parseStoryBody } from '../../../../srs/story-body'
 import { parseFrPageTitle } from '../../../../srs/tree/fr-title'
 import { renderEpicPage } from '../../../../builders/srs/templates/pages/epic.tpl'
 import { renderFrPage } from '../../../../builders/srs/templates/pages/fr.tpl'
@@ -372,6 +373,28 @@ describe('runSpawn', () => {
     expect(firstBody).toMatch(/https:\/\/example\.test\/fr1/)
   })
 
+  // #1057 — the last line of a Story records what the SRS proposed, so a later re-sync tells the developer's edits from the SRS's
+  it('ends every Story body with the sync marker of its FR', async () => {
+    const children: PageRef[] = [
+      { id: 'p1', url: 'https://example.test/fr1', title: 'FR-AUTH-001 — Login flow' },
+      { id: 'p2', url: 'https://example.test/fr2', title: 'FR-AUTH-002 — Password reset' }
+    ]
+    registerSrsBackend('stub', () => new StubAdapter(children))
+    writeManifest({ tools: { srs: { backend: 'stub' } } })
+    const io = makeIO()
+    expect(await runSpawn(baseOptions({ complexity: 'medium' }), io)).toBe(0)
+    io.createSubtask.mock.calls.forEach((call, index) => {
+      const body = call[2] as string
+      const frId = index === 0 ? 'FR-AUTH-001' : 'FR-AUTH-002'
+      const marker = parseMarker(body.trimEnd().split('\n').pop() ?? '')
+      expect(marker).toMatchObject({ frId, complexity: 'medium' })
+      expect(marker?.hashes.title).toBe(hashOf(call[1] as string))
+      // The marker hashes the sections the body holds: the Objective is the one the template wrote
+      const objective = parseStoryBody(body).sections.find((section) => section.heading === 'Objective')
+      expect(marker?.hashes.objective).toBe(hashOf(objective?.text ?? ''))
+    })
+  })
+
   // #836 — spawned tickets reached the milestone and their Epic, never the board
   describe('the project board', () => {
     const children: PageRef[] = [
@@ -565,6 +588,26 @@ describe('runSpawn', () => {
     expect(code).toBe(0)
     expect(io.linkSubtask).toHaveBeenCalledWith('42', '77')
     expect(io.stdoutBuffer.join('')).toMatch(/recovered after an uncertain create response/)
+    // This tool does not say the level of a ticket, so nothing is claimed of it
+    expect(io.stdoutBuffer.join('')).not.toContain('no complexity label')
+
+    // #1579 — one that does: the run that recovers the Story names it, and writes nothing
+    const says = async (complexity: string | null): Promise<string> => {
+      const other = makeIO({
+        inspectTickets: jest
+          .fn()
+          .mockReturnValueOnce([])
+          .mockReturnValueOnce([{ ...orphan, complexity }]),
+        createSubtask: jest.fn(() => {
+          throw new Error('response lost')
+        })
+      })
+      expect(await runSpawn(baseOptions({ reconciliationPlanPath, complexity: 'low' }), other)).toBe(0)
+      expect(other.setComplexity).not.toHaveBeenCalled()
+      return other.stdoutBuffer.join('')
+    }
+    expect(await says(null)).toContain('have no complexity label. Set the one of the SRS with:\n  workflow-cli.sh retag 77 low\n')
+    expect(await says('low')).not.toContain('no complexity label')
   })
 
   // #1037 — only a run with a reconciliation plan looked at the board, so every other run

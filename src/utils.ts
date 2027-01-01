@@ -3,6 +3,7 @@ import { execSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 
+import { parseManifestText } from './manifest-text'
 import { DbCredentials, SaaSFoundryManifest } from './types'
 
 /**
@@ -302,7 +303,7 @@ export async function readManifest(projectPath: string): Promise<SaaSFoundryMani
 
   try {
     const content = await fs.promises.readFile(manifestPath, 'utf8')
-    return JSON.parse(content) as SaaSFoundryManifest
+    return parseManifestText(content)
   } catch (error) {
     console.error(`Error reading manifest: ${error}`)
     return null
@@ -320,7 +321,7 @@ export async function writeManifest(projectPath: string, updates: Partial<SaaSFo
   let manifest: Partial<SaaSFoundryManifest> = {}
   if (await fileExists(manifestPath)) {
     const content = await fs.promises.readFile(manifestPath, 'utf8')
-    manifest = JSON.parse(content) as SaaSFoundryManifest
+    manifest = parseManifestText(content)
   }
 
   // Merge updates into existing manifest

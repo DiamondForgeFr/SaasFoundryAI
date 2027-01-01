@@ -1,14 +1,30 @@
 import { Command } from 'commander'
 import { isAbsolute } from 'path'
 
-import { parseList, parseNonNegativeInteger, parsePositiveInteger, runAgentsSubcommand } from './agents.shared'
+import { parseList, parseNonNegativeInteger, parseTicketArgument, runAgentsSubcommand } from './agents.shared'
 import { appendCaptureError, type CaptureErrorStage } from '../harness/capture-errors'
 import { CAPTURE_HOSTS, captureHostEvent, type CaptureResult } from '../harness/delegation-capture'
-import { appendEntry, appendRun, appendSignal, buildRunRecord, buildSignalRecord, buildStatusRecord, readLedger, requireLedgerDir, resolveLedgerDir, type RunInput } from '../harness/delegation-ledger'
+import {
+  appendEntry,
+  appendRun,
+  appendSignal,
+  buildRunRecord,
+  buildSignalRecord,
+  buildStatusRecord,
+  readLedger,
+  readRunCost,
+  requireLedgerDir,
+  resolveLedgerDir,
+  type DelegationRunRecord,
+  type ReadPricing,
+  type RunInput
+} from '../harness/delegation-ledger'
+import { describeEstimate } from '../harness/model-prices'
 import { readProjectRouting } from '../harness/project-routing'
 import { ROUTING_PROVIDERS, TASK_KINDS, parseTaskKind, type TaskKind } from '../harness/routing-grid'
-import { runAdjustment } from '../harness/routing-runtime'
+import { pricingOf, runAdjustment } from '../harness/routing-runtime'
 import { adjustmentPayload, describeAdjustment } from './agents.routing'
+import { showTicket } from '../workflow/ticket-key'
 
 export interface OutcomeRecordOptions {
   kind?: string
@@ -38,6 +54,20 @@ export interface OutcomeMarkOptions {
 }
 
 /**
+ * What the line says about a run with tokens and no stored cost (#1518). The ledger never stores an estimate, but the report reads the cost again from
+ * the tokens: a version the price table does not list is priced there as the newest listed one of its tier's family, and a line that said "unpriced
+ * model" would contradict the report. The same reading (`readRunCost`) answers here.
+ */
+function unpricedText(record: DelegationRunRecord, pricing: ReadPricing): string {
+  const read = readRunCost(record, pricing)
+  if (read.estimate && read.cost)
+    return `, no cost stored; the report estimates ~$${read.cost.amount}, ${describeEstimate(read.estimate)} (the price table does not list ${read.estimate.model}; the estimate is shown apart)`
+  if (read.refusal)
+    return `, unpriced model (${read.refusal.model} is of the ${read.refusal.ofFamily} family, not the ${read.refusal.family} one its tier names, so the report does not estimate it: declare its price in modules.harness.routing.adjust.prices)`
+  return ', unpriced model'
+}
+
+/**
  * `sf agents outcome record`: for a coding agent whose host has no capture hook, or to record by hand
  * what a hook could not see. The record is the same one the hooks write; anything not said is
  * recorded as unknown, never guessed.
@@ -46,7 +76,8 @@ export async function outcomeRecord(options: OutcomeRecordOptions): Promise<void
   await runAgentsSubcommand(options, async () => {
     const root = process.cwd()
     const dir = await requireLedgerDir(root)
-    const { policy } = await readProjectRouting(root)
+    const project = await readProjectRouting(root)
+    const { policy } = project
     if (options.kind !== undefined) parseTaskKind(options.kind)
     const tokens: NonNullable<RunInput['tokens']> = {}
     const input = parseNonNegativeInteger(options.inputTokens, '--input-tokens')
@@ -60,7 +91,7 @@ export async function outcomeRecord(options: OutcomeRecordOptions): Promise<void
     const record = buildRunRecord(
       {
         host: 'manual',
-        ticket: parsePositiveInteger(options.ticket, '--ticket') ?? null,
+        ticket: (await parseTicketArgument(options.ticket, '--ticket')) ?? null,
         taskKind: options.kind ?? null,
         complexity: options.complexity ?? null,
         nature: options.nature ?? null,
@@ -82,7 +113,7 @@ export async function outcomeRecord(options: OutcomeRecordOptions): Promise<void
       process.stdout.write(JSON.stringify({ outcomeVersion: 1, ...result, record }, null, 2) + '\n')
       return
     }
-    const cost = record.cost ? `, cost $${record.cost.amount}` : record.tokens ? ', unpriced model' : ''
+    const cost = record.cost ? `, cost $${record.cost.amount}` : record.tokens ? unpricedText(record, pricingOf(project)) : ''
     const verb = result.status === 'appended' ? 'Recorded' : result.status === 'merged' ? 'Completed' : 'Already recorded'
     process.stdout.write(`${verb} delegation ${result.id}: ${record.taskKind ?? 'unknown kind'} on ${record.provider} ${record.tier}, outcome ${record.outcome}${cost}.\n`)
     if (record.outcome === 'outcome-unknown') process.stdout.write('The outcome was not measured: the run is censored and never counts as a success.\n')
@@ -108,13 +139,13 @@ export async function outcomeMark(target: string | undefined, signal: string | u
     if (options.kind !== undefined) parseTaskKind(options.kind)
     const byRun = /^[0-9a-f]{20}$/.test(target)
     if (byRun && options.kind !== undefined) throw new Error('--kind narrows a ticket; a run id already names one run.')
-    const ticket = byRun ? undefined : parsePositiveInteger(target, 'The target')
+    const ticket = byRun ? undefined : await parseTicketArgument(target, 'The target')
     let kind: TaskKind | null = options.kind ? parseTaskKind(options.kind) : null
     if (!byRun && kind === null) {
       const state = await readLedger(dir)
       const recorded = new Set(state.runs.filter((run) => run.ticket === ticket && !run.superseded).map((run) => run.taskKind))
       kind = DELIVERY_KINDS.find((candidate) => recorded.has(candidate)) ?? null
-      if (kind === null) throw new Error(`No delivery run (${DELIVERY_KINDS.join(', ')}) is recorded for ticket #${ticket}. Name the kind with --kind <kind>, or mark one run by its id.`)
+      if (kind === null) throw new Error(`No delivery run (${DELIVERY_KINDS.join(', ')}) is recorded for ticket ${showTicket(ticket!)}. Name the kind with --kind <kind>, or mark one run by its id.`)
     }
     const record = buildSignalRecord({ target: byRun ? { run: target } : { ticket: ticket!, taskKind: kind }, signal, note: options.note ?? null })
     const result = await appendSignal(dir, record)
@@ -122,7 +153,7 @@ export async function outcomeMark(target: string | undefined, signal: string | u
       process.stdout.write(JSON.stringify({ outcomeVersion: 1, status: 'appended', id: result.id, matched: result.matched, signal, kind }, null, 2) + '\n')
       return
     }
-    const subject = byRun ? `run ${target}` : `ticket #${ticket} (${kind})`
+    const subject = byRun ? `run ${target}` : `ticket ${showTicket(ticket!)} (${kind})`
     process.stdout.write(`Marked ${result.matched} delegation run${result.matched === 1 ? '' : 's'} of ${subject} as ${signal}: a success now counts as a failure.\n`)
   })
 }
@@ -136,7 +167,7 @@ export async function outcomeStatusEvent(ticket: string | undefined, status: str
   await runAgentsSubcommand(options, async () => {
     if (!ticket || !status) throw new Error('Name the ticket and its new status: sf agents outcome status-event <ticket> <status>.')
     const dir = await requireLedgerDir(process.cwd())
-    const record = buildStatusRecord({ ticket: parsePositiveInteger(ticket, 'The ticket')!, status })
+    const record = buildStatusRecord({ ticket: (await parseTicketArgument(ticket, 'The ticket'))!, status })
     const written = await appendEntry(dir, record)
     if (options.json) process.stdout.write(JSON.stringify({ outcomeVersion: 1, status: written.status, id: record.id, ticket: record.ticket, ticketStatus: record.status }, null, 2) + '\n')
   })
@@ -265,7 +296,7 @@ export function registerOutcomeCommands(agents: Command): Command {
     .requiredOption('--tier <tier>', 'The tier agent that ran: light, edit, build, fix, plan, terminal')
     .option('--kind <kind>', `The task kind (${TASK_KINDS.join(', ')}); without it the run is censored`)
     .option('--outcome <code>', 'success, execution-failed, validation-failed, candidate-unavailable, cancelled, or pass / fail; without it the outcome is unknown')
-    .option('--ticket <number>', 'The ticket the delegation served')
+    .option('--ticket <ticket>', 'The ticket the delegation served: a number, or a key such as PROJ-12')
     .option('--complexity <level>', 'bug, low, medium, complex')
     .option('--nature <nature>', 'user-facing, internal, bundled-pr')
     .option('--model <id>', 'The model that ran')
@@ -283,7 +314,7 @@ export function registerOutcomeCommands(agents: Command): Command {
   outcome
     .command('mark')
     .description('Tie a later signal to a delegated step: the session reworked it, or a Human Testing defect came back')
-    .argument('<target>', 'A ticket number or a run id')
+    .argument('<target>', 'A ticket (a number, or a key such as PROJ-12) or a run id')
     .argument('<signal>', 'rework or human-defect')
     .option('--kind <kind>', 'The task kind to mark, with a ticket (default: the kind that delivered the ticket: multi-file-feature, scoped-edit, bug-fix, tests, terminal-ci; never a review)')
     .option('--note <text>', 'A short note')
@@ -292,7 +323,7 @@ export function registerOutcomeCommands(agents: Command): Command {
   outcome
     .command('status-event')
     .description('Record that a ticket changed status (run by workflow-cli.sh update-status, best effort): the report shows how long a ticket took')
-    .argument('<ticket>', 'The ticket number')
+    .argument('<ticket>', 'The ticket: a number, or a key such as PROJ-12')
     .argument('<status>', 'Its new status, e.g. "In progress"')
     .option('--json', 'Output the versioned result')
     .action((ticket: string, status: string, options: { json?: boolean }) => outcomeStatusEvent(ticket, status, options))

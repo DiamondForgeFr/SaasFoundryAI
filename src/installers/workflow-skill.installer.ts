@@ -6,6 +6,8 @@ import { resolveInstructionFile } from '../harness/agent-instructions'
 import type { ModuleInstaller } from '../migrations/module/types'
 import { WorkflowConfig, skillsTemplatesPath } from '../types'
 import { hashFileContent } from '../utils'
+import { boardUrlOf } from '../workflow/jira-url'
+import { readTicketKey } from '../workflow/ticket-key'
 
 export const workflowSkillInstallerMeta: ModuleInstaller = {
   name: 'workflow-skill',
@@ -155,7 +157,12 @@ function draftingStatusesList(presetDocs: Set<string>): string {
  * `<name>.saasfoundry.old`, which the workflow CLI does not resolve, and reported. A document no preset ships
  * (one the user wrote for a status of their own) is not the CLI's to retire and stays where it is.
  */
-async function retireStatusDocs(templatePath: string, statusesPath: string, presetDocs: Set<string>, baselines: Record<string, string>): Promise<Pick<WorkflowSkillInstallResult, 'removed' | 'kept'>> {
+export async function retireStatusDocs(
+  templatePath: string,
+  statusesPath: string,
+  presetDocs: Set<string>,
+  baselines: Record<string, string>
+): Promise<Pick<WorkflowSkillInstallResult, 'removed' | 'kept'>> {
   const removed: string[] = []
   const kept: WorkflowSkillInstallResult['kept'] = []
   const otherPresetDocs = new Set<string>()
@@ -186,7 +193,7 @@ async function retireStatusDocs(templatePath: string, statusesPath: string, pres
   return { removed, kept }
 }
 
-async function isShippedStatusDoc(templatePath: string, name: string, content: Buffer): Promise<boolean> {
+export async function isShippedStatusDoc(templatePath: string, name: string, content: Buffer): Promise<boolean> {
   for (const set of STATUS_SETS) {
     const shipped = await readFile(resolve(templatePath, set, name)).catch(() => undefined)
     if (shipped?.equals(content)) return true
@@ -194,7 +201,7 @@ async function isShippedStatusDoc(templatePath: string, name: string, content: B
   return false
 }
 
-async function listFiles(root: string, prefix = ''): Promise<string[]> {
+export async function listFiles(root: string, prefix = ''): Promise<string[]> {
   const files: string[] = []
   for (const entry of await readdir(join(root, prefix), { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name
@@ -204,7 +211,7 @@ async function listFiles(root: string, prefix = ''): Promise<string[]> {
   return files
 }
 
-const WORKFLOW_SECTION_MARKER = '## Workflow System'
+export const WORKFLOW_SECTION_MARKER = '## Workflow System'
 
 /** The project instructions already carry the generated "Workflow System" section. */
 export async function hasWorkflowSection(targetPath: string): Promise<boolean> {
@@ -264,8 +271,13 @@ function generateWorkflowSection(workflow: WorkflowConfig, projectUrl?: string):
   sections.push('### Quick Reference')
   sections.push('')
   sections.push('- **Tool**: ' + (workflow.tool === 'github-projects' ? 'GitHub Projects' : workflow.tool))
-  if (projectUrl) {
-    sections.push('- **Project URL**: ' + projectUrl)
+  // A Jira project is named by its key (#1577): the site never reaches a file of the project, even from a manifest that still holds it
+  const ticketKey = workflow.tool === 'jira' ? readTicketKey({ workflow }) : undefined
+  const boardUrl = boardUrlOf({ tool: workflow.tool, projectUrl })
+  if (ticketKey?.ok && ticketKey.key.style === 'key') {
+    sections.push('- **Project Key**: ' + ticketKey.key.projectKey)
+  } else if (boardUrl) {
+    sections.push('- **Project URL**: ' + boardUrl)
   }
   sections.push('- **Working Branch**: `' + workingBranch + '`')
   sections.push('- **PR Target Branch**: `' + prTargetBranch + '`')

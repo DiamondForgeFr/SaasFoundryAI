@@ -6,6 +6,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { HARNESS_ALLOWED_COMMANDS } from '../../../harness/harness-settings'
+import { hermeticPath } from '../../helpers/hermetic-path'
 
 const exec = promisify(execFile)
 const ROOT = path.resolve(__dirname, '../../../..')
@@ -16,7 +17,7 @@ type Run = { code: number; stdout: string; stderr: string }
 
 async function run(cli: string, cwd: string, args: string[]): Promise<Run> {
   try {
-    const { stdout, stderr } = await exec('/bin/bash', [cli, ...args], { cwd, env: { ...process.env, PATH: '/usr/bin:/bin' } })
+    const { stdout, stderr } = await exec('/bin/bash', [cli, ...args], { cwd, env: { ...process.env, PATH: hermeticPath('/usr/bin:/bin') } })
     return { code: 0, stdout, stderr }
   } catch (error) {
     const failed = error as { code?: number; stdout?: string; stderr?: string }

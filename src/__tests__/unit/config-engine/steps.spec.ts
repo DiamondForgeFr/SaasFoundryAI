@@ -197,7 +197,9 @@ describe('workflowStep', () => {
       prTargetBranch: 'develop'
     })
     expect(result?.workflow?.statuses?.map((status) => status.name)).toEqual(['Backlog', 'In Progress', 'AI Testing', 'In Review', 'Done'])
-    expect(result?.workflow?.issueTypes).toBeUndefined()
+    // Jira needs them: they are what its issue types are mapped to (#1577)
+    expect(result?.workflow?.issueTypes).toHaveLength(5)
+    expect(result?.workflow).not.toHaveProperty('projectUrl')
     expect(result?.aiRules).toMatchObject({ alwaysCreateBranchFromWorking: true, requireHumanCheckOnPushedBranch: true })
     expect(promptWorkflowConfiguration).not.toHaveBeenCalled()
   })
@@ -248,7 +250,7 @@ describe('workflowStep', () => {
 
     expect(result?.workflow).toMatchObject({ tool: 'github-projects', template: 'SaaSFoundry AI Workflow' })
     expect(result?.workflow?.statuses).toHaveLength(7)
-    expect(result?.workflow?.issueTypes).toHaveLength(4)
+    expect(result?.workflow?.issueTypes).toHaveLength(5)
   })
 
   it('interactive: delegates to promptWorkflowConfiguration with the repo URL from state', async () => {
@@ -314,6 +316,40 @@ describe('workflowStep', () => {
 
     expect(promptWorkflowConfiguration).toHaveBeenCalledWith('acme', undefined, undefined, undefined, 'https://github.com/orgs/acme/projects/7', undefined)
     logSpy.mockRestore()
+  })
+
+  // #1577: the site of a Jira project is not offered as a board to reuse, whatever tool is chosen next, and no flag brings one in
+  describe('the site of a Jira project', () => {
+    const JIRA_URL = 'https://your-domain.atlassian.net/browse/PROJ'
+    const render = jest.fn(async () => ({ configureWorkflow: true }) as unknown as ConfigState)
+    const toJira = () => computeDerivations({ toolSelections: { tracker: { name: 'jira' } } })
+    let logSpy: jest.SpyInstance
+    beforeEach(() => {
+      logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+    })
+    afterEach(() => logSpy.mockRestore())
+
+    it('is not read from a prior manifest', async () => {
+      ;(readManifest as jest.Mock).mockResolvedValue({ workflow: { tool: 'jira', projectUrl: JIRA_URL } })
+      await workflowStep.collect?.(stepContext({ state: { projectName: 'acme' }, render }))
+      expect(promptWorkflowConfiguration).toHaveBeenCalledWith('acme', undefined, undefined, undefined, undefined, undefined)
+    })
+
+    it.each([true, false])('is refused as --project-url, and not repeated (non-interactive: %s)', async (nonInteractive) => {
+      const collected = workflowStep.collect?.(stepContext({ nonInteractive, render, derived: toJira(), prefill: { workflowPreset: 'solo', workflowBoard: { projectUrl: JIRA_URL } } }))
+      const message = await Promise.resolve(collected).then(
+        () => 'accepted',
+        (error: Error) => error.message
+      )
+      expect(message).toContain('a Jira project is not attached by its URL')
+      expect(message).not.toContain('your-domain')
+      expect(promptWorkflowConfiguration).not.toHaveBeenCalled()
+    })
+
+    it('is not asked for by the refusal of --create-board', async () => {
+      const collected = workflowStep.collect?.(stepContext({ nonInteractive: true, derived: toJira(), prefill: { workflowPreset: 'solo', workflowBoard: { create: true } } }))
+      await expect(collected).rejects.toThrow('not a jira one. Run `sf workflow use <template>`.')
+    })
   })
 
   it('interactive: declining leaves the workflow unset', async () => {

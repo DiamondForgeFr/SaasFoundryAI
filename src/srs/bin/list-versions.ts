@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { createSrsAdapter, SrsConfigError, SrsManifestSubset } from '../index'
 import { walkSrsTree } from '../tree/walk'
-import { rejectUnknownOption, SrsUsageError } from './args'
+import { readManifestJson, rejectUnknownOption, SrsUsageError } from './args'
 
 /**
  * Enumerates the versions the SRS declares, in the shape `plan-milestone`
@@ -64,16 +63,6 @@ function defaultIO(): ListVersionsIO {
   }
 }
 
-function parseManifest(path: string): VersionsManifest {
-  const raw = readFileSync(path, 'utf8')
-  try {
-    return JSON.parse(raw) as VersionsManifest
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`list-versions: failed to parse ${path} as JSON — ${message}`)
-  }
-}
-
 export function parseArgs(argv: string[]): ListVersionsOptions {
   const opts: ListVersionsOptions = { manifestPath: '.saasfoundry.json' }
   for (let i = 0; i < argv.length; i++) {
@@ -98,7 +87,7 @@ export async function runListVersions(options: ListVersionsOptions, io: ListVers
   const manifestPath = resolve(options.manifestPath)
   let manifest: VersionsManifest
   try {
-    manifest = parseManifest(manifestPath)
+    manifest = readManifestJson(manifestPath, 'list-versions')
   } catch (error) {
     io.stderr(`${error instanceof Error ? error.message : String(error)}\n`)
     return 2

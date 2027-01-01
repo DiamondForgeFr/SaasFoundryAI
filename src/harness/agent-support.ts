@@ -38,10 +38,11 @@ import {
 import { CODEX_HOOKS_PATH } from './delegation-hooks'
 import { requireLedgerDir } from './delegation-ledger'
 import { DEFAULT_SHELL_SHAPE, recordedShellShape, validateGuardConfig } from './shell-guard-mode'
+import { isQueueLimit, QUEUE_LIMIT_DEFAULT, validateTestsConfig, type HarnessTests } from '../ci/queue-limit'
 import type { ShellShapeMode } from './tool-call-guard'
-import { summarizeHarnessSettings, syncHarnessSettings } from './harness-settings'
+import { summarizeHarnessSettings, syncHarnessSettings, syncScaffoldSettingsTemplates } from './harness-settings'
 import { parseRoutingProvider, parseTaskKind, ROUTING_PROVIDERS, routingOverrideIssues, TASK_KINDS, type RoutingProvider, type TaskKind } from './routing-grid'
-import { updateLocalRouting, withLogEntry } from './routing-local'
+import { appliedMove, describeReplaced, replacedCandidates, updateLocalRouting, withLogEntry } from './routing-local'
 import { renderTierAgents, TIER_AGENT_PATH } from './tier-agents'
 import { harnessInstallerMeta } from '../installers/harness.installer'
 import { NoSrsBackendError, recordedSrsExempt, srsTicketGateOf, type SrsExemptKind, type SrsTicketGateState } from '../srs/ticket-gate'
@@ -135,6 +136,7 @@ function validateManifest(value: unknown): asserts value is SaaSFoundryManifest 
       if (harness.agents !== undefined) validateAgents(harness.agents)
       if (harness.delegation !== undefined) validateDelegation(harness.delegation)
       if (harness.guard !== undefined) validateGuardConfig(harness.guard)
+      if (harness.tests !== undefined) validateTestsConfig(harness.tests)
     }
   }
   if (value.fileHashes !== undefined && (!isObject(value.fileHashes) || Object.values(value.fileHashes).some((hash) => typeof hash !== 'string'))) {
@@ -284,6 +286,32 @@ export async function recordShellGuard(params: { targetPath: string; shellShape:
   return { shellShape: params.shellShape, source: 'manifest', changed: true }
 }
 
+/**
+ * Record the limit of full test runs in `modules.harness.tests.maxConcurrentFullRuns` (#1330), through the same atomic,
+ * edit-detecting manifest replacement as the shell shape mode: it is the team's setting and travels with the repository.
+ * `undefined` (the default) removes the key, and the block with it when nothing else is in it. Recording the value already
+ * recorded writes nothing. Every other key of the harness block is kept.
+ */
+export async function recordQueueLimit(params: { targetPath: string; limit: number | undefined }): Promise<{ limit: number; changed: boolean }> {
+  const root = resolve(params.targetPath)
+  const before = await snapshot(root)
+  const harness = requireHarness(before.manifest, 'the limit of full test runs')
+  const recorded = harness.tests?.maxConcurrentFullRuns
+  if (params.limit !== undefined && !isQueueLimit(params.limit)) throw new Error('The limit of full test runs must be a whole number from 1 to 16.')
+  if (recorded === params.limit) return { limit: params.limit ?? QUEUE_LIMIT_DEFAULT, changed: false }
+  const nextHarness = { ...harness }
+  if (params.limit === undefined) {
+    const tests: HarnessTests = { ...harness.tests }
+    delete tests.maxConcurrentFullRuns
+    if (Object.keys(tests).length > 0) nextHarness.tests = tests
+    else delete nextHarness.tests
+  } else {
+    nextHarness.tests = { ...harness.tests, maxConcurrentFullRuns: params.limit }
+  }
+  await persist(root, before, { ...before.manifest, modules: { ...before.manifest.modules, harness: nextHarness } })
+  return { limit: params.limit ?? QUEUE_LIMIT_DEFAULT, changed: true }
+}
+
 export interface SrsTicketGateRecord extends SrsTicketGateState {
   /** False when the same kinds were already recorded: nothing was written. */
   changed: boolean
@@ -358,9 +386,25 @@ export async function promoteLocalRouting(params: { targetPath: string; kind?: s
         skipped.push({ kind, reason: `modules.harness.routing already overrides ${kind}: the shared choice wins, remove it first to promote the move` })
         continue
       }
-      const chosen = providerFilter ? entries.filter((entry) => entry.provider === providerFilter) : entries
-      if (!chosen.length) {
+      const asked = providerFilter ? entries.filter((entry) => entry.provider === providerFilter) : entries
+      if (!asked.length) {
         skipped.push({ kind, reason: `there is no automatic move of ${providerFilter} to promote` })
+        continue
+      }
+      // What is shared is what applies here. A lapsed move rests on candidates its tiers no longer run: sharing it would pin the team to a tier nothing measured.
+      const chosen = asked.flatMap(({ provider }) => {
+        const move = appliedMove(local, kind, provider, routing)
+        return move ? [{ provider, entry: move }] : []
+      })
+      const lapsed = asked.filter(({ provider }) => !chosen.some((entry) => entry.provider === provider))
+      const why = lapsed.map((entry) => `${entry.provider}: ${describeReplaced(replacedCandidates(entry.entry, entry.provider, routing))}`).join('; ')
+      if (!chosen.length) {
+        skipped.push({ kind, reason: `the automatic move lapsed (${why}): there is nothing to promote, sf agents routing reset ${kind} clears it` })
+        continue
+      }
+      // A shared override covers every provider: without a name, the move of one agent would pin the agent whose move lapsed
+      if (lapsed.length && !providerFilter) {
+        skipped.push({ kind, reason: `the automatic move lapsed (${why}) and a shared override covers every provider: name the move to promote with --provider <agent>` })
         continue
       }
       const tiers = [...new Set(chosen.map((entry) => entry.entry.tier))]
@@ -369,7 +413,7 @@ export async function promoteLocalRouting(params: { targetPath: string; kind?: s
           `The automatic moves of ${kind} differ (${chosen.map((entry) => `${entry.provider}: ${entry.entry.tier}`).join(', ')}) and a shared override covers every provider: promote one with --provider <agent>.`
         )
       kinds[kind] = { tier: tiers[0] }
-      const dropped = entries.filter((entry) => !chosen.includes(entry)).map((entry) => entry.provider)
+      const dropped = entries.filter((entry) => !chosen.some((kept) => kept.provider === entry.provider)).map((entry) => entry.provider)
       promoted.push({ kind, tier: tiers[0], providers: chosen.map((entry) => entry.provider), dropped })
       const remaining = { ...next.kinds }
       delete remaining[kind]
@@ -598,7 +642,7 @@ async function apply(params: SupportParams, requested?: HarnessAgent[]): Promise
       next.fileHashes = Object.fromEntries(Object.entries(next.fileHashes ?? before.manifest.fileHashes ?? {}).filter(([path]) => !released.has(path)))
     }
     const manifestChanged = await persist(root, before, next)
-    if (params.refreshSettings && !report.conflicts.length && !params.adoption && configuredAgents.includes('claude-code')) await mergeCaptureSettings(root, report)
+    if (params.refreshSettings && !report.conflicts.length && !params.adoption && configuredAgents.includes('claude-code')) await mergeCaptureSettings(root, report, next.workflow?.tool)
     let localStateChanged = false
     if (git) {
       const promoted = new Set(Object.keys(report.fileHashes))
@@ -629,15 +673,23 @@ async function apply(params: SupportParams, requested?: HarnessAgent[]): Promise
  * the permission to read and mark them. `.claude/settings.json` is project-owned: the hooks are merged
  * into what it holds, never written over it, and a link or an unreadable file is a warning, not a failure.
  */
-async function mergeCaptureSettings(root: string, report: AgentInstructionsReport): Promise<void> {
+async function mergeCaptureSettings(root: string, report: AgentInstructionsReport, tool: string | undefined): Promise<void> {
   try {
     // The merge `sf update` runs too (#935): a link or text that is not JSON is left as it is, with a proposal beside it.
     // A refresh also takes away the pre-release rules the harness keeps asking (each one is named in a warning); `sf update` never does.
-    const result = await syncHarnessSettings(root, '.', { revoke: true })
+    const result = await syncHarnessSettings(root, '.', { revoke: true, tool })
     if (result.status === 'created' || result.status === 'merged') report.written.push(result.path)
     for (const line of summarizeHarnessSettings([result])) if (line.needsAttention) report.warnings.push(line.text)
   } catch (error) {
     report.warnings.push(`.claude/settings.json: ${error instanceof Error ? error.message : String(error)}; the delegation capture and guard hooks were not added.`)
+  }
+  // The CLI's own repository also keeps the scaffold templates current (#1486); any other project has none.
+  try {
+    const templates = await syncScaffoldSettingsTemplates(root)
+    report.written.push(...templates.written)
+    report.warnings.push(...templates.warnings)
+  } catch (error) {
+    report.warnings.push(`scaffold settings templates: ${error instanceof Error ? error.message : String(error)}; they were left as they are.`)
   }
 }
 

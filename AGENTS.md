@@ -38,12 +38,12 @@ all three surfaces (`srs`, `tickets`, `codeComments`).
   lands on its delivery parent's branch straight from AI Testing to Done (the parent's PR carries the review). Only the developer labels the nature of a ticket. The `update-status` guard enforces
   this — see `.claude/skills/sf-workflow/SKILL.md` "Nature axis" section.
 - **Never bypass the CLI**: use `.claude/skills/sf-workflow/workflow-cli.sh` and `.claude/skills/sf-tool-github-projects/github-projects-cli.sh` — not raw `gh api graphql` mutations
-- **Heavy validation before the PR leaves draft:** run the project's declared local pipeline explicitly during AI Testing and record the results: `molten ci run <branch>` when `.molten/project.json` declares at least one job in `ci.jobs` and `molten ci status` answers (exit 0, 1 or 2), otherwise `npm test` and `npm run test:pre-push`. The local CI must be green on the exact pushed head before the PR leaves draft: `ready-pr` applies that gate and refuses a head without it. Commits only check what they touch, and iterative pushes do
-  not run Docker.
+- **Heavy validation before the PR leaves draft:** run the check the `local-ci-gate` line of `sf status` names and record the results. Local: `molten ci run <branch>` when `.molten/project.json` declares at least one job in `ci.jobs` and `molten ci status` answers (exit 0, 1 or 2), otherwise `npm test` and `npm run test:pre-push`; on GitHub: wait for the forge checks, run no local pipeline. It must be green on the exact pushed head: `ready-pr` refuses a head without it. Commits check only what they touch, and
+  iterative pushes run no Docker.
 - **Commit + push BEFORE moving to AI Testing.** Code must be on remote before any testing phase.
 - **Escape hatches** (`SF_WORKFLOW_BYPASS_*`, `--bypass-srs`, `--skip-local-ci`) are used only when the developer says so, for the cases and with the record listed in
   `.claude/skills/sf-workflow/escape-hatches.md`.
-- **Subtasks must be real GitHub issues** (not checkboxes), created via `.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-subtask`
+- **Subtasks must be real GitHub issues** (not checkboxes), created via `.claude/skills/sf-workflow/workflow-cli.sh create-subtask`
 
 ### Migration framework — NEVER bypass
 
@@ -180,7 +180,7 @@ scripts/              # Version management (tag-manager.sh)
 
 - This is a **scaffold/generator** CLI — the code in `scaffolds/` is template code, not application code
 - **NEVER** modify scaffold templates without considering the impact on generated projects
-- Current version: 1.5.0 (npm package `saasfoundryai-cli`)
+- Current version: 1.6.0 (npm package `saasfoundryai-cli`)
 - Node.js >= 22.13.0 to run the CLI (its own `.nvmrc` says 22.15.0)
 - **The generated API and web app run different TypeScript majors, on purpose.** The API is pinned to **5.9.x** with `ignoreDeprecations: "5.0"`; the web app is on 6.x. NestJS 11's OpenAPI CLI plugin
   cannot read the TypeScript 6 AST — it emits `{ enum: string }`, a bare identifier with no runtime value, and **no generated API can start**. The compiler, the build and the unit suite all stay
@@ -206,8 +206,7 @@ nothing stops it, so follow the rule yourself.
 
 ## Reading the project status
 
-The report of `sf status --agent-friendly --no-network` states facts; these are the rules for acting
-on it:
+The report of `sf status --agent-friendly --no-network` states facts. Act on them:
 
 - A `fail` precondition is resolved before any project action: read its remediation.
 - A `warn` precondition can block a specific flow (workflow transitions, SRS drafters): treat its
@@ -218,16 +217,28 @@ on it:
 - A `harness` or `stack` project that can become `full` reports a full-profile preview: run it
   (`sf update --target-profile full --dry-run --json`) and read `flows/update.md` of the
   `tool-saasfoundry` skill. `sf new --profile full` never runs inside an existing repository.
+- For the CI (where it runs, a lent machine), follow `sf ci guide`, step by step.
 - Write every artefact in the `output language` the report gives: SRS pages, tickets and their comments,
-  code comments, commit messages. The language of the conversation is not the signal: a session held in
-  French still produces English artefacts when the project says `en`.
+  code comments, commit messages. The language of the conversation is not the signal.
+
+## An idea opens a spike first
+
+An idea is something new the project may gain (a feature, a process change, a module) that no
+ticket or SRS page holds yet, even when it is worded as a request. Before you draft, plan or code
+it, search the spikes: offer to revive a match, else open a spike, and record the brainstorm there
+(`reference/spikes.md` of the workflow skill). Never draft an SRS for an idea that has no spike or
+drafting ticket.
+
+Not an idea: a bug, or upkeep that changes no behaviour, gets its ticket directly; a question gets
+an answer; a detail of the ticket in hand stays on it; a change the developer asks for in a
+feature of the SRS goes to its pages. When you cannot tell, ask.
 
 ## Ticket first, and an unreachable tool
 
 The ticket exists before the first line of code: create it in the configured ticket tool, or
-ask the developer for it, then name its branch and every commit after its number
+ask the developer for it, then name its branch and every commit after it
 (`.saasfoundry.json` → `workflow.branchNaming` and `workflow.commitFormat`). A placeholder such
-as `#TBD` or `#XXX`, or a branch without the ticket number, is no ticket; the project's commit
+as `#TBD` or `#XXX`, or a branch that names no ticket, is no ticket; the project's commit
 hooks refuse both where it has them.
 
 When the ticket tool or the remote is unreachable (an expired token, no network, a refused
@@ -279,11 +290,11 @@ agent call that sets one (`escape-hatches.md` of the workflow skill lists them).
 ## Session orchestration and delegated ticket delivery
 
 The conversational session is the developer's interlocutor: it drafts the SRS, creates and
-triages tickets, plans, coordinates the work in flight, answers questions and reviews the result
-(on a complex ticket, the Examine phase). Before the first ticket of a session, read the
+triages tickets, plans, coordinates the work in flight, answers questions and reviews the result.
+Before the first ticket of a session, read the
 `delegation:` line of `sf status --agent-friendly --no-network` (or run
 `sf agents delegation status`): it reports the effective value, the team's shared default or
-this clone's own override.
+this clone's override.
 
 - `not-asked`: ask the developer once whether tickets may be built by background agents, one
   worktree each, then record the answer with `sf agents delegation allow` or
@@ -294,8 +305,8 @@ this clone's own override.
   a background agent in its own worktree. The session builds a trivial change itself (one known
   file, about 20 lines or fewer: a typo, a configuration value, a documentation line), in a
   worktree of its own. It keeps talking with the developer and never switches to coding a ticket
-  mid-delivery; a request that arrives meanwhile becomes a ticket of its own, handed to its own
-  agent.
+  mid-delivery; a request arriving meanwhile becomes a ticket of its own, handed to its own
+  agent (a spike stays in the session).
 - `declined`, or the current agent cannot delegate or run in the background: the session
   delivers the tickets one after the other, and says so. A host with no worktree support
   (`worktrees: none` in `sf agents catalog --json`) delegates sub-tasks only, and builds each
@@ -308,8 +319,9 @@ a model or an effort yourself, and when the route fails run the step in the sess
 another coding agent's CLI or a background session of another host. The brief, the delegation
 record and the hand-backs are in `reference/delegation.md` of the workflow skill. The agent that receives a ticket builds it itself and never hands it on again;
 it stops at the end of AI Testing with the pull request still a draft, and never merges, runs
-`ready-pr`, records the consent or labels the nature of a ticket (the guard hook of Claude Code
-and Codex refuses those calls).
+`ready-pr`, records the consent or labels the nature of a ticket (a guard hook refuses those
+calls). On its `pass` or `fail` hand-back, stop its task (Claude Code: `TaskStop`) and say
+so.
 
 ## Parallel implementation and Git worktrees
 
@@ -322,12 +334,12 @@ separate worktrees. The recorded delegation authorizes ticket delivery only: for
 parallel writing stream, and for tickets when it is not `allowed` or the current request says
 otherwise, propose this execution shape and wait for the answer.
 
-Open a worktree from the configured working branch (`workflow.workingBranch` in
-`.saasfoundry.json`; never hardcode a branch name). A host with native worktrees opens it for its
-delegate; any other runs `git fetch origin`, then
-`git worktree add <path> -b <branch> origin/<workingBranch>`, and hands the delegate its path.
+Open a worktree from the base of its ticket (`workflow-cli.sh base-branch <ticket>`: its line, else
+`workflow.workingBranch`; never hardcode a branch name). A host with native worktrees opens it for
+its delegate; any other runs `git fetch origin`, then
+`git worktree add <path> -b <branch> origin/<base>`, and hands the delegate its path.
 A new worktree has no installed dependencies, so the commit hooks fail or do not run there:
-whoever builds in it installs them first (`npm ci` in an npm project).
+whoever builds in it runs `sf worktree deps` (a clone, else `npm ci`).
 
 The primary checkout is shared: agents of several hosts and the developer may work in one folder.
 Never change its branch, which stays on the working branch, and never stash, restore or discard

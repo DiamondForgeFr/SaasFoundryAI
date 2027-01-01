@@ -17,9 +17,12 @@
  */
 import { mkdirSync } from 'fs'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { join, relative } from 'path'
 
 import { hermeticPath } from './src/__tests__/helpers/hermetic-path'
+
+// Plain CommonJS: the global setup loads it untransformed.
+const { assertNoRefusedGh, installWorkerRefusingGh } = require('./jest.gh-guard.js') as { assertNoRefusedGh: (spec: string) => void; installWorkerRefusingGh: () => string }
 
 /**
  * A hermetic PATH (#1128). Every spec that spreads `process.env` into a child, and every probe that
@@ -28,8 +31,15 @@ import { hermeticPath } from './src/__tests__/helpers/hermetic-path'
  * specs ran the developer's real CLI and the capture-probe assertion failed. Each directory that
  * carries one is replaced by a copy without it; `node`, `npm`, `git` and the rest stay. The guard
  * in `src/__tests__/unit/ci/hermetic-path.spec.ts` keeps it that way.
+ *
+ * It starts with a `gh` that refuses every call (#1556), and a test during which that `gh` was started
+ * fails: see `jest.gh-guard.js`. The hook after the last test covers the calls of a `beforeAll`.
  */
+installWorkerRefusingGh()
 process.env.PATH = hermeticPath(process.env.PATH)
+const noRealGh = () => assertNoRefusedGh(relative(__dirname, expect.getState().testPath ?? ''))
+afterEach(noRealGh)
+afterAll(noRealGh)
 
 /**
  * A spec file starts in a scratch directory of its worker, never in the checkout (#1382).

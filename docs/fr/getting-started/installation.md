@@ -43,7 +43,8 @@ ci-dessus ; aucun skill propre à Claude n'est requis. Installer la méta-skill 
 - **Docker** si vous choisissez des services de base ou de stockage gérés par Docker
 - au moins un runtime d'agent de code pour le développement assisté
 
-Les projets générés utilisent les workspaces npm et un `package-lock.json`. yarn et pnpm ne sont pas validés avec le graphe de dépendances généré.
+Les projets générés utilisent les workspaces npm et un `package-lock.json`. yarn et pnpm ne sont pas validés avec le graphe de dépendances généré. `sf new` écrit ce lockfile à partir de celui que la
+CLI livre et avec lequel elle a été testée, sur les deux topologies : la première installation obtient les versions de dépendances validées avec la release, pas les plus récentes publiées ce jour-là.
 
 Vous pouvez exécuter le CLI sans installation globale :
 
@@ -57,6 +58,20 @@ Ou l'installer globalement :
 npm install -g saasfoundryai-cli
 sf --version
 ```
+
+## Essayer une release candidate
+
+Avant une release publique, ses release candidates (`X.Y.Z-N`) sont publiées sur npm sous le dist-tag `next`. Un simple `npm install` ou `npx` n'en choisit jamais une : demandez `@next`.
+
+```bash
+npm install -D saasfoundryai-cli@next   # dans un projet
+npm install -g saasfoundryai-cli@next   # ou globalement
+sf --version
+```
+
+Lancez ensuite `sf update` dans le projet, comme pour toute release. Quand la release publique est sortie, quittez le canal avec `@latest` et relancez `sf update`. Un projet ne peut pas revenir à une
+version publique plus ancienne que celle qui l'a mis à jour en dernier. Voir [Suivre les release candidates](/fr/guide/updating-projects#suivre-les-release-candidates-le-canal-next) pour ce qu'une
+candidate garantit.
 
 ## Situation 1 : projet géré existant
 
@@ -131,7 +146,8 @@ comment les tickets avancent.
 - **Custom** permet d'enregistrer et synchroniser des statuts avancés. En v1, seuls Team et Solo génèrent des documents de statut et garde-fous complets ; un parcours personnalisé exige d'étendre le
   skill installé.
 
-Pour la V1, GitHub Projects fournit le contrat de workflow complet. Les adaptateurs Jira et Linear sont expérimentaux. Notion fournit le backend SRS V1 complet, et non un tracker de workflow complet.
+Pour la V1, GitHub Projects fournit le contrat de workflow complet. L'adaptateur Jira en couvre [une partie](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui), et celui de Linear est
+expérimental. Notion fournit le backend SRS V1 complet, et non un tracker de workflow complet.
 
 ## Situation 3 : dépôt existant ou POC
 

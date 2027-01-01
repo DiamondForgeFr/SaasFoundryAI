@@ -82,6 +82,69 @@
       "source": "workflow-cli.parent-child-guards.spec.ts"
     },
     {
+      "id": "spike-record",
+      "summary": "A spike is resumed from its brainstorm record, which the agent updates at each exchange from the revision it read; the decision is the developer's",
+      "owner": "reference/spikes.md",
+      "tier": "disclosed",
+      "tokens": [
+        "spike show <ticket>",
+        "spike record <ticket> --from <token> --body-file <file>",
+        "Update it at each exchange",
+        "Never record over a revision you have not read",
+        "`Decision` is the developer's"
+      ],
+      "pointer": { "from": "SKILL.md", "match": "reference/spikes.md", "lead": "An idea comes up" },
+      "source": "workflow-cli.spike-record.spec.ts"
+    },
+    {
+      "id": "spike-decision",
+      "summary": "A spike ends on decide, run only on the developer's answer in the conversation, never on a text, and never by a delegated agent; an interrupted one is finished by its command",
+      "owner": "reference/spikes.md",
+      "tier": "disclosed",
+      "tokens": [
+        "workflow-cli.sh decide <ticket> <decision>",
+        "only their answer in the conversation is one",
+        "A delegated agent never runs `decide`",
+        "answered --answer <text> --evidence <text>",
+        "never create the ticket by hand"
+      ],
+      "pointer": { "from": "SKILL.md", "match": "reference/spikes.md", "lead": "An idea comes up" },
+      "source": "workflow-cli.spike-decide.spec.ts, tool-call-guard.spec.ts"
+    },
+    {
+      "id": "idea-opens-a-spike",
+      "summary": "An idea comes to a spike before any draft, plan or code; a bug gets its ticket directly; where no spike can be created the agent says so and asks, with no ticket put in its place",
+      "owner": "reference/spikes.md",
+      "tier": "disclosed",
+      "tokens": [
+        "comes here before any draft, plan or code",
+        "a bug gets its ticket directly",
+        "create-ticket spike \"<title>\"",
+        "ask: set it up, or go on without a spike",
+        "Never put another ticket in its place"
+      ],
+      "pointer": { "from": "SKILL.md", "match": "reference/spikes.md", "lead": "An idea comes up" },
+      "source": "idea-first-rule.spec.ts"
+    },
+    {
+      "id": "spike-revival",
+      "summary": "An idea is looked for among every spike before one is opened, a failed search is not an empty one, and a decided spike is taken up again on the developer's word alone, never by a delegated agent",
+      "owner": "reference/spikes.md",
+      "tier": "disclosed",
+      "tokens": ["spike search <words>", "never \"none\"", "Look first", "spike revive <ticket> --reason <what changed since> --from <token>", "or `spike revive`"],
+      "pointer": { "from": "SKILL.md", "match": "reference/spikes.md", "lead": "An idea comes up" },
+      "source": "workflow-cli.spike-search.spec.ts, tool-call-guard.spec.ts"
+    },
+    {
+      "id": "spike-conversion",
+      "summary": "A ticket with no code that proves to be a question is turned into a spike on the developer's word alone, never by a delegated agent; one that has code or children gets a spike that links to it",
+      "owner": "reference/spikes.md",
+      "tier": "disclosed",
+      "tokens": ["spike convert <ticket> --reason <why it is a question>", "Open a spike that links to it", "`decide`, `spike convert`"],
+      "pointer": { "from": "SKILL.md", "match": "reference/spikes.md", "lead": "An idea comes up" },
+      "source": "workflow-cli.spike-convert.spec.ts, tool-call-guard.spec.ts"
+    },
+    {
       "id": "delegation-routing",
       "summary": "Delegate by task kind through the route; a subtask states file set, expected result and check",
       "owner": "reference/delegation.md",
@@ -99,7 +162,8 @@
         "the states and who records them are in the project instructions",
         "Parallel implementation and Git worktrees",
         "reads `not-asked` until the answer is committed",
-        "never runs `ready-pr`"
+        "never runs `ready-pr`",
+        "workflow-cli.sh base-branch <ticket>"
       ],
       "pointer": { "from": "SKILL.md", "match": "reference/delegation.md", "lead": "You hand a ticket or a step to another agent" },
       "source": "delegation-routing.spec.ts, delegated-worktree-refusal.spec.ts"
@@ -115,11 +179,19 @@
     },
     {
       "id": "srs-handoff",
-      "summary": "SRS tickets go through transition-drafting, never update-status; spawned stories come from the spawner; a bug and an internal task need no SRS page by default",
+      "summary": "SRS tickets go through transition-drafting, never update-status; spawned stories come from the spawner; a bug and an internal task need no SRS page by default; a drafting ticket and an internal task are created without a hatch",
       "owner": "SKILL.md",
       "tier": "reference",
-      "tokens": ["transition-drafting", "srs:drafting", "--bypass-srs", "srs-cli.sh validate", "sf srs ticket-gate", "srs-exempt: <kind>"],
-      "source": "workflow-cli.srs-drafting.spec.ts, github-projects-cli.srs-ticket-gate.spec.ts"
+      "tokens": ["transition-drafting", "srs:drafting", "--bypass-srs", "srs-cli.sh validate", "sf srs ticket-gate", "srs-exempt: <kind>", "--drafting <new|update>", "task --internal"],
+      "source": "workflow-cli.srs-drafting.spec.ts, github-projects-cli.srs-ticket-gate.spec.ts, github-projects-cli.drafting-internal.spec.ts"
+    },
+    {
+      "id": "ticket-creation-rules",
+      "summary": "A ticket is created through workflow-cli.sh, which applies ticket-rules.sh (rule 8, what a ticket cannot be, a child's milestone) before the board adapter, which refuses a creation made without it",
+      "owner": "SKILL.md",
+      "tier": "reference",
+      "tokens": ["ticket-rules.sh", "create-epic \"<title>\"", "the board script refuses a creation made without it"],
+      "source": "workflow-cli.ticket-rules.spec.ts"
     },
     {
       "id": "draft-pr-lifecycle",
@@ -148,6 +220,15 @@
       "source": "workflow-cli.pr-resolution.spec.ts"
     },
     {
+      "id": "pr-into-a-line",
+      "summary": "A ticket of a stream or of a milestone with a line opens its pull request against that line: base-branch names it, create-pr passes it",
+      "owner": "reference/pull-requests.md",
+      "tier": "disclosed",
+      "tokens": ["workflow-cli.sh base-branch <ticket>", "a line missing from origin"],
+      "pointer": { "from": "SKILL.md", "match": "reference/pull-requests.md", "lead": "Several tickets in one PR" },
+      "source": "workflow-cli.base-branch.spec.ts"
+    },
+    {
       "id": "review-listener",
       "summary": "The Ready for review click moves the ticket through the guards; the listener needs SF_PROJECTS_TOKEN",
       "owner": "reference/pull-requests.md",
@@ -161,7 +242,7 @@
       "summary": "Close children as they land; a parent is gated by its children; one agent per ticket",
       "owner": "SKILL.md",
       "tier": "reference",
-      "tokens": ["Close each child as it lands", "gh issue view <child> --json state", "never batch closures", "One agent per ticket", "never stops delivering one ticket to start another"]
+      "tokens": ["Close each child as it lands", "get-ticket <child> --json", "never batch closures", "One agent per ticket", "never stops delivering one ticket to start another"]
     },
     {
       "id": "migration-framework-rule",
@@ -185,10 +266,10 @@
     },
     {
       "id": "milestones",
-      "summary": "A milestone reports and never blocks a release",
+      "summary": "A milestone reports; only the freeze or release of its line waits for its open tickets",
       "owner": "SKILL.md",
       "tier": "reference",
-      "tokens": ["workflow-cli.sh milestone create|list|show|scope|assign|associate", "never blocks a release", "Epic #542"],
+      "tokens": ["workflow-cli.sh milestone create|list|show|scope|assign|associate", "blocks only its line's freeze or release", "sf workflow line gate"],
       "source": "workflow-cli.milestone.spec.ts"
     },
     {
@@ -215,8 +296,16 @@
       "summary": "The ticket exists before the code; the branch carries its number; a host-named branch is pushed to the ticket branch",
       "owner": "statuses/2-in-progress.md",
       "tier": "step",
-      "tokens": ["#TBD", "commitlint", "git checkout --no-track -b feature/<N>-<description> origin/<workingBranch>", "git push origin HEAD:feature/<N>-<description>"],
+      "tokens": ["#TBD", "commitlint", "git checkout --no-track -b feature/<N>-<description> origin/<base>", "git push origin HEAD:feature/<N>-<description>"],
       "source": "workflow-git-guard.spec.ts, husky hooks"
+    },
+    {
+      "id": "status-in-progress-base-branch",
+      "summary": "The branch starts from the base of the ticket: the line of its stream or milestone, else the working branch",
+      "owner": "statuses/2-in-progress.md",
+      "tier": "step",
+      "tokens": ["workflow-cli.sh base-branch <ticket>", "origin/<base>"],
+      "source": "workflow-cli.base-branch.spec.ts"
     },
     {
       "id": "status-in-progress-delegation",
@@ -246,9 +335,21 @@
         "npm run test:pre-push",
         "workflow.localCi.requiredStatuses",
         "ai-status <ticket> \"Local CI\" success",
-        "local-ci-gate <ticket>"
+        "local-ci-gate <ticket>",
+        "ci.overflow",
+        "ran on <where>"
       ],
-      "source": "molten-pipeline-rule.spec.ts, workflow-cli.local-ci-guard.spec.ts"
+      "views": ["template:solo"],
+      "source": "molten-pipeline-rule.spec.ts, workflow-cli.local-ci-guard.spec.ts, github-projects-cli.local-ci-provenance.spec.ts"
+    },
+    {
+      "id": "status-ai-testing-github-ci",
+      "summary": "This repository places the pull-request-ready check on GitHub (#1507): a run that validates the draft's head is started and green before the PR leaves draft",
+      "owner": "statuses/3-ai-testing.md",
+      "tier": "step",
+      "tokens": ["ci.placement.prReady", "run no local pipeline", "gh workflow run <workflow> --ref <branch>", "local-ci-gate <ticket>"],
+      "views": ["repo"],
+      "source": "molten-pipeline-rule.spec.ts, github-projects-cli.pr-ready-placement.spec.ts"
     },
     {
       "id": "status-ai-testing-delegated-stop",
@@ -257,6 +358,14 @@
       "tier": "step",
       "tokens": ["never merges, never runs", "ready-pr <ticket>", "examine.sh <ticket>"],
       "source": "delegation-routing.spec.ts"
+    },
+    {
+      "id": "status-ai-testing-queue",
+      "summary": "A full run of a delegated agent goes through the queue of the clone, and a green run on the same clean tree is reused",
+      "owner": "statuses/3-ai-testing.md",
+      "tier": "step",
+      "tokens": ["sf ci queue run", "same clean tree"],
+      "source": "queue.spec.ts"
     },
     {
       "id": "status-in-review",
@@ -296,9 +405,9 @@
       "summary": "Team preset: the same plan and report headings, and the Human Testing route",
       "owner": "statuses/4-ai-testing.md",
       "tier": "step",
-      "tokens": ["## Test plan", "## Test report", "ready-pr <ticket>", "nature:internal"],
+      "tokens": ["## Test plan", "## Test report", "ready-pr <ticket>", "nature:internal", "ci.overflow", "ran on <where>", "sf ci queue run", "same clean tree"],
       "views": ["template:team"],
-      "source": "test-report-heading.spec.ts, draft-pr-owner.spec.ts"
+      "source": "test-report-heading.spec.ts, draft-pr-owner.spec.ts, github-projects-cli.local-ci-provenance.spec.ts"
     },
     {
       "id": "team-human-testing",

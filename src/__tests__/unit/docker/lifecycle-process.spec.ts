@@ -195,8 +195,13 @@ describe('lifecycle process supervisor', () => {
       'escaped-session.py',
       [
         'import os, signal, sys, time',
+        // the first process leaves only once its descendant wrote its id and ignores SIGTERM (#1536)
+        'ready, armed = os.pipe()',
         'first = os.fork()',
-        'if first > 0: sys.exit(0)',
+        'if first > 0:',
+        '    os.close(armed)',
+        '    os.read(ready, 1)',
+        '    sys.exit(0)',
         'os.setsid()',
         'second = os.fork()',
         'if second > 0: os._exit(0)',
@@ -205,6 +210,7 @@ describe('lifecycle process supervisor', () => {
         '    stream.flush()',
         '    os.fsync(stream.fileno())',
         'signal.signal(signal.SIGTERM, signal.SIG_IGN)',
+        "os.write(armed, b'1')",
         'os.close(0)',
         'os.close(1)',
         'os.close(2)',

@@ -1,4 +1,9 @@
-import { buildPrefillFromOptions, parseAgentsOption, NewCommandOptions } from '../../../commands/new.options'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+
+import { Command } from 'commander'
+
+import { buildPrefillFromOptions, parseAgentsOption, NewCommandOptions, registerNewCommandOptions } from '../../../commands/new.options'
 
 describe('buildPrefillFromOptions', () => {
   it('returns an empty prefill when no options are provided', () => {
@@ -327,10 +332,40 @@ describe('buildPrefillFromOptions — output language', () => {
       expect(buildPrefillFromOptions({ nonInteractive: true, workflow: 'solo', createBoard: true }).workflowBoard).toEqual({ create: true })
     })
 
-    it('refuses both at once, either without a preset non-interactively, and --create-board for another tracker', () => {
+    it('refuses both at once, and either without a preset non-interactively', () => {
       expect(() => buildPrefillFromOptions({ workflow: 'solo', projectUrl: 'https://github.com/users/octo/projects/1', createBoard: true })).toThrow('are exclusive')
       expect(() => buildPrefillFromOptions({ nonInteractive: true, createBoard: true })).toThrow('--create-board configures a workflow')
-      expect(() => buildPrefillFromOptions({ workflow: 'solo', tracker: 'jira', createBoard: true })).toThrow('creates a GitHub Projects board, not a jira one')
+    })
+
+    // #1503 — notion and linear ship no adapter contract: the tracker is refused before the board flags are read, so
+    // `--create-board` for another tracker cannot be reached with one of them
+    it('refuses a tracker whose adapter declares no contract before it reads the board flags', () => {
+      expect(() => buildPrefillFromOptions({ workflow: 'solo', tracker: 'linear', createBoard: true })).toThrow('--tracker linear: The linear adapter declares no contract')
+    })
+  })
+
+  // #1503 — a tool whose adapter ships no `capabilities` is never selected: every ticket command of the project would be refused
+  describe('--tracker and the adapter contract', () => {
+    it.each(['notion', 'linear'])('refuses %s, naming the tools it can use instead', (tracker) => {
+      expect(() => buildPrefillFromOptions({ tracker })).toThrow(`--tracker ${tracker}: The ${tracker} adapter declares no contract`)
+      expect(() => buildPrefillFromOptions({ tracker })).toThrow('Supported today: github-projects, jira')
+    })
+
+    it('says in the help and in the flag reference that sf workflow use finishes the setup of jira', () => {
+      const help = registerNewCommandOptions(new Command()).options.find(({ long }) => long === '--tracker')!.description
+      const reference = JSON.parse(readFileSync(join(__dirname, '../../../../scaffolds/skills-templates/tool-saasfoundry/reference/new-flags.json'), 'utf8'))
+      for (const text of [help, reference.fields.tracker.description as string]) {
+        expect(text).toContain('`sf workflow use')
+        expect(text).not.toMatch(/jira[^.;]* refused/)
+        expect(text).toContain('notion and linear are refused')
+      }
+    })
+
+    it('accepts github-projects, jira and none, and a docs backend named like a refused tracker', () => {
+      expect(buildPrefillFromOptions({ tracker: 'github-projects' }).toolSelections).toEqual({ tracker: { name: 'github-projects' } })
+      expect(buildPrefillFromOptions({ tracker: 'jira' }).toolSelections).toEqual({ tracker: { name: 'jira' } })
+      expect(buildPrefillFromOptions({ tracker: 'none' }).toolSelections).toEqual({ tracker: { name: 'none' } })
+      expect(buildPrefillFromOptions({ docs: 'notion' }).toolSelections).toEqual({ docs: { name: 'notion' } })
     })
   })
 })

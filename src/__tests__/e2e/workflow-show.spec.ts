@@ -100,6 +100,43 @@ describe('sf workflow show through the compiled CLI', () => {
     expect(ruleLines(run.stdout)).toEqual(['Not set in this template. Apply it with `sf workflow use`, then run `sf workflow set-ai-rules`.'])
   })
 
+  // #1417 — the gate it shows is the check the placement runs: the local statuses, or the required checks of the base branch on GitHub
+  describe('the check that makes a pull request ready, where the placement puts it', () => {
+    const withPlacement = async (ci: unknown, requiredStatuses: string[] = ['local-unit']) => {
+      const { workflow } = workflowConfigFromPreset('solo', 'github-projects')
+      await writeManifest(tempDir, {
+        version: '1.0.0',
+        generatedAt: new Date().toISOString(),
+        structure: 'cli',
+        projectName: 'external',
+        workflow: { ...workflow, localCi: { requiredStatuses } },
+        ...(ci === undefined ? {} : { ci })
+      } as never)
+    }
+    const gateLines = (stdout: string) =>
+      plain(stdout)
+        .split('\n')
+        .filter((line) => /gate:|^ {2}- local-/.test(line))
+
+    it('lists the required statuses of a project that records no placement, as before', async () => {
+      await withPlacement(undefined, ['local-unit', 'local-lint'])
+      expect(gateLines(sf('workflow', 'show').stdout)).toEqual(['Local CI gate: 2 statuses from workflow.localCi.requiredStatuses', '  - local-unit', '  - local-lint'])
+    })
+
+    it('names the required checks of the base branch for a check placed on GitHub, and lists no local status', async () => {
+      await withPlacement({ placement: { prReady: 'github' } })
+      expect(gateLines(sf('workflow', 'show').stdout)).toEqual(['Pull-request-ready gate: the required checks of the base branch on GitHub (ci.placement.prReady: github)'])
+    })
+
+    it('says where the statuses are published from, and lists them, for a machine an executor drives', async () => {
+      await withPlacement({ resources: { machines: [{ label: 'mac-mini', platform: 'macos', trusted: true }] }, placement: { prReady: 'mac-mini' } })
+      expect(gateLines(sf('workflow', 'show').stdout)).toEqual([
+        'Local CI gate: 1 status from workflow.localCi.requiredStatuses, published from mac-mini (ci.placement.prReady: mac-mini)',
+        '  - local-unit'
+      ])
+    })
+  })
+
   it('prints the same workflow line in sf status --agent-friendly', async () => {
     await withWorkflow(workflowConfigFromPreset('solo', 'github-projects').workflow)
     const run = sf('status', '--agent-friendly', '--no-network')

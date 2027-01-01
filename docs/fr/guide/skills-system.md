@@ -84,13 +84,13 @@ elle ne sélectionne pas un autre skill.
 
 Les skills d’outils peuvent nécessiter des identifiants propres à l’utilisateur, conservés hors du dépôt.
 
-| Surface                             | État en v1                                                                       |
-| ----------------------------------- | -------------------------------------------------------------------------------- |
-| Workflow GitHub Projects            | Adaptateur de livraison complet                                                  |
-| Workflow Jira                       | Adaptateur expérimental                                                          |
-| Workflow Linear                     | Adaptateur expérimental                                                          |
-| SRS Notion                          | Backend SRS v1 complet                                                           |
-| Contexte Atlassian, Notion ou Figma | Skills optionnels ; capacité dépendante des identifiants et de l’accès de l’hôte |
+| Surface                             | État en v1                                                                                                                |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Workflow GitHub Projects            | Adaptateur de livraison complet                                                                                           |
+| Workflow Jira                       | En partie : [les tickets suivent le workflow, jalons compris](/fr/skills/tool-skills#ce-qui-marche-avec-jira-aujourd-hui) |
+| Workflow Linear                     | Adaptateur expérimental                                                                                                   |
+| SRS Notion                          | Backend SRS v1 complet                                                                                                    |
+| Contexte Atlassian, Notion ou Figma | Skills optionnels ; capacité dépendante des identifiants et de l’accès de l’hôte                                          |
 
 Des interfaces indépendantes des outils rendent possibles de futurs adaptateurs ; elles ne signifient pas que tous les adaptateurs sont aussi complets aujourd’hui.
 

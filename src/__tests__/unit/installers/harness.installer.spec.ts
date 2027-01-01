@@ -113,6 +113,33 @@ describe('harness installer', () => {
       expect(again.permissions.allow).toHaveLength(1 + HARNESS_ALLOWED_COMMANDS.length)
     })
 
+    // #1441 — where work stands by its content: both only read git and the pull requests
+    it('allows the two content commands of the workflow CLI, read-only', () => {
+      expect(HARNESS_ALLOWED_COMMANDS).toEqual(
+        expect.arrayContaining(['Bash(.claude/skills/sf-workflow/workflow-cli.sh work-present *)', 'Bash(.claude/skills/sf-workflow/workflow-cli.sh content-behind *)'])
+      )
+    })
+
+    // #1434 — the base of a ticket and the lines it is read from: the brief of a delegation runs them before any code
+    it('allows base-branch of the workflow CLI and the lines report, read-only', () => {
+      expect(HARNESS_ALLOWED_COMMANDS).toEqual(
+        expect.arrayContaining(['Bash(.claude/skills/sf-workflow/workflow-cli.sh base-branch *)', 'Bash(sf workflow line list)', 'Bash(sf workflow line list *)'])
+      )
+      // the commands that create or change a line are not read-only: the only ones allowed are the report and the gate (#1436)
+      expect(HARNESS_ALLOWED_COMMANDS.filter((entry) => entry.includes('workflow line')).every((entry) => /line (list|gate)/.test(entry))).toBe(true)
+    })
+
+    // #1436 — the milestone gate of a line only reads, and `ready-pr` runs it itself: a person or an agent may run it by hand first
+    it('allows the milestone gate of a line, read-only, and nothing else of `line`', () => {
+      expect(HARNESS_ALLOWED_COMMANDS).toEqual(expect.arrayContaining(['Bash(sf workflow line gate)', 'Bash(sf workflow line gate *)']))
+      expect(HARNESS_ALLOWED_COMMANDS.filter((entry) => entry.includes('workflow line'))).toEqual([
+        'Bash(sf workflow line list)',
+        'Bash(sf workflow line list *)',
+        'Bash(sf workflow line gate)',
+        'Bash(sf workflow line gate *)'
+      ])
+    })
+
     it('allows only read-only harness commands, never ones that change a ticket, board or PR', () => {
       expect(HARNESS_ALLOWED_COMMANDS).toContain('Bash(.claude/skills/sf-workflow/workflow-cli.sh status *)')
       for (const mutating of ['update-status', 'create-subtask', 'create-ticket', 'create-pr', 'ready-pr', 'draft-pr', 'comment', 'milestone'])
@@ -155,6 +182,43 @@ describe('harness installer', () => {
         ['sf agents routing report', 'allowed'],
         ['sf agents outcome record --provider claude-code --tier build', 'asks (no rule)'],
         ['sf agents outcome mark 5 rework', 'asks (no rule)']
+      ])('%s: %s', (command, expected) => {
+        expect(verdict(command)).toBe(expected)
+      })
+
+      // #1437 — creating a line pushes a branch and writes rulesets: it asks, the dry run included (a pattern cannot say "not --dry-run"),
+      // while the two read-only subcommands of `line` stay allowed
+      it.each([
+        ['sf workflow line create --milestone 1.8.0', 'asks'],
+        ['sf workflow line create --stream skylode --label stream:skylode', 'asks'],
+        ['sf workflow line create --freeze --ticket 1437', 'asks'],
+        ['sf workflow line create --milestone 1.8.0 --dry-run', 'asks'],
+        // #1438 — keeping the lines current rewrites branches on origin: it asks on the same terms
+        ['sf workflow line sync', 'asks'],
+        ['sf workflow line sync --dry-run', 'asks'],
+        ['sf workflow line sync --timeout 30', 'asks'],
+        // #1439 — moving a ticket to another milestone's line changes a milestone and a pull request and pushes a branch: it asks, the dry run included
+        ['sf workflow line move 1439 1.8.0', 'asks'],
+        ['sf workflow line move 1439 1.8.0 --dry-run', 'asks'],
+        ['npx saasfoundryai workflow line move 1439 1.8.0', 'asks'],
+        ['node bin/sf.js workflow line move 1439 1.8.0', 'asks'],
+        // #1440 — landing a line pushes it with a lease, opens a pull request, retargets others and deletes a branch: it asks, the dry run included
+        ['sf workflow line land 1.7.0', 'asks'],
+        ['sf workflow line land --stream skylode', 'asks'],
+        ['sf workflow line land 1.7.0 --dry-run', 'asks'],
+        ['npx saasfoundryai workflow line land 1.7.0', 'asks'],
+        ['node bin/sf.js workflow line land 1.7.0', 'asks'],
+        ['saasfoundryai workflow line land milestone/1.7.0', 'asks'],
+        // #1438 — the other ways a project runs its CLI ask on the same terms: a pattern names the program as it is written
+        ['saasfoundryai workflow line sync', 'asks'],
+        ['npx saasfoundryai workflow line sync --dry-run', 'asks'],
+        ['node bin/sf.js workflow line sync', 'asks'],
+        ['saasfoundryai workflow line create --milestone 1.8.0', 'asks'],
+        ['npx saasfoundryai workflow line create --stream skylode', 'asks'],
+        ['node bin/sf.js workflow line create --freeze', 'asks'],
+        ['saasfoundryai workflow line list', 'asks (no rule)'],
+        ['sf workflow line list --json', 'allowed'],
+        ['sf workflow line gate freeze 1.6.0', 'allowed']
       ])('%s: %s', (command, expected) => {
         expect(verdict(command)).toBe(expected)
       })

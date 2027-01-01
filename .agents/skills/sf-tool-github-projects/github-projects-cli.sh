@@ -41,10 +41,19 @@ fi
 # The workflow skill sits next to this tool skill; a project that runs this CLI without it gets the
 # file's name only.
 ESCAPE_HATCHES_DOC="the workflow skill's escape-hatches.md"
+# The entry point of the creation commands (#1543), named by the refusal of a creation that did not come through it: the
+# workflow script that sits next to this tool skill, in whichever skills folder this copy is (.claude/skills, .agents/skills).
+# A project that holds this tool skill alone has no such script: WORKFLOW_CLI stays empty, and the refusal says to install the
+# workflow skill instead of naming a path that does not exist.
+WORKFLOW_CLI=""
 _sf_tool_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
 if [[ -n "$_sf_tool_dir" && -f "${_sf_tool_dir}/../sf-workflow/escape-hatches.md" ]]; then
   ESCAPE_HATCHES_DOC="$(cd "${_sf_tool_dir}/../sf-workflow" && pwd -P)/escape-hatches.md"
   ESCAPE_HATCHES_DOC="${ESCAPE_HATCHES_DOC#"$(pwd -P)"/}"
+fi
+if [[ -n "$_sf_tool_dir" && -f "${_sf_tool_dir}/../sf-workflow/workflow-cli.sh" ]]; then
+  WORKFLOW_CLI="$(cd "${_sf_tool_dir}/../sf-workflow" && pwd -P)/workflow-cli.sh"
+  WORKFLOW_CLI="${WORKFLOW_CLI#"$(pwd -P)"/}"
 fi
 unset _sf_tool_dir
 developer_hatch_line() {
@@ -233,7 +242,8 @@ get_repo_owner_name() {
 # whole board. Emits a compact JSON object on stdout:
 #   { "title": "...", "state": "OPEN"|"CLOSED", "itemId": "..." | null, "status": "In progress" | null }
 # The itemId and status are null if the issue is not on the configured project
-# board (identified by PROJECT_NUMBER).
+# board (identified by PROJECT_NUMBER). "unreadable": true is added when GitHub
+# answered errors and no status of that board was read: null then says nothing.
 query_project_item() {
   local ticket=$1
   local repo owner name
@@ -273,6 +283,7 @@ query_project_item() {
 
   echo "$resp" | jq -c --arg p "$PROJECT_NUMBER" '
     (.data.repository.issue // null) as $issue
+    | ((.errors // []) | length) as $errors
     | if $issue == null then
         {title:"", state:"", itemId:null, status:null}
       else
@@ -283,6 +294,7 @@ query_project_item() {
             itemId: ($pi.id // null),
             status: ($pi.fieldValueByName.name // null)
           }
+        | if .status == null and $errors > 0 then . + {unreadable: true} else . end
       end
   '
 }
@@ -457,60 +469,184 @@ _Describe who/what is affected and how severely._
 _Attach logs, screenshots, or stack traces here._
 EOF
       ;;
-  esac
-}
+    spike)
+      cat <<EOF
+## Idea
 
-# ───────────────────────────────────────────────────────────────────────────
-# Rule 8 (the workflow skill): the SRS ticket gate of create-ticket, create-subtask, create-epic
-#
-# On a project with tools.srs.backend set, a ticket that carries a product requirement (a story, an epic) comes from
-# a drafted SRS page through the spawner. A ticket that maps to no SRS page passes when the project exempts its kind
-# (#1380): tools.srs.ticketGate.exempt, written only by `sf srs ticket-gate`, absent means bug and internal-task. The
-# kind is recorded on the ticket (srs-exempt: <kind>). Anything else needs the developer's --bypass-srs <reason>.
-# ───────────────────────────────────────────────────────────────────────────
+${title}
 
-# srs_ticket_kind <type> [complexity] [nature]: what the gate sees. A bug is the bug report type (issue) or a task of
-# complexity bug; an internal task is a task of nature internal. A story or an epic is never exempt.
-srs_ticket_kind() {
-  case "$1" in
-    issue) echo bug ;;
-    task)
-      if [ "${2:-}" = bug ]; then echo bug; elif [ "${3:-}" = internal ]; then echo internal-task; else echo task; fi
+## Brainstorm
+
+The last comment headed "Brainstorm" holds the options, what was ruled out, the open questions and the decision this spike ends on. \`workflow-cli.sh spike show <ticket>\` prints it.
+EOF
       ;;
-    *) echo "$1" ;;
   esac
 }
 
-# srs_gate_refuses <kind> <bypass-reason>: 0 when rule 8 refuses the ticket. Sets SRS_BACKEND, and SRS_EXEMPT_KIND when
-# the ticket passes as an exempt kind. Without the hatch, a list the CLI cannot read exempts nothing: the gate fails closed.
-SRS_BACKEND="" SRS_EXEMPT_KIND=""
-srs_gate_refuses() {
-  [ -f ".saasfoundry.json" ] || return 1
-  SRS_BACKEND=$(jq -r '.tools.srs.backend // empty' .saasfoundry.json)
-  [ -n "$SRS_BACKEND" ] && [ -z "$2" ] || return 1
-  if jq -e --arg kind "$1" '(.tools.srs.ticketGate.exempt // ["bug", "internal-task"]) | any(.[]; . == $kind)' .saasfoundry.json >/dev/null 2>&1; then
-    SRS_EXEMPT_KIND=$1
-    return 1
+# A spike is told apart from any ticket by its type alone, so nothing is created unless the type can be given to it: the
+# project declares sf-spike and the organisation has it.
+require_spike_type() {
+  if ! jq -e 'any(.workflow.issueTypes[]?; (.name | ascii_downcase) == "sf-spike")' .saasfoundry.json >/dev/null 2>&1; then
+    echo -e "${ERR_RED}✗ sf-spike is not in workflow.issueTypes of .saasfoundry.json, so no spike was created.${ERR_NC}" >&2
+    echo "  Add { \"name\": \"sf-spike\", \"color\": \"YELLOW\" } to that list, then run: $0 ensure-issue-types" >&2
+    exit 1
   fi
-  return 0
+  local owner
+  owner=$(_get_issue_types_owner)
+  [ -n "$owner" ] || exit 1
+  _require_org_issue_types "$owner" "no spike was created"
+  if [ -z "$(_find_type_id "$owner" sf-spike)" ]; then
+    echo -e "${ERR_RED}✗ Issue type 'sf-spike' was not found on org '${owner}', so no spike was created.${ERR_NC}" >&2
+    echo "  It is created once for the organisation (admin:org scope): $0 ensure-issue-types" >&2
+    exit 1
+  fi
 }
 
-# The end of every rule 8 refusal: what passes on this project, and who applies the hatch.
-srs_gate_refusal_tail() {
-  local exempt
-  exempt=$(jq -r '(.tools.srs.ticketGate.exempt // ["bug", "internal-task"]) | if length == 0 then "nothing" else join(", ") end' .saasfoundry.json 2>/dev/null) || exempt="nothing"
-  echo "" >&2
-  echo "  This is a $1. Without an SRS page this project creates: ${exempt} (sf srs ticket-gate status)." >&2
-  echo "  A bug is type issue or --complexity bug; an internal task is a task with --nature internal." >&2
-  developer_hatch_line "--bypass-srs <reason>"
-  echo "  See .claude/skills/sf-workflow/SKILL.md → Critical rule 8." >&2
+# ───────────────────────────────────────────────────────────────────────────
+# The creation commands write the board, nothing else (#1543)
+#
+# create-ticket, create-subtask and create-epic write the board: the issue, its labels, its comments, the board item, the type,
+# the milestone. The rules a creation passes are the workflow's, whatever board holds the tickets: rule 8 (the SRS ticket gate,
+# its exempt kinds, --bypass-srs), what a ticket cannot be (a type, a complexity or a nature that does not exist, --internal
+# and --drafting together...) and the milestone a child inherits. They are in ticket-rules.sh of the workflow skill, applied by
+# workflow-cli.sh before it calls this script. What they decided reaches this script in its environment, set by workflow-cli.sh
+# for this call alone:
+#   SF_WORKFLOW_ROUTED    the creation command that went through the rules; without it the command is refused (below)
+#   SF_TICKET_SRS_EXEMPT  the exempt kind the ticket passes as: the note on creation and the srs-exempt comment record it
+#   SF_TICKET_MILESTONE   the milestone of the parent, for a subtask that names none
+# ───────────────────────────────────────────────────────────────────────────
+
+SRS_EXEMPT_KIND="" INHERITED_MILESTONE=""
+
+# require_routed_creation <command> [argument...]: a creation that did not come through workflow-cli.sh skipped the rules, so it is
+# refused (exit 2) and names the command to run. The marker is no secret and no security boundary: it tells a caller who mistook
+# this script for the entry point where the entry point is, and a guard hook refuses an agent call that sets it, in the forms it
+# reads (an assignment, `printf -v`, `read`, a wrapper such as `env` or `script`). A script file that sets it, or a variable built
+# at run time, is out of its reach: the marker stops a mistake, not a determined caller. A routed call leaves what the rules
+# decided in SRS_EXEMPT_KIND and INHERITED_MILESTONE.
+require_routed_creation() {
+  local command=$1
+  shift
+  if [ "${SF_WORKFLOW_ROUTED:-}" = "$command" ]; then
+    SRS_EXEMPT_KIND="${SF_TICKET_SRS_EXEMPT:-}"
+    INHERITED_MILESTONE="${SF_TICKET_MILESTONE:-}"
+    return 0
+  fi
+  echo -e "${ERR_RED}✗ ${command} is not run on the board script: the rules of ticket creation (rule 8, what a ticket cannot be, the milestone of a child) are applied by workflow-cli.sh, which then calls this script. Nothing was created.${ERR_NC}" >&2
+  if [ -z "$WORKFLOW_CLI" ]; then
+    # This tool skill stands alone: the script it names is not there, so the way out is to install the skill that holds it
+    echo "  The workflow skill is not installed next to this tool skill (no sf-workflow folder with workflow-cli.sh): it holds the entry point of the creation commands. Install it with \`sf update\`, which deposits the workflow skill of the project, then run: workflow-cli.sh ${command} …" >&2
+    exit 2
+  fi
+  printf '  Run: %s %s' "$WORKFLOW_CLI" "$command" >&2
+  [ "$#" -eq 0 ] || printf ' %q' "$@" >&2
+  printf '\n' >&2
+  echo "  If workflow-cli.sh runs it and lands here again, its copy predates this routing: refresh the skills with \`sf update\` (a copy you edited is kept, and the new one is written next to it as <file>.saasfoundry.new: merge it)." >&2
+  exit 2
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# Drafting tickets and internal tasks (#1455)
+#
+# A ticket that drafts or amends the SRS cannot come from an SRS page: it writes it. --drafting <new|update> creates it
+# with its srs:new / srs:update label, applied by `gh issue create` itself, so no such ticket exists without the label
+# that puts it under the drafting guards (update-status refuses it every testing and review status; transition-drafting
+# drives it, and its spawning phase files the delivery tickets). --internal marks a task with the label `internal`: the
+# kind internal-task, which passes rule 8 only when the project exempts it. Neither label is a nature label: `internal`
+# skips no testing step, and nature:* stays the developer's. What a drafting or internal ticket cannot be is checked by the
+# rules of the workflow skill, before this script runs.
+# ───────────────────────────────────────────────────────────────────────────
+
+INTERNAL_LABEL="internal"
+
+# drafting_label <value>: the srs:* label of a --drafting value (new | update), which the rules of the workflow skill checked.
+drafting_label() {
+  echo "srs:$1"
+}
+
+# ensure_marker_label <label>: create the label on the repository when it is missing, quietly. The creation that
+# follows applies it, and fails, creating nothing, when the label still does not exist.
+ensure_marker_label() {
+  case "$1" in
+    srs:new) gh label create "srs:new" --color 3B82F6 --description "sf-srs: create a new Epic / FR spec from scratch" >/dev/null 2>&1 || true ;;
+    srs:update) gh label create "srs:update" --color F97316 --description "sf-srs: existing SRS page must be updated" >/dev/null 2>&1 || true ;;
+    "$INTERNAL_LABEL") gh label create "$INTERNAL_LABEL" --color C5DEF5 --description "Workflow: internal task, no user-visible change; not a nature label" >/dev/null 2>&1 || true ;;
+  esac
+}
+
+# drafting_note <label>: the paragraph every drafting ticket body opens with.
+drafting_note() {
+  local what="drafts a new SRS page"
+  [ "$1" = "srs:update" ] && what="amends existing SRS pages"
+  echo "> SRS drafting ticket (\`$1\`): it ${what} and delivers no code. It moves with \`workflow-cli.sh transition-drafting <ticket> <ai-draft|human-review|spawning|done>\`, never through the testing statuses, and its spawning phase files the delivery tickets."
+}
+
+# drafting_body <label> <title> [body]: the body of a drafting ticket, the note first, then the body given or a skeleton.
+drafting_body() {
+  drafting_note "$1"
+  echo ""
+  if [ -n "${3:-}" ]; then
+    printf '%s\n' "$3"
+    return 0
+  fi
+  cat <<EOF
+## Objective
+
+$([ "$1" = "srs:update" ] && echo "Amend" || echo "Draft") the SRS for ${2}.
+
+## SRS pages
+
+_List the feature, version and FR pages this ticket writes or amends._
+
+## Completion Criteria
+
+- The pages are written through \`srs-cli.sh\` and approved by the developer (human-review).
+- The delivery tickets are spawned from them (spawning).
+EOF
+}
+
+# marker_rule_line <drafting-label>: what let a drafting ticket through rule 8, said on creation.
+marker_rule_line() {
+  [ -n "$1" ] || return 0
+  echo "  (rule 8: SRS drafting ticket, $1: it writes the SRS, so it needs no SRS page; the drafting guards apply)"
 }
 
 # A ticket created as an exempt kind carries it as a comment, the audit trail of the gate. Best effort, like the bypass.
 record_srs_exemption() {
   [ -n "$SRS_EXEMPT_KIND" ] || return 0
-  gh issue comment "$1" --body "Created without an SRS source: \`srs-exempt: ${SRS_EXEMPT_KIND}\`, a kind the SRS ticket gate of this project exempts (\`sf srs ticket-gate status\`)." >/dev/null 2>&1 ||
+  local why="a kind the SRS ticket gate of this project exempts (\`sf srs ticket-gate status\`)"
+  # A spike is no entry of the gate's list: it is the idea an SRS comes from
+  [ "$SRS_EXEMPT_KIND" != spike ] || why="an idea to explore needs no SRS page"
+  gh issue comment "$1" --body "Created without an SRS source: \`srs-exempt: ${SRS_EXEMPT_KIND}\`, ${why}." >/dev/null 2>&1 ||
     echo -e "${ERR_YELLOW}  The srs-exempt kind could not be recorded on #$1; record it by hand.${ERR_NC}" >&2
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# --json on the three creations (#1575)
+#
+# stdout then holds one object and nothing else, {"ticket":"12","url":"https://…"}, and every other line goes to stderr. The object is
+# written as soon as the ticket exists; a later step that fails still exits non-zero. The object says that the ticket exists, the exit
+# code whether its creation is complete, so a caller never creates a second ticket because a late step failed.
+# ───────────────────────────────────────────────────────────────────────────
+
+CREATION_JSON=0
+
+# From here on stdout is kept on descriptor 3 for the object, and what is said goes to stderr, in the colours of stderr.
+answer_creation_as_json() {
+  [ "$CREATION_JSON" = 0 ] || return 0
+  CREATION_JSON=1
+  exec 3>&1 1>&2
+  RED=$ERR_RED GREEN=$ERR_GREEN YELLOW=$ERR_YELLOW BLUE=$ERR_BLUE NC=$ERR_NC
+}
+
+# answer_created_ticket <number> <url>: the object, right after the ticket was created. Says nothing without --json.
+answer_created_ticket() {
+  [ "$CREATION_JSON" = 1 ] || return 0
+  jq -cn --arg ticket "$1" --arg url "$2" '{ticket: $ticket, url: $url}' >&3 || {
+    echo -e "${ERR_RED}✗ Ticket #$1 exists ($2), but the answer of --json could not be written.${ERR_NC}" >&2
+    exit 1
+  }
+  exec 3>&-
 }
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -518,67 +654,58 @@ record_srs_exemption() {
 # ───────────────────────────────────────────────────────────────────────────
 
 cmd_create_subtask() {
-  if [ "$#" -lt 2 ]; then
-    echo -e "${RED}Error: Missing arguments${NC}"
-    echo "Usage: $0 create-subtask <parent-number> <title> [body] [--type <epic|story|task|issue>] [--milestone <name>] [--ui] [--bypass-srs <reason>]"
-    exit 1
-  fi
-
-  # Separate positional args from the --bypass-srs and --type flags. Both
-  # flags can appear anywhere in either --flag <value> or --flag=<value> form.
+  # The arguments were checked by the rules of the workflow skill (ticket-rules.sh) before this script runs: they are
+  # read here, not judged. The value flags can appear anywhere in either --flag <value> or --flag=<value> form.
   # --type defaults to story (preserves current Story-shaped bodies).
   # --ui is a switch: it marks the subtask as a change of the user interface (#1305).
+  # --internal and --drafting <new|update> mark a task subtask for rule 8 (#1455).
   # We accept up to three positional args (parent, title, body).
   local -a POSITIONAL=()
   local BYPASS_SRS_REASON=""
   local TICKET_TYPE="story"
   local MILESTONE=""
-  local UI=0
+  local UI=0 INTERNAL=0 DRAFTING_LABEL=""
   while [ $# -gt 0 ]; do
     case "$1" in
+      --json)
+        answer_creation_as_json
+        shift
+        ;;
       --ui)
         UI=1
         shift
+        ;;
+      --internal)
+        INTERNAL=1
+        shift
+        ;;
+      --drafting)
+        DRAFTING_LABEL=$(drafting_label "${2:-}")
+        shift 2 2>/dev/null || shift
         ;;
       --milestone=*)
         MILESTONE="${1#--milestone=}"
         shift
         ;;
       --milestone)
-        if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
-          echo -e "${ERR_RED}Error: --milestone requires a milestone name${ERR_NC}" >&2
-          exit 1
-        fi
-        MILESTONE=$2
-        shift 2
+        MILESTONE=${2:-}
+        shift 2 2>/dev/null || shift
         ;;
       --bypass-srs=*)
         BYPASS_SRS_REASON="${1#--bypass-srs=}"
-        if [ -z "$BYPASS_SRS_REASON" ]; then
-          echo -e "${ERR_RED}Error: --bypass-srs= requires a reason (e.g. --bypass-srs=\"emergency hotfix\")${ERR_NC}" >&2
-          exit 1
-        fi
         shift
         ;;
       --bypass-srs)
-        if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
-          echo -e "${ERR_RED}Error: --bypass-srs requires a reason (e.g. --bypass-srs \"emergency hotfix\")${ERR_NC}" >&2
-          exit 1
-        fi
-        BYPASS_SRS_REASON=$2
-        shift 2
+        BYPASS_SRS_REASON=${2:-}
+        shift 2 2>/dev/null || shift
         ;;
       --type=*)
         TICKET_TYPE="${1#--type=}"
         shift
         ;;
       --type)
-        if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
-          echo -e "${ERR_RED}Error: --type requires a value (epic|story|task|issue)${ERR_NC}" >&2
-          exit 1
-        fi
-        TICKET_TYPE=$2
-        shift 2
+        TICKET_TYPE=${2:-story}
+        shift 2 2>/dev/null || shift
         ;;
       *)
         POSITIONAL+=("$1")
@@ -587,22 +714,8 @@ cmd_create_subtask() {
     esac
   done
 
-  case "$TICKET_TYPE" in
-    epic|story|task|issue) ;;
-    *)
-      echo -e "${ERR_RED}Error: --type must be one of: epic, story, task, issue (got '${TICKET_TYPE}')${ERR_NC}" >&2
-      exit 1
-      ;;
-  esac
-
-  if [ "${#POSITIONAL[@]}" -lt 2 ]; then
-    echo -e "${RED}Error: Missing arguments${NC}"
-    echo "Usage: $0 create-subtask <parent-number> <title> [body] [--type <epic|story|task|issue>] [--milestone <name>] [--ui] [--bypass-srs <reason>]"
-    exit 1
-  fi
-
-  PARENT_NUMBER="${POSITIONAL[0]}"
-  TITLE="${POSITIONAL[1]}"
+  PARENT_NUMBER="${POSITIONAL[0]:-}"
+  TITLE="${POSITIONAL[1]:-}"
   BODY="${POSITIONAL[2]:-}"
   # Native sub-issue linking (addSubIssue mutation below) makes the parent
   # relationship visible in the GitHub UI on its own — no need for a textual
@@ -616,27 +729,20 @@ cmd_create_subtask() {
   # If no body was supplied, render a type-specific skeleton so the created
   # issue lands with the right section shape instead of an empty body.
   # Kept inline (no TS dependency) so the CLI stays pure-bash.
-  if [ -z "$BODY" ]; then
+  if [ -n "$DRAFTING_LABEL" ]; then
+    BODY=$(drafting_body "$DRAFTING_LABEL" "$TITLE" "$BODY")
+  elif [ -z "$BODY" ]; then
     BODY=$(render_skeleton_body "$TICKET_TYPE" "$TITLE")
   fi
 
-  # Rule 8 — on an SRS project, a feature subtask flows through `srs-cli.sh spawn`
-  # so it inherits an SRS page; a bug (--type issue) passes when the project
-  # exempts it (srs_gate_refuses). A subtask has no --nature: a task subtask is
-  # the kind `task`, exempt only when the developer widened the gate to it.
-  if srs_gate_refuses "$(srs_ticket_kind "$TICKET_TYPE")" "$BYPASS_SRS_REASON"; then
-    echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${ERR_NC}" >&2
-    echo "  Feature subtasks must be spawned from a drafted SRS page via:" >&2
-    echo "    .claude/skills/sf-srs/scripts/srs-cli.sh spawn --ticket <parent> --epic <page-url>" >&2
-    srs_gate_refusal_tail "$(srs_ticket_kind "$TICKET_TYPE")"
-    exit 2
-  fi
-
+  # Rule 8 was applied by workflow-cli.sh (ticket-rules.sh): what this script prints and records of it is the exempt kind the
+  # ticket passed as (SRS_EXEMPT_KIND), the developer's --bypass-srs reason, and the drafting marker.
   echo -e "${YELLOW}Creating subtask for parent issue #${PARENT_NUMBER}...${NC}"
   if [ -n "$BYPASS_SRS_REASON" ]; then
     printf '%b  (bypassing rule 8 — reason: %s)%b\n' "${BLUE}" "${BYPASS_SRS_REASON}" "${NC}"
   fi
   [ -z "$SRS_EXEMPT_KIND" ] || echo "  (rule 8: srs-exempt: ${SRS_EXEMPT_KIND}, no SRS page needed)"
+  marker_rule_line "$DRAFTING_LABEL"
 
   PARENT_NODE_ID=$(gh issue view "$PARENT_NUMBER" --json id --jq ".id" 2>/dev/null)
   if [ -z "$PARENT_NODE_ID" ]; then
@@ -644,14 +750,23 @@ cmd_create_subtask() {
     exit 1
   fi
 
+  # The drafting or internal label is applied by the creation itself: no such subtask exists without it
+  local -a MARKER_ARGS=()
+  local MARKER_LABEL=$DRAFTING_LABEL
+  [ "$INTERNAL" = 1 ] && MARKER_LABEL=$INTERNAL_LABEL
+  if [ -n "$MARKER_LABEL" ]; then
+    ensure_marker_label "$MARKER_LABEL"
+    MARKER_ARGS=(--label "$MARKER_LABEL")
+  fi
+
   # Same rule as the push in create-pr (#603): a step whose failure changes the outcome is
   # read. `set -e` aborts on a failing substitution, but says nothing — and a create-subtask
   # that dies here leaves the operator believing a ticket exists.
   CREATE_STATUS=0
   if [ -n "$BODY" ]; then
-    ISSUE_URL=$(gh issue create --title "$FULL_TITLE" --body "$BODY") || CREATE_STATUS=$?
+    ISSUE_URL=$(gh issue create --title "$FULL_TITLE" --body "$BODY" ${MARKER_ARGS[@]+"${MARKER_ARGS[@]}"}) || CREATE_STATUS=$?
   else
-    ISSUE_URL=$(gh issue create --title "$FULL_TITLE") || CREATE_STATUS=$?
+    ISSUE_URL=$(gh issue create --title "$FULL_TITLE" ${MARKER_ARGS[@]+"${MARKER_ARGS[@]}"}) || CREATE_STATUS=$?
   fi
   if [ "$CREATE_STATUS" -ne 0 ] || [ -z "$ISSUE_URL" ]; then
     echo -e "${ERR_RED}✗ Could not create the issue (gh exit ${CREATE_STATUS}). No subtask exists.${ERR_NC}" >&2
@@ -665,6 +780,7 @@ cmd_create_subtask() {
     echo -e "  It exists and is usable; it is not linked to #${PARENT_NUMBER}." >&2
     exit 1
   fi
+  answer_created_ticket "$CHILD_NUMBER" "$ISSUE_URL"
   record_srs_bypass "$CHILD_NUMBER" "$BYPASS_SRS_REASON"
   record_srs_exemption "$CHILD_NUMBER"
 
@@ -717,11 +833,12 @@ cmd_create_subtask() {
   fi
 
   # A child joins its parent's milestone (#617): one created during release work used to
-  # be invisible to that release. --milestone picks another. The child already exists and
-  # is linked, so a failed assignment is reported with the command to rerun, not fatal.
+  # be invisible to that release. --milestone picks another. The rule is the workflow's: workflow-cli.sh asked for the
+  # parent's milestone and handed it over (SF_TICKET_MILESTONE). The child already exists and is linked, so a failed
+  # assignment is reported with the command to rerun, not fatal.
   local milestone_source="--milestone"
   if [ -z "$MILESTONE" ]; then
-    MILESTONE=$(gh issue view "$PARENT_NUMBER" --json milestone --jq '.milestone.title // empty' 2>/dev/null) || MILESTONE=""
+    MILESTONE=$INHERITED_MILESTONE
     milestone_source="inherited from #${PARENT_NUMBER}"
   fi
   if [ -n "$MILESTONE" ]; then
@@ -764,15 +881,20 @@ cmd_create_epic() {
   local BYPASS_SRS_REASON=""
   local POSITIONAL=()
 
+  # The arguments and rule 8 (an Epic is never an exempt kind) were checked by workflow-cli.sh (ticket-rules.sh)
   while [ $# -gt 0 ]; do
     case "$1" in
+      --json)
+        answer_creation_as_json
+        shift
+        ;;
+      --bypass-srs=*)
+        BYPASS_SRS_REASON="${1#--bypass-srs=}"
+        shift
+        ;;
       --bypass-srs)
-        if [ -z "${2:-}" ]; then
-          echo -e "${ERR_RED}Error: --bypass-srs requires a reason${ERR_NC}" >&2
-          exit 1
-        fi
-        BYPASS_SRS_REASON="$2"
-        shift 2
+        BYPASS_SRS_REASON="${2:-}"
+        shift 2 2>/dev/null || shift
         ;;
       *)
         POSITIONAL+=("$1")
@@ -783,21 +905,6 @@ cmd_create_epic() {
 
   TITLE="${POSITIONAL[0]:-}"
   BODY="${POSITIONAL[1]:-}"
-
-  if [ -z "$TITLE" ]; then
-    echo "Usage: $0 create-epic <title> [body] [--bypass-srs <reason>]" >&2
-    exit 1
-  fi
-
-  # Rule 8 — an Epic holds stories, so it is never an exempt kind: on an SRS
-  # project it flows from a drafted SRS version page, or the developer's hatch.
-  if srs_gate_refuses epic "$BYPASS_SRS_REASON"; then
-    echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${ERR_NC}" >&2
-    echo "  Epics are spawned from a drafted SRS version page via:" >&2
-    echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
-    srs_gate_refusal_tail epic
-    exit 2
-  fi
 
   if [ -z "$BODY" ]; then
     BODY=$(render_skeleton_body "epic" "$TITLE")
@@ -821,6 +928,7 @@ cmd_create_epic() {
     echo -e "${ERR_RED}Error: could not determine the created issue number${ERR_NC}" >&2
     exit 1
   fi
+  answer_created_ticket "$EPIC_NUMBER" "$ISSUE_URL"
 
   echo -e "${GREEN}✓ Epic #${EPIC_NUMBER} created${NC}"
   echo "Issue URL: $ISSUE_URL"
@@ -846,34 +954,38 @@ cmd_create_epic() {
 # ───────────────────────────────────────────────────────────────────────────
 
 cmd_create_ticket() {
-  local usage="Usage: $0 create-ticket <story|task|issue> <title> [--body-file <file>] [--complexity <bug|low|medium|complex>] [--nature <user-facing|internal>] [--milestone <name>] [--ui] [--bypass-srs <reason>]"
+  # The arguments, the type, the complexity, the nature, the markers and rule 8 were checked by workflow-cli.sh
+  # (ticket-rules.sh) before this script runs: they are read here, not judged.
   local -a POSITIONAL=()
-  local BODY_FILE="" COMPLEXITY="" NATURE="" MILESTONE="" BYPASS_SRS_REASON="" UI=0
+  local BODY_FILE="" COMPLEXITY="" NATURE="" MILESTONE="" BYPASS_SRS_REASON="" UI=0 INTERNAL=0 DRAFTING_LABEL=""
   while [ $# -gt 0 ]; do
     case "$1" in
+      --json)
+        answer_creation_as_json
+        shift
+        ;;
       --ui)
         UI=1
         shift
         ;;
-      --body-file | --complexity | --nature | --milestone | --bypass-srs)
-        if [ -z "${2:-}" ] || [[ "${2}" == --* ]]; then
-          echo -e "${ERR_RED}Error: $1 requires a value${ERR_NC}" >&2
-          echo "$usage" >&2
-          exit 1
-        fi
-        case "$1" in
-          --body-file) BODY_FILE=$2 ;;
-          --complexity) COMPLEXITY=$2 ;;
-          --nature) NATURE=$2 ;;
-          --milestone) MILESTONE=$2 ;;
-          --bypass-srs) BYPASS_SRS_REASON=$2 ;;
-        esac
-        shift 2
+      --internal)
+        INTERNAL=1
+        shift
         ;;
-      --*)
-        echo -e "${ERR_RED}Error: unknown create-ticket option '$1'${ERR_NC}" >&2
-        echo "$usage" >&2
-        exit 1
+      --bypass-srs=*)
+        BYPASS_SRS_REASON="${1#--bypass-srs=}"
+        shift
+        ;;
+      --body-file | --complexity | --nature | --milestone | --bypass-srs | --drafting)
+        case "$1" in
+          --body-file) BODY_FILE=${2:-} ;;
+          --complexity) COMPLEXITY=${2:-} ;;
+          --nature) NATURE=${2:-} ;;
+          --milestone) MILESTONE=${2:-} ;;
+          --bypass-srs) BYPASS_SRS_REASON=${2:-} ;;
+          --drafting) DRAFTING_LABEL=$(drafting_label "${2:-}") ;;
+        esac
+        shift 2 2>/dev/null || shift
         ;;
       *)
         POSITIONAL+=("$1")
@@ -882,73 +994,37 @@ cmd_create_ticket() {
     esac
   done
 
-  if [ "${#POSITIONAL[@]}" -ne 2 ] || [ -z "${POSITIONAL[1]}" ]; then
-    echo "$usage" >&2
-    exit 1
-  fi
-  local TICKET_TYPE=${POSITIONAL[0]} TITLE=${POSITIONAL[1]}
-  # Everything is checked before the issue exists: a refused option must not leave a ticket behind
-  case "$TICKET_TYPE" in
-    story | task | issue) ;;
-    epic)
-      echo -e "${ERR_RED}Error: an Epic owns no PR and groups other tickets: use create-epic${ERR_NC}" >&2
-      exit 1
-      ;;
-    *)
-      echo -e "${ERR_RED}Error: the ticket type must be story, task or issue (got '${TICKET_TYPE}')${ERR_NC}" >&2
-      exit 1
-      ;;
-  esac
-  case "$COMPLEXITY" in
-    "" | bug | low | medium | complex) ;;
-    *)
-      echo -e "${ERR_RED}Error: --complexity must be one of: bug, low, medium, complex${ERR_NC}" >&2
-      exit 1
-      ;;
-  esac
-  case "$NATURE" in
-    "" | user-facing | internal) ;;
-    bundled-pr)
-      echo -e "${ERR_RED}Error: nature:bundled-pr belongs to the child of a delivery parent: use create-subtask${ERR_NC}" >&2
-      exit 1
-      ;;
-    *)
-      echo -e "${ERR_RED}Error: --nature must be user-facing or internal${ERR_NC}" >&2
-      exit 1
-      ;;
-  esac
-  if [ -n "$BODY_FILE" ] && [ ! -f "$BODY_FILE" ]; then
-    echo -e "${ERR_RED}Error: --body-file '${BODY_FILE}' does not exist${ERR_NC}" >&2
-    exit 1
-  fi
-
-  # Rule 8 — same contract as create-subtask and create-epic; a bug and an
-  # internal task pass when the project exempts their kind
-  local SRS_KIND
-  SRS_KIND=$(srs_ticket_kind "$TICKET_TYPE" "$COMPLEXITY" "$NATURE")
-  if srs_gate_refuses "$SRS_KIND" "$BYPASS_SRS_REASON"; then
-    echo -e "${ERR_RED}✗ Rule 8: this project has SRS enabled (tools.srs.backend=${SRS_BACKEND}).${ERR_NC}" >&2
-    echo "  Feature tickets are spawned from a drafted SRS version page via:" >&2
-    echo "    sf srs spawn --epic <feature-url> --version <version>" >&2
-    srs_gate_refusal_tail "$SRS_KIND"
-    exit 2
-  fi
+  local TICKET_TYPE=${POSITIONAL[0]:-} TITLE=${POSITIONAL[1]:-}
 
   # The board configuration is read before creating anything, so a misconfigured
   # projectUrl stops here instead of leaving an issue that no board command can reach
   load_project_schema
+  [ "$TICKET_TYPE" != spike ] || require_spike_type
 
   echo -e "${YELLOW}Creating ${TICKET_TYPE}...${NC}"
   if [ -n "$BYPASS_SRS_REASON" ]; then
     printf '%b  (bypassing rule 8 — reason: %s)%b\n' "${BLUE}" "${BYPASS_SRS_REASON}" "${NC}"
   fi
   [ -z "$SRS_EXEMPT_KIND" ] || echo "  (rule 8: srs-exempt: ${SRS_EXEMPT_KIND}, no SRS page needed)"
+  marker_rule_line "$DRAFTING_LABEL"
 
-  local ISSUE_URL TICKET_NUMBER CREATE_STATUS=0
-  if [ -n "$BODY_FILE" ]; then
-    ISSUE_URL=$(gh issue create --title "$TITLE" --body-file "$BODY_FILE") || CREATE_STATUS=$?
+  # The drafting or internal label is applied by the creation itself: no such ticket exists without it
+  local -a MARKER_ARGS=()
+  local MARKER_LABEL=$DRAFTING_LABEL
+  [ "$INTERNAL" = 1 ] && MARKER_LABEL=$INTERNAL_LABEL
+  if [ -n "$MARKER_LABEL" ]; then
+    ensure_marker_label "$MARKER_LABEL"
+    MARKER_ARGS=(--label "$MARKER_LABEL")
+  fi
+
+  local ISSUE_URL TICKET_NUMBER CREATE_STATUS=0 GIVEN_BODY=""
+  if [ -n "$DRAFTING_LABEL" ]; then
+    [ -z "$BODY_FILE" ] || GIVEN_BODY=$(cat "$BODY_FILE")
+    ISSUE_URL=$(gh issue create --title "$TITLE" --body "$(drafting_body "$DRAFTING_LABEL" "$TITLE" "$GIVEN_BODY")" "${MARKER_ARGS[@]}") || CREATE_STATUS=$?
+  elif [ -n "$BODY_FILE" ]; then
+    ISSUE_URL=$(gh issue create --title "$TITLE" --body-file "$BODY_FILE" ${MARKER_ARGS[@]+"${MARKER_ARGS[@]}"}) || CREATE_STATUS=$?
   else
-    ISSUE_URL=$(gh issue create --title "$TITLE" --body "$(render_skeleton_body "$TICKET_TYPE" "$TITLE")") || CREATE_STATUS=$?
+    ISSUE_URL=$(gh issue create --title "$TITLE" --body "$(render_skeleton_body "$TICKET_TYPE" "$TITLE")" ${MARKER_ARGS[@]+"${MARKER_ARGS[@]}"}) || CREATE_STATUS=$?
   fi
   if [ "$CREATE_STATUS" -ne 0 ] || [ -z "$ISSUE_URL" ]; then
     echo -e "${ERR_RED}✗ Could not create the issue (gh exit ${CREATE_STATUS}). Nothing was created.${ERR_NC}" >&2
@@ -959,6 +1035,7 @@ cmd_create_ticket() {
     echo -e "${ERR_RED}✗ The issue was created but its number could not be read from: ${ISSUE_URL}${ERR_NC}" >&2
     exit 1
   fi
+  answer_created_ticket "$TICKET_NUMBER" "$ISSUE_URL"
   echo -e "${GREEN}✓ Ticket #${TICKET_NUMBER} created${NC}"
   echo "Issue URL: $ISSUE_URL"
   record_srs_bypass "$TICKET_NUMBER" "$BYPASS_SRS_REASON"
@@ -973,8 +1050,11 @@ cmd_create_ticket() {
   local declared_types
   declared_types=$(jq -r '(.workflow.issueTypes // []) | length' .saasfoundry.json 2>/dev/null)
   if [ "${declared_types:-0}" != "0" ]; then
-    "$0" assign-type "$TICKET_NUMBER" "sf-${TICKET_TYPE}" 2>/dev/null ||
+    if ! "$0" assign-type "$TICKET_NUMBER" "sf-${TICKET_TYPE}" 2>/dev/null; then
       echo -e "${YELLOW}  (issue type 'sf-${TICKET_TYPE}' not assigned — run 'ensure-issue-types' or assign manually)${NC}"
+      # For the other types the chip is cosmetic; without it a spike is an ordinary ticket to every guard
+      [ "$TICKET_TYPE" != spike ] || MISSING+=("${WORKFLOW_CLI:-workflow-cli.sh} spike convert ${TICKET_NUMBER} --reason \"Created as a spike, and its type was not assigned\"")
+    fi
   fi
   if [ -n "$COMPLEXITY" ]; then
     "$0" set-complexity "$TICKET_NUMBER" "$COMPLEXITY" || MISSING+=("$0 set-complexity ${TICKET_NUMBER} ${COMPLEXITY}")
@@ -1027,6 +1107,13 @@ cmd_comment() {
     echo "Usage: $0 comment <ticket-number> <body-file|->" >&2
     exit 1
   fi
+  # GitHub refuses a longer comment: said here with exit 2, "nothing was sent", which a caller tells from a post that may have landed
+  local length=0
+  [ ! -f "$2" ] || length=$(jq -n --rawfile text "$2" '$text | length') || length=0
+  if [ "$length" -gt 65536 ]; then
+    echo -e "${ERR_RED}Error: the comment for #$1 is ${length} characters long, and GitHub takes 65536 at most. Nothing was sent.${ERR_NC}" >&2
+    exit 2
+  fi
   gh issue comment "$1" --body-file "$2" >/dev/null || {
     echo -e "${ERR_RED}Error: could not comment on #$1${ERR_NC}" >&2
     exit 1
@@ -1077,6 +1164,16 @@ cmd_status() {
       exit 1
     fi
     echo -e "${ERR_RED}Error: Could not find issue #${ticket}${ERR_NC}" >&2
+    exit 1
+  fi
+
+  # An empty status of a board that was not read in full would read as "not on the board": fail instead
+  if [ "$(echo "$info" | jq -r '.unreadable // false')" = "true" ]; then
+    if [ "$json_mode" = 1 ]; then
+      jq -n --argjson t "$ticket" --arg title "$title" --arg state "$state" '{ticket:$t, title:$title, state:$state, status:"", labels:[], error:"unreadable"}'
+      exit 1
+    fi
+    echo -e "${ERR_RED}Error: the project board of #${ticket} could not be read (GitHub answered errors)${ERR_NC}" >&2
     exit 1
   fi
 
@@ -1212,8 +1309,11 @@ cmd_update_status() {
   local status_name=$2
   load_project_schema
 
-  local item_id option_id
-  item_id=$(get_project_item_id "$ticket")
+  # One read gives the item and the state of the issue: a closed issue that goes back to work is reopened below (#1439)
+  local item_id option_id info issue_state
+  info=$(query_project_item "$ticket") || info=""
+  item_id=$(printf '%s' "$info" | jq -r '.itemId // ""' 2>/dev/null)
+  issue_state=$(printf '%s' "$info" | jq -r '.state // ""' 2>/dev/null | tr '[:lower:]' '[:upper:]')
   if [ -z "$item_id" ]; then
     echo -e "${ERR_RED}Error: Ticket #${ticket} is not on project board ${PROJECT_NUMBER}${ERR_NC}" >&2
     exit 1
@@ -1249,6 +1349,21 @@ cmd_update_status() {
         exit 1
       fi
       echo -e "${GREEN}✓ Issue #${ticket} closed${NC}"
+    fi
+  else
+    # The other half of that rule (#1439): only Done is closed, so a ticket moved to any other status is open. A closed issue is reopened whatever the board
+    # said before: the ticket that leaves Done, and the one the board never moved (the pull request that closed it merged, or it was closed by hand). Its
+    # work is back in a pull request (a move to an earlier line applies it again there), and the milestone gate counts open tickets only.
+    # The state comes from the one read above: an ordinary move costs no call more.
+    local reopened
+    if [ "$issue_state" = "CLOSED" ]; then
+      gh issue reopen "$ticket" >/dev/null 2>&1 || true
+      reopened=$(gh issue view "$ticket" --json state --jq .state 2>/dev/null) || reopened=""
+      if [ "$reopened" != "OPEN" ]; then
+        echo -e "${ERR_RED}✗ #${ticket} is at ${status_name} on the board but its issue is still closed (state: ${reopened:-unknown}). Reopen it: gh issue reopen ${ticket}${ERR_NC}" >&2
+        exit 1
+      fi
+      echo -e "${GREEN}✓ Issue #${ticket} reopened${NC}"
     fi
   fi
 }
@@ -1320,6 +1435,46 @@ cmd_get_labels() {
   # stdout) from "fetch failed" (non-zero) — the SRS guard relies on this to decide
   # whether to fail-open. Do NOT swallow the exit code with `|| true`.
   gh issue view "$ticket" --json labels --jq '.labels[].name' 2>/dev/null
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# Command: ensure-label (#1437)
+#
+# Make sure a label exists on the repository: the label the tickets of a stream line carry. Idempotent, and it
+# prints one word on stdout, `created` or `already`, so that a caller reads the outcome without parsing prose.
+# Any other failure (a token that cannot create labels, no network) exits 1, with gh's message on stderr.
+# ───────────────────────────────────────────────────────────────────────────
+cmd_ensure_label() {
+  local name="${1:-}" description="" out
+  if [ "$#" -lt 1 ] || [ -z "$name" ] || [[ "$name" == -* ]]; then
+    echo "Usage: $0 ensure-label <name> [--description <text>]" >&2
+    exit 1
+  fi
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --description)
+        if [ "$#" -lt 2 ]; then
+          echo "Usage: $0 ensure-label <name> [--description <text>]" >&2
+          exit 1
+        fi
+        description=$2
+        shift 2
+        ;;
+      *)
+        echo "Usage: $0 ensure-label <name> [--description <text>]" >&2
+        exit 1
+        ;;
+    esac
+  done
+  if out=$(gh label create "$name" --color C5DEF5 --description "$description" 2>&1); then
+    echo "created"
+  elif [[ "$out" == *"already exists"* ]]; then
+    echo "already"
+  else
+    echo -e "${ERR_RED}Error: could not create the label '${name}': ${out}${ERR_NC}" >&2
+    exit 1
+  fi
 }
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -1586,10 +1741,39 @@ cmd_list_incomplete_children() {
   printf '%s\n' "$result"
 }
 
+# list-children: every native child, whatever its status, as a JSON array of {number}. list-incomplete-children leaves the Done ones out,
+# and a ticket whose children are all Done still delivered something (#1588). A page that fails, fails the command.
+cmd_list_children() {
+  if [ "$#" -ne 1 ]; then
+    echo "Usage: $0 list-children <parent-ticket-number>" >&2
+    exit 1
+  fi
+  local parent=$1 repo payload
+  repo=$(get_repo_owner_name)
+  if [[ -z "$repo" || "$repo" != */* ]]; then
+    echo "Error: could not resolve the current repository." >&2
+    return 1
+  fi
+  payload=$(gh api --paginate --slurp -H "Accept: application/vnd.github+json" "repos/${repo}/issues/${parent}/sub_issues?per_page=100" 2>/dev/null) || {
+    echo "Error: could not list child issues for #${parent}." >&2
+    return 1
+  }
+  printf '%s' "$payload" | jq -ce '
+    if type == "array" and length > 0 and all(.[]; type == "array") and all(.[][]; (.number | type) == "number") then [.[][] | {number}]
+    else error("Expected paginated sub-issue arrays") end' || {
+    echo "Error: invalid child-issues response for #${parent}." >&2
+    return 1
+  }
+}
+
 # Return every issue that can influence SRS spawning under a delivery parent.
 # Native children are always included (open and closed); repository-wide issues
 # are added when their title/body contains a requested FR id or canonical page
-# identity. The spawner performs the final exact match and ambiguity checks.
+# identity. The spawner performs the final exact match and ambiguity checks. Each ticket
+# carries `amends` (the ticket number of the SRS amendment it was spawned for, read from the
+# first line of its body, or null) and `authorAssociation` (who wrote it, as GitHub reports it).
+# With --with-parent the parent's own record is appended, flagged `isParent: true`: the parent is
+# never a candidate, and the flag lets a caller read its state.
 cmd_inspect_srs_tickets() {
   if [ "$#" -lt 3 ]; then
     echo "Usage: $0 inspect-srs-tickets <parent-ticket-number|--no-parent> --fr <FR-ID>=<page-url> [--fr ...]" >&2
@@ -1601,10 +1785,16 @@ cmd_inspect_srs_tickets() {
   local parent=$1
   if [ "$parent" = "--no-parent" ]; then parent=""; fi
   shift
-  local requests='[]' spec fr_id fr_url identity normalized_url host
+  local requests='[]' spec fr_id fr_url identity normalized_url host with_parent=0
   while [ "$#" -gt 0 ]; do
+    # --with-parent appends the parent's own record (isParent: true), so a caller can read its state
+    if [ "$1" = "--with-parent" ]; then
+      with_parent=1
+      shift
+      continue
+    fi
     if [ "$1" != "--fr" ] || [ -z "${2:-}" ] || [[ "$2" != *=* ]]; then
-      echo "Usage: $0 inspect-srs-tickets <parent-ticket-number|--no-parent> --fr <FR-ID>=<page-url> [--fr ...]" >&2
+      echo "Usage: $0 inspect-srs-tickets <parent-ticket-number|--no-parent> --fr <FR-ID>=<page-url> [--fr ...] [--with-parent]" >&2
       return 1
     fi
     spec=$2
@@ -1721,9 +1911,18 @@ cmd_inspect_srs_tickets() {
     return 1
   }
 
+  if [ "$with_parent" = 1 ] && [ -n "$parent" ]; then
+    local parent_issue
+    parent_issue=$(gh api -H "Accept: application/vnd.github+json" "repos/${repo}/issues/${parent}" 2>/dev/null) || {
+      echo "Error: could not read #${parent}." >&2
+      return 1
+    }
+    candidates=$(jq -cn --argjson list "$candidates" --argjson issue "$parent_issue" '$list + [$issue + {sfParent:true}]') || return 1
+  fi
+
   while IFS= read -r issue; do
     [ -z "$issue" ] && continue
-    local number info status parent_url parent_number title body state state_reason url issue_type srs_links fr_ids
+    local number info status parent_url parent_number title body state state_reason url issue_type srs_links fr_ids amends author_association is_parent
     number=$(printf '%s' "$issue" | jq -er '.number') || return 1
     info=$(query_project_item "$number") || {
       echo "Error: could not retrieve project status for SRS candidate #${number}." >&2
@@ -1749,18 +1948,26 @@ cmd_inspect_srs_tickets() {
       | [scan("FR-(?:[A-Za-z0-9]+-)+[0-9]+"; "i") | ascii_upcase]
       | unique
     ') || return 1
+    # The ticket an amendment Story was spawned for (#1445): its body OPENS with <!-- sf-srs-amendment: #N -->.
+    # Such a Story links the FR pages it amends without being the Story of those FRs, so the spawner reads this to leave it out of its FR matching.
+    # Only the first line counts: a body that quotes the marker further down (an FR description, a quoted note) is not an amendment Story.
+    amends=$(printf '%s' "$body" | jq -Rsc '([scan("\\A<!--[[:space:]]*sf-srs-amendment:[[:space:]]*#([0-9]+)[[:space:]]*-->")] | .[0][0]) // null') || return 1
+    # Who wrote it (GitHub's author_association): the repository is public, so the spawner trusts a marked ticket only when a maintainer wrote it
+    author_association=$(printf '%s' "$issue" | jq -r '.author_association // ""') || return 1
+    is_parent=$(printf '%s' "$issue" | jq -r '.sfParent // false') || return 1
     result=$(jq -cn \
       --argjson current "$result" --arg number "$number" --arg title "$title" --arg state "$state" --arg reason "$state_reason" \
-      --arg status "$status" --arg parent "$parent_number" --arg type "${issue_type:-}" --arg url "$url" \
-      --argjson links "$srs_links" --argjson ids "$fr_ids" '
+      --arg status "$status" --arg parent "$parent_number" --arg type "${issue_type:-}" --arg url "$url" --arg association "$author_association" --arg isParent "$is_parent" \
+      --argjson links "$srs_links" --argjson ids "$fr_ids" --argjson amends "$amends" '
         $current + [{
           number:$number,title:$title,state:$state,
           stateReason:(if $reason == "" then null else $reason end),
           boardStatus:(if $status == "" then null else $status end),
           parentNumber:(if $parent == "" then null else $parent end),
           issueType:(if $type == "" or $type == "null" then null else $type end),
-          url:$url,srsLinks:$links,frIds:$ids
-        }]
+          authorAssociation:(if $association == "" then null else $association end),
+          url:$url,srsLinks:$links,frIds:$ids,amends:$amends
+        } + (if $isParent == "true" then {isParent:true} else {} end)]
       ') || return 1
   done < <(printf '%s' "$candidates" | jq -c '.[]')
 
@@ -1917,6 +2124,11 @@ cmd_get_issue_type() {
       echo "Error: could not retrieve issue type for #${ticket}." >&2
       return 1
     }
+  # Exit 3: the ticket was read and has no type, which a caller may tell from a read that failed (1)
+  if printf '%s' "$payload" | jq -e 'type == "object" and (has("errors") | not) and (.data.repository.issue | type == "object" and has("issueType") and .issueType == null)' >/dev/null 2>&1; then
+    echo "Error: #${ticket} has no issue type." >&2
+    return 3
+  fi
   printf '%s' "$payload" | jq -ce '
     .data.repository.issue.issueType
     | if type == "object" and (.name | type == "string") then . else error("Expected issue type") end
@@ -1928,737 +2140,603 @@ cmd_get_issue_type() {
 
 # ───────────────────────────────────────────────────────────────────────────
 # Command: get-ticket — used by detect-complexity.sh
+#   --json   One JSON object, read fresh from the issue (never from the search index):
+#            {number,title,body,state,stateReason,url,labels[],boardStatus,comments:[{body,authorAssociation}]}
+#            boardStatus is null off the board; a board that cannot be read is an error, never null.
 # ───────────────────────────────────────────────────────────────────────────
 
 cmd_get_ticket() {
-  if [ "$#" -lt 1 ]; then
-    echo "Usage: $0 get-ticket <ticket-number>" >&2
+  local ticket="" json_mode=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --json) json_mode=1 ;;
+      -*)
+        echo "Usage: $0 get-ticket <ticket-number> [--json]" >&2
+        exit 1
+        ;;
+      *)
+        if [ -n "$ticket" ]; then
+          echo "Usage: $0 get-ticket <ticket-number> [--json]" >&2
+          exit 1
+        fi
+        ticket=$1
+        ;;
+    esac
+    shift
+  done
+  if [ -z "$ticket" ]; then
+    echo "Usage: $0 get-ticket <ticket-number> [--json]" >&2
     exit 1
   fi
-  local ticket=$1
   local data
-  data=$(gh issue view "$ticket" --json title,body 2>/dev/null)
+  if [ "$json_mode" -eq 0 ]; then
+    data=$(gh issue view "$ticket" --json title,body 2>/dev/null) || data=""
+    if [ -z "$data" ]; then
+      echo -e "${ERR_RED}Error: Could not find issue #${ticket}${ERR_NC}" >&2
+      exit 1
+    fi
+    echo "Title: $(echo "$data" | jq -r '.title')"
+    echo "Description:"
+    echo "$data" | jq -r '.body'
+    return 0
+  fi
+
+  load_config
+  data=$(gh issue view "$ticket" --json number,title,body,state,stateReason,url,labels,comments 2>/dev/null) || data=""
   if [ -z "$data" ]; then
     echo -e "${ERR_RED}Error: Could not find issue #${ticket}${ERR_NC}" >&2
     exit 1
   fi
-  echo "Title: $(echo "$data" | jq -r '.title')"
-  echo "Description:"
-  echo "$data" | jq -r '.body'
+  local info
+  info=$(query_project_item "$ticket") || info=""
+  # The issue exists (gh just read it), so an empty title means the board answer is not one: a ticket
+  # reported off the board by mistake would be read as the first status
+  if [ -z "$info" ] || [ -z "$(printf '%s' "$info" | jq -r '.title // ""')" ]; then
+    echo -e "${ERR_RED}Error: could not read the board status of #${ticket}${ERR_NC}" >&2
+    exit 1
+  fi
+  # The issue goes to jq on its standard input: an argument is at most 128 KiB on Linux, and the comments of a ticket can hold more.
+  # An answer with no list of comments is no answer: it would read as a ticket nobody commented on.
+  printf '%s' "$data" | jq -c --argjson item "$info" '
+    . as $issue
+    | if ($issue.comments | type) != "array" then error("no comments") else . end
+    | {
+      number: $issue.number,
+      title: ($issue.title // ""),
+      body: ($issue.body // ""),
+      state: (($issue.state // "") | ascii_upcase),
+      stateReason: (if (($issue.stateReason // "") == "") then null else ($issue.stateReason | ascii_downcase) end),
+      url: ($issue.url // ""),
+      labels: [($issue.labels // [])[] | .name],
+      boardStatus: ($item.status // null),
+      comments: [$issue.comments[] | {body: (.body // ""), authorAssociation: (if ((.authorAssociation // "") == "") then null else .authorAssociation end)}]
+    }
+  ' || {
+    echo -e "${ERR_RED}Error: invalid issue response for #${ticket}${ERR_NC}" >&2
+    exit 1
+  }
 }
 
 # ───────────────────────────────────────────────────────────────────────────
-# Command: create-pr
+# Command: edit-ticket — rewrite the title and/or the body of an issue (#1057)
+#   edit-ticket <n> [--title <title>] [--body-file <file|->]
+# The body comes from a file or stdin, never from the argument list: a Story body is long and may hold
+# anything. Nothing else of the issue changes (labels, status, parent, milestone stay as they are).
 # ───────────────────────────────────────────────────────────────────────────
 
-# The commit a branch holds on origin: empty when the branch is not there, failure when origin
-# cannot be read. Asked of the remote itself rather than of a local tracking ref, which may be stale.
-remote_branch_tip() {
-  local heads
-  heads=$(git ls-remote --heads origin "refs/heads/$1" 2>/dev/null) || return 1
-  awk -v ref="refs/heads/$1" '$2 == ref { print $1; exit }' <<<"$heads"
-}
-
-# The branches of origin that match the ticket's delivery patterns (feature, fix) and hold exactly
-# the commit $1, one per line. Release branches are never searched: they carry no ticket number.
-remote_ticket_branches_at() {
-  local commit=$1 feature=$2 fix=$3 heads sha ref name
-  heads=$(git ls-remote --heads origin 2>/dev/null) || return 1
-  while IFS=$'\t' read -r sha ref; do
-    [[ "$sha" == "$commit" && "$ref" == refs/heads/* ]] || continue
-    name=${ref#refs/heads/}
-    if [[ "$name" =~ $feature || "$name" =~ $fix ]]; then printf '%s\n' "$name"; fi
-  done <<<"$heads"
-}
-
-# Sets PR_CONTEXT_KIND (and PR_TARGET_BRANCH for a release) when branch $1 is one of the ticket's
-# branches; fails otherwise. $2 allows the release convention, $3-$5 are the three patterns.
-classify_pr_branch() {
-  local branch=$1 allow_release=$2 feature=$3 fix=$4 release=$5
-  if [[ "$branch" =~ $feature || "$branch" =~ $fix ]]; then
-    PR_CONTEXT_KIND=delivery
-  elif [[ "$allow_release" == true && "$branch" =~ $release ]]; then
-    PR_CONTEXT_KIND=release
-    PR_TARGET_BRANCH=$(jq -r '.workflow.releaseBranch // .mainBranch // "master"' .saasfoundry.json)
-  else
-    return 1
+cmd_edit_ticket() {
+  local usage="Usage: $0 edit-ticket <ticket-number> [--title <title>] [--body-file <file|->] (at least one option)"
+  if [ "$#" -lt 1 ]; then
+    echo "$usage" >&2
+    exit 1
   fi
-}
-
-# The ticket branch of a checkout that is not on it (#1036). A Claude Code agent started with
-# `isolation: "worktree"` works on `worktree-agent-<id>` and pushes `HEAD:feature/<N>-…`: the host
-# owns the local branch name, and the ticket branch exists only on origin. It is accepted when
-# origin holds it at the commit of the local HEAD, so the work has been pushed in full and the
-# pull request carries exactly what is checked out. Another developer's branch is never accepted.
-#   --head <branch>  names the branch (feature, fix or, where allowed, release convention)
-#   no --head        looks for the one delivery branch of the ticket that origin holds at HEAD
-# Sets CURRENT_BRANCH to the ticket branch and PR_HEAD_REMOTE=true.
-resolve_remote_ticket_branch() {
-  local ticket=$1 allow_release=$2 feature=$3 fix=$4 release=$5 requested=${PR_HEAD_OPTION:-}
-  local local_head short tip matches count host_branch=$CURRENT_BRANCH
-  local_head=$(git rev-parse HEAD 2>/dev/null) || { echo "Error: could not read the local HEAD commit." >&2; return 1; }
-  short=${local_head:0:8}
-  if [[ -n "$requested" ]]; then
-    classify_pr_branch "$requested" "$allow_release" "$feature" "$fix" "$release" || {
-      echo "Error: --head ${requested} does not match ticket #${ticket}'s configured branch naming." >&2
-      return 1
-    }
-    tip=$(remote_branch_tip "$requested") || {
-      echo "Error: could not read origin to check --head ${requested}. Retry once origin is reachable." >&2
-      return 1
-    }
-    if [[ -z "$tip" ]]; then
-      echo "Error: --head ${requested}: origin has no such branch. Push the work first: git push origin HEAD:${requested}" >&2
-      return 1
-    fi
-    if [[ "$tip" != "$local_head" ]]; then
-      echo "Error: --head ${requested}: origin/${requested} is at ${tip:0:8}, not at the local HEAD ${short}. Push the work first: git push origin HEAD:${requested}" >&2
-      return 1
-    fi
-    CURRENT_BRANCH=$requested
-  else
-    matches=$(remote_ticket_branches_at "$local_head" "$feature" "$fix") || {
-      echo "Error: current branch does not match ticket #${ticket}'s configured branch naming, and origin could not be read to look for the pushed branch. Retry once origin is reachable, or name the branch with --head <branch>." >&2
-      return 1
-    }
-    count=$(grep -c . <<<"$matches" || true)
-    if [[ "$count" -eq 0 ]]; then
-      echo "Error: current branch does not match ticket #${ticket}'s configured branch naming, and no branch of origin that matches it is at the local HEAD ${short}. Push the work to the ticket branch (git push origin HEAD:<branch>) or name that branch with --head <branch>." >&2
-      return 1
-    fi
-    if [[ "$count" -gt 1 ]]; then
-      echo "Error: several branches of origin match ticket #${ticket} at the local HEAD ${short}: $(paste -sd ',' - <<<"$matches" | sed 's/,/, /g'). Name the one to use with --head <branch>." >&2
-      return 1
-    fi
-    CURRENT_BRANCH=$matches
-    classify_pr_branch "$CURRENT_BRANCH" false "$feature" "$fix" "$release" || return 1
+  local ticket=$1
+  shift
+  if [[ ! "$ticket" =~ ^[0-9]+$ ]]; then
+    echo "$usage" >&2
+    exit 1
   fi
-  PR_HEAD_REMOTE=true
-  echo -e "${BLUE}→ This checkout is on ${host_branch}: using origin/${CURRENT_BRANCH} as ticket #${ticket}'s branch, it holds the same commit as HEAD (${short}).${NC}"
-}
-
-# ready-pr and draft-pr from a checkout that is not on the ticket branch (#1125). With delegated
-# delivery, the session takes a ticket's draft pull request out of draft from the primary checkout,
-# on the working branch: the ticket branch lives in the agent's worktree, and the local HEAD says
-# nothing about it. The pull request is looked up on GitHub instead: the one open pull request of
-# this repository whose head branch follows the ticket's delivery naming (feature, fix), whatever
-# branch it targets (#1280: a pull request stacked on another ticket's branch is the ticket's own),
-# or the one --head names (release convention allowed) or --pr picks. Several candidates are refused and
-# listed. verify_pr_head_on_origin then checks its head commit against origin, and the local CI
-# gate reads that commit. Another ticket's pull request is accepted only when it resolves this ticket
-# (#1093): one pull request into the delivery branch that delivers several tickets, with one body line
-# per ticket that reads exactly `Resolves #<ticket>` or GitHub's closing reference to it. The ticket's
-# own branch always wins over such a pull request.
-# Sets CURRENT_BRANCH to the PR's head branch, PR_RESOLVED_NUMBER and PR_ORIGIN_RESOLVED=true.
-resolve_ticket_pr_on_origin() {
-  local ticket=$1 allow_release=$2 feature=$3 fix=$4 release=$5 host_branch=$CURRENT_BRANCH
-  local payload number branch resolves found_number="" found_branch="" found_resolves=false head_own=false
-  local -a candidates=() resolving=() resolving_numbers=() resolving_branches=()
-  if [[ -n "${PR_HEAD_OPTION:-}" ]] && classify_pr_branch "$PR_HEAD_OPTION" "$allow_release" "$feature" "$fix" "$release"; then
-    head_own=true
+  local title="" body_file="" has_title=0 has_body=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --title)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        title=$2
+        has_title=1
+        shift 2
+        ;;
+      --body-file)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        body_file=$2
+        has_body=1
+        shift 2
+        ;;
+      *)
+        echo "$usage" >&2
+        exit 1
+        ;;
+    esac
+  done
+  if [ "$has_title" -eq 0 ] && [ "$has_body" -eq 0 ]; then
+    echo "$usage" >&2
+    exit 1
   fi
-  payload=$(gh pr list --state open --limit 200 --json number,headRefName,baseRefName,isCrossRepository,body,closingIssuesReferences 2>/dev/null) || {
-    echo "Error: unable to read open PRs. Retry after restoring GitHub access." >&2; return 1;
+  if [ "$has_title" -eq 1 ] && [ -z "$title" ]; then
+    echo -e "${ERR_RED}Error: the title of #${ticket} cannot be empty${ERR_NC}" >&2
+    exit 1
+  fi
+  local args=(issue edit "$ticket")
+  [ "$has_title" -eq 1 ] && args+=(--title "$title")
+  [ "$has_body" -eq 1 ] && args+=(--body-file "$body_file")
+  gh "${args[@]}" >/dev/null || {
+    echo -e "${ERR_RED}Error: could not edit #${ticket}${ERR_NC}" >&2
+    exit 1
   }
-  echo "$payload" | jq -e 'type == "array"' >/dev/null 2>&1 || {
-    echo "Error: unreadable open PR list; no pull request was changed." >&2; return 1;
-  }
-  while IFS=$'\t' read -r number branch resolves; do
-    [[ -n "$number" && -n "$branch" ]] || continue
-    if [[ -n "${PR_NUMBER_OPTION:-}" ]]; then
-      [[ "$number" == "$PR_NUMBER_OPTION" ]] || continue
-    elif [[ -n "${PR_HEAD_OPTION:-}" ]]; then
-      [[ "$branch" == "$PR_HEAD_OPTION" ]] || continue
-    elif ! [[ "$branch" =~ $feature || "$branch" =~ $fix ]]; then
-      if [[ "$resolves" == true ]]; then
-        resolving+=("#${number} (${branch})")
-        resolving_numbers+=("$number")
-        resolving_branches+=("$branch")
-      fi
-      continue
-    fi
-    candidates+=("#${number} (${branch})")
-    found_number=$number
-    found_branch=$branch
-    found_resolves=$resolves
-  done < <(echo "$payload" | jq -r --arg t "$ticket" --arg base "$DELIVERY_TARGET_BRANCH" '
-    .[] | select(.isCrossRepository == false and (.number | type) == "number" and (.headRefName | type) == "string")
-    | (.baseRefName == $base
-       and ((([(.body // "") | scan("(?im)^\\s*resolves\\s+#([1-9][0-9]*)\\s*$") | .[0]]
-             + [(.closingIssuesReferences // [])[] | .number | select(type == "number") | tostring]) | index($t)) != null)) as $resolves
-    | "\(.number)\t\(.headRefName)\t\($resolves)"')
-  # No pull request of its own: the one that resolves it among other tickets
-  if [[ ${#candidates[@]} -eq 0 && ${#resolving[@]} -gt 0 ]]; then
-    candidates=("${resolving[@]}")
-    found_number=${resolving_numbers[${#resolving_numbers[@]}-1]}
-    found_branch=${resolving_branches[${#resolving_branches[@]}-1]}
-    found_resolves=true
-  fi
-  if [[ ${#candidates[@]} -eq 0 ]]; then
-    if [[ -n "${PR_NUMBER_OPTION:-}" ]]; then
-      echo "Error: --pr ${PR_NUMBER_OPTION}: no open pull request of this repository has that number." >&2
-    elif [[ -n "${PR_HEAD_OPTION:-}" ]]; then
-      echo "Error: --head ${PR_HEAD_OPTION}: no open pull request of this repository has that head branch. Open it first with create-pr ${ticket} --draft." >&2
-    else
-      echo "Error: this checkout is on ${host_branch}, and no open pull request of this repository has a head branch that follows ticket #${ticket}'s configured branch naming. Open it first with create-pr ${ticket} --draft, or name it with --pr <number>." >&2
-    fi
-    return 1
-  fi
-  if [[ ${#candidates[@]} -gt 1 ]]; then
-    local list
-    list=$(printf '%s\n' "${candidates[@]}" | paste -sd ',' - | sed 's/,/, /g')
-    echo "Error: several open pull requests match ticket #${ticket}: ${list}. Name the one to use with --pr <number>." >&2
-    return 1
-  fi
-  local via_resolves=false
-  if [[ -n "${PR_NUMBER_OPTION:-}" ]]; then
-    if ! classify_pr_branch "$found_branch" "$allow_release" "$feature" "$fix" "$release"; then
-      [[ "$found_resolves" == true ]] || {
-        echo "Error: --pr ${PR_NUMBER_OPTION}: its head branch ${found_branch} does not match ticket #${ticket}'s configured branch naming, and its body has no line that reads exactly 'Resolves #${ticket}'." >&2
-        return 1
-      }
-      via_resolves=true
-    fi
-  elif [[ -n "${PR_HEAD_OPTION:-}" ]]; then
-    if [[ "$head_own" != true ]]; then
-      [[ "$found_resolves" == true ]] || {
-        echo "Error: --head ${PR_HEAD_OPTION} does not match ticket #${ticket}'s configured branch naming, and its pull request #${found_number} does not resolve #${ticket}." >&2
-        return 1
-      }
-      via_resolves=true
-    fi
-  elif ! classify_pr_branch "$found_branch" false "$feature" "$fix" "$release"; then
-    [[ "$found_resolves" == true ]] || return 1
-    via_resolves=true
-  fi
-  # A pull request of another ticket branch that resolves this one is an ordinary delivery PR
-  [[ "$via_resolves" == true ]] && PR_CONTEXT_KIND=delivery PR_TARGET_BRANCH=$DELIVERY_TARGET_BRANCH
-  CURRENT_BRANCH=$found_branch
-  PR_RESOLVED_NUMBER=$found_number
-  PR_ORIGIN_RESOLVED=true
-  if [[ "$via_resolves" == true ]]; then
-    echo -e "${BLUE}→ This checkout is on ${host_branch}: using origin/${CURRENT_BRANCH}, the head of open pull request #${found_number}, which resolves ticket #${ticket}.${NC}"
-  else
-    echo -e "${BLUE}→ This checkout is on ${host_branch}: using origin/${CURRENT_BRANCH}, the head of ticket #${ticket}'s open pull request #${found_number}.${NC}"
-  fi
+  local what=""
+  [ "$has_title" -eq 1 ] && what="title"
+  [ "$has_body" -eq 1 ] && what="${what:+${what} and }body"
+  echo -e "${GREEN}✓ ${what} of #${ticket} rewritten${NC}"
 }
 
-# Resolve only the ticket's own branch. Never promote another developer's PR.
-# The current branch when it follows the ticket's naming; otherwise, for create-pr, the branch
-# pushed from this checkout (resolve_remote_ticket_branch), named by --head (PR_HEAD_OPTION) or
-# found on origin at HEAD; for ready-pr and draft-pr (mode `origin`), the ticket's open pull
-# request found on GitHub (resolve_ticket_pr_on_origin), which --pr may name.
-pr_branch_context() {
-  local ticket=$1 allow_release=${2:-false} mode=${3:-local}
-  PR_ORIGIN_RESOLVED=false
-  PR_RESOLVED_NUMBER=""
-  [[ "$ticket" =~ ^[1-9][0-9]*$ ]] || { echo "Error: ticket must be a positive issue number." >&2; return 1; }
-  load_config
-  CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD) || return 1
-  PR_HEAD_REMOTE=false
-  local feature fix release branch_patterns
-  branch_patterns=$(jq -ce --arg ticket "$ticket" '
-    def literal:
-      explode | map(. as $c | if [92,46,94,36,124,63,42,43,40,41,91,93,123,125] | index($c)
-        then [92,$c] else [$c] end) | flatten | implode;
-    def delivery_pattern($ticket):
-      if type != "string" then error("delivery branch pattern must be a string")
-      elif ([scan("\\{(?:N|ticket|number|issue-number)\\}")] | length) != 1
-        then error("delivery branch pattern requires exactly one ticket placeholder")
-      elif ([scan("\\{(?:description|name)\\}")] | length) > 1
-        then error("delivery branch pattern allows at most one description placeholder")
-      else
-        gsub("\\{(?:N|ticket|number|issue-number)\\}"; $ticket)
-        | gsub("\\{(?:description|name)\\}"; "\u0000")
-        | split("\u0000") | map(literal) | join(".+") | "^" + . + "$"
-      end;
-    def release_pattern:
-      if type != "string" then error("release branch pattern must be a string")
-      elif (split("{version}") | length) != 2
-        then error("release branch pattern requires exactly one {version}")
-      else split("{version}") | map(literal) | join(".+") | "^" + . + "$"
-      end;
-    [(.workflow.branchNaming.feature // "feature/{N}-{description}" | delivery_pattern($ticket)),
-     (.workflow.branchNaming.fix // "fix/{N}-{description}" | delivery_pattern($ticket)),
-     (.workflow.branchNaming.release // "rc-{version}" | release_pattern)]
-    | if length == 3 and all(.[]; type == "string") then .
-      else error("incomplete branch naming contract") end
-  ' .saasfoundry.json) || {
-    echo "Error: invalid workflow.branchNaming contract: feature/fix require exactly one ticket placeholder and at most one description placeholder; release requires exactly one {version}." >&2
-    return 1
-  }
-  feature=$(jq -r '.[0]' <<< "$branch_patterns")
-  fix=$(jq -r '.[1]' <<< "$branch_patterns")
-  release=$(jq -r '.[2]' <<< "$branch_patterns")
-  PR_TICKET=$ticket
-  PR_CONTEXT_KIND=""
-  PR_TARGET_BRANCH=$DELIVERY_TARGET_BRANCH
-  if [[ "$mode" == origin ]]; then
-    # On the ticket branch itself, with nothing named: the checkout is the work, checked as before
-    if [[ -z "${PR_NUMBER_OPTION:-}" && ( -z "${PR_HEAD_OPTION:-}" || "$PR_HEAD_OPTION" == "$CURRENT_BRANCH" ) ]] \
-        && classify_pr_branch "$CURRENT_BRANCH" "$allow_release" "$feature" "$fix" "$release"; then
-      return 0
-    fi
-    resolve_ticket_pr_on_origin "$ticket" "$allow_release" "$feature" "$fix" "$release" || return 1
-    return 0
-  fi
-  if [[ -z "${PR_HEAD_OPTION:-}" || "$PR_HEAD_OPTION" == "$CURRENT_BRANCH" ]]; then
-    if ! classify_pr_branch "$CURRENT_BRANCH" "$allow_release" "$feature" "$fix" "$release"; then
-      if [[ -n "${PR_HEAD_OPTION:-}" ]]; then
-        echo "Error: --head ${PR_HEAD_OPTION} does not match ticket #${ticket}'s configured branch naming." >&2
-        return 1
-      fi
-      # Not on a ticket branch: a checkout that pushed to one is accepted, a stranger's branch is not
-      resolve_remote_ticket_branch "$ticket" "$allow_release" "$feature" "$fix" "$release" || return 1
-    fi
-  else
-    resolve_remote_ticket_branch "$ticket" "$allow_release" "$feature" "$fix" "$release" || return 1
-  fi
-}
-
-# Empty JSON array is a known absence; failed/malformed/ambiguous reads are errors.
-read_branch_pr() {
-  local payload
-  payload=$(gh pr list --head "$CURRENT_BRANCH" --state open --limit 100 --json number,url,title,headRefName,headRefOid,isDraft,baseRefName,isCrossRepository,body,closingIssuesReferences 2>/dev/null) || {
-    echo "Error: unable to read open PRs. Retry after restoring GitHub access." >&2; return 1;
-  }
-  BRANCH_PRS=$(echo "$payload" | jq -ce --arg branch "$CURRENT_BRANCH" '
-    if type != "array" then error("Expected PR array") else
-      [.[] | select(.headRefName == $branch)] end
-    | if length > 1 then error("Ambiguous PRs") else . end
-    | if all(.[]; (.number | type) == "number" and (.url | type) == "string" and (.title | type) == "string"
-        and (.headRefOid | type) == "string" and (.isDraft | type) == "boolean")
-      then . else error("Incomplete PR state") end') || {
-    echo "Error: ambiguous or incomplete PR state for ${CURRENT_BRANCH}." >&2; return 1;
-  }
-  # A release PR targets the release branch and closes exactly the ticket. A delivery PR comes from this
-  # repository and targets the delivery branch or whatever branch it is stacked on, another ticket's or a
-  # work stream's (#1280): the base is not hardcoded, and only the release branch is refused, which a
-  # delivery branch never goes to directly.
-  if ! echo "$BRANCH_PRS" | jq -e \
-      --arg base "$PR_TARGET_BRANCH" --arg ticket "$PR_TICKET" --arg kind "$PR_CONTEXT_KIND" --arg release "$RELEASE_BRANCH" '
-        length == 0
-        or (length == 1
-          and .[0].isCrossRepository == false
-          and (if $kind == "release"
-            then .[0].baseRefName == $base
-              and (.[0].title | test("^\\[#" + $ticket + "\\](?:\\s|$)|^[[:alnum:]_.-]+\\(#" + $ticket + "\\)(?:!)?:"))
-              and [.[] | .body | scan("(?im)^\\s*closes\\s+#([1-9][0-9]*)\\s*$") | .[0]] == [$ticket]
-            else .[0].baseRefName == $base
-              or ((.[0].baseRefName | type) == "string" and (.[0].baseRefName | length) > 0 and .[0].baseRefName != $release)
-            end))
-      ' >/dev/null 2>&1; then
-    if [[ "$PR_CONTEXT_KIND" == release ]]; then
-      echo "Error: release PR must target ${PR_TARGET_BRANCH}, use a [#${PR_TICKET}] or type(#${PR_TICKET}): title, and contain exactly 'Closes #${PR_TICKET}'." >&2
-    else
-      echo "Error: delivery PR must come from this repository and target ${PR_TARGET_BRANCH} or the branch it is stacked on, never the release branch ${RELEASE_BRANCH}." >&2
-    fi
-    return 1
-  fi
-}
-
-verify_pr_head() {
-  local pr_head
-  pr_head=$(echo "$BRANCH_PRS" | jq -r '.[0].headRefOid')
-  LOCAL_HEAD=$(git rev-parse HEAD) || return 1
-  REMOTE_HEAD=$(git ls-remote --heads origin "$CURRENT_BRANCH" 2>/dev/null | cut -f1) || return 1
-  if [[ -z "$REMOTE_HEAD" || "$LOCAL_HEAD" != "$REMOTE_HEAD" || "$pr_head" != "$LOCAL_HEAD" ]]; then
-    echo "Error: PR, local branch and remote head do not match. Push and retry before marking ready." >&2
-    return 1
-  fi
-  PR_HEAD_COMMIT=$LOCAL_HEAD
-}
-
-# ready-pr and draft-pr on a pull request found on GitHub (#1125): this checkout holds another
-# branch, so the local HEAD is not compared. The PR's head commit must be the commit origin holds
-# for its head branch, and that commit is the one the local CI gate checks (PR_HEAD_COMMIT).
-verify_pr_head_on_origin() {
-  local pr_head pr_number
-  pr_head=$(echo "$BRANCH_PRS" | jq -r '.[0].headRefOid')
-  pr_number=$(echo "$BRANCH_PRS" | jq -r '.[0].number')
-  if [[ -n "${PR_RESOLVED_NUMBER:-}" && "$pr_number" != "$PR_RESOLVED_NUMBER" ]]; then
-    echo "Error: the open pull request of ${CURRENT_BRANCH} is #${pr_number}, not #${PR_RESOLVED_NUMBER}. Retry after checking GitHub." >&2
-    return 1
-  fi
-  REMOTE_HEAD=$(remote_branch_tip "$CURRENT_BRANCH") || {
-    echo "Error: could not read origin to check origin/${CURRENT_BRANCH}. Retry once origin is reachable." >&2
-    return 1
-  }
-  if [[ -z "$REMOTE_HEAD" ]]; then
-    echo "Error: origin has no branch ${CURRENT_BRANCH}, the head of pull request #${pr_number}." >&2
-    return 1
-  fi
-  if [[ "$pr_head" != "$REMOTE_HEAD" ]]; then
-    echo "Error: pull request #${pr_number} is at ${pr_head:0:8}, but origin/${CURRENT_BRANCH} is at ${REMOTE_HEAD:0:8}. Retry once GitHub has the last push." >&2
-    return 1
-  fi
-  PR_HEAD_COMMIT=$pr_head
-}
-
-# The project's local CI gate (#918, #1104). A project that verifies pull requests locally has
-# its local CI publish commit statuses, and a pull request opened for review, marked ready or
-# moved to Human Testing needs every required one green on its exact head commit. An agent once
-# ran a narrower check, judged a one-file diff did not need more, and opened a PR that waited
-# forever for statuses nobody would publish. No diff is too small. A draft is allowed — it is
-# opened early and waits for them. `--skip-local-ci "<reason>"` is the explicit escape hatch,
-# recorded on the pull request.
+# ───────────────────────────────────────────────────────────────────────────
+# Commands: find-tickets, close-duplicate — the capability "find-or-create" (#1523)
+#   find-tickets ((--contains <text> | --type <issue type>) [--since <ISO-8601 UTC>] [--state open|closed|all] | --ticket <n> [--with-edits])
+#   close-duplicate <ticket> --of <ticket> [--comment <text>]
+# `--type` lists the tickets of an issue type, one call for 100 of them: what `workflow-cli.sh spike search` reads one by one (#1531).
+# `sf security ticket` files one ticket per shared blocker: it looks for the ticket that already lists an advisory
+# (a marker line in its body) before it creates one, and closes the one it created if a concurrent run created an
+# earlier one. Both read the list of issues itself (the open ones by cursor, the others by page of the REST list, newest first, never the search index, which
+# lags behind a creation by seconds and would let two runs each see nothing).
 #
-# Which statuses are required comes from one place, resolve_local_ci_required, in this order:
-#   manifest  workflow.localCi.requiredStatuses (a list; an empty list is a deliberate "no local CI")
-#   molten    the jobs of .molten/project.json, published as `local-<job>` ("ci.statuses": "github")
-#   agent     neither: the status `AI testing / Local CI` the agent publishes with
-#             `workflow-cli.sh ai-status <ticket> "Local CI" success` after the project's suite ran
-# The gate never passes silently for a project that declares nothing: it asks for the agent status.
-LOCAL_CI_SKIP_REASON=""
-LOCAL_CI_SKIPPED=false
-LOCAL_CI_REQUIRED=""
-LOCAL_CI_SOURCE=""
-LOCAL_CI_MOLTEN_NOTE=""
-LOCAL_CI_AGENT_CONTEXT="AI testing / Local CI"
-MOLTEN_PROJECT_FILE=".molten/project.json"
+# Nothing of an issue is ever passed to a command as an argument: an argument is at most 128 KiB on Linux, and an
+# issue body is at most 64 KiB, written by anyone. A page of issues goes to jq on its standard input, and the pages
+# are kept in a file of the run, which jq reads. The tickets of an author the repository does not believe (not an
+# owner, a member or a collaborator, and not the account the command runs as) are dropped as each page is read, before
+# any bound applies: they are counted and listed by number and author, never carried, so that a few hundred issues
+# written by strangers cannot hide the ticket that is looked for, nor stop the command.
+# ───────────────────────────────────────────────────────────────────────────
 
-# The CI jobs `.molten/project.json` declares, one name per line: the entries of `ci.jobs` that carry
-# a non-blank name, the reading of src/molten-pipeline.ts (a pipeline with no job is no pipeline, #1155).
-molten_job_names() {
-  jq -r '(.ci // {}) as $ci
-    | if ($ci | type) == "object" and ($ci.jobs | type) == "array"
-      then $ci.jobs[] | select(type == "object" and (.name | type) == "string" and (.name | gsub("\\s"; "") | length) > 0) | .name
-      else empty end' "$MOLTEN_PROJECT_FILE"
+# A login as the contract reads it: what GitHub allows, plus the suffix of an app. Anything else is no login (null).
+FIND_TICKETS_LOGIN_JQ='def login: if (type == "string") and test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\\[bot\\])?$") then . else null end;'
+
+# One ticket as the contract reads it (the permission of its author is added once the authors are known).
+FIND_TICKETS_FIELDS_JQ='{ number: .number,
+        state: ((.state // "") | ascii_downcase),
+        stateReason: (if ((.state_reason // "") == "") then null else (.state_reason | ascii_downcase) end),
+        title: (.title // ""),
+        body: (.body // ""),
+        authorAssociation: (if ((.author_association // "") == "") then null else .author_association end),
+        author: ((.user.login // null) | login),
+        authorPermission: null,
+        createdAt: .created_at,
+        updatedAt: .updated_at }'
+
+# The tickets of a repository as the contract reads them, one JSON object per ticket, never a pull request.
+FIND_TICKETS_JQ="${FIND_TICKETS_LOGIN_JQ}"'[ .[] | select((has("pull_request") | not)) | '"${FIND_TICKETS_FIELDS_JQ}"' ]'
+
+# One page of a search: the tickets whose body holds the needle, split into the ones to keep (a believed author, or the
+# account the command runs as, whose ticket is kept whole so that a run can tell its own tickets are not believed) and
+# the ones dropped (only their number and their author). With a type, the tickets of that type, all kept: only an account that can
+# triage gives a type. It is compared here too, since a forge that does not know the filter lists every ticket.
+FIND_TICKETS_PAGE_JQ="${FIND_TICKETS_LOGIN_JQ}"'
+  def believed: ((.author_association // "") | ascii_upcase) as $a
+    | ($type != "" or $a == "OWNER" or $a == "MEMBER" or $a == "COLLABORATOR" or ($viewer != "" and ((.user.login // "") == $viewer)));
+  def wanted: if $type == "" then (.body // "") | contains($needle) else ((.type.name // "") | ascii_downcase) == ($type | ascii_downcase) end;
+  if type != "array" then error("no list") else . end
+  | [ .[] | select((has("pull_request") | not)) | select(wanted) ] as $matches
+  | { kept: [ $matches[] | select(believed) | '"${FIND_TICKETS_FIELDS_JQ}"' ],
+      ignored: [ $matches[] | select((believed) | not) | { number: .number, author: ((.user.login // null) | login) } ] }'
+
+# The open issues are read by cursor (GraphQL), never by page number: a page number moves when an issue closes while the pages are read, and a ticket can fall
+# between two pages, though the list says it reached its end. A cursor holds its place, and the issues of GraphQL are never pull requests, which a repository
+# holds by the thousand and which the pages of the REST list count. The nodes are put in the shape of an issue of the REST list, which the jq above reads.
+FIND_TICKETS_OPEN_QUERY='query($owner: String!, $name: String!, $after: String, $since: DateTime) { repository(owner: $owner, name: $name) { issues(states: OPEN, first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}, filterBy: {since: $since}) { pageInfo { hasNextPage endCursor } nodes { number state stateReason title body authorAssociation author { login __typename } createdAt updatedAt } } } }'
+# A GraphQL answer that holds `errors`, or whose list says nothing about a next page, is no answer, even with exit 0: a part of the list would read as all of it.
+FIND_TICKETS_OPEN_JQ='if type != "object" or has("errors") or (.data.repository.issues.pageInfo.hasNextPage | type) != "boolean" then error("not an answer") else . end
+  | [ .data.repository.issues.nodes[] | select(. != null) | {
+    number: .number, state: .state, state_reason: .stateReason, title: .title, body: .body, author_association: .authorAssociation,
+    user: { login: (if (.author // null) == null then null else ((.author.login // "") + (if .author.__typename == "Bot" then "[bot]" else "" end)) end) },
+    created_at: .createdAt, updated_at: .updatedAt } ]'
+# The cursor of the next page, or nothing at the last one. A next page with no usable cursor is an answer that cannot be read, never the end of the list.
+FIND_TICKETS_OPEN_CURSOR_JQ='.data.repository.issues.pageInfo | if .hasNextPage == true then (.endCursor | if (type == "string") and test("^[A-Za-z0-9+/=_-]{1,200}$") then . else error("no cursor") end) else "" end'
+
+# One page of issues holds at most 100; the walk stops after this many pages (4000 issues) and says it did not reach the end.
+FIND_TICKETS_MAX_PAGES=40
+# The answer holds at most this many tickets and this many dropped ones (the others are counted): the contract bounds both.
+FIND_TICKETS_MAX_KEPT=500
+FIND_TICKETS_MAX_IGNORED=50
+# The permission of an author is read for at most this many authors, once each.
+FIND_TICKETS_MAX_AUTHORS=20
+# The folder of the run in progress, removed when the command ends (see the trap in cmd_find_tickets).
+FIND_TICKETS_TMP=""
+# The saves of the body of a ticket the forge recorded, as the contract reads them: the time of each save (`editedAt`) and the whole body it wrote (`diff`).
+# The account is not asked for: the command names none. The first save of a ticket is recorded twice, the second entry holding the body it replaced and the time
+# the ticket was created. A failed call, or an answer that holds none of this, is `null`.
+FIND_TICKETS_EDITS_QUERY='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { userContentEdits(first: 20) { nodes { createdAt editedAt diff } } } } }'
+FIND_TICKETS_EDITS_JQ='(if type != "object" or has("errors") then null else (.data.repository.issue.userContentEdits.nodes // null) end)
+  | if . == null then null else [ .[] | { at: (.editedAt // .createdAt), diff: ((.diff // "") | tostring) } ] end'
+
+# The account the command runs as, or nothing when the forge does not say: a token of a GitHub App has no account.
+find_tickets_viewer() {
+  local login
+  login=$(gh api user 2>/dev/null | jq -r '.login // empty' 2>/dev/null) || login=""
+  if [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$ ]]; then
+    printf '%s' "$login"
+  fi
 }
 
-# Sets LOCAL_CI_REQUIRED (one status context per line), LOCAL_CI_SOURCE (manifest | manifest-none |
-# molten | agent) and, when a Molten pipeline exists that the gate cannot read, LOCAL_CI_MOLTEN_NOTE.
-# Returns 1 with the reason on stderr when a declaration cannot be read: a broken file never
-# silently weakens the gate.
-resolve_local_ci_required() {
-  local kind jobs err
-  LOCAL_CI_REQUIRED=""
-  LOCAL_CI_SOURCE=""
-  LOCAL_CI_MOLTEN_NOTE=""
-  kind=$(jq -r '.workflow.localCi.requiredStatuses
-    | if . == null then "absent"
-      elif type == "array" and all(.[]; type == "string" and length > 0) then "list"
-      else "invalid" end' .saasfoundry.json 2>/dev/null) || {
-    echo -e "${ERR_RED}✗ Could not read workflow.localCi.requiredStatuses from .saasfoundry.json.${ERR_NC}" >&2
-    return 1
-  }
-  case "$kind" in
-    list)
-      LOCAL_CI_REQUIRED=$(jq -r '.workflow.localCi.requiredStatuses[]' .saasfoundry.json)
-      if [[ -n "$LOCAL_CI_REQUIRED" ]]; then LOCAL_CI_SOURCE=manifest; else LOCAL_CI_SOURCE=manifest-none; fi
-      return 0
-      ;;
-    invalid)
-      echo -e "${ERR_RED}✗ workflow.localCi.requiredStatuses in .saasfoundry.json must be a list of commit status contexts (strings).${ERR_NC}" >&2
-      echo "  Record it with: sf workflow set-local-ci <context...>   (or --from-molten, --none, --clear)" >&2
-      return 1
-      ;;
-  esac
-  if [[ -f "$MOLTEN_PROJECT_FILE" ]]; then
-    err=$(jq -e 'type == "object"' "$MOLTEN_PROJECT_FILE" 2>&1 >/dev/null) || {
-      echo -e "${ERR_RED}✗ Could not read ${MOLTEN_PROJECT_FILE}: ${err:-it is not a JSON object}${ERR_NC}" >&2
-      echo "  Fix the file, or record the required statuses with: sf workflow set-local-ci <context...>" >&2
-      return 1
-    }
-    jobs=$(molten_job_names) || {
-      echo -e "${ERR_RED}✗ Could not read the CI jobs of ${MOLTEN_PROJECT_FILE}.${ERR_NC}" >&2
-      return 1
-    }
-    if [[ -n "$jobs" ]]; then
-      if [[ "$(jq -r '.ci.statuses // ""' "$MOLTEN_PROJECT_FILE")" == github ]]; then
-        LOCAL_CI_REQUIRED=$(printf '%s\n' "$jobs" | sed 's/^/local-/')
-        LOCAL_CI_SOURCE=molten
+# What the repository lets each author do, as a JSON object {login: permission}, read once per author for the first
+# FIND_TICKETS_MAX_AUTHORS authors of the tickets of the file. An association is no proof of write access (a member of an
+# organization, or a collaborator, may only read): the permission is. An owner is not looked up: an owner can write. An
+# author whose permission cannot be read is left out, and the run goes by the association (an owner stands, a member or a
+# collaborator is not enough to write on).
+find_tickets_permissions() {
+  local repo=$1 tickets_file=$2 login permission perms="{}"
+  while IFS= read -r login; do
+    [ -n "$login" ] || continue
+    permission=$(gh api "repos/${repo}/collaborators/${login}/permission" 2>/dev/null | jq -r '.permission // empty' 2>/dev/null) || permission=""
+    if [[ "$permission" =~ ^(admin|maintain|write|triage|read|none)$ ]]; then
+      perms=$(jq -c --arg login "$login" --arg permission "$permission" '. + {($login): $permission}' <<<"$perms")
+    fi
+  done < <(jq -r --argjson max "$FIND_TICKETS_MAX_AUTHORS" '[.tickets[] | select(((.authorAssociation // "") | ascii_upcase) != "OWNER") | .author // empty | select(test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"))] | unique | .[:$max] | .[]' "$tickets_file")
+  printf '%s' "$perms"
+}
+
+# One page of the open issues, as GraphQL answers it: the page after `cursor` (none for the first), updated since `since` when given. Nothing of it is an argument.
+find_tickets_open_page() {
+  local repo=$1 cursor=$2 since=$3
+  local -a args=(graphql -f query="$FIND_TICKETS_OPEN_QUERY" -f owner="${repo%%/*}" -f name="${repo#*/}")
+  if [ -n "$cursor" ]; then args+=(-f after="$cursor"); fi
+  if [ -n "$since" ]; then args+=(-f since="$since"); fi
+  gh api "${args[@]}"
+}
+
+cmd_find_tickets() {
+  local usage="Usage: $0 find-tickets ((--contains <text> | --type <issue type>) [--since <YYYY-MM-DDTHH:MM:SSZ>] [--state open|closed|all] | --ticket <number> [--with-edits])"
+  local needle="" type="" since="" ticket="" has_needle=0 has_type=0 state="" has_state=0 with_edits=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --with-edits)
+        with_edits=1
+        shift
+        ;;
+      --contains)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        needle=$2
+        has_needle=1
+        shift 2
+        ;;
+      --type)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        type=$2
+        has_type=1
+        shift 2
+        ;;
+      --since)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        since=$2
+        shift 2
+        ;;
+      --state)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        state=$2
+        has_state=1
+        shift 2
+        ;;
+      --ticket)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        ticket=$2
+        shift 2
+        ;;
+      *)
+        echo "$usage" >&2
+        exit 1
+        ;;
+    esac
+  done
+  # One of the three says what is looked for
+  if [ "$((has_needle + has_type + (${#ticket} > 0)))" -ne 1 ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  # A name that goes in a URL as it is
+  if [ "$has_type" -eq 1 ] && [[ ! "$type" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  if [ -n "$ticket" ] && { [[ ! "$ticket" =~ ^[1-9][0-9]{0,8}$ ]] || [ -n "$since" ] || [ "$has_state" -eq 1 ]; }; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  # the history of the edits is the history of one ticket
+  if [ "$with_edits" -eq 1 ] && [ -z "$ticket" ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  if [ "$has_state" -eq 1 ] && [[ ! "$state" =~ ^(open|closed|all)$ ]]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  [ -n "$state" ] || state=all
+  if [ "$has_needle" -eq 1 ] && { [ -z "$needle" ] || [ "${#needle}" -gt 200 ]; }; then
+    echo -e "${ERR_RED}Error: --contains needs a text of 1 to 200 characters${ERR_NC}" >&2
+    exit 1
+  fi
+  if [ -n "$since" ] && [[ ! "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    echo -e "${ERR_RED}Error: --since needs a UTC time as YYYY-MM-DDTHH:MM:SSZ${ERR_NC}" >&2
+    exit 1
+  fi
+
+  local repo
+  repo=$(get_repo_owner_name)
+  if [ -z "$repo" ]; then
+    echo -e "${ERR_RED}Error: could not resolve the repository (gh repo view failed)${ERR_NC}" >&2
+    exit 1
+  fi
+
+  # The pages of the run, and its answer, live in a folder of their own that goes with the command. The folder is removed by a
+  # trap that reads it when it runs, from a global variable and inside single quotes: a path with a quote in it (a TMPDIR the
+  # user chose) must not end the string of the trap, nor run anything.
+  local tmp
+  tmp=$(mktemp -d)
+  FIND_TICKETS_TMP=$tmp
+  trap 'rm -rf "$FIND_TICKETS_TMP"' EXIT
+
+  if [ -n "$ticket" ]; then
+    # One ticket, read fresh. A pull request is no ticket and a missing number is no ticket: both answer an empty list.
+    # It is the ticket the caller asked for, so its author is not judged here: the answer says who it is (association and permission).
+    local one one_err
+    one_err="${tmp}/read.err"
+    if ! one=$(gh api "repos/${repo}/issues/${ticket}" 2>"$one_err"); then
+      if grep -q "HTTP 404" "$one_err"; then
+        echo '{"complete":true,"viewer":null,"ignoredTotal":0,"ignored":[],"tickets":[]}'
         return 0
       fi
-      LOCAL_CI_MOLTEN_NOTE="${MOLTEN_PROJECT_FILE} declares a pipeline but not \"ci\": { \"statuses\": \"github\" }, so its verdicts are not published as commit statuses the gate can read. Adding it would make the gate require local-<job> instead."
+      echo -e "${ERR_RED}Error: could not read #${ticket}${ERR_NC}" >&2
+      exit 1
     fi
-  fi
-  LOCAL_CI_REQUIRED=$LOCAL_CI_AGENT_CONTEXT
-  LOCAL_CI_SOURCE=agent
-}
-
-# Where the required statuses come from, for the refusal and the success line.
-local_ci_source_label() {
-  local count
-  count=$(grep -c . <<<"$LOCAL_CI_REQUIRED" || true)
-  case "$LOCAL_CI_SOURCE" in
-    manifest) echo "${count} status(es) of workflow.localCi.requiredStatuses (.saasfoundry.json)" ;;
-    molten) echo "${count} job(s) of ${MOLTEN_PROJECT_FILE} (local-<job>; workflow.localCi.requiredStatuses is not set)" ;;
-    agent) echo "${LOCAL_CI_AGENT_CONTEXT} (no workflow.localCi.requiredStatuses and no Molten pipeline publishing to GitHub)" ;;
-  esac
-}
-
-# The suite the project declares in package.json, for the agent source's refusal.
-local_ci_declared_suite() {
-  local suite=""
-  if [[ -f package.json ]]; then
-    if jq -e '.scripts.test // empty' package.json >/dev/null 2>&1; then suite="npm test"; fi
-    if jq -e '.scripts["test:pre-push"] // empty' package.json >/dev/null 2>&1; then
-      suite="${suite:+${suite} and }npm run test:pre-push"
-    fi
-  fi
-  printf '%s' "${suite:-the build and test suite the project declares}"
-}
-
-# What to do about a gate that is not green: the command that produces the statuses.
-print_local_ci_remedy() {
-  local ticket=$1 branch=$2 pr=$3
-  case "$LOCAL_CI_SOURCE" in
-    molten)
-      echo "  Run: molten ci run ${branch:-<branch>}   (or \`molten ci run\` in the worktree that holds it), then retry." >&2
-      ;;
-    manifest)
-      if [[ -f "$MOLTEN_PROJECT_FILE" ]] && [[ -n "$(molten_job_names 2>/dev/null)" ]]; then
-        echo "  Run: molten ci run ${branch:-<branch>}   (or \`molten ci run\` in the worktree that holds it), then retry." >&2
-      else
-        echo "  Run the project's local CI on this exact commit so that it publishes these statuses, then retry." >&2
-      fi
-      ;;
-    agent)
-      echo "  Run $(local_ci_declared_suite) on this exact commit, then publish the verdict and retry:" >&2
-      echo "    workflow-cli.sh ai-status ${ticket:-<ticket>} \"Local CI\" success \"<command, commit, result>\"" >&2
-      [[ -z "$pr" ]] && echo "  A pull request must exist to carry that status: open it first with workflow-cli.sh create-pr ${ticket:-<ticket>} --draft." >&2
-      [[ -n "$LOCAL_CI_MOLTEN_NOTE" ]] && echo "  Note: ${LOCAL_CI_MOLTEN_NOTE}" >&2
-      echo "  A project with no local CI records that with: sf workflow set-local-ci --none" >&2
-      ;;
-  esac
-  developer_hatch_line "Local CI guard"
-}
-
-# local_ci_gate <head-sha> [<ticket> <branch> [<pr-number>]]: 0 when the gate is green, skipped or
-# not applicable, 1 when it refuses. Sets LOCAL_CI_SKIPPED when --skip-local-ci bypassed a real gate.
-local_ci_gate() {
-  local head=$1 ticket=${2:-} branch=${3:-} pr=${4:-} statuses name state
-  local -a failing=()
-  LOCAL_CI_SKIPPED=false
-  resolve_local_ci_required || return 1
-  if [[ "$LOCAL_CI_SOURCE" == manifest-none ]]; then
-    echo -e "${ERR_YELLOW}⚠ Local CI gate: workflow.localCi.requiredStatuses is an empty list, so this project declares no local CI and nothing is checked.${ERR_NC}" >&2
-    return 0
-  fi
-  if [[ -n "$LOCAL_CI_SKIP_REASON" ]]; then
-    echo -e "${ERR_YELLOW}⚠ Local CI gate skipped: ${LOCAL_CI_SKIP_REASON}${ERR_NC}" >&2
-    LOCAL_CI_SKIPPED=true
-    return 0
-  fi
-  statuses=$(gh api "repos/$(get_repo_owner_name)/commits/${head}/status?per_page=100" --jq '[.statuses[] | {context, state}]' 2>/dev/null) || {
-    echo -e "${ERR_RED}✗ Could not read the commit statuses of ${head:0:8}, so the local CI gate cannot be checked.${ERR_NC}" >&2
-    return 1
-  }
-  while IFS= read -r name; do
-    [[ -z "$name" ]] && continue
-    state=$(echo "$statuses" | jq -r --arg c "$name" 'map(select(.context == $c))[0].state // "missing"')
-    [[ "$state" == success ]] || failing+=("${name}: ${state}")
-  done <<<"$LOCAL_CI_REQUIRED"
-  if [[ ${#failing[@]} -gt 0 ]]; then
-    local where=""
-    [[ -n "$branch" ]] && where=" (${branch}"
-    [[ -n "$where" && -n "$pr" ]] && where+=", PR #${pr}"
-    [[ -n "$where" ]] && where+=")"
-    echo -e "${ERR_RED}✗ The project's local CI is not green on ${head:0:8}${where}:${ERR_NC}" >&2
-    printf '    %s\n' "${failing[@]}" >&2
-    echo "  Required statuses: $(local_ci_source_label)." >&2
-    print_local_ci_remedy "$ticket" "$branch" "$pr"
-    return 1
-  fi
-  echo -e "${GREEN}✓ Local CI green on ${head:0:8}: $(local_ci_source_label)${NC}"
-}
-
-# `--skip-local-ci "<reason>"`, `--head <branch>` (#1036), `--pr <number>` (#1125, ready-pr and
-# draft-pr only) and the remaining positional arguments, for create-pr, ready-pr and draft-pr.
-parse_local_ci_args() {
-  PR_ARGS=()
-  PR_HEAD_OPTION=""
-  PR_NUMBER_OPTION=""
-  while [[ "$#" -gt 0 ]]; do
-    if [[ "$1" == "--pr" ]]; then
-      [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || { echo "Error: --pr requires the number of the ticket's open pull request" >&2; return 1; }
-      [[ -z "$PR_NUMBER_OPTION" ]] || { echo "Error: --pr can be given only once" >&2; return 1; }
-      PR_NUMBER_OPTION=$2
-      shift 2
-    elif [[ "$1" == "--skip-local-ci" ]]; then
-      [[ -n "${2:-}" && "${2:-}" != --* ]] || { echo "Error: --skip-local-ci requires a reason" >&2; return 1; }
-      LOCAL_CI_SKIP_REASON=$2
-      shift 2
-    elif [[ "$1" == "--head" ]]; then
-      [[ -n "${2:-}" && "${2:-}" != --* ]] || { echo "Error: --head requires the name of the ticket branch pushed to origin" >&2; return 1; }
-      [[ -z "$PR_HEAD_OPTION" ]] || { echo "Error: --head can be given only once" >&2; return 1; }
-      PR_HEAD_OPTION=$2
-      shift 2
+    printf '[%s]' "$one" | jq -c "{complete: true, viewer: null, ignoredTotal: 0, ignored: [], tickets: (${FIND_TICKETS_JQ})}" >"${tmp}/answer.json" || {
+      echo -e "${ERR_RED}Error: invalid issue response for #${ticket}${ERR_NC}" >&2
+      exit 1
+    }
+    find_tickets_emit "$repo" "${tmp}/answer.json" >"${tmp}/emitted.json" || exit 1
+    if [ "$with_edits" -eq 1 ]; then
+      # What the forge recorded of the saves of the body, read after the ticket (and after the permission of its author): it is asked for
+      # after a write, to find out whether someone else saved in the window between the read and the write. A forge that does not answer
+      # gives `null`, and the caller says so. Nothing of it is an argument: it is a file.
+      local edits_file="${tmp}/edits.json"
+      gh api graphql -f query="$FIND_TICKETS_EDITS_QUERY" -f owner="${repo%%/*}" -f name="${repo#*/}" -F number="$ticket" 2>/dev/null | jq -c "$FIND_TICKETS_EDITS_JQ" >"$edits_file" 2>/dev/null || true
+      [ -s "$edits_file" ] || printf 'null' >"$edits_file"
+      jq -c --slurpfile edits "$edits_file" '.tickets |= map(.edits = $edits[0])' "${tmp}/emitted.json" || exit 1
     else
-      PR_ARGS+=("$1")
-      shift
+      cat "${tmp}/emitted.json"
+    fi
+    return 0
+  fi
+
+  local viewer
+  viewer=$(find_tickets_viewer)
+  local query="state=${state}&sort=created&direction=desc&per_page=100"
+  [ -n "$since" ] && query="${query}&since=${since}"
+  # GitHub refuses a type the organisation does not have: a failed list, not an empty one
+  [ -n "$type" ] && query="${query}&type=${type}"
+  local page=1 complete=false kept_total=0 page_json count page_out page_kept cursor="" more=0
+  : >"${tmp}/pages.ndjson"
+  while [ "$page" -le "$FIND_TICKETS_MAX_PAGES" ]; do
+    if [ "$state" = open ] && [ -z "$type" ]; then
+      # the open issues, by cursor: a page is a file, which jq reads
+      find_tickets_open_page "$repo" "$cursor" "$since" >"${tmp}/open-page.json" || {
+        echo -e "${ERR_RED}Error: could not list the issues of ${repo} (page ${page})${ERR_NC}" >&2
+        exit 1
+      }
+      if page_json=$(jq -c "$FIND_TICKETS_OPEN_JQ" "${tmp}/open-page.json" 2>/dev/null) && cursor=$(jq -r "$FIND_TICKETS_OPEN_CURSOR_JQ" "${tmp}/open-page.json" 2>/dev/null); then
+        more=0
+        [ -z "$cursor" ] || more=1
+      else
+        page_json=""
+      fi
+      count=$(printf '%s' "$page_json" | jq 'length' 2>/dev/null) || count=""
+    else
+      page_json=$(gh api "repos/${repo}/issues?${query}&page=${page}") || {
+        echo -e "${ERR_RED}Error: could not list the issues of ${repo} (page ${page})${ERR_NC}" >&2
+        exit 1
+      }
+      count=$(printf '%s' "$page_json" | jq 'length') || count=""
+      more=0
+      [[ ! "$count" =~ ^[0-9]+$ ]] || [ "$count" -lt 100 ] || more=1
+    fi
+    if [ -z "$page_json" ] || [[ ! "$count" =~ ^[0-9]+$ ]]; then
+      echo -e "${ERR_RED}Error: invalid issue list response (page ${page})${ERR_NC}" >&2
+      exit 1
+    fi
+    # The page goes to jq on its standard input, and what it keeps goes to a file: nothing of an issue is an argument.
+    page_out=$(printf '%s' "$page_json" | jq -c --arg needle "$needle" --arg type "$type" --arg viewer "$viewer" "${FIND_TICKETS_PAGE_JQ}") || {
+      echo -e "${ERR_RED}Error: invalid issue list response (page ${page})${ERR_NC}" >&2
+      exit 1
+    }
+    printf '%s\n' "$page_out" >>"${tmp}/pages.ndjson"
+    page_kept=$(printf '%s' "$page_out" | jq '.kept | length') || page_kept=""
+    if [[ ! "$page_kept" =~ ^[0-9]+$ ]]; then
+      echo -e "${ERR_RED}Error: invalid issue list response (page ${page})${ERR_NC}" >&2
+      exit 1
+    fi
+    kept_total=$((kept_total + page_kept))
+    # More believed tickets than an answer holds: say that the end was not reached, instead of an answer that is not what was asked.
+    [ "$kept_total" -le "$FIND_TICKETS_MAX_KEPT" ] || break
+    if [ "$more" -eq 0 ]; then
+      complete=true
+      break
+    fi
+    page=$((page + 1))
+  done
+  jq -cs --argjson complete "$complete" --arg viewer "$viewer" --argjson max_kept "$FIND_TICKETS_MAX_KEPT" --argjson max_ignored "$FIND_TICKETS_MAX_IGNORED" '
+    { complete: $complete,
+      viewer: (if $viewer == "" then null else $viewer end),
+      ignoredTotal: ([.[].ignored | length] | add // 0),
+      ignored: ([.[].ignored[]] | .[:$max_ignored]),
+      tickets: ([.[].kept[]] | .[:$max_kept]) }' "${tmp}/pages.ndjson" >"${tmp}/answer.json" || {
+    echo -e "${ERR_RED}Error: invalid issue list response${ERR_NC}" >&2
+    exit 1
+  }
+  find_tickets_emit "$repo" "${tmp}/answer.json"
+}
+
+# The answer of find-tickets: the tickets of the file, each with the permission its author has on the repository.
+find_tickets_emit() {
+  local repo=$1 answer=$2 perms
+  perms=$(find_tickets_permissions "$repo" "$answer")
+  jq -c --argjson perms "$perms" '.tickets |= map(.authorPermission = (if .author == null then null else ($perms[.author] // null) end))' "$answer"
+}
+
+cmd_close_duplicate() {
+  local usage="Usage: $0 close-duplicate <ticket> --of <ticket> [--comment <text>]"
+  if [ "$#" -lt 3 ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  local ticket=$1 of="" comment="" has_comment=0
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --of)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        of=$2
+        shift 2
+        ;;
+      --comment)
+        [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 1; }
+        comment=$2
+        has_comment=1
+        shift 2
+        ;;
+      *)
+        echo "$usage" >&2
+        exit 1
+        ;;
+    esac
+  done
+  if [[ ! "$ticket" =~ ^[1-9][0-9]{0,8}$ ]] || [[ ! "$of" =~ ^[1-9][0-9]{0,8}$ ]] || [ "$ticket" = "$of" ]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  if [ "$has_comment" -eq 1 ] && { [ -z "$comment" ] || [ "${#comment}" -gt 2000 ]; }; then
+    echo -e "${ERR_RED}Error: --comment needs a text of 1 to 2000 characters${ERR_NC}" >&2
+    exit 1
+  fi
+  local args=(issue close "$ticket" --duplicate-of "$of")
+  [ "$has_comment" -eq 1 ] && args+=(--comment "$comment")
+  local close_err
+  close_err=$(mktemp)
+  if gh "${args[@]}" >/dev/null 2>"$close_err"; then
+    rm -f "$close_err"
+    echo -e "${GREEN}✓ #${ticket} closed as a duplicate of #${of}${NC}"
+    return 0
+  fi
+  # A gh older than --duplicate-of says so (an unknown flag), and only then does this fall back: a close as "not planned" whose
+  # comment names the earlier ticket, and the answer says which way it closed. Any other failure is a failure. It is one call
+  # of gh, so that the comment is posted once: a comment and a close in two calls would post the comment again each time the
+  # close is refused and the command is run again.
+  if ! grep -qiE 'unknown (shorthand )?flag.*duplicate-of' "$close_err"; then
+    rm -f "$close_err"
+    echo -e "${ERR_RED}Error: could not close #${ticket} as a duplicate of #${of}${ERR_NC}" >&2
+    exit 1
+  fi
+  rm -f "$close_err"
+  gh issue close "$ticket" --reason "not planned" --comment "${comment:-Duplicate of #${of}.}" >/dev/null || {
+    echo -e "${ERR_RED}Error: could not close #${ticket} as a duplicate of #${of} (this gh has no --duplicate-of; the close as not planned was refused)${ERR_NC}" >&2
+    exit 1
+  }
+  echo -e "${GREEN}✓ #${ticket} closed as not planned, a duplicate of #${of} (this gh has no --duplicate-of)${NC}"
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# Command: close-ticket — the capability "close" (#1530)
+#   close-ticket <ticket> --reason <completed|not-planned>
+# Closes the issue with that reason and reads it back; the board is not touched. An issue already closed with that reason is left as it
+# is, so a caller can run it again. One closed with another reason is refused: closing it again would change nothing on GitHub.
+# `workflow-cli.sh decide` sends it, after its own guards.
+# ───────────────────────────────────────────────────────────────────────────
+
+# "<STATE> <reason>" of an issue, the reason as the contract writes it (get-ticket --json): completed, not_planned, … or nothing
+closing_of_issue() {
+  gh issue view "$1" --json state,stateReason 2>/dev/null | jq -er 'if (.state | type) == "string" then "\(.state | ascii_upcase) \((.stateReason // "") | ascii_downcase)" else error("no state") end' 2>/dev/null
+}
+
+cmd_close_ticket() {
+  local usage="Usage: $0 close-ticket <ticket> --reason <completed|not-planned>"
+  if [ "$#" -ne 3 ] || [ "$2" != "--reason" ] || [[ ! "$1" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    echo "$usage" >&2
+    exit 1
+  fi
+  local ticket=$1 want said closing
+  case "$3" in
+    completed) want=completed said="completed" ;;
+    not-planned) want=not_planned said="not planned" ;;
+    *)
+      echo "$usage" >&2
+      exit 1
+      ;;
+  esac
+  closing=$(closing_of_issue "$ticket") || {
+    echo -e "${ERR_RED}Error: could not read the state of #${ticket}. Nothing was closed.${ERR_NC}" >&2
+    exit 1
+  }
+  case "$closing" in
+    "CLOSED ${want}")
+      echo -e "${GREEN}✓ #${ticket} is already closed as ${said}${NC}"
+      return 0
+      ;;
+    CLOSED*)
+      echo -e "${ERR_RED}Error: #${ticket} is already closed, and not as ${said}. Reopen it, then close it again: gh issue reopen ${ticket}${ERR_NC}" >&2
+      exit 1
+      ;;
+  esac
+  gh issue close "$ticket" --reason "$said" >/dev/null || {
+    echo -e "${ERR_RED}Error: could not close #${ticket}${ERR_NC}" >&2
+    exit 1
+  }
+  closing=$(closing_of_issue "$ticket") || closing=""
+  if [ "$closing" != "CLOSED ${want}" ]; then
+    echo -e "${ERR_RED}Error: #${ticket} was closed as ${said}, but does not read so (${closing:-its state could not be read})${ERR_NC}" >&2
+    exit 1
+  fi
+  echo -e "${GREEN}✓ #${ticket} closed as ${said}${NC}"
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# Commands: create-pr, ready-pr, draft-pr, local-ci-gate — forwarding shims (#1513)
+# ───────────────────────────────────────────────────────────────────────────
+
+# The pull request commands are not a board concern: they read git, gh and .saasfoundry.json, and work whatever tool
+# holds the tickets. They moved to the code-host script of the workflow skill, github-pr-cli.sh, which
+# workflow-cli.sh routes to. The four commands stay here, as shims that forward to it unchanged, for one release, so
+# that the permissions, documents and habits that name this script keep working. A delegated worktree is refused
+# before anything is forwarded (the router below), as the script it forwards to refuses it too.
+#
+# The script is looked for next to this tool skill (the workflow skill is its sibling), then in the project's own
+# workflow skill; a copy of this tool that runs without it says where it went.
+forward_pull_request_command() {
+  local command=$1 tool_dir candidate script=""
+  shift
+  tool_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+  for candidate in "${tool_dir}/../sf-workflow/github-pr-cli.sh" ".claude/skills/sf-workflow/github-pr-cli.sh"; do
+    if [[ -f "$candidate" ]]; then
+      script=$candidate
+      break
     fi
   done
-}
-
-cmd_create_pr() {
-  parse_local_ci_args "$@" || return 1
-  set -- ${PR_ARGS[@]+"${PR_ARGS[@]}"}
-  if [[ "$#" -lt 1 || "$#" -gt 2 || ( "$#" -eq 2 && "$2" != "--draft" ) ]]; then
-    echo "Usage: $0 create-pr <ticket-number> [--draft] [--head <branch>] [--skip-local-ci \"<reason>\"]" >&2
-    return 1
-  fi
-  if [[ -n "$PR_NUMBER_OPTION" ]]; then
-    echo "Error: --pr applies to ready-pr and draft-pr; create-pr opens the pull request of the ticket branch (--head <branch>)." >&2
-    return 1
-  fi
-  local TICKET_NUMBER=$1
-  local draft_args=() head_args=()
-  [[ "${2:-}" == "--draft" ]] && draft_args=(--draft)
-  pr_branch_context "$TICKET_NUMBER" true || return 1
-  # A checkout on a host-owned branch (`worktree-agent-<id>`) has nothing of that name to push
-  # or to open the pull request from: the ticket branch is already on origin at HEAD (#1036)
-  [[ "$PR_HEAD_REMOTE" == true ]] && head_args=(--head "$CURRENT_BRANCH")
-  ISSUE_TITLE=$(gh issue view "$TICKET_NUMBER" --json title --jq ".title" 2>/dev/null) || return 1
-  [[ -n "$ISSUE_TITLE" ]] || { echo "Error: Could not find issue #${TICKET_NUMBER}" >&2; return 1; }
-
-  # The push is read, and then confirmed.
-  #
-  # `set -e` did abort here, but silently: the last line the operator saw was the pre-push
-  # hook's "All pre-push checks passed. Proceeding with push...", which is printed BEFORE
-  # the push and never corrected by it. Three times in one day that read as success while
-  # no PR existed (#603) — twice after a four-minute hook run.
-  PUSH_STATUS=0
-  if [[ "$PR_HEAD_REMOTE" == true ]]; then
-    : # Nothing to push: origin already holds the ticket branch at HEAD, which is what was resolved
-  else
-    git push -u origin "$CURRENT_BRANCH" || PUSH_STATUS=$?
-  fi
-  if [ "$PUSH_STATUS" -ne 0 ]; then
-    echo -e "${ERR_RED}✗ The push failed (exit ${PUSH_STATUS}), so no pull request was created.${ERR_NC}" >&2
-    echo -e "  Your commits are still here — nothing was lost. Re-run this command once the push works." >&2
+  if [[ -z "$script" ]]; then
+    echo -e "${ERR_RED}Error: ${command} moved to the workflow skill (sf-workflow/github-pr-cli.sh), which is not installed next to this tool skill.${ERR_NC}" >&2
+    echo "  Run: sf update   (it deposits the script), or call workflow-cli.sh ${command}." >&2
     exit 1
   fi
-
-  # Exit 0 is the push's own report; this is the branch's. The whole point of this ticket
-  # is that a step which says it succeeded is not the same as one that did.
-  REMOTE_HEAD=$(git ls-remote --heads origin "$CURRENT_BRANCH" 2>/dev/null | cut -f1)
-  LOCAL_HEAD=$(git rev-parse HEAD 2>/dev/null)
-  if [ "$REMOTE_HEAD" != "$LOCAL_HEAD" ]; then
-    echo -e "${ERR_RED}✗ The push reported success, but origin/${CURRENT_BRANCH} does not carry your commits.${ERR_NC}" >&2
-    echo -e "  remote: ${REMOTE_HEAD:-<branch absent>}" >&2
-    echo -e "  local:  ${LOCAL_HEAD}" >&2
-    echo -e "  No pull request was created. Re-run this command once the branch is on the remote." >&2
-    exit 1
-  fi
-
-  read_branch_pr || return 1
-  if [[ $(echo "$BRANCH_PRS" | jq length) -eq 1 ]]; then
-    verify_pr_head || return 1
-    echo "✓ Pull request already exists; its draft state was preserved."
-    echo "$BRANCH_PRS" | jq -r '.[0].url'
-    return 0
-  fi
-
-  # A PR opened for review needs the local CI verdict; a draft waits for it
-  if [[ ${#draft_args[@]} -eq 0 ]]; then
-    local_ci_gate "$LOCAL_HEAD" "$TICKET_NUMBER" "$CURRENT_BRANCH" || { echo "  No pull request was created." >&2; return 1; }
-  fi
-
-  local PR_CREATE_STATUS=0 PR_OUTPUT PR_URL PR_BODY
-  PR_BODY="Resolves #${TICKET_NUMBER}"
-  [[ "$PR_CONTEXT_KIND" == release ]] && PR_BODY="Closes #${TICKET_NUMBER}"
-  [[ "$LOCAL_CI_SKIPPED" == true ]] && PR_BODY+=$'\n\n'"Local CI gate skipped: ${LOCAL_CI_SKIP_REASON}"
-  PR_OUTPUT=$(gh pr create --title "[#${TICKET_NUMBER}] $ISSUE_TITLE" \
-    --body "$PR_BODY" --base "$PR_TARGET_BRANCH" ${head_args[@]+"${head_args[@]}"} "${draft_args[@]}" 2>&1) || PR_CREATE_STATUS=$?
-  PR_URL=$(echo "$PR_OUTPUT" | grep -oE 'https://[^[:space:]]+/pull/[0-9]+' | head -n 1 || true)
-  if [[ "$PR_CREATE_STATUS" -eq 0 && -n "$PR_URL" ]]; then
-    echo -e "${GREEN}✓ Pull request created${NC}"
-    echo "$PR_URL"
-  else
-    echo -e "${RED}Error creating PR (gh exit ${PR_CREATE_STATUS}):${NC}"
-    echo "$PR_OUTPUT"
-    return 1
-  fi
+  exec /bin/bash "$script" "$command" "$@"
 }
 
-# The ticket's one open pull request and its verified head commit, for ready-pr, draft-pr and
-# local-ci-gate (#1125): from the ticket branch itself, or from any other checkout through the
-# pull request found on GitHub. Sets CURRENT_BRANCH, BRANCH_PRS and PR_HEAD_COMMIT.
-resolve_ticket_pr_with_head() {
-  pr_branch_context "$1" true origin || return 1
-  read_branch_pr || return 1
-  [[ $(echo "$BRANCH_PRS" | jq length) -eq 1 ]] || { echo "Error: no open PR for ticket #$1 on ${CURRENT_BRANCH}." >&2; return 1; }
-  if [[ "$PR_ORIGIN_RESOLVED" == true ]]; then
-    verify_pr_head_on_origin || return 1
-  else
-    verify_pr_head || return 1
-  fi
-}
-
-# local-ci-gate <ticket> [--head <branch> | --pr <number>] [--skip-local-ci "<reason>"] (#1104):
-# the local CI gate of ready-pr, run on its own. It reads the head commit of the ticket's open pull
-# request the way ready-pr does, from the ticket worktree or from the primary checkout, and changes
-# no pull request state. `update-status <ticket> "Human testing"` calls it. Exit 0 when the required
-# statuses are green on that head, or the gate was skipped with a recorded reason; 1 when it refuses.
-cmd_local_ci_gate() {
-  parse_local_ci_args "$@" || return 1
-  set -- ${PR_ARGS[@]+"${PR_ARGS[@]}"}
-  if [[ "$#" -ne 1 ]]; then
-    echo "Usage: $0 local-ci-gate <ticket-number> [--head <branch> | --pr <number>] [--skip-local-ci \"<reason>\"]" >&2
-    return 1
-  fi
-  if [[ -n "$PR_NUMBER_OPTION" && -n "$PR_HEAD_OPTION" ]]; then
-    echo "Error: name the pull request with --pr <number> or its branch with --head <branch>, not both." >&2
-    return 1
-  fi
-  resolve_ticket_pr_with_head "$1" || return 1
-  local pr_number
-  pr_number=$(echo "$BRANCH_PRS" | jq -r '.[0].number')
-  local_ci_gate "$PR_HEAD_COMMIT" "$1" "$CURRENT_BRANCH" "$pr_number" || { echo "  Pull request #${pr_number} has not passed the local CI gate." >&2; return 1; }
-  if [[ "$LOCAL_CI_SKIPPED" == true ]]; then
-    gh pr comment "$pr_number" --body "Local CI gate skipped: ${LOCAL_CI_SKIP_REASON}" >/dev/null || {
-      echo -e "${ERR_YELLOW}⚠ The skip could not be recorded on pull request #${pr_number}; add the comment by hand.${ERR_NC}" >&2
-    }
-  fi
-}
-
-cmd_set_pr_draft() {
-  local desired_draft=$1 action=$2
-  shift 2
-  parse_local_ci_args "$@" || return 1
-  set -- ${PR_ARGS[@]+"${PR_ARGS[@]}"}
-  if [[ "$#" -ne 1 ]]; then
-    echo "Usage: $0 ${action}-pr <ticket-number> [--head <branch> | --pr <number>]$([[ "$action" == ready ]] && echo ' [--skip-local-ci "<reason>"]')" >&2
-    return 1
-  fi
-  if [[ -n "$PR_NUMBER_OPTION" && -n "$PR_HEAD_OPTION" ]]; then
-    echo "Error: name the pull request with --pr <number> or its branch with --head <branch>, not both." >&2
-    return 1
-  fi
-  resolve_ticket_pr_with_head "$1" || return 1
-  local pr_number state_args=()
-  pr_number=$(echo "$BRANCH_PRS" | jq -r '.[0].number')
-  # Marking ready asks for review: the local CI verdict must be on the head first (#918)
-  if [[ "$desired_draft" == false ]]; then
-    local_ci_gate "$PR_HEAD_COMMIT" "$1" "$CURRENT_BRANCH" "$pr_number" || { echo "  Pull request #${pr_number} stays a draft." >&2; return 1; }
-    [[ "$LOCAL_CI_SKIPPED" == true ]] && gh pr comment "$pr_number" --body "Local CI gate skipped: ${LOCAL_CI_SKIP_REASON}" >/dev/null
-  fi
-  [[ "$desired_draft" == true ]] && state_args=(--undo)
-  if [[ $(echo "$BRANCH_PRS" | jq -r '.[0].isDraft') != "$desired_draft" ]]; then
-    gh pr ready "$pr_number" "${state_args[@]}" || { echo "Error: changing PR draft state failed." >&2; return 1; }
-    read_branch_pr || return 1
-    if ! echo "$BRANCH_PRS" | jq -e --argjson n "$pr_number" --argjson draft "$desired_draft" 'length == 1 and .[0].number == $n and .[0].isDraft == $draft' >/dev/null; then
-      echo "Error: PR draft state could not be confirmed. Retry after checking GitHub." >&2
-      return 1
-    fi
-    if [[ "$PR_ORIGIN_RESOLVED" == true ]]; then
-      verify_pr_head_on_origin || return 1
-    else
-      verify_pr_head || return 1
-    fi
-  fi
-  if [[ "$desired_draft" == true ]]; then
-    echo "✓ Pull request #${pr_number} is a draft for Human Testing."
-  else
-    echo "✓ Pull request #${pr_number} is ready for review."
-  fi
-  echo "$BRANCH_PRS" | jq -r '.[0].url'
-}
-
-cmd_ready_pr() { cmd_set_pr_draft false ready "$@"; }
-cmd_draft_pr() { cmd_set_pr_draft true draft "$@"; }
+cmd_create_pr() { forward_pull_request_command create-pr "$@"; }
+cmd_ready_pr() { forward_pull_request_command ready-pr "$@"; }
+cmd_draft_pr() { forward_pull_request_command draft-pr "$@"; }
+cmd_local_ci_gate() { forward_pull_request_command local-ci-gate "$@"; }
 
 # ───────────────────────────────────────────────────────────────────────────
 # Command: list — list items on the project board, optionally filtered by status
@@ -2772,12 +2850,23 @@ _get_org_issue_types() {
   local resp
   resp=$(gh api graphql \
     -f query='query($o:String!){organization(login:$o){issueTypes(first:50){nodes{id name description color isEnabled}}}}' \
-    -F o="$owner" 2>/dev/null)
+    -F o="$owner" 2>/dev/null) || return 1
   local types
-  types=$(echo "$resp" | jq -c '.data.organization.issueTypes.nodes // []')
+  # An answer without the list is a failed read (1), not an organisation without types; nothing is cached then
+  types=$(echo "$resp" | jq -ce '.data.organization.issueTypes.nodes') || return 1
   _TYPES_CACHE_OWNER="$owner"
   _TYPES_CACHE_JSON="$types"
   echo "$types"
+}
+
+# An organisation that cannot be asked is not one without types: nothing is decided, created or deleted from a failed read.
+# Called outside $(), so that the list it read stays cached for the lookups that follow.
+_require_org_issue_types() {
+  local owner=$1 outcome=$2
+  _get_org_issue_types "$owner" >/dev/null && return 0
+  echo -e "${ERR_RED}✗ The issue types of org '${owner}' could not be read, so ${outcome}.${ERR_NC}" >&2
+  echo "  Check the network and 'gh auth status', then run the command again." >&2
+  exit 1
 }
 
 # Reset the per-process cache (called after create/delete mutations).
@@ -2840,6 +2929,7 @@ cmd_ensure_issue_types() {
   fi
 
   local existing_json
+  _require_org_issue_types "$owner" "nothing was created"
   existing_json=$(_get_org_issue_types "$owner")
 
   echo -e "${BLUE}Ensuring issue types on org '${owner}'...${NC}"
@@ -2911,11 +3001,25 @@ cmd_assign_type() {
   fi
   local issue=$1 type_name=$2
 
+  # A spike closes with no review, so an existing ticket becomes one only through the conversion, which checks that it has no code and records
+  # why (#1588). Its marker, and the one of a creation, are set by workflow-cli.sh, on the terms of require_routed_creation.
+  if [ "$(printf '%s' "$type_name" | tr '[:upper:]' '[:lower:]')" = sf-spike ]; then
+    case "${SF_WORKFLOW_ROUTED:-}" in
+      create-ticket | "spike convert") ;;
+      *)
+        echo -e "${ERR_RED}✗ assign-type does not turn #${issue} into a spike: its conversion does, which checks that it has no code and records why. No type was assigned.${ERR_NC}" >&2
+        echo "  On the developer's request, run: ${WORKFLOW_CLI:-workflow-cli.sh} spike convert ${issue} --reason \"<why it is a question>\"" >&2
+        exit 2
+        ;;
+    esac
+  fi
+
   local owner
   owner=$(_get_issue_types_owner)
   [ -z "$owner" ] && exit 1
 
   local type_id
+  _require_org_issue_types "$owner" "no type was assigned to #${issue}"
   type_id=$(_find_type_id "$owner" "$type_name")
   if [ -z "$type_id" ]; then
     echo -e "${ERR_RED}Error: Issue type '${type_name}' not found on org '${owner}'${ERR_NC}" >&2
@@ -2962,6 +3066,7 @@ cmd_delete_issue_type() {
   [ -z "$owner" ] && exit 1
 
   local type_id
+  _require_org_issue_types "$owner" "nothing was deleted"
   type_id=$(_find_type_id "$owner" "$type_name")
   if [ -z "$type_id" ]; then
     echo -e "${YELLOW}Type '${type_name}' not present on org '${owner}' — nothing to delete.${NC}"
@@ -3091,13 +3196,49 @@ ${MILESTONE_VERSION_MARKER} ${version}"
       ;;
 
     list)
-      local state="open"
+      local state="open" as_json=0
       while [ $# -gt 0 ]; do
         case "$1" in
-          --state) state=${2:-open}; shift 2 ;;
+          --state)
+            state=${2-}
+            shift
+            [ $# -gt 0 ] && shift
+            ;;
+          --json) as_json=1; shift ;;
           *) echo -e "${ERR_RED}milestone list: unknown flag $1${ERR_NC}" >&2; exit 1 ;;
         esac
       done
+
+      # The state goes into the URL below, on both outputs: it is checked before either of them.
+      case "$state" in
+        open | closed | all) ;;
+        *)
+          echo -e "${ERR_RED}milestone list: --state must be open, closed or all, got \"${state}\".${ERR_NC}" >&2
+          exit 1
+          ;;
+      esac
+
+      if [ "$as_json" = "1" ]; then
+        # The adapter contract the line resolver reads (#1433): one JSON array on stdout,
+        # [{"id","title","state","dueOn"}], and nothing else there. `id` is opaque (GitHub's
+        # number as a string: another adapter puts its own), `dueOn` is the UTC date
+        # YYYY-MM-DD or null, never the timestamp GitHub stores. Every page is read, so a
+        # repository with more than 100 milestones is not cut short. A failed call exits 1
+        # with no stdout: an empty array would read as "no milestone", which is a different answer.
+        local lines errors
+        errors=$(mktemp)
+        lines=$(gh api "repos/${repo}/milestones?state=${state}&per_page=100" --paginate --jq \
+          '.[] | {id: (.number | tostring), title: .title, state: .state, dueOn: (if .due_on then (.due_on | split("T")[0]) else null end)}' 2>"$errors") || {
+          echo -e "${ERR_RED}milestone list: could not read the milestones of ${repo}.${ERR_NC}" >&2
+          cat "$errors" >&2
+          rm -f "$errors"
+          exit 1
+        }
+        rm -f "$errors"
+        printf '%s\n' "$lines" | jq -s '.'
+        exit $?
+      fi
+
       gh api "repos/${repo}/milestones?state=${state}&per_page=100" --jq \
         '.[] | "\(.title)\t\(.state)\t\(.closed_issues)/\(.open_issues + .closed_issues) closed"' 2>/dev/null
       ;;
@@ -3159,6 +3300,85 @@ Progress:  \(.closed_issues)/\(.open_issues + .closed_issues) closed" +
         exit 1
       fi
       echo -e "${GREEN}✓ #${ticket} → milestone \"${name}\"${NC}"
+      ;;
+
+    # of <ticket> — the title of the milestone the ticket is in (#1434), nothing when it has none. The line a ticket
+    # belongs to is found from it (workflow-cli.sh base-branch). Exit 1 when GitHub does not answer: "no milestone"
+    # and "could not tell" are different answers, and only the first may fall back to the working branch.
+    of)
+      local ticket=${1:-}
+      if ! [[ "$ticket" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Usage: $0 milestone of <ticket>" >&2
+        exit 1
+      fi
+      gh api "repos/${repo}/issues/${ticket}" --jq '.milestone.title // empty' 2>/dev/null || {
+        echo -e "${ERR_RED}milestone of: could not read #${ticket} in ${repo}.${ERR_NC}" >&2
+        exit 1
+      }
+      ;;
+
+    # open-tickets <name> [--json] — the tickets of a milestone that are still open (#1436). The freeze and the release
+    # of a line wait for them (sf workflow line gate), so the answer is exact or there is none: exit 1 with nothing on
+    # stdout for any failure, an unknown milestone and a lagging index included. An empty array would read as "nothing
+    # open", which is a different answer. Only issues are listed: a pull request carrying the milestone is not a ticket.
+    open-tickets)
+      local name=${1:-} as_json=0
+      shift || true
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --json) as_json=1; shift ;;
+          *) echo -e "${ERR_RED}milestone open-tickets: unknown flag $1${ERR_NC}" >&2; exit 1 ;;
+        esac
+      done
+      if [ -z "$name" ] || [[ "$name" == --* ]]; then
+        echo "Usage: $0 milestone open-tickets <name> [--json]" >&2
+        exit 1
+      fi
+
+      local failure titles number counted listed tickets
+      failure=$(mktemp)
+      # every page of the milestones: past the hundredth one a title is not found, which is not "no such milestone"
+      titles=$(gh api "repos/${repo}/milestones?state=all&per_page=100" --paginate --jq '.[] | {number: .number, title: .title}' 2>"$failure") || {
+        echo -e "${ERR_RED}milestone open-tickets: could not read the milestones of ${repo}.${ERR_NC}" >&2
+        cat "$failure" >&2
+        rm -f "$failure"
+        exit 1
+      }
+      number=$(printf '%s\n' "$titles" | jq -r --arg t "$name" 'select(.title == $t) | .number' 2>/dev/null | head -n 1)
+      [ -z "$number" ] && { rm -f "$failure"; milestone_not_found "$repo" "$name"; }
+
+      # The milestone counts its open issues and pull requests at once, and GitHub's issue list lags an assignment by a
+      # few seconds (see scope and readiness): a list shorter than that count is a list that is missing a ticket, and a
+      # gate that read it would pass. It is refused instead, so that a lag can only refuse, never pass.
+      counted=$(gh api "repos/${repo}/milestones/${number}" --jq '.open_issues' 2>"$failure") || {
+        echo -e "${ERR_RED}milestone open-tickets: could not read the milestone \"${name}\" of ${repo}.${ERR_NC}" >&2
+        cat "$failure" >&2
+        rm -f "$failure"
+        exit 1
+      }
+      listed=$(gh api "repos/${repo}/issues?milestone=${number}&state=open&per_page=100" --paginate --jq \
+        '.[] | {ticket: (.number | tostring), title: .title, url: (.html_url // null), parent: (if .parent_issue_url then (.parent_issue_url | split("/") | last) else null end), pullRequest: (.pull_request != null)}' 2>"$failure") || {
+        echo -e "${ERR_RED}milestone open-tickets: could not read the open tickets of \"${name}\" in ${repo}.${ERR_NC}" >&2
+        cat "$failure" >&2
+        rm -f "$failure"
+        exit 1
+      }
+      rm -f "$failure"
+      listed=$(printf '%s\n' "$listed" | jq -s '.' 2>/dev/null) || {
+        echo -e "${ERR_RED}milestone open-tickets: GitHub answered something that is not a list of issues.${ERR_NC}" >&2
+        exit 1
+      }
+      if ! [[ "$counted" =~ ^[0-9]+$ ]] || [ "$(printf '%s' "$listed" | jq 'length')" -lt "$counted" ]; then
+        echo -e "${ERR_RED}milestone open-tickets: GitHub's issue index has not caught up with \"${name}\" (it counts ${counted} open, the list holds $(printf '%s' "$listed" | jq 'length')); run it again in a moment.${ERR_NC}" >&2
+        exit 1
+      fi
+      tickets=$(printf '%s' "$listed" | jq '[.[] | select(.pullRequest | not) | {ticket, title, url, parent}]')
+      if [ "$as_json" = "1" ]; then
+        printf '%s\n' "$tickets"
+        exit 0
+      fi
+      # a title is written by whoever opened the ticket: no control character reaches a terminal through it
+      printf '%s' "$tickets" | jq -r '.[] | "#\(.ticket)\t\(.title | explode | map(if . < 32 or (. >= 127 and . <= 159) then 63 else . end) | implode)"'
       ;;
 
     associate)
@@ -3319,11 +3539,13 @@ ${MILESTONE_FRAMED_MARKER} ${total} tickets" >/dev/null 2>&1 || true
       fi
 
       # Never a refusal. Exit 2 is a prompt for an acknowledgement, and the acknowledged
-      # path always proceeds — a gate that blocks a hotfix behind an unfinished milestone
-      # gets disabled for good, and the tag is a joint call, not a checkbox.
+      # path always proceeds — a report that blocks a hotfix behind an unfinished milestone
+      # gets disabled for good, and the tag is a joint call, not a checkbox. The one thing
+      # that waits for the open tickets is the freeze or release of a line (#1436), and it
+      # reads them itself: an acknowledgement does not pass it.
       if [ -z "$acknowledge" ]; then
         echo -e "${ERR_YELLOW}${open} ticket(s) still open in \"${name}\".${ERR_NC}" >&2
-        echo "This does not block the release. To proceed, say why:" >&2
+        echo "This blocks no ticket; an acknowledgement does not pass the gate of a line (sf workflow line gate). To proceed, say why:" >&2
         echo "  workflow-cli.sh milestone readiness \"${name}\" --acknowledge \"<reason>\"" >&2
         echo "" >&2
         exit 2
@@ -3343,10 +3565,67 @@ ${MILESTONE_ACK_MARKER} released with ${open} open — ${acknowledge}" >/dev/nul
 
     *)
       echo -e "${ERR_RED}Unknown milestone subcommand: ${sub}${ERR_NC}" >&2
-      echo "Expected: create | list | show | scope | assign | associate | readiness" >&2
+      echo "Expected: create | list | show | scope | assign | associate | of | open-tickets | readiness | progress" >&2
       exit 1
       ;;
   esac
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# The adapter contract (#1503)
+# ───────────────────────────────────────────────────────────────────────────
+
+# `capabilities [--json]`: what this adapter implements, declared, so that workflow-cli.sh never has to guess it.
+#
+# An adapter that lacks a command used to answer "Unknown command" with exit 1, which is also the exit code of a failed
+# read, and the guards of workflow-cli.sh let a failed read through: on a tool without `get-labels` they were absent.
+# workflow-cli.sh now asks this command once and refuses, with exit 2, an adapter that does not answer it or whose
+# contract it cannot read, and any command the adapter does not declare, that command alone. See .claude/docs/exit-codes.md.
+#
+#   contract   the version of this declaration; workflow-cli.sh reads one version and refuses another
+#   commands   the core: the commands the guards and rules of workflow-cli.sh read through. One an adapter lacks refuses the
+#              commands whose guards read it, naming it, and nothing else
+#   optional   capabilities, each with the commands it adds; every other command is declared here, and is asked for by the
+#              one place that sends it
+#
+# Local on purpose: no .saasfoundry.json, no gh, no network, so that being offline never reads as "no contract". It
+# always prints JSON (--json is accepted for symmetry with the other reads). A spec keeps `commands` equal to the core of
+# workflow-cli.sh (WF_CORE_COMMANDS) and every command declared here equal to a command of the usage below.
+cmd_capabilities() {
+  local arg
+  for arg in "$@"; do
+    if [ "$arg" != "--json" ]; then
+      echo -e "${ERR_RED}capabilities: unknown argument ${arg}${ERR_NC}" >&2
+      echo "Usage: $0 capabilities [--json]" >&2
+      exit 1
+    fi
+  done
+  cat <<'JSON'
+{
+  "contract": 1,
+  "commands": [
+    "status",
+    "update-status",
+    "get-labels",
+    "get-issue-type",
+    "get-parent",
+    "list-incomplete-children"
+  ],
+  "optional": {
+    "ticket": ["create-ticket", "create-subtask", "create-epic", "add-to-project", "get-ticket", "edit-ticket", "comment", "list"],
+    "complexity": ["set-complexity", "get-complexity"],
+    "hierarchy": ["link-subtask", "unlink-subtask", "list-children"],
+    "srs": ["inspect-srs-tickets"],
+    "milestone": ["milestone"],
+    "ui": ["set-ui", "clear-ui", "record-ui-validation", "get-ui-validation"],
+    "label": ["ensure-label"],
+    "issue-types": ["ensure-issue-types", "assign-type", "delete-issue-type"],
+    "pull-request": ["create-pr", "ready-pr", "draft-pr", "local-ci-gate"],
+    "find-or-create": ["find-tickets", "close-duplicate"],
+    "close": ["close-ticket"]
+  }
+}
+JSON
 }
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -3355,6 +3634,8 @@ ${MILESTONE_ACK_MARKER} released with ${open} open — ${acknowledge}" >/dev/nul
 
 case "$COMMAND" in
   create-pr | ready-pr | local-ci-gate) refuse_in_delegated_worktree "$COMMAND" "$@" ;;
+  # A creation writes the board and nothing else: the rules came first, in workflow-cli.sh (#1543)
+  create-ticket | create-subtask | create-epic) require_routed_creation "$COMMAND" "$@" ;;
 esac
 
 print_usage() {
@@ -3362,10 +3643,17 @@ print_usage() {
   echo ""
   echo "Available commands:"
   echo "  help | --help | -h                       Print this usage"
-  echo "  create-ticket <story|task|issue> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
+  echo "  capabilities [--json]                    The contract this adapter declares: its version, its core commands and the optional"
+  echo "                                           capabilities (what workflow-cli.sh reads once; local, it asks neither gh nor the network)"
+  echo "  The three creation commands below write the board. Run them through workflow-cli.sh, which applies the rules of ticket"
+  echo "  creation (rule 8, what a ticket cannot be, the milestone of a child) first: called here, they are refused (exit 2)."
+  echo "  create-ticket <story|task|issue|spike> <title> [--body-file <f>] [--complexity <c>] [--nature <n>] [--milestone <m>] [--ui]"
+  echo "                [--internal | --drafting <new|update>]"
   echo "                                           Create a top-level ticket on the board in Backlog, typed and labelled"
   echo "  create-subtask <parent> <title> [body] [--type <epic|story|task|issue>] [--milestone <m>] [--ui]"
+  echo "                [--internal | --drafting <new|update>]"
   echo "                                           Create a sub-issue linked to parent (default type: story)"
+  echo "                                           --internal: an internal task; --drafting: a task that drafts the SRS"
   echo "  create-epic <title> [body]               Create a top-level Epic (no parent)"
   echo "  comment <ticket> <body-file|->           Record a note on the ticket"
   echo "  status <ticket>                          Read status from the project board"
@@ -3376,22 +3664,42 @@ print_usage() {
   echo "  set-complexity <ticket> <level>          bug | low | medium | complex"
   echo "  get-complexity <ticket>                  Read current complexity label"
   echo "  get-labels <ticket>                      Print every label name (one per line)"
-  echo "  set-ui <ticket>                          Mark the ticket as a change of the user interface (label ui)"
+  echo "  ensure-label <name> [--description <text>]"
+  echo "                                           Create the label when it is missing; prints created or already"
+  echo "  set-ui <ticket>                         Mark the ticket as a change of the user interface (label ui)"
   echo "  clear-ui <ticket>                        Remove the ui marker"
   echo "  record-ui-validation <ticket> (--mockup <link-or-path> --approved-by <name> | --supplied \"<what>\") [--date <YYYY-MM-DD>]"
   echo "                                           Record the developer's mockup validation on the ticket"
   echo "  get-ui-validation <ticket>               Print the latest validation record as JSON (nothing when there is none)"
   echo "  list-incomplete-children <parent>       Print native children whose board Status is not Done"
+  echo "  list-children <parent>                   Print every native child, whatever its status, as JSON"
   echo "  inspect-srs-tickets <parent> --fr ID=URL...  Inspect open/closed SRS ticket candidates as JSON"
   echo "  link-subtask <parent> <child>           Idempotently attach an existing orphan child"
   echo "  unlink-subtask <parent> <child>         Detach a child from that parent (the issue stays open)"
   echo "  get-parent <child>                      Print the native parent issue as JSON"
-  echo "  get-issue-type <ticket>                 Print the native issue type as JSON"
-  echo "  get-ticket <ticket>                      Print title + body (for scripting)"
-  echo "  create-pr <ticket> [--draft] [--head <branch>]"
+  echo "  get-issue-type <ticket>                 Print the native issue type as JSON (exit 3: the ticket has none)"
+  echo "  get-ticket <ticket> [--json]             Print title + body (for scripting); --json: the issue as one JSON object"
+  echo "                                           (labels, board status, comments with their author association)"
+  echo "  edit-ticket <ticket> [--title <t>] [--body-file <f|->]"
+  echo "                                           Rewrite the title and/or the body of an issue; nothing else of it changes"
+  echo "  find-tickets (--contains <text> | --type <issue type>) [--since <ISO-8601 UTC>] [--state open|closed|all]"
+  echo "  find-tickets --ticket <n> [--with-edits]"
+  echo "                                           The tickets whose body holds the text, as JSON {complete, viewer, tickets[], ignored[], ignoredTotal} (REST, never"
+  echo "                                           a pull request, with the author, association and permission of each; the tickets of an author who cannot"
+  echo "                                           write are only counted); --type gives the tickets of that type, whoever opened them; --ticket reads"
+  echo "                                           one ticket fresh (find-or-create)"
+  echo "  close-duplicate <ticket> --of <ticket> [--comment <text>]"
+  echo "                                           Close a ticket as a duplicate of another, with a comment; a gh without --duplicate-of comments and"
+  echo "                                           closes it as not planned, and says so (find-or-create)"
+  echo "  close-ticket <ticket> --reason <completed|not-planned>"
+  echo "                                           Close a ticket with that reason and read it back; the board is not moved (close)"
+  echo "  The four pull request commands below moved to the workflow skill (sf-workflow/github-pr-cli.sh, #1513): here they only forward to it,"
+  echo "  for one release. Use workflow-cli.sh, which routes to it."
+  echo "  create-pr <ticket> [--draft] [--head <branch>] [--base <branch>]"
   echo "                                           Open PR for the ticket branch (current branch, else the ticket branch pushed at HEAD)"
   echo "                                           --head names the ticket branch pushed to origin when the checkout is on another"
   echo "                                           branch (a worktree agent's host branch); origin must hold it at the local HEAD"
+  echo "                                           --base is the line the PR targets (workflow-cli.sh create-pr passes it); a release PR ignores it"
   echo "  ready-pr <ticket> [--head <branch> | --pr <number>]"
   echo "                                           Mark the ticket PR ready for review"
   echo "  draft-pr <ticket> [--head <branch> | --pr <number>]"
@@ -3401,15 +3709,22 @@ print_usage() {
   echo "  local-ci-gate <ticket> [--head <branch> | --pr <number>] [--skip-local-ci \"<reason>\"]"
   echo "                                           Check the required local CI statuses on the ticket PR head (changes nothing)"
   echo "  list [status]                            List project items (optionally filtered)"
-  echo "  milestone <sub> [args]                   create|list|show|scope|assign|associate|readiness"
+  echo "  milestone <sub> [args]                   create|list|show|scope|assign|associate|of|open-tickets|readiness"
+  echo "  milestone list [--state open|closed|all] [--json]"
+  echo "                                           --json prints [{\"id\",\"title\",\"state\",\"dueOn\"}] (dueOn: UTC YYYY-MM-DD or null)"
+  echo "  milestone of <ticket>                    Print the title of the milestone the ticket is in (nothing when it has none)"
+  echo "  milestone open-tickets <name> [--json]   The open tickets of a milestone, never pull requests (what sf workflow line gate reads)"
+  echo "                                           --json prints [{\"ticket\",\"title\",\"url\",\"parent\"}]; any failure exits 1 with no stdout"
   echo "  cache-clear                              Drop the on-disk schema cache"
   echo "  ensure-issue-types [--dry-run]           Idempotently create missing issue types from .saasfoundry.json"
-  echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue)"
+  echo "  assign-type <issue> <type>               Assign a native GitHub Issue Type (sf-epic|sf-story|sf-task|sf-issue; sf-spike:"
+  echo "                                           workflow-cli.sh spike convert)"
   echo "  delete-issue-type <type>                 Remove an issue type from the org (cleanup)"
 }
 
 case "$COMMAND" in
   help | --help | -h) print_usage ;;
+  capabilities)       cmd_capabilities "$@" ;;
   create-subtask)     cmd_create_subtask "$@" ;;
   create-epic)        cmd_create_epic "$@" ;;
   create-ticket)      cmd_create_ticket "$@" ;;
@@ -3420,17 +3735,23 @@ case "$COMMAND" in
   set-complexity)     cmd_set_complexity "$@" ;;
   get-complexity)     cmd_get_complexity "$@" ;;
   get-labels)         cmd_get_labels "$@" ;;
-  set-ui)             cmd_set_ui "$@" ;;
+  ensure-label)       cmd_ensure_label "$@" ;;
+  set-ui)            cmd_set_ui "$@" ;;
   clear-ui)           cmd_clear_ui "$@" ;;
   record-ui-validation) cmd_record_ui_validation "$@" ;;
   get-ui-validation)  cmd_get_ui_validation "$@" ;;
   list-incomplete-children) cmd_list_incomplete_children "$@" ;;
+  list-children)      cmd_list_children "$@" ;;
   inspect-srs-tickets) cmd_inspect_srs_tickets "$@" ;;
   link-subtask) cmd_link_subtask "$@" ;;
   unlink-subtask) cmd_unlink_subtask "$@" ;;
   get-parent)        cmd_get_parent "$@" ;;
   get-issue-type)     cmd_get_issue_type "$@" ;;
   get-ticket)         cmd_get_ticket "$@" ;;
+  edit-ticket)        cmd_edit_ticket "$@" ;;
+  find-tickets)       cmd_find_tickets "$@" ;;
+  close-duplicate)    cmd_close_duplicate "$@" ;;
+  close-ticket)       cmd_close_ticket "$@" ;;
   create-pr)          cmd_create_pr "$@" ;;
   ready-pr)           cmd_ready_pr "$@" ;;
   draft-pr)           cmd_draft_pr "$@" ;;
@@ -3449,7 +3770,7 @@ case "$COMMAND" in
     ;;
   *)
     echo -e "${RED}Error: Unknown command '${COMMAND}'${NC}"
-    echo "Available: help, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
+    echo "Available: help, capabilities, create-ticket, create-subtask, create-epic, comment, status, update-status, add-to-project, set-complexity, get-complexity, get-labels, ensure-label, set-ui, clear-ui, record-ui-validation, get-ui-validation, list-incomplete-children, list-children, inspect-srs-tickets, link-subtask, unlink-subtask, get-parent, get-issue-type, get-ticket, edit-ticket, find-tickets, close-duplicate, close-ticket, create-pr, ready-pr, draft-pr, local-ci-gate, list, cache-clear, ensure-issue-types, assign-type, delete-issue-type, milestone"
     exit 1
     ;;
 esac

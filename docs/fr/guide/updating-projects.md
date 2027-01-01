@@ -292,6 +292,37 @@ git add -A && git commit -m "chore: sf update $(sf --version)"
 version du modèle qui lui a été proposée : fusionner (ou écarter) le sidecar `.saasfoundry.new` suffit à le résoudre, la prochaine exécution sur les mêmes modèles ne signale rien, et seule une
 évolution ultérieure du modèle de ce fichier provoque un nouveau conflit.
 
+## Suivre les release candidates (le canal `next`)
+
+Avant une release publique, ses release candidates (`X.Y.Z-N`, la première de la 1.6.0 étant `1.6.0-1`) sont publiées sur npm sous le dist-tag `next`, jamais sous `latest`. Passer un projet sur l'une
+d'elles suit le chemin de mise à jour habituel, avec un autre tag :
+
+```bash
+npm install -D saasfoundryai-cli@next    # ou : npm install -g saasfoundryai-cli@next
+sf update --dry-run --json
+sf update --accept-template-updates
+```
+
+`sf update` n'a besoin d'aucune autre modification : il compare la version du manifeste à celle du CLI, et enregistre la version de la candidate quand il s'applique. `sf status` indique ensuite le
+canal que suit le CLI, sur sa ligne `cli` (`cli: 1.6.0-1 (package, next channel)`) et comme `cli.release.channel` avec `--json`. Quand le réseau peut servir (pas sous `--no-network`, donc pas dans le
+rapport de début de session), sa vérification `cliRelease` lit aussi les dist-tags du registre npm public et signale qu'une candidate plus récente est sortie, ou que la release publique de cette
+version l'est. Elle n'installe rien : changer de version est votre décision.
+
+**Ce qu'une candidate garantit.** Elle a été coupée depuis sa branche `rc-X.Y.Z`, elle a passé le parcours de tests exhaustif sur son propre tag, et elle a été publiée depuis la CI après l'approbation
+d'un mainteneur, avec provenance. Les migrations qu'elle livre sont figées comme celles d'une release : une candidate suivante ou la release publique n'en réécrit aucune. Elle ne promet pas que tous
+les tickets de la milestone y sont, ni qu'une candidate suivante se comporte comme elle : une candidate est un aperçu, pas une release supportée.
+
+**Quitter le canal.** Une fois la release publique sortie, `sf status` le dit. Installez-la et mettez à jour de nouveau :
+
+```bash
+npm install -D saasfoundryai-cli@latest    # ou : npm install -g saasfoundryai-cli@latest
+sf update
+```
+
+`next` reste sur la dernière candidate après la release publique : seul `sf status` vous le dit. Revenir à une version publique plus ancienne que la candidate qui a mis le projet à jour en dernier
+n'est pas pris en charge : la vérification `cliVersion` signale que le CLI est plus ancien que le projet. `npm install -D saasfoundryai-cli@next` enregistre une plage avec accent circonflexe comme
+`^1.6.0-1`, que `npm update` déplace vers la `1.6.0` publique, et d'ici là vers les candidates suivantes de la 1.6.0.
+
 ## Ce que `sf update` ne fait pas
 
 - Il ne lance pas `npm install` ou `prisma generate` à votre place, à une exception près. Les ajouts de modules peuvent installer leurs dépendances. Une mise à jour de modèles qui change des versions

@@ -11,17 +11,34 @@ hands when it should. The **tier agents** are the files that let the session nam
 
 Every delegated task has a kind. The shipped grid maps each kind to a tier, and each tier to a candidate (a model and an effort) for each supported agent:
 
-| Task kind            | Tier       | Tier agent (Claude Code) | Shipped candidate for Claude Code |
-| -------------------- | ---------- | ------------------------ | --------------------------------- |
-| `exploration`        | `light`    | `sf-light`               | claude-haiku-5-5, effort medium   |
-| `prose`              | `light`    | `sf-light`               | claude-haiku-5-5, effort medium   |
-| `scoped-edit`        | `edit`     | `sf-edit`                | claude-haiku-5-5, effort high     |
-| `multi-file-feature` | `build`    | `sf-build`               | claude-sonnet-5-5, effort xhigh   |
-| `tests`              | `build`    | `sf-build`               | claude-sonnet-5-5, effort xhigh   |
-| `bug-fix`            | `fix`      | `sf-fix`                 | claude-opus-5-5, effort medium    |
-| `review`             | `fix`      | `sf-fix`                 | claude-opus-5-5, effort medium    |
-| `planning`           | `plan`     | `sf-plan`                | claude-opus-5-5, effort high      |
-| `terminal-ci`        | `terminal` | `sf-terminal`            | claude-opus-5-5, effort xhigh     |
+| Task kind            | Tier       | Tier agent (Claude Code) | Shipped candidate for Claude Code (family, effort) |
+| -------------------- | ---------- | ------------------------ | -------------------------------------------------- |
+| `exploration`        | `light`    | `sf-light`               | `haiku`, effort medium                             |
+| `prose`              | `light`    | `sf-light`               | `haiku`, effort medium                             |
+| `scoped-edit`        | `edit`     | `sf-edit`                | `sonnet`, effort medium                            |
+| `multi-file-feature` | `build`    | `sf-build`               | `opus`, effort low                                 |
+| `tests`              | `build`    | `sf-build`               | `opus`, effort low                                 |
+| `bug-fix`            | `fix`      | `sf-fix`                 | `opus`, effort medium                              |
+| `review`             | `fix`      | `sf-fix`                 | `opus`, effort medium                              |
+| `planning`           | `plan`     | `sf-plan`                | `opus`, effort high                                |
+| `terminal-ci`        | `terminal` | `sf-terminal`            | `opus`, effort high                                |
+
+A Claude Code candidate names a **family**, never a version: `haiku`, `sonnet` or `opus` is the version of that family that your Claude Code resolves, so a new release reaches every delegation without
+a release of this CLI. Normally that is the latest version the provider offers, but not always: a subagent whose alias is the family of the session's own model runs the session's exact version, and a
+cloud provider, an organisation's allowlist or a few environment variables can resolve it to another one. The routing still measures each version on its own (see
+[Bounded adjustment](#bounded-adjustment)), and the evidence of the grid says the version it was measured on (`measured on claude-opus-5-5`), with no claim about a later one. What the alias resolves
+to, on the Anthropic API and on the cloud providers, and which settings change it, is in [`sf agents`](/cli/sf-agents#claude-code-a-family-alias-never-a-version). The Codex and Kimi Code candidates
+are models, and stay pinned.
+
+**Where the allocation comes from.** The shipped Claude Code allocation rests on public benchmarks, and each route says which one, on which version, or that its entry is `provisional`. On
+[CursorBench 4.1](https://cursor.com/cursorbench), read on 2026-12-24, Opus 5.6 at low effort scored above Sonnet 5.6 at xhigh for less (58.9 at $2.27 a task, against 57.0 at $2.57), so features and
+tests run on `opus` at low effort. Sonnet 5.6 at medium effort (51.1, $0.92) is far above Haiku 5.5 (37.5 at high effort), so small edits run on it, although it is 7.8 points under Opus 5.6 low: that
+one is the developer's choice. CursorBench has no scoped-edit or test-writing task, so for those two kinds its figure is one of general coding tasks, used as an approximation. It gives no task count
+and no margin of error, and says that small differences may not be meaningful. It measures neither terminal work, review, planning, exploration nor prose: those kinds keep their own evidence or are
+provisional.
+
+The role of a kind still names a family: `opus` for `planning` and `review`, `sonnet` for `scoped-edit`, `multi-file-feature` and `tests`. In the shipped grid a kind leaves the family of its role only
+with a measured entry of that kind, on a version of the family it runs, which is what features and tests have.
 
 The table reflects the grid shipped with this release. The grid is versioned and can change, so ask the CLI for the current answer:
 
@@ -73,11 +90,11 @@ Kimi Code expresses three efforts, `low`, `high` and `max`: an override at any o
 
   This is the one exception to "never name a model": the session passes the alias exactly as the route prints it, and never composes one.
 
-- **Declaring the aliases is yours.** sf never writes `~/.kimi-code`. It reads the key names of your pool and, when a route's alias is missing, prints on stderr the TOML to paste; `sf agents enable`,
-  `replace` and `refresh` print the same for every tier alias, as a warning. Paste the `[models.<alias>]` tables first (each carries the `default_effort` of its alias, and the `provider` and context
-  size copied from your entry of the same model when there is one), then the lines under your existing `[secondary_model.models]` table. Do not repeat that header. If
-  `[secondary_model].default_effort` is set, it outranks the effort of every alias: remove it to let each alias run at its own. With a one-entry pool Kimi Code does not offer the `model` parameter, so
-  keep at least two.
+- **Declaring the aliases: `sf agents kimi-pool install`.** `sf agents route`, `enable`, `replace` and `refresh` read your pool and, when an alias is missing, warn and name this command. It adds the
+  missing `[models.<alias>]` tables and pool keys to `~/.kimi-code/config.toml` after a backup next to the file, and asks first (`--dry-run` only shows the change; `--yes` writes without asking). It
+  never changes an existing table, a provider or a credential, and it refuses a model that has no entry of its own in your config. Running it again changes nothing. If it refuses, paste the snippet
+  that `sf agents route` prints. If `[secondary_model].default_effort` is set, it outranks the effort of every alias: remove it to let each alias run at its own. With a one-entry pool Kimi Code does
+  not offer the `model` parameter, so keep at least two.
 - **Sub-tasks in the current worktree only.** Kimi Code has no worktree tool the harness uses, so a delegation to it is limited to sub-tasks of the current worktree until a whole-ticket worktree run
   is verified. Each of its tier agents is handed a sub-task and never a whole ticket, and the session delivers the ticket itself. When a route is refused, or a delegation cannot start, the session
   runs the step itself: it never starts another coding agent's CLI (`claude`, `codex`, or any other) or a background session of another host to delegate anyway.
@@ -92,8 +109,9 @@ refuses `sf agents route --provider kimi`, and skips (and counts) a ledger line 
 ## The tier agents
 
 For each declared coding agent that the grid routes and whose profile declares tier agents, the harness writes one subagent per tier. For Claude Code these are `.claude/agents/sf-<tier>.md`, with the
-model and effort in their frontmatter; for Codex they are `.codex/agents/sf-<tier>.toml`; for Kimi Code they are `.kimi-code/agents/sf-<tier>.md`, which name no model (the call passes the
-[alias the route names](#kimi-code)). Each description lists the task kinds the tier serves, so Claude Code can pick the right agent from its description alone; a Kimi file puts them in `whenToUse`.
+family alias (`model: sonnet`) and the effort in their frontmatter, and a description that says the tier runs the version of the family that Claude Code resolves; for Codex they are
+`.codex/agents/sf-<tier>.toml`; for Kimi Code they are `.kimi-code/agents/sf-<tier>.md`, which name no model (the call passes the [alias the route names](#kimi-code)). Each description lists the task
+kinds the tier serves, so Claude Code can pick the right agent from its description alone; a Kimi file puts them in `whenToUse`.
 
 Which agents are routed, which efforts a tier agent can carry, and which folder and format it is written in are not decided by the harness's code: each coding-agent profile declares them in its
 `capabilities` block ([`sf agents`](/cli/sf-agents#the-capability-block-of-a-profile)). A tool whose profile declares no routing has no route and no tier agent, and a command that needs one tells you
@@ -141,7 +159,8 @@ When delegation is `allowed`, a ticket that is more than a trivial change (one k
 
 2. **A background agent receives the ticket** in its own Git worktree, on the branch `feature/<N>-<description>` cut from the remote working branch (or the branch the host named, pushed to the ticket
    branch). The brief states the consent, the task kind, the route record and the expected result and check. For a ticket marked `ui` it adds one clause: hold the visual part until the session relays
-   the developer's OK, and follow the validated mockup (see [How an agent works a `ui` ticket](/guide/workflow-system#how-an-agent-works-a-ui-ticket)).
+   the developer's OK, and follow the validated mockup (see [How an agent works a `ui` ticket](/guide/workflow-system#how-an-agent-works-a-ui-ticket)). The agent fills the worktree's dependencies with
+   [`sf worktree deps`](/cli/sf-worktree), which clones the primary checkout's `node_modules` copy-on-write when it can instead of extracting a full `npm ci` per worktree.
 3. **The agent builds it from In progress to the end of AI testing:** the code, the test plan, the automated checks, the local pipeline, the report and the draft pull request. It does not hand the
    ticket on.
 4. **The agent stops at the green report.** It leaves the ticket in AI testing and the pull request as a draft. It never runs `ready-pr`, never merges, never records the delegation consent and never
@@ -166,6 +185,11 @@ The harness does not trust a delegate's own account of its work. It measures thr
   delegation. A message that still has no line is an unknown outcome. A delegate waits for the background jobs it started before its final message; a turn that ends while one still runs (Claude Code
   lists the running tasks in the stop, or the delegate writes `SF-DELEGATION: pending route=<id>`) is an interim stop: it keeps its cost, records no outcome and asks nothing, and only the final stop's
   verdict reaches the routing (see [`sf agents`](../cli/sf-agents.md#interim-stops)).
+- **Nothing left running.** Before a `pass` or `fail`, a delegate stops every background job and monitor it started (on Claude Code, `TaskStop`; on another host, its equivalent). A delegate that still
+  waits on one ends its turn with `pending` instead. When the session reads a `pass` or `fail` from a background agent, it stops that agent's task and says so. A hand-back sent while the agent's own
+  work still ran is counted apart by `sf agents routing report`.
+- **A shared blocker.** A delegate whose check is red only because every pull request has that block does not fix it: it names the ticket with `blocker=<ticket>` on its line, and the run is censored,
+  never counted as a failure, when this clone filed that ticket for its pull request (see [`sf agents`](../cli/sf-agents.md#a-shared-blocker-is-not-a-failure)).
 - **The ledger.** `<git-common-dir>/saasfoundry/delegations.jsonl` is an append-only file that holds the runs (tokens, cost, active time, outcome, checks, tier and candidate), the route records, and
   the signals. On Claude Code, `SubagentStop` and `PostToolUse` hooks capture each run automatically. Other hosts, Kimi Code included, record by hand with `sf agents outcome record`. A cost is never
   guessed: a model without a published price keeps its reliability but has no cost until the project declares one. A capture that fails is not silent: it is logged next to the ledger, and `sf status`
@@ -175,8 +199,8 @@ A later verdict is added as a signal, and the original line is never edited. The
 back from Human Testing or review with `human-defect`. Both writes ask for permission in the coding agent, because they change what the routing does next.
 
 `sf agents routing report` is read-only. It shows, per task kind and tier, the runs, the success rate, the p95 cost and duration, and per ticket the cost, the active time and the time from In progress
-to Human testing. It also names the holds and the moves nobody has promoted. The report says what it cannot see: the tokens the session spends planning and reviewing are not metered, so a ticket's
-cost is the cost of its delegations.
+to Human testing. It also lists the runs of each tier by version, naming the current one, and names the holds and the moves nobody has promoted. The report says what it cannot see: the tokens the
+session spends planning and reviewing are not metered, so a ticket's cost is the cost of its delegations.
 
 ## Bounded adjustment
 
@@ -186,8 +210,30 @@ The grid is a prior. The project's own runs correct it, within bounds, and every
   test would keep a kind on a failing tier.
 - **De-escalate.** A kind moves one tier down only after the cheaper tier has 8 successes, no failure among the runs offered to it as a trial, and a lower expected cost of delivering the work,
   failures included. The cost band is 10 %, and a tie goes to the lower p95 duration.
-- **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs. A failed trial leaves that tier alone for 14 days.
-- **Floors.** A candidate the grid excludes for a kind (Haiku for terminal and CI work) is never chosen.
+- **Trial.** The cheaper tier is tried on at most 10 % of the kind's rated runs. A route that was issued and not recorded yet holds its place in that share until it is recorded or expires, even if
+  another version takes over meanwhile. A failed trial leaves that tier alone for 14 days, and the cooldown follows the version that failed, even when that version leaves and comes back.
+- **Floors.** A candidate the grid excludes for a kind (Haiku for terminal and CI work) is never chosen. The rule names a family (`haiku`) and holds for every version of it, the alias included, in any
+  case (`HAIKU`, `CLAUDE-HAIKU-5-5`) and for the older id forms (`claude-3-5-haiku-20241022`).
+- **Versions.** The statistics are about the exact version the host says ran. A tier that names a family (`opus`, `sonnet`, `haiku`) starts an empty window each time the version in use changes. The
+  version in use changes after 3 runs in a row of one other version, whether it is a version never seen before or one seen before (a rollback): the first version seen is in use from its first run, and
+  the new one's window holds its own runs from the first of those 3. One or two runs of another version change nothing, and the failures of the version before are not counted against the one that took
+  over, nor an old bad spell against one that comes back. Until the new version has failures of its own, a kind stays where it is: it escalates on 3 failures of that version, and descends only on 8
+  trial successes of it. A run whose host gave no version is kept, counted in no window, and neither counts toward the 3 nor breaks the series. Two limits are accepted. Two versions really used side
+  by side, in blocks of three runs or more, change the version in use from time to time and each change starts a new window, so a version that fails often in such a mix may never be acted on and the
+  kind mostly holds; the report shows both versions with their failures. And the failures of a version from before it left do not count when it comes back. A tier that pins a model is not concerned.
+  Moving a tier from a pinned model to its family changes nothing: the runs already recorded stay those of that version, and no trial or adoption follows.
+
+The allocation above is the shipped grid. The adjustment still works on the results of this clone, so it can try Sonnet on a feature, or Haiku on a small edit, within the same share and rules. On
+CursorBench, Opus 5.6 at medium effort does not score above low (58.6 against 58.9), so the first escalation of a feature raises the effort without a measured gain.
+
+A move is a fact about two candidates, the one it left and the one it went to. When a release or the project gives one of those tiers another candidate, the move **lapses**: it is not applied. The
+kind falls back to its last earlier move whose tiers still run what they ran, and otherwise runs on the tier the grid gives it; what runs there is measured from then on. A later version of the same
+family at the same effort is the same candidate, and a version the price table does not list yet counts as the family its tier names. `sf agents route`, the report and `sf status` say which moves
+lapsed and why. `promote` shares only what applies, and asks for `--provider` when the move of one coding agent lapsed and another's holds. `sf agents routing reset <kind>` clears them; clearing a
+move that routed nothing keeps what was measured since. Nothing is rewritten when a move lapses: a worktree of the same clone that still has the former tiers keeps applying it.
+
+An older CLI sharing the clone does not know that a move can lapse and applies it by its tier name. Each time it evaluates the routing it also records its own candidates in the ladder memory, so this
+CLI then sees its candidates as new and may try a stronger one first, within the trial share.
 
 A move is local to the clone and never committed. Two commands act on it:
 

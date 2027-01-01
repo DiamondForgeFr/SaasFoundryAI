@@ -6,6 +6,7 @@ import { dirname, join } from 'path'
 import { promisify } from 'util'
 
 import { appendCaptureError } from '../../../harness/capture-errors'
+import { appendRun, buildRunRecord, VERSION_UNKNOWN_REF } from '../../../harness/delegation-ledger'
 import { CLAUDE_CAPTURE_HOOKS, type CaptureProbe } from '../../../harness/delegation-hooks'
 import { CLAUDE_GUARD_HOOKS, CODEX_GUARD_COMMAND } from '../../../harness/guard-hook'
 import { ROUTING_GRID_VERSION } from '../../../harness/routing-grid'
@@ -21,6 +22,9 @@ const exec = promisify(execFile)
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
 const AT = '2026-10-20T08:00:00.000Z'
 const move = { kind: 'multi-file-feature', provider: 'claude-code', tier: 'fix', from: 'build', action: 'escalate', at: AT }
+// The routing at work, on the ladder the mechanism specs share (frozen-grid.ts)
+jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
+
 const runnable: CaptureProbe = async () => true
 const notRunnable: CaptureProbe = async () => false
 const sha = (content: string) => createHash('sha256').update(content).digest('hex')
@@ -68,6 +72,16 @@ describe('the automatic routing in sf status (#1035)', () => {
       expect(summary).toContain('2 local automatic adjustments not promoted (multi-file-feature → fix for claude-code, escalate on 2026-10-20; prose → edit for codex, deescalate on 2026-10-20;')
       expect(summary).toContain('sf agents routing report, promote or reset')
       expect(routingSummary(routingState({ adjustments: [move] }))).toContain('1 local automatic adjustment not promoted')
+    })
+
+    // #1520: a move whose tiers run other candidates now routes nothing, so it is never counted among the moves a route can come from
+    it('says a lapsed move apart, and that no adjustment applies when every move lapsed', () => {
+      const lapsed = { ...move, kind: 'scoped-edit', tier: 'build', from: 'edit', lapsed: true }
+      expect(routingSummary(routingState({ adjustments: [move, lapsed] }))).toContain(
+        'sf agents routing report, promote or reset); 1 lapsed, its tiers run other candidates now (scoped-edit → build for claude-code, escalate on 2026-10-20; sf agents routing reset clears it)'
+      )
+      expect(routingSummary(routingState({ adjustments: [lapsed] }))).toContain('shipped grid and shared overrides, no local adjustment; 1 lapsed, its tiers run other candidates now (')
+      expect(routingSummary(routingState({ adjustments: [lapsed] }))).not.toContain('not promoted')
     })
 
     it('names a kind the adjustment cannot move, and counts the ones that are only waiting for evidence', () => {
@@ -453,10 +467,271 @@ describe('the automatic routing in sf status (#1035)', () => {
         })
         const routing = (await report()).routing as StatusRoutingState
         expect(routing.gridVersion).toBe(ROUTING_GRID_VERSION)
-        expect(routing.overrides).toEqual({ kinds: [{ kind: 'multi-file-feature', tier: 'plan' }], tiers: [{ tier: 'build', providers: ['claude-code'] }] })
-        expect(await render(renderAgentFriendly)).toContain(`- routing: grid v${ROUTING_GRID_VERSION}, 2 overrides (multi-file-feature → plan; tier build for claude-code); `)
-        expect(await render(renderHuman)).toMatch(/Routing:.*2 overrides \(multi-file-feature → plan; tier build for claude-code\)/)
+        // The shipped Claude Code tiers name a family, so a full model id pins the tier to that version (#1516, AC-4)
+        expect(routing.overrides).toEqual({
+          kinds: [{ kind: 'multi-file-feature', tier: 'plan' }],
+          tiers: [{ tier: 'build', providers: ['claude-code'], pinned: [{ provider: 'claude-code', model: 'claude-sonnet-5-5', newer: 'claude-sonnet-5-6', family: 'sonnet' }] }]
+        })
+        // The pin is older than a version the catalogue lists: the line says how to follow the family again, as information (#1516)
+        const line = 'tier build for claude-code (pinned to claude-sonnet-5-5; claude-sonnet-5-6 is listed, to follow the family write sonnet in its place, then sf agents refresh --scope shared)'
+        expect(await render(renderAgentFriendly)).toContain(`- routing: grid v${ROUTING_GRID_VERSION}, 2 overrides (multi-file-feature → plan; ${line}); `)
+        expect(await render(renderHuman)).toMatch(/Routing:.*2 overrides \(multi-file-feature → plan; tier build for claude-code \(pinned to claude-sonnet-5-5; claude-sonnet-5-6 is listed/)
         expect(JSON.parse(await render(renderJson)).routing).toMatchObject({ gridVersion: ROUTING_GRID_VERSION, overrides: routing.overrides })
+      })
+
+      // #1516 AC-4: pinned means a version chosen by the developer; a family alias, another host and a model nobody pinned are not
+      it('reports a tier as pinned only when a full model id replaces the family the shipped tier names', async () => {
+        await manifest({
+          version: 4,
+          agents: ['claude-code', 'codex'],
+          routing: {
+            tiers: {
+              build: { 'claude-code': { model: 'opus', effort: 'high' } },
+              fix: { 'claude-code': { model: 'claude-opus-5-5', effort: 'medium' }, codex: { model: 'gpt-6.1-sol', effort: 'high' } },
+              plan: { 'claude-code': { model: 'us.anthropic.claude-opus-5-5-v1:0', effort: 'high' } }
+            }
+          }
+        })
+        const routing = (await report()).routing as StatusRoutingState
+        expect(routing.overrides.tiers).toEqual([
+          { tier: 'build', providers: ['claude-code'] },
+          { tier: 'fix', providers: ['claude-code', 'codex'], pinned: [{ provider: 'claude-code', model: 'claude-opus-5-5', newer: 'claude-opus-5-6', family: 'opus' }] },
+          { tier: 'plan', providers: ['claude-code'], pinned: [{ provider: 'claude-code', model: 'us.anthropic.claude-opus-5-5-v1:0', newer: 'claude-opus-5-6', family: 'opus' }] }
+        ])
+        const text = await render(renderAgentFriendly)
+        expect(text).toContain('tier build for claude-code;')
+        expect(text).toContain(
+          'tier fix for claude-code (pinned to claude-opus-5-5; claude-opus-5-6 is listed, to follow the family write opus in its place, then sf agents refresh --scope shared), codex;'
+        )
+        expect(text).toContain('tier plan for claude-code (pinned to us.anthropic.claude-opus-5-5-v1:0; claude-opus-5-6 is listed, to follow the family write opus in its place')
+      })
+
+      // #1516 point 3: said only when the pin is older than a version the catalogue lists, and only as information
+      it('says how to follow the family only when the pinned version is older than a listed one, and never as a warning', async () => {
+        await manifest({
+          version: 4,
+          agents: ['claude-code'],
+          routing: {
+            tiers: {
+              fix: { 'claude-code': { model: 'claude-opus-5-6', effort: 'medium' } },
+              light: { 'claude-code': { model: 'claude-haiku-5-5', effort: 'low' } },
+              edit: { 'claude-code': { model: 'claude-opus-9-9', effort: 'high' } },
+              plan: { 'claude-code': { model: 'claude-opus-5-5-20261001', effort: 'high' } }
+            }
+          }
+        })
+        const text = await render(renderAgentFriendly)
+        // The newest listed version, the only listed version of a family and a version nobody lists are never called old
+        expect(text).toContain('tier fix for claude-code (pinned to claude-opus-5-6);')
+        expect(text).toContain('tier light for claude-code (pinned to claude-haiku-5-5);')
+        expect(text).toContain('tier edit for claude-code (pinned to claude-opus-9-9);')
+        // A dated snapshot of an older version is that version
+        expect(text).toContain('tier plan for claude-code (pinned to claude-opus-5-5-20261001; claude-opus-5-6 is listed, to follow the family write opus in its place')
+        // Information on the routing line: no precondition turns into a warning or a failure because of it
+        const checks = evaluatePreconditions(await report())
+        expect(
+          checks.filter((entry) => entry.status !== 'ok' && entry.status !== 'skip' && /pinned|follow the family|is listed/i.test(`${entry.name} ${entry.details ?? ''} ${entry.remediation ?? ''}`))
+        ).toEqual([])
+      })
+
+      it('says nothing of a pin when the project keeps the shipped routing', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        const routing = (await report()).routing as StatusRoutingState
+        expect(routing.overrides).toEqual({ kinds: [], tiers: [] })
+        expect(await render(renderAgentFriendly)).not.toContain('pinned')
+      })
+    })
+
+    // #1516 point 5: a run that carries no version counts in no window, so the routing learns nothing from it: status says so, once, and only then
+    describe('the recent runs that carry no version', () => {
+      const NOW = new Date('2026-11-07T10:00:00.000Z')
+      const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString()
+      const record = (n: number, model: string | null, hours: number, extra: { refs?: string[]; host?: 'claude-code' | 'manual' } = {}) =>
+        buildRunRecord({
+          host: extra.host ?? 'claude-code',
+          eventKey: `no-version-${n}`,
+          provider: 'claude-code',
+          tier: 'build',
+          taskKind: 'multi-file-feature',
+          model,
+          effort: 'xhigh',
+          at: hoursAgo(hours),
+          durationMs: 60_000,
+          outcome: 'pass',
+          checks: ['type-check'],
+          evidenceRefs: extra.refs ?? []
+        })
+      const collect = async () => collectStatus(root, { checkNetwork: false, captureProbe: runnable, now: () => NOW })
+      const line = async () => routingSummary((await collect()).routing as StatusRoutingState)
+
+      it('says nothing while no run is recorded, and nothing while every recent run names its version', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        expect(await line()).not.toContain('carry no version')
+        await appendRun(layer(), record(1, 'claude-sonnet-5-6', 2))
+        await appendRun(layer(), record(2, 'claude-sonnet-5-5', 3))
+        const status = await collect()
+        expect((status.routing as StatusRoutingState).versionless).toBeUndefined()
+        expect(await line()).not.toContain('carry no version')
+      })
+
+      it('says in one line how many of the recent runs of a coding agent carry none, so nothing is learnt from them', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-6', 2))
+        await appendRun(layer(), record(2, 'sonnet', 3))
+        await appendRun(layer(), record(3, 'claude-sonnet-5-6', 4, { refs: [VERSION_UNKNOWN_REF] }))
+        const status = await collect()
+        expect((status.routing as StatusRoutingState).versionless).toEqual([{ provider: 'claude-code', runs: 3, unversioned: 2 }])
+        const summary = routingSummary(status.routing as StatusRoutingState)
+        expect(summary).toContain('; claude-code: 2 of its 3 runs of the last 7 days carry no version, so nothing is learnt from them (sf agents routing report)')
+        expect(summary.match(/carry no version/g)).toHaveLength(1)
+        // Information on the routing line, never a precondition
+        expect(evaluatePreconditions(status).filter((entry) => entry.status !== 'ok' && entry.status !== 'skip' && /carry no version/.test(`${entry.details ?? ''}`))).toEqual([])
+        expect(JSON.parse(renderJson({ report: status, preconditions: evaluatePreconditions(status) })).routing.versionless).toEqual([{ provider: 'claude-code', runs: 3, unversioned: 2 }])
+      })
+
+      it('leaves out the runs older than the window and the runs recorded by hand', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'sonnet', 24 * 8))
+        await appendRun(layer(), record(2, 'sonnet', 2, { host: 'manual' }))
+        await appendRun(layer(), record(3, 'claude-sonnet-5-6', 2))
+        expect(await line()).not.toContain('carry no version')
+      })
+
+      it('never fails on a ledger it cannot read', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await mkdir(layer(), { recursive: true })
+        await writeFile(join(layer(), 'delegations.jsonl'), '{ not json\n')
+        const status = await collect()
+        expect('error' in (status.routing as object)).toBe(false)
+        expect(await line()).not.toContain('carry no version')
+      })
+    })
+
+    // FR-AEX-018 (AC-3): a version the price table does not list is named, with the version whose price stood in for it
+    describe('the recent runs priced as another version (#1518)', () => {
+      const NOW = new Date('2026-11-07T10:00:00.000Z')
+      const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString()
+      const record = (n: number, model: string, hours: number, extra: { provider?: 'claude-code' | 'codex'; host?: 'claude-code' | 'manual' } = {}) =>
+        buildRunRecord({
+          host: extra.host ?? 'claude-code',
+          eventKey: `estimated-${n}`,
+          provider: extra.provider ?? 'claude-code',
+          tier: 'build',
+          taskKind: 'multi-file-feature',
+          model,
+          effort: 'xhigh',
+          at: hoursAgo(hours),
+          durationMs: 60_000,
+          tokens: { input: 100_000, output: 20_000, cacheRead: 0, cacheWrite: 0 },
+          outcome: 'pass',
+          checks: ['type-check']
+        })
+      const collect = async () => collectStatus(root, { checkNetwork: false, captureProbe: runnable, now: () => NOW })
+      const estimated = async () => ((await collect()).routing as StatusRoutingState).estimatedPrices
+      const SAID =
+        '; estimated prices: claude-sonnet-5-7 priced as claude-sonnet-5-6 (sonnet), 2 runs of the last 7 days (the price table of this CLI does not list it, so their cost is an estimate: sf agents routing report)'
+
+      it('says nothing while every recent run is priced for the version it ran', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-6', 2))
+        await appendRun(layer(), record(2, 'claude-sonnet-5-5', 3))
+        expect(await estimated()).toBeUndefined()
+        expect(routingSummary((await collect()).routing as StatusRoutingState)).not.toContain('estimated prices')
+      })
+
+      it('names the version the table does not list and the one that stood in for it, in the line and in the JSON', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
+        await appendRun(layer(), record(2, 'claude-sonnet-5-7', 3))
+        await appendRun(layer(), record(3, 'claude-sonnet-5-6', 4))
+        const status = await collect()
+        expect(await estimated()).toEqual([{ version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 2 }])
+        expect(routingSummary(status.routing as StatusRoutingState)).toContain(SAID)
+        // Information on the routing line, never a precondition
+        expect(evaluatePreconditions(status).filter((entry) => entry.status !== 'ok' && entry.status !== 'skip' && /estimated price/.test(`${entry.details ?? ''}`))).toEqual([])
+        expect(JSON.parse(renderJson({ report: status, preconditions: evaluatePreconditions(status) })).routing.estimatedPrices).toEqual([
+          { version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 2 }
+        ])
+      })
+
+      it('leaves out the runs older than the window and a version with no family to be priced from', async () => {
+        await manifest({ version: 4, agents: ['claude-code', 'codex'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 24 * 8))
+        await appendRun(layer(), record(2, 'gpt-6.2-sol', 2, { provider: 'codex' }))
+        expect(await estimated()).toBeUndefined()
+      })
+
+      it('counts a run recorded by hand too: the report counts its cost, and it is as much an estimate', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2, { host: 'manual' }))
+        expect(await estimated()).toEqual([{ version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 1 }])
+      })
+
+      const commitManifest = async () => {
+        await exec('git', ['add', '.saasfoundry.json'], { cwd: root, env: cleanEnv })
+        await exec('git', ['-c', 'user.name=spec', '-c', 'user.email=spec@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'manifest'], { cwd: root, env: cleanEnv })
+      }
+      const OWN_PRICE = { adjust: { prices: { 'claude-sonnet-5-7': { input: '1.00', output: '5.00' } } } }
+
+      it('says nothing of a version the project declared a price for: it is a price, not an estimate', async () => {
+        await manifest({ version: 4, agents: ['claude-code'], routing: OWN_PRICE })
+        await commitManifest()
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
+        expect(await estimated()).toBeUndefined()
+      })
+
+      // The report reads the prices of the committed working branch; status read the manifest of the worktree, so the two could price one ledger differently
+      it('reads the prices of the committed manifest, as the report does: a price only this worktree declares is not one yet', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await commitManifest()
+        await manifest({ version: 4, agents: ['claude-code'], routing: OWN_PRICE })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
+        expect(await estimated()).toEqual([{ version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 1 }])
+        // Committed, the same price is the one both read
+        await commitManifest()
+        expect(await estimated()).toBeUndefined()
+      })
+
+      it('reads the price a worktree declared and the commit no longer holds as no price: the commit is what a decision stands on', async () => {
+        await manifest({ version: 4, agents: ['claude-code'], routing: OWN_PRICE })
+        await commitManifest()
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
+        expect(await estimated()).toBeUndefined()
+      })
+
+      // The Agent tool's `model` parameter, or a forced variable, can run another family than the tier's
+      it('names a version left unpriced because it is of another family than its tier, in the line and in the JSON', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-opus-5-7', 2))
+        await appendRun(layer(), record(2, 'claude-opus-5-7', 3))
+        await appendRun(layer(), record(3, 'claude-sonnet-5-7', 4))
+        const status = await collect()
+        const routing = status.routing as StatusRoutingState
+        expect(routing.notEstimatedPrices).toEqual([{ version: 'claude-opus-5-7', family: 'sonnet', ofFamily: 'opus', runs: 2 }])
+        // The Sonnet is still estimated, and apart
+        expect(routing.estimatedPrices).toEqual([{ version: 'claude-sonnet-5-7', pricedAs: 'claude-sonnet-5-6', family: 'sonnet', runs: 1 }])
+        expect(routingSummary(routing)).toContain(
+          '; not estimated: claude-opus-5-7, 2 runs of the last 7 days on a tier of the sonnet family (it is of another family, so unpriced: declare its price in modules.harness.routing.adjust.prices; sf agents routing report)'
+        )
+        expect(JSON.parse(renderJson({ report: status, preconditions: evaluatePreconditions(status) })).routing.notEstimatedPrices).toEqual([
+          { version: 'claude-opus-5-7', family: 'sonnet', ofFamily: 'opus', runs: 2 }
+        ])
+      })
+
+      it('says nothing of it when no recent run was left unpriced for that reason', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await appendRun(layer(), record(1, 'claude-sonnet-5-7', 2))
+        const routing = (await collect()).routing as StatusRoutingState
+        expect(routing.notEstimatedPrices).toBeUndefined()
+        expect(routingSummary(routing)).not.toContain('not estimated')
+      })
+
+      it('never fails on a ledger it cannot read', async () => {
+        await manifest({ version: 4, agents: ['claude-code'] })
+        await mkdir(layer(), { recursive: true })
+        await writeFile(join(layer(), 'delegations.jsonl'), '{ not json\n')
+        expect(await estimated()).toBeUndefined()
       })
     })
 

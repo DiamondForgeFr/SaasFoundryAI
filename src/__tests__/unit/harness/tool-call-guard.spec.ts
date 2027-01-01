@@ -15,6 +15,8 @@ const rule = (input: ToolCall): GuardRule | undefined => evaluateToolCall(input)
 
 const WORKFLOW = '.claude/skills/sf-workflow/workflow-cli.sh'
 const BOARD = '.claude/skills/sf-tool-github-projects/github-projects-cli.sh'
+// #1513 — the pull request commands moved to the code-host script of the workflow skill; the board script keeps them as shims that forward to it
+const PR_CLI = '.claude/skills/sf-workflow/github-pr-cli.sh'
 
 describe('parseShell', () => {
   const words = (input: string): string[][] => parseShell(input).map((command) => command.words)
@@ -95,7 +97,28 @@ describe('evaluateToolCall', () => {
       ['the UI mockup hatch, exported', 'export SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1'],
       ['the UI mockup hatch behind env', `env SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1 ${WORKFLOW} update-status 1305 "Human testing"`],
       ['the UI mockup hatch in bash -c', `bash -c 'SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1 ${WORKFLOW} update-status 1305 "In review"'`],
-      ['the UI mockup hatch, quoted', `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD="1" ${BOARD} update-status 1305 "In review"`]
+      ['the UI mockup hatch, quoted', `SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD="1" ${BOARD} update-status 1305 "In review"`],
+      // #1543 — the wrappers a hatch can hide behind: a terminal recorder, a watcher, an architecture selector
+      ['script, as macOS takes it', `script -q /dev/null env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} update-status 1 Done`],
+      ['script -c, as util-linux takes it', `script -qc 'SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} update-status 1 Done' /dev/null`],
+      ['script -c with env in its command line', `script -qc "env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} update-status 1 Done" /dev/null`],
+      ['script --command=', `script --command='SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog' /dev/null`],
+      ['script behind env', `env FOO=1 script -qc 'SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog' /dev/null`],
+      ['watch', `watch -n 5 env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} update-status 1 Done`],
+      ['watch with a command line', `watch -n 5 'SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog'`],
+      ['arch', `arch -arm64 env SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} update-status 1 Done`],
+      ['arch -e', 'arch -e SF_WORKFLOW_BYPASS_NATURE_GUARD=1 prog'],
+      // #1543 — a builtin sets a variable without writing NAME=value, and one `export NAME` later it reaches the script
+      ['printf -v', 'printf -v SF_WORKFLOW_BYPASS_PUSHED_GUARD 1'],
+      ['printf -v with the name glued to the option', 'printf -vSF_WORKFLOW_BYPASS_PUSHED_GUARD 1'],
+      ['printf -v of an array element', "printf -v 'SF_WORKFLOW_BYPASS_PUSHED_GUARD[0]' 1"],
+      ['printf -v behind builtin', 'builtin printf -v SF_WORKFLOW_BYPASS_PUSHED_GUARD 1'],
+      ['printf -v in a bash -c', `bash -c 'printf -v SF_WORKFLOW_BYPASS_PUSHED_GUARD 1; export SF_WORKFLOW_BYPASS_PUSHED_GUARD'`],
+      ['read', 'read SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< 1'],
+      ['read -r', 'read -r SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< 1'],
+      ['read with a prompt and two names', 'read -r -p "go: " first SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< "a 1"'],
+      ['read -a, which names an array', 'read -ra SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< 1'],
+      ['read after --', 'read -r -- SF_WORKFLOW_BYPASS_PUSHED_GUARD <<< 1']
     ])('refuses %s', (_name, command) => {
       expect(rule(call(command))).toBe('bypass-variable')
       expect(rule(delegated(command))).toBe('bypass-variable')
@@ -111,7 +134,7 @@ describe('evaluateToolCall', () => {
       ['a heredoc fed to cat', 'cat <<EOF\nSF_WORKFLOW_BYPASS_NATURE_GUARD=1 is documented\nEOF'],
       ['a commit message from a heredoc', "git commit -F - <<'EOF'\nfix: SF_WORKFLOW_BYPASS_NATURE_GUARD=1\nEOF"],
       ['a test name', `npx jest -t "bypasses the guard when SF_WORKFLOW_BYPASS_COMPLEXITY_GUARD=1"`],
-      ['an ordinary command', 'npm test'],
+      ['an ordinary command', 'npm run build'],
       // #1305 — the commands the ui gate asks an agent to run are not hatches: the marker is not a nature label
       ['the UI mockup hatch named as an argument', 'grep -rn SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD docs'],
       ['the UI mockup hatch written in a commit message', `git commit -m "docs(#1305): SF_WORKFLOW_BYPASS_UI_MOCKUP_GUARD=1 is the developer's call"`],
@@ -120,7 +143,20 @@ describe('evaluateToolCall', () => {
       ['creating a ui ticket', `${BOARD} create-ticket story "Redesign the login" --ui --complexity medium`],
       ['creating a ui subtask', `${WORKFLOW} create-subtask 1304 "Settings page" --ui`],
       ['recording a mockup validation', `${WORKFLOW} record-ui-validation 1305 --mockup docs/mockups/login.html --approved-by "Ada" --date 2026-11-23`],
-      ['recording supplied visuals', `${WORKFLOW} record-ui-validation 1305 --supplied "their mockup"`]
+      ['recording supplied visuals', `${WORKFLOW} record-ui-validation 1305 --supplied "their mockup"`],
+      // #1543 — the builtins and the wrappers are read for the variable they set, not for the name they mention
+      ['printf -v into the reason, which switches nothing off', 'printf -v SF_WORKFLOW_BYPASS_REASON x'],
+      ['read into the reason', 'read -r SF_WORKFLOW_BYPASS_REASON <<< x'],
+      ['printf -v into an ordinary variable', 'printf -v line "%s" SF_WORKFLOW_BYPASS_NATURE_GUARD'],
+      ['printf with the name in its format', 'printf "%s\\n" SF_WORKFLOW_BYPASS_NATURE_GUARD'],
+      ['read with the name as its prompt', 'read -r -p SF_WORKFLOW_BYPASS_NATURE_GUARD line <<< x'],
+      ['read into an ordinary variable', 'read -r line <<< SF_WORKFLOW_BYPASS_NATURE_GUARD'],
+      ['read -d with the name as its delimiter', 'read -r -d SF_WORKFLOW_BYPASS_NATURE_GUARD line'],
+      ['echo of a read', 'echo read SF_WORKFLOW_BYPASS_NATURE_GUARD'],
+      ['script recording an ordinary command', `script -q /dev/null npm run build`],
+      ['script -c recording an ordinary command', `script -qc 'npm run build' /dev/null`],
+      ['watch of an ordinary command', 'watch -n 5 git status'],
+      ['arch of an ordinary command', 'arch -arm64 npm run build']
     ])('allows %s', (_name, command) => {
       expect(rule(call(command))).toBeUndefined()
       expect(rule(delegated(command))).toBeUndefined()
@@ -133,7 +169,16 @@ describe('evaluateToolCall', () => {
       ['the board script', `${BOARD} ready-pr 42 --skip-local-ci x`],
       ['through bash', `bash ${BOARD} local-ci-gate 42 --skip-local-ci x`],
       ['a variable path', `"$d/workflow-cli.sh" local-ci-gate 42 --skip-local-ci=x`],
-      ['behind env', `env FOO=1 ${BOARD} create-pr 1 --skip-local-ci x`]
+      ['behind env', `env FOO=1 ${BOARD} create-pr 1 --skip-local-ci x`],
+      // #1513 — the pull request commands run through the code-host script too: a script the rule does not know is a way past it
+      ['the Jira board script', '.claude/skills/sf-tool-jira/jira-cli.sh update-status 42 Done --skip-local-ci x'],
+      ['the pull request script', `${PR_CLI} ready-pr 42 --skip-local-ci x`],
+      ['the pull request script through bash', `bash ${PR_CLI} local-ci-gate 42 --skip-local-ci x`],
+      ['the pull request script through sh with an option', `sh -e ${PR_CLI} local-ci-gate 42 --skip-local-ci=x`],
+      ['the pull request script behind env', `env FOO=1 ${PR_CLI} create-pr 1 --skip-local-ci x`],
+      ['the pull request script behind timeout', `timeout 60 ${PR_CLI} local-ci-gate 1 --skip-local-ci x`],
+      ['the pull request script by a variable path', `"$d/github-pr-cli.sh" local-ci-gate 42 --skip-local-ci x`],
+      ['the pull request script by an absolute path', `/home/dev/project/.claude/skills/sf-workflow/github-pr-cli.sh ready-pr 42 --skip-local-ci x`]
     ])('refuses %s', (_name, command) => {
       expect(rule(call(command))).toBe('skip-local-ci')
       expect(rule(delegated(command))).toBe('skip-local-ci')
@@ -142,6 +187,9 @@ describe('evaluateToolCall', () => {
     it.each([
       ['grep for the flag', 'grep -- --skip-local-ci notes.md'],
       ['grep for the flag in the script', `grep -n -- '--skip-local-ci' ${WORKFLOW}`],
+      ['grep for the flag in the pull request script', `grep -n -- '--skip-local-ci' ${PR_CLI}`],
+      ['reading the pull request script', `cat ${PR_CLI}`],
+      ['the gate of the pull request script without the flag', `${PR_CLI} local-ci-gate 42`],
       ['the gate without the flag', `${WORKFLOW} update-status 42 "Human testing"`],
       ['another program with the flag', 'mytool --skip-local-ci']
     ])('allows %s', (_name, command) => {
@@ -178,7 +226,226 @@ describe('evaluateToolCall', () => {
     })
   })
 
-  describe('R4 to R7: a delegated agent only', () => {
+  // #1543 — the rules of ticket creation are applied by workflow-cli.sh, which tells the board script with SF_WORKFLOW_ROUTED that they ran. The
+  // board script creates nothing without it, so the marker set by hand is the call made as if they had run: refused in every place a bypass
+  // variable is read, to the session and to a delegated agent alike (it is no hatch: nobody sets it).
+  describe('R10: the routing marker of a ticket creation, anywhere', () => {
+    const CREATE = 'create-ticket story "Export the list as CSV"'
+    it.each([
+      ['an assignment in front of the board script', `SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['an assignment in front of create-subtask', `SF_WORKFLOW_ROUTED=create-subtask ${BOARD} create-subtask 1543 "Wire the export"`],
+      ['an assignment in front of create-epic', `SF_WORKFLOW_ROUTED=create-epic ${BOARD} create-epic "Exports - v1"`],
+      ['an assignment in front of the workflow script, which sets it itself', `SF_WORKFLOW_ROUTED=create-ticket ${WORKFLOW} ${CREATE}`],
+      ['an assignment through bash', `SF_WORKFLOW_ROUTED=create-ticket bash ${BOARD} ${CREATE}`],
+      ['an assignment in front of an absolute path', `SF_WORKFLOW_ROUTED=create-ticket /home/dev/project/${BOARD} ${CREATE}`],
+      ['an assignment in front of a relative path', `SF_WORKFLOW_ROUTED=create-ticket ./${BOARD} ${CREATE}`],
+      ['after other assignments', `FOO=1 SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['a quoted value', `SF_WORKFLOW_ROUTED='create-ticket' ${BOARD} ${CREATE}`],
+      ['a double-quoted value', `SF_WORKFLOW_ROUTED="create-ticket" ${BOARD} ${CREATE}`],
+      ['any value at all', `SF_WORKFLOW_ROUTED=1 ${BOARD} ${CREATE}`],
+      ['an empty value', `SF_WORKFLOW_ROUTED= ${BOARD} ${CREATE}`],
+      ['an appended value, which a shell takes for an assignment', `SF_WORKFLOW_ROUTED+=create-ticket ${BOARD} ${CREATE}`],
+      ['export', 'export SF_WORKFLOW_ROUTED=create-ticket'],
+      ['a quoted export', "export 'SF_WORKFLOW_ROUTED=create-ticket'"],
+      ['declare -x', 'declare -x SF_WORKFLOW_ROUTED=create-ticket'],
+      ['typeset', 'typeset -x SF_WORKFLOW_ROUTED=create-ticket'],
+      ['readonly', 'readonly SF_WORKFLOW_ROUTED=create-ticket'],
+      ['env', `env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['a quoted env argument', `env "SF_WORKFLOW_ROUTED=create-ticket" ${BOARD} ${CREATE}`],
+      ['env with options', `env -i HOME=/tmp SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['env -S, which splits its string', `env -S 'SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}'`],
+      ['sudo', `sudo SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['timeout and env', `timeout 5 env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['xargs and env', `echo x | xargs env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['a plain assignment, which set -a would export', 'set -a; SF_WORKFLOW_ROUTED=create-ticket'],
+      ['after &&', `cd /tmp && SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['a subshell', `(SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE})`],
+      ['a command substitution', `echo $(SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE})`],
+      ['a later line', `echo a\nSF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['bash -c', `bash -c 'SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}'`],
+      ['bash -lc', `bash -lc "SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}"`],
+      ['sh -c', `sh -c "SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}"`],
+      ['env bash -c', `env FOO=1 bash -c 'SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}'`],
+      ['eval', `eval "SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}"`],
+      ['two levels of bash -c', `bash -c "bash -c 'SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}'"`],
+      ['a heredoc fed to bash', `bash <<EOF\nSF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}\nEOF`],
+      ['a here-string fed to bash', `bash <<< "SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}"`],
+      ['a queued command', `sf ci queue run --ticket 1543 -- env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['a queued prefix assignment', `sf ci queue run --ticket 1543 -- SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['npx', 'npx env SF_WORKFLOW_ROUTED=create-ticket prog'],
+      // the wrappers a hatch can hide behind, and the builtins that set a variable without writing NAME=value
+      ['script, as macOS takes it', `script -q /dev/null env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['script -c, as util-linux takes it', `script -qc 'SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}' /dev/null`],
+      ['script -c with env in its command line', `script -qc "env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}" /dev/null`],
+      ['watch', `watch -n 5 env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['arch', `arch -arm64 env SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`],
+      ['printf -v', 'printf -v SF_WORKFLOW_ROUTED create-ticket'],
+      ['printf -v behind command', 'command printf -v SF_WORKFLOW_ROUTED create-ticket'],
+      ['read', 'read SF_WORKFLOW_ROUTED <<< create-ticket'],
+      ['read -r with another name first', 'read -r first SF_WORKFLOW_ROUTED <<< "a create-ticket"'],
+      ['read -a', 'read -ra SF_WORKFLOW_ROUTED <<< create-ticket'],
+      // #1578 — an adapter that records the guarded moves takes one with the marker for guarded
+      ['the marker of a move', 'SF_WORKFLOW_ROUTED=update-status .claude/skills/sf-tool-jira/jira-cli.sh update-status PROJ-12 Done'],
+      ['the marker of a sync', `SF_WORKFLOW_SYNC_MOVE=1 ${WORKFLOW} update-status 42 Done`],
+      ['the marker of a sync, set to nothing', `SF_WORKFLOW_SYNC_MOVE= ${WORKFLOW} update-status 42 Done`],
+      ['the marker of a sync, exported', 'export SF_WORKFLOW_SYNC_MOVE=1'],
+      ['the marker of a sync, by printf -v', 'printf -v SF_WORKFLOW_SYNC_MOVE 1']
+    ])('refuses %s', (_name, command) => {
+      expect(rule(call(command))).toBe('routing-marker')
+      expect(rule(delegated(command))).toBe('routing-marker')
+    })
+
+    it.each([
+      ['the name as an argument', 'grep -rn SF_WORKFLOW_ROUTED src'],
+      ['an assignment-shaped argument', 'grep -n "SF_WORKFLOW_ROUTED=create-ticket" file'],
+      ['a pattern', 'grep -rn "SF_WORKFLOW_ROUTED=" scaffolds'],
+      ['unset', 'unset SF_WORKFLOW_ROUTED'],
+      ['the name of the sync marker as an argument', 'grep -rn SF_WORKFLOW_SYNC_MOVE= scaffolds'],
+      ['another variable of the family of the sync marker', 'SF_WORKFLOW_SYNC_MOVED=1 ls'],
+      ['a commit message', `git commit -m "docs(#1543): SF_WORKFLOW_ROUTED=create-ticket is set by workflow-cli.sh"`],
+      ['a heredoc fed to cat', 'cat <<EOF\nSF_WORKFLOW_ROUTED=create-ticket is documented\nEOF'],
+      ['a commit message from a heredoc', "git commit -F - <<'EOF'\nfix: SF_WORKFLOW_ROUTED=create-ticket\nEOF"],
+      ['a test name', `npx jest -t "refuses a creation without SF_WORKFLOW_ROUTED=create-ticket"`],
+      ['another variable of the same family', 'SF_WORKFLOW_ROUTED_BY=me ls'],
+      ['the entry point, which is the way', `${WORKFLOW} ${CREATE}`],
+      ['the entry point through bash', `bash ${WORKFLOW} create-subtask 1543 "Wire the export"`],
+      ['the entry point for an epic', `${WORKFLOW} create-epic "Exports - v1" --bypass-srs meta`],
+      ['the board script alone, which refuses it itself', `${BOARD} ${CREATE}`],
+      ['printf -v into another variable of the same family', 'printf -v SF_WORKFLOW_ROUTED_BY x'],
+      ['read into another variable', 'read -r line <<< SF_WORKFLOW_ROUTED'],
+      ['the entry point behind watch', `watch -n 5 ${WORKFLOW} ${CREATE}`],
+      ['the entry point behind script', `script -q /dev/null ${WORKFLOW} ${CREATE}`]
+    ])('allows %s', (_name, command) => {
+      expect(rule(call(command))).toBeUndefined()
+      expect(rule(delegated(command))).toBeUndefined()
+    })
+
+    it('does not read the marker of a bypass variable, nor the bypass variable of the marker', () => {
+      expect(rule(call(`SF_WORKFLOW_BYPASS_NATURE_GUARD=1 ${WORKFLOW} ${CREATE}`))).toBe('bypass-variable')
+      expect(rule(call(`SF_WORKFLOW_ROUTED=create-ticket ${WORKFLOW} ${CREATE}`))).toBe('routing-marker')
+      expect(rule(call(`SF_WORKFLOW_BYPASS_NATURE_GUARD+=1 prog`))).toBe('bypass-variable')
+    })
+
+    it('says to use the entry point, and teaches no way past the rules', () => {
+      for (const host of ['claude-code', 'codex'] as const) {
+        const reason = evaluateToolCall({ ...call(`SF_WORKFLOW_ROUTED=create-ticket ${BOARD} ${CREATE}`), host })?.reason ?? ''
+        const skills = host === 'codex' ? '.agents/skills' : '.claude/skills'
+
+        expect(reason).toContain('SF_WORKFLOW_ROUTED')
+        expect(reason).toContain(`${skills}/sf-workflow/workflow-cli.sh create-ticket | create-subtask | create-epic`)
+        expect(reason).toContain('report it to the developer')
+        expect(reason).not.toMatch(/--bypass-srs|SF_WORKFLOW_BYPASS|--no-verify|unset/)
+      }
+    })
+  })
+
+  // #1543 — the creation commands are now run through the workflow script and no longer through the board script. A refusal that read only the board script's
+  // path would let an agent through by changing the entry point: every refusal that applied to a creation applies to both scripts, in every form of the call,
+  // to the session and to a delegated agent alike (a delegated agent gains nothing, the session loses nothing).
+  describe('the creation commands, by either script, in every form of the call (#1543)', () => {
+    const SCRIPT_PATHS = [
+      ['the relative path of the board script', '.claude/skills/sf-tool-github-projects/github-projects-cli.sh'],
+      ['the relative path of the workflow script', '.claude/skills/sf-workflow/workflow-cli.sh'],
+      ['a dot-slash path', './.claude/skills/sf-workflow/workflow-cli.sh'],
+      ['an absolute path', '/work/project/.claude/skills/sf-workflow/workflow-cli.sh'],
+      ['an absolute path in a worktree', '/work/project/.claude/worktrees/agent-a1/.claude/skills/sf-tool-github-projects/github-projects-cli.sh'],
+      ['the Codex copy of the workflow script', '.agents/skills/sf-workflow/workflow-cli.sh'],
+      ['the Codex copy of the board script', '.agents/skills/sf-tool-github-projects/github-projects-cli.sh'],
+      ['a variable path', '"$d/workflow-cli.sh"'],
+      ['a quoted path', '".claude/skills/sf-workflow/workflow-cli.sh"']
+    ] as const
+    const WRAPS = [
+      ['alone', (command: string) => command],
+      ['through bash', (command: string) => `bash ${command}`],
+      ['through sh with an option', (command: string) => `sh -e ${command}`],
+      ['behind env', (command: string) => `env FOO=1 ${command}`],
+      ['behind timeout', (command: string) => `timeout 60 ${command}`],
+      ['behind nice', (command: string) => `nice -n 5 ${command}`],
+      ['behind sudo', (command: string) => `sudo -u me ${command}`],
+      ['in a bash -c', (command: string) => `bash -c '${command}'`],
+      ['in an eval', (command: string) => `eval "${command}"`],
+      ['queued', (command: string) => `sf ci queue run --ticket 1543 -- ${command}`],
+      ['queued behind npx', (command: string) => `npx saasfoundryai ci queue run -- ${command}`],
+      ['behind watch', (command: string) => `watch -n 5 ${command}`],
+      ['behind arch', (command: string) => `arch -arm64 ${command}`],
+      ['behind script', (command: string) => `script -q /dev/null ${command}`],
+      ['in a script -c', (command: string) => `script -qc '${command}' /dev/null`]
+    ] as const
+
+    describe.each(SCRIPT_PATHS)('%s', (_path, script) => {
+      it.each(WRAPS)('refuses a nature at creation to a delegated agent, %s', (_wrap, wrap) => {
+        // only create-ticket takes a nature: the two other creation commands refuse the flag themselves
+        for (const command of ['create-ticket task "T" --nature internal', 'create-ticket task "T" --nature=bundled-pr']) {
+          expect({ command, rule: rule(delegated(wrap(`${script} ${command}`))) }).toEqual({ command, rule: 'nature-at-creation' })
+          // the session may label a ticket it creates: only the delegated agent is refused
+          expect({ command, rule: rule(call(wrap(`${script} ${command}`))) }).toEqual({ command, rule: undefined })
+        }
+      })
+
+      it.each(WRAPS)('refuses --skip-local-ci, %s, to the session and to a delegated agent', (_wrap, wrap) => {
+        const command = wrap(`${script} update-status 1543 "AI testing" --skip-local-ci x`)
+        expect(rule(call(command))).toBe('skip-local-ci')
+        expect(rule(delegated(command))).toBe('skip-local-ci')
+      })
+
+      // The marker goes in front of the whole call, which the shell hands down to every child (a wrapper or an interpreter gets it in its environment), and,
+      // where the wrapper runs a command line of its own, in front of the script inside it
+      it.each(WRAPS)('refuses the routing marker, %s, to the session and to a delegated agent', (wrapName, wrap) => {
+        const insideACommandLine = [
+          'alone',
+          'behind env',
+          'behind timeout',
+          'behind nice',
+          'behind sudo',
+          'in a bash -c',
+          'in an eval',
+          'queued',
+          'queued behind npx',
+          'behind watch',
+          'behind arch',
+          'behind script',
+          'in a script -c'
+        ].includes(wrapName)
+        for (const command of ['create-ticket task "T"', 'create-subtask 1543 "T"', 'create-epic "T"']) {
+          const marker = `SF_WORKFLOW_ROUTED=${command.split(' ')[0]}`
+          const forms = [`${marker} ${wrap(`${script} ${command}`)}`, ...(insideACommandLine ? [wrap(`${marker} ${script} ${command}`)] : [])]
+          for (const prefixed of forms) {
+            expect({ prefixed, rule: rule(call(prefixed)) }).toEqual({ prefixed, rule: 'routing-marker' })
+            expect({ prefixed, rule: rule(delegated(prefixed)) }).toEqual({ prefixed, rule: 'routing-marker' })
+          }
+        }
+      })
+
+      it.each(WRAPS)('allows a plain creation, %s, to the session and to a delegated agent: the entry point has no refusal of its own', (_wrap, wrap) => {
+        for (const command of ['create-ticket task "T" --complexity low', 'create-subtask 1543 "T" --type task', 'create-epic "T" --bypass-srs meta', 'create-ticket bug "T" --ui']) {
+          expect({ command, rule: rule(call(wrap(`${script} ${command}`))) }).toEqual({ command, rule: undefined })
+          expect({ command, rule: rule(delegated(wrap(`${script} ${command}`))) }).toEqual({ command, rule: undefined })
+        }
+      })
+    })
+
+    it('reads the same rule for the board script and the workflow script, whatever the call, so that a delegated agent gains nothing by the entry point it picks', () => {
+      const board = '.claude/skills/sf-tool-github-projects/github-projects-cli.sh'
+      const workflow = '.claude/skills/sf-workflow/workflow-cli.sh'
+      const commands = [
+        'create-ticket task "T" --nature internal',
+        'create-ticket task "T" --internal',
+        'create-ticket story "T" --drafting new',
+        'create-subtask 1543 "T" --nature=bundled-pr',
+        'create-epic "T"',
+        'create-epic "T" --nature internal',
+        'create-ticket task "T" --bypass-srs meta-srs-tooling'
+      ]
+      for (const command of commands) {
+        for (const [, wrap] of WRAPS) {
+          expect({ command, rule: rule(delegated(wrap(`${board} ${command}`))) }).toEqual({ command, rule: rule(delegated(wrap(`${workflow} ${command}`))) })
+          expect({ command, rule: rule(call(wrap(`${board} ${command}`))) }).toEqual({ command, rule: rule(call(wrap(`${workflow} ${command}`))) })
+        }
+      }
+    })
+  })
+
+  describe('R4 to R9: a delegated agent only', () => {
     const cases: [GuardRule, string, string][] = [
       ['delegation-consent', 'sf', 'sf agents delegation allow'],
       ['delegation-consent', 'decline with a scope', 'sf agents delegation decline --scope local'],
@@ -200,6 +467,20 @@ describe('evaluateToolCall', () => {
       ['security-choice', 'declare with options first', 'sf security declare --non-interactive --molten leave'],
       ['ready-pr', 'the workflow script', `${WORKFLOW} ready-pr 1106`],
       ['ready-pr', 'the board script through bash', `bash ${BOARD} ready-pr 1106 --pr 3`],
+      // #1513 — `ready-pr` is refused whichever script carries it: the workflow script (above), the shim of the board script (above and here), and the code-host script it forwards to
+      ['ready-pr', 'the pull request script', `${PR_CLI} ready-pr 1106`],
+      ['ready-pr', 'the pull request script through bash', `bash ${PR_CLI} ready-pr 1106 --pr 3`],
+      ['ready-pr', 'the pull request script through sh with an option', `sh -e ${PR_CLI} ready-pr 1106`],
+      ['ready-pr', 'the pull request script behind env', `env GH_REPO=o/r ${PR_CLI} ready-pr 1106 --head feature/1106-x`],
+      ['ready-pr', 'the pull request script behind timeout', `timeout 60 ${PR_CLI} ready-pr 1106`],
+      ['ready-pr', 'the pull request script behind nice', `nice -n 10 ${PR_CLI} ready-pr 1106`],
+      ['ready-pr', 'the pull request script by a variable path', `"$d/github-pr-cli.sh" ready-pr 1106`],
+      ['ready-pr', 'the pull request script by an absolute path', `/home/dev/project/.claude/skills/sf-workflow/github-pr-cli.sh ready-pr 1106`],
+      ['ready-pr', 'the pull request script by a relative path', `./github-pr-cli.sh ready-pr 1106`],
+      ['ready-pr', 'the shim of the board script behind env', `env FOO=1 ${BOARD} ready-pr 1106`],
+      ['ready-pr', 'the shim of the board script through sh', `sh ${BOARD} ready-pr 1106 --pr 3`],
+      ['ready-pr', 'the workflow script through bash', `bash ${WORKFLOW} ready-pr 1106 --pr 3`],
+      ['ready-pr', 'the workflow script behind timeout', `timeout 60 ${WORKFLOW} ready-pr 1106`],
       ['ready-pr', 'gh pr ready', 'gh pr ready 12'],
       ['ready-pr', 'gh pr ready with a repository', 'gh -R o/r pr ready'],
       ['merge', 'gh pr merge', 'gh pr merge 12 --squash'],
@@ -207,7 +488,84 @@ describe('evaluateToolCall', () => {
       ['merge', 'the merge endpoint, method last', 'gh api repos/o/r/pulls/12/merge -X PUT'],
       ['merge', 'a GraphQL merge', `gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:"X"}) { clientMutationId } }'`],
       ['nature-at-creation', 'create-ticket --nature internal', `${BOARD} create-ticket task "T" --nature internal`],
-      ['nature-at-creation', 'create-ticket --nature=internal', `${WORKFLOW} create-ticket task "T" --nature=internal`]
+      ['nature-at-creation', 'create-ticket --nature=internal', `${WORKFLOW} create-ticket task "T" --nature=internal`],
+      // R12 (#1530): what a spike leads to is the developer's decision
+      ['spike-decision', 'go', `${WORKFLOW} decide 12 go --drafting new --from 2-abc`],
+      ['spike-decision', 'answered', `${WORKFLOW} decide 12 answered --answer-file a.md --evidence-file e.md --from 2-abc`],
+      ['spike-decision', 'park through bash', `bash ${WORKFLOW} decide 12 park --reason "Later" --from 2-abc`],
+      ['spike-decision', 'drop behind env and timeout', `env A=1 timeout 60 ${WORKFLOW} decide 12 drop --reason "No" --from 2-abc`],
+      ['spike-decision', 'finishing one', `./workflow-cli.sh decide 12 drop --finish`],
+      ['spike-decision', 'a quoted command', `${WORKFLOW} 'decide' 12 drop --finish`],
+      ['spike-decision', 'the copy of another host', `.agents/skills/sf-workflow/workflow-cli.sh decide 12 drop --finish`],
+      // #1531: taking the decision back is the developer's too
+      ['spike-decision', 'a revival', `${WORKFLOW} spike revive 12 --reason "Yes" --from 3-abc`],
+      ['spike-decision', 'a revival through bash, quoted', `bash ${WORKFLOW} spike 're'vive 12 --reason-file r.md --from 3-abc`],
+      // #1588: a ticket becomes a spike on the developer's request
+      ['spike-conversion', 'a conversion', `${WORKFLOW} spike convert 12 --reason "Nothing to build"`],
+      ['spike-conversion', 'a conversion through bash, quoted', `bash ${WORKFLOW} 'spike' con"ver"t 12 --reason-file r.md`],
+      ['spike-conversion', 'a conversion behind env and timeout', `env A=1 timeout 60 ${WORKFLOW} spike convert 12 --reason-file r.md`],
+      ['spike-conversion', 'a conversion in ANSI-C quotes', `${WORKFLOW} spike $'c\\x6fnvert' 12 --reason-file r.md`],
+      ['spike-conversion', 'a conversion by the copy of another host', `.agents/skills/sf-workflow/workflow-cli.sh spike convert PROJ-12 --reason-file r.md`],
+      ['spike-conversion', 'a conversion in a script handed to a shell', `bash -c '${WORKFLOW} spike convert 12 --reason-file r.md'`],
+      // R9 (#1437): a line is created by the developer's session, never by a delegated agent
+      ['line-create', 'a milestone line', 'sf workflow line create --milestone 1.8.0'],
+      ['line-create', 'a stream', 'sf workflow line create --stream skylode --label stream:skylode'],
+      ['line-create', 'a freeze', 'sf workflow line create --freeze --ticket 1437'],
+      ['line-create', 'a freeze of a version', 'sf workflow line create --freeze 1.6.0'],
+      ['line-create', 'options before the target', 'sf workflow line create --timeout 30 --milestone 1.8.0'],
+      ['line-create', 'npx', 'npx saasfoundryai workflow line create --milestone 1.8.0'],
+      ['line-create', 'node', 'node bin/sf.js workflow line create --stream skylode'],
+      ['line-create', 'the installed binary', './node_modules/.bin/saasfoundryai workflow line create --freeze'],
+      ['line-create', 'no target at all', 'sf workflow line create'],
+      // R9 (#1438): the lines are kept current by the developer's session, never by a delegated agent: a real run rewrites branches on origin
+      ['line-sync', 'a sync', 'sf workflow line sync'],
+      ['line-sync', 'a sync with a time limit', 'sf workflow line sync --timeout 30'],
+      ['line-sync', 'npx', 'npx saasfoundryai workflow line sync'],
+      ['line-sync', 'node', 'node bin/sf.js workflow line sync'],
+      ['line-sync', 'the installed binary', './node_modules/.bin/saasfoundryai workflow line sync'],
+      ['line-sync', 'a flag that only looks like the dry run', 'sf workflow line sync --dry-run=no'],
+      ['line-sync', 'a dry run named as the value of another option', 'sf workflow line sync --timeout=--dry-run'],
+      // #1438 — Commander drops a `--`, so the words of a command need not be side by side in the line: every gap is a way round a rule that reads them so
+      ['delegation-consent', 'a double dash after agents', 'sf agents -- delegation allow'],
+      ['delegation-consent', 'a double dash before the action', 'sf agents delegation -- decline'],
+      ['delegation-consent', 'a double dash at the root', 'sf -- agents delegation allow'],
+      ['security-choice', 'a double dash after security', 'sf security -- scan keep'],
+      ['security-choice', 'a double dash before the action', 'sf security scan -- replace'],
+      ['security-choice', 'a double dash before the Molten choice', 'sf security declare -- --molten replace'],
+      ['line-create', 'a double dash after workflow', 'sf workflow -- line create --milestone 1.8.0'],
+      ['line-create', 'a double dash before the verb', 'sf workflow line -- create --milestone 1.8.0'],
+      ['line-create', 'a double dash before the options', 'sf workflow line create -- --milestone 1.8.0'],
+      ['line-create', 'a double dash through npx', 'npx saasfoundryai workflow -- line create --stream skylode'],
+      ['line-sync', 'a double dash after workflow', 'sf workflow -- line sync'],
+      ['line-sync', 'a double dash before the verb', 'sf workflow line -- sync'],
+      ['line-sync', 'a double dash at the root', 'sf -- workflow line sync'],
+      ['line-sync', 'a double dash in every gap', 'sf -- workflow -- line -- sync'],
+      ['line-sync', 'a dry run that follows a double dash is an operand', 'sf workflow line sync -- --dry-run'],
+      ['line-sync', 'a double dash through node', 'node bin/sf.js workflow -- line sync'],
+      // R9 (#1439): a ticket is moved to another milestone's line by the developer's session: a real run changes a milestone, a pull request and pushes a branch
+      ['line-move', 'a move', 'sf workflow line move 1439 1.8.0'],
+      ['line-move', 'a move with a time limit', 'sf workflow line move 1439 v1.8.0 --timeout 30'],
+      ['line-move', 'npx', 'npx saasfoundryai workflow line move 1439 1.8.0'],
+      ['line-move', 'node', 'node bin/sf.js workflow line move 1439 1.8.0'],
+      ['line-move', 'the installed binary', './node_modules/.bin/saasfoundryai workflow line move 1439 1.8.0'],
+      ['line-move', 'a flag that only looks like the dry run', 'sf workflow line move 1439 1.8.0 --dry-run=no'],
+      ['line-move', 'a dry run named as the value of another option', 'sf workflow line move 1439 1.8.0 --timeout=--dry-run'],
+      ['line-move', 'a double dash after workflow', 'sf workflow -- line move 1439 1.8.0'],
+      ['line-move', 'a double dash before the verb', 'sf workflow line -- move 1439 1.8.0'],
+      ['line-move', 'a dry run that follows a double dash is an operand', 'sf workflow line move 1439 1.8.0 -- --dry-run'],
+      // R9 (#1440): a line is landed by the developer's session: a real run pushes a line with a lease, opens a pull request, retargets others and deletes a branch
+      ['line-land', 'a landing', 'sf workflow line land 1.7.0'],
+      ['line-land', 'a landing by branch', 'sf workflow line land milestone/1.7.0'],
+      ['line-land', 'a landing of a stream', 'sf workflow line land --stream skylode'],
+      ['line-land', 'a landing with a ticket and a time limit', 'sf workflow line land 1.7.0 --ticket 1440 --timeout 30'],
+      ['line-land', 'npx', 'npx saasfoundryai workflow line land 1.7.0'],
+      ['line-land', 'node', 'node bin/sf.js workflow line land 1.7.0'],
+      ['line-land', 'the installed binary', './node_modules/.bin/saasfoundryai workflow line land 1.7.0'],
+      ['line-land', 'a flag that only looks like the dry run', 'sf workflow line land 1.7.0 --dry-run=no'],
+      ['line-land', 'a dry run named as the value of another option', 'sf workflow line land 1.7.0 --timeout=--dry-run'],
+      ['line-land', 'a double dash after workflow', 'sf workflow -- line land 1.7.0'],
+      ['line-land', 'a double dash before the verb', 'sf workflow line -- land 1.7.0'],
+      ['line-land', 'a dry run that follows a double dash is an operand', 'sf workflow line land 1.7.0 -- --dry-run']
     ]
 
     it.each(cases)('refuses %s (%s) from a delegated agent', (expected, _name, command) => {
@@ -220,6 +578,12 @@ describe('evaluateToolCall', () => {
 
     it.each([
       ['the consent status', 'sf agents delegation status'],
+      ['the record of a spike', `${WORKFLOW} spike record 12 --from 2-abc --body-file decide.md`],
+      ['a search of spikes', `${WORKFLOW} spike search revive decide`],
+      ['a search of spikes for the word of the conversion', `${WORKFLOW} spike search convert`],
+      ['a spike whose title holds the words', `${WORKFLOW} create-ticket spike "spike convert"`],
+      ['a ticket whose title is the word of the decision', `${WORKFLOW} create-ticket task decide --complexity low`],
+      ['a search for the command', `grep -n "decide" ${WORKFLOW}`],
       ['reading the declared scan', 'sf security status'],
       ['reading the declared scan as JSON', 'sf security status --json'],
       ['reading the scan choice', 'sf security scan status'],
@@ -235,8 +599,42 @@ describe('evaluateToolCall', () => {
       ['viewing a PR', 'gh pr view 12'],
       ['a ticket with another nature', `${BOARD} create-ticket task "T" --nature user-facing`],
       ['a ticket without a nature', `${BOARD} create-ticket task "T" --complexity low`],
+      // #1455 — the two rule 8 cases are not hatches and set no nature: an agent creates them without the developer
+      ['an SRS drafting ticket', `${WORKFLOW} create-ticket task "Amend the export FRs" --drafting update`],
+      ['an SRS drafting subtask', `${BOARD} create-subtask 1446 "Draft the import FRs" --type task --drafting new`],
+      ['an internal task', `${BOARD} create-ticket task "Bump the harness" --internal --complexity low`],
+      ['an internal task subtask', `${WORKFLOW} create-subtask 1446 "Bump the harness" --type task --internal`],
       ['reading the merge endpoint', 'gh api repos/o/r/pulls/12'],
-      ['a local merge', 'git merge origin/develop']
+      ['a local merge', 'git merge origin/develop'],
+      // #1437 — the plan of a line reads and changes nothing, and so do the other two subcommands
+      ['the plan of a milestone line', 'sf workflow line create --milestone 1.8.0 --dry-run'],
+      ['the plan of a stream, the option first', 'sf workflow line create --dry-run --stream skylode'],
+      ['the plan of a freeze', 'sf workflow line create --freeze --ticket 1437 --dry-run'],
+      ['the plan through npx', 'npx saasfoundryai workflow line create --milestone 1.8.0 --dry-run'],
+      ['listing the lines', 'sf workflow line list --json'],
+      ['the milestone gate', 'sf workflow line gate freeze 1.6.0 --ticket 1437'],
+      ['text that mentions the command', 'git log --grep="workflow line create"'],
+      // #1438 — what a sync would do is read with its dry run, in any position
+      ['the plan of a sync', 'sf workflow line sync --dry-run'],
+      ['the plan of a sync, the option first', 'sf workflow line sync --timeout 30 --dry-run'],
+      ['the plan of a sync through npx', 'npx saasfoundryai workflow line sync --dry-run'],
+      ['the plan of a sync after a double dash that comes first', 'sf workflow -- line sync --dry-run'],
+      ['the plan of a create after a double dash at the root', 'sf -- workflow line create --milestone 1.8.0 --dry-run'],
+      ['text that mentions the sync', 'git log --grep="workflow line sync"'],
+      // #1439 — what a move would do is read with its dry run, in any position
+      ['the plan of a move', 'sf workflow line move 1439 1.8.0 --dry-run'],
+      ['the plan of a move, the option first', 'sf workflow line move --dry-run 1439 1.8.0'],
+      ['the plan of a move through npx', 'npx saasfoundryai workflow line move 1439 1.8.0 --dry-run'],
+      ['text that mentions the move', 'git log --grep="workflow line move"'],
+      // #1440 — what a landing would do is read with its dry run, in any position
+      ['the plan of a landing', 'sf workflow line land 1.7.0 --dry-run'],
+      ['the plan of a landing, the option first', 'sf workflow line land --dry-run 1.7.0'],
+      ['the plan of a stream landing', 'sf workflow line land --stream skylode --dry-run'],
+      ['the plan of a landing through npx', 'npx saasfoundryai workflow line land 1.7.0 --dry-run'],
+      ['text that mentions the landing', 'git log --grep="workflow line land"'],
+      ['another sync', 'sf workflow sync my-template'],
+      ['another subcommand of line', 'sf workflow line help'],
+      ['another create', 'sf workflow create my-template']
     ])('allows %s from a delegated agent', (_name, command) => {
       expect(rule(delegated(command))).toBeUndefined()
     })
@@ -334,12 +732,26 @@ describe('evaluateToolCall', () => {
     it.each([
       ['sf agents delegation allow', 'consent'],
       [`${WORKFLOW} ready-pr 1`, 'ready'],
+      [`${PR_CLI} ready-pr 1`, 'ready'],
       ['gh pr merge 1', 'merges'],
       [`${BOARD} create-ticket task T --nature internal`, 'nature']
     ])('tell a delegated agent to stop in AI Testing: %s', (command) => {
       const reason = reasonOf(delegated(command))
       expect(reason).toContain('a delegated agent never')
       expect(reason).toMatch(/Stop with the ticket in AI Testing|Create the ticket without it/)
+    })
+
+    // #1530 — on every host with a hook, the refusal says whose decision it is and what the agent does instead
+    it.each(['claude-code', 'codex'] as const)('leave the decision on a spike to the developer (%s)', (host) => {
+      const reason = evaluateToolCall({ host, toolName: 'Bash', command: `${WORKFLOW} decide 12 go --finish`, cwd: WORKTREE })?.reason ?? ''
+      expect(reason).toContain('a delegated agent never decides on a spike')
+      expect(reason).toContain('ask the developer')
+      expect(reason).toContain('spike show')
+    })
+
+    // #1455 — the refusal of a nature names the marker an agent may set instead for the SRS ticket gate
+    it('name --internal to a delegated agent refused a nature at creation', () => {
+      expect(reasonOf(delegated(`${BOARD} create-ticket task T --nature internal`))).toContain('--internal marks an internal task and skips no testing step')
     })
 
     // #1387 — whose dependency scan the project runs is the developer's choice: the reason says so, and names the read-only command to report with
@@ -353,6 +765,53 @@ describe('evaluateToolCall', () => {
       expect(codex).toContain('a delegated agent never chooses the project')
       expect(codex).toContain('their own terminal')
       expect(codex).not.toContain('`! <command>`')
+    })
+
+    // #1437 — a line is the developer's to start: the reason says what the agent may do instead, and sends nothing round the guard
+    it('leave the creation of a line to the developer, and name --dry-run as the way to read the plan', () => {
+      const reason = reasonOf(delegated('sf workflow line create --milestone 1.8.0'))
+      expect(reason).toContain('a delegated agent never creates a line')
+      expect(reason).toContain('Stop, report which line the work needs, and ask')
+      expect(reason).toContain('--dry-run')
+      expect(reason).not.toMatch(/--no-verify|SF_WORKFLOW_BYPASS|unset/)
+    })
+
+    // #1438 — a sync rewrites branches that other clones hold: the reason says so, names the way to read the plan, and sends nothing round the guard
+    it('leave the sync of the lines to the developer, and name --dry-run as the way to read the plan', () => {
+      const reason = reasonOf(delegated('sf workflow line sync'))
+      expect(reason).toContain('a delegated agent never syncs the lines')
+      expect(reason).toContain('Stop, report which line is behind, and ask')
+      expect(reason).toContain('--dry-run')
+      expect(reason).not.toMatch(/--no-verify|SF_WORKFLOW_BYPASS|unset/)
+      expect(reason).not.toContain('creates a line')
+    })
+
+    // #1439 — a move changes a milestone and a pull request and pushes a branch: the reason says so, names the way to read the plan, and sends nothing round the guard
+    it("leave the move of a ticket to another milestone's line to the developer, and name --dry-run as the way to read the plan", () => {
+      const reason = reasonOf(delegated('sf workflow line move 1439 1.8.0'))
+      expect(reason).toContain("a delegated agent never moves a ticket to another milestone's line")
+      expect(reason).toContain('Stop, report which milestone the ticket belongs to, and ask')
+      expect(reason).toContain('--dry-run')
+      expect(reason).not.toMatch(/--no-verify|SF_WORKFLOW_BYPASS|unset/)
+      expect(reason).not.toContain('syncs the lines')
+    })
+
+    // #1440 — a landing pushes a line, opens a pull request, retargets others and deletes a branch: the reason says so, names the way to read the plan, and sends nothing round the guard
+    it('leave the landing of a line to the developer, and name --dry-run as the way to read the plan', () => {
+      const reason = reasonOf(delegated('sf workflow line land 1.7.0'))
+      expect(reason).toContain('a delegated agent never lands a line')
+      expect(reason).toContain('Stop, report which line is done, and ask')
+      expect(reason).toContain('--dry-run')
+      expect(reason).not.toMatch(/--no-verify|SF_WORKFLOW_BYPASS|unset/)
+      expect(reason).not.toContain('moves a ticket')
+    })
+
+    it('word each command of the line family on its own, from one table', () => {
+      expect(reasonOf(delegated('sf workflow line create --milestone 1.8.0'))).not.toContain('syncs the lines')
+      expect(reasonOf(delegated('sf workflow line sync'))).toContain('sf workflow line sync')
+      expect(reasonOf(delegated('sf workflow line move 1439 1.8.0'))).toContain('sf workflow line move')
+      expect(reasonOf(delegated('sf workflow line land 1.7.0'))).toContain('sf workflow line land')
+      expect(reasonOf(delegated('sf workflow line create --milestone 1.8.0'))).toContain('sf workflow line create')
     })
 
     it('never tell the agent a way around the guard', () => {
@@ -590,6 +1049,85 @@ describe('evaluateToolCall: the shell shape rule', () => {
           expect(reason).not.toMatch(/\boff\b/)
         }
       }
+    })
+  })
+})
+
+// #1478 — bash and zsh decode the escapes of an ANSI-C string, `$'…'`, before they read the word: `sf workflow $'\x6c'ine sync` runs `sf workflow line sync`.
+// The guard reads the word the shell runs, so the rule that refuses the plain command refuses this one.
+describe('ANSI-C quoting', () => {
+  const words = (input: string): string[][] => parseShell(input).map((command) => command.words)
+
+  describe("parseShell decodes the escapes of $'…'", () => {
+    it.each([
+      ['hex', "sf workflow $'\\x6c'ine sync", ['sf', 'workflow', 'line', 'sync']],
+      ['hex, one digit', "echo $'\\x6'", ['echo', '\x06']],
+      ['hex, a digit too many', "echo $'\\x6cc'", ['echo', 'lc']],
+      ['octal', "sf workflow $'\\154'ine sync", ['sf', 'workflow', 'line', 'sync']],
+      ['octal, one digit', "echo $'\\7'", ['echo', '\x07']],
+      ['octal, past 255', "echo $'\\777'", ['echo', '\u00ff']],
+      ['unicode, four digits', "sf workflow $'\\u006c'ine sync", ['sf', 'workflow', 'line', 'sync']],
+      ['unicode, one digit', "echo $'\\u6'", ['echo', '\x06']],
+      ['unicode, eight digits', "sf workflow $'\\U0000006c'ine sync", ['sf', 'workflow', 'line', 'sync']],
+      ['unicode, beyond the first plane', "echo $'\\U0001F600'", ['echo', '\u{1F600}']],
+      ['control character', "echo $'\\cA'", ['echo', '\x01']],
+      ['the single-character escapes', "echo $'\\a\\b\\e\\E\\f\\n\\r\\t\\v\\\\\\'\\\"\\?'", ['echo', '\x07\b\x1b\x1b\f\n\r\t\v\\\'"?']],
+      ['an escape the shell does not know, kept as written', "echo $'\\q'", ['echo', '\\q']],
+      ['hex and unicode without a digit, kept as written', "echo $'\\xg\\ug'", ['echo', '\\xg\\ug']],
+      ['a NUL, which ends the text the shell keeps', "echo $'ab\\x00cd'", ['echo', 'ab']],
+      ['an escaped quote, which does not close the string', "echo $'it\\'s; not a chain'", ['echo', "it's; not a chain"]]
+    ])('%s', (_form, input, expected) => {
+      expect(words(input)).toEqual([expected])
+    })
+
+    it('puts the decoded text in the word it stands in, before and after', () => {
+      expect(words("sf workflow $'\\x6c'ine sync")).toEqual([['sf', 'workflow', 'line', 'sync']])
+      expect(words("sf $'\\167'orkflow $'\\154\\151\\156\\145' $'syn'$'\\143'")).toEqual([['sf', 'workflow', 'line', 'sync']])
+      expect(words("sf $'\\x77or'kflow line")).toEqual([['sf', 'workflow', 'line']])
+    })
+
+    it('reads an unterminated string to the end of the line', () => {
+      expect(words("echo $'a\\x62")).toEqual([['echo', 'ab']])
+    })
+
+    it('does not decode text in double quotes, after a backslash, or in single quotes: there the shell does not', () => {
+      expect(words('echo "$\'\\x6c\'"')).toEqual([['echo', "$'\\x6c'"]])
+      expect(words("echo '$'\\''\\x6c'")).toEqual([['echo', "$'\\x6c"]])
+      expect(words("echo \\$'\\x6c'")).toEqual([['echo', '$\\x6c']])
+    })
+  })
+
+  describe('evaluateToolCall refuses what the decoded words say', () => {
+    it.each([
+      ['hex', "sf workflow $'\\x6c'ine sync", 'line-sync'],
+      ['octal', "sf workflow $'\\154'ine sync", 'line-sync'],
+      ['unicode', "sf workflow $'\\u006c'ine sync", 'line-sync'],
+      ['a long unicode escape', "sf workflow $'\\U0000006c'ine sync", 'line-sync'],
+      ['every character of the word', "sf workflow $'\\x6c\\x69\\x6e\\x65' sync", 'line-sync'],
+      ['the verb of a creation', "sf workflow line $'\\x63'reate --milestone 1.8.0", 'line-create'],
+      ['the verb of a move, in octal', "sf workflow line $'\\155'ove 1439 1.8.0", 'line-move'],
+      ['the program word', "sf $'\\167'orkflow line sync", 'line-sync'],
+      ['a merge', "gh pr $'\\x6d'erge 12", 'merge'],
+      ['a ready', "gh pr $'\\u0072'eady 12", 'ready-pr'],
+      ['the consent', "sf agents $'\\x64'elegation allow", 'delegation-consent'],
+      ['a security choice', "sf $'\\163'ecurity scan keep", 'security-choice'],
+      ['a bypass variable', "SF_WORKFLOW_BYPASS_$'\\x58'=1 prog", 'bypass-variable'],
+      ['a skip flag', `${WORKFLOW} update-status 1 "AI testing" --skip-local-$'\\143'i x`, 'skip-local-ci'],
+      ['a nature label', "gh issue edit 1 --add-label $'\\x6e'ature:internal", 'nature-label']
+    ])('%s', (_form, command, expected) => {
+      expect(rule(delegated(command))).toBe(expected)
+    })
+
+    it('leaves the dry run of a decoded command alone, as it does the plain one', () => {
+      expect(rule(delegated("sf workflow $'\\x6c'ine sync --dry-run"))).toBeUndefined()
+      expect(rule(delegated("sf workflow $'\\x6c'ine list"))).toBeUndefined()
+    })
+
+    it('reads the interpreter whose name is decoded, for the shell shape rule too', () => {
+      const shape = (command: string): GuardRule | undefined => rule(call(command, { shellShape: 'refuse' }))
+      expect(shape("$'\\x6e'ode -e 'x'")).toBe('shell-inline-script')
+      expect(shape("$'\\160'ython3 -c 'x'")).toBe('shell-inline-script')
+      expect(shape("echo $'a;b $(x)'")).toBeUndefined()
     })
   })
 })

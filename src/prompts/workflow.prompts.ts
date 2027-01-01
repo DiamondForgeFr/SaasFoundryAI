@@ -7,7 +7,9 @@ import { execFileSync } from 'child_process'
 import type { WorkflowConfig, AIRules, WorkflowTemplate, WorkflowStatus, GitHubProjectColor } from '../types'
 import { fileExists } from '../utils'
 import { githubRepoOf } from '../status/collect'
+import { boardToolRefusal } from '../utils/board-adapter-contract'
 import { configureBoardView } from './workflow.board-view'
+import { SPIKE_ISSUE_TYPE } from '../workflow/issue-types'
 
 const WORKFLOWS_DIR = path.join(os.homedir(), '.claude', 'workflows')
 const CREDENTIALS_DIR = path.join(os.homedir(), '.claude', 'credentials')
@@ -65,7 +67,8 @@ export const WORKFLOW_PRESETS = {
       { name: 'sf-epic', description: 'Grouper for related sf-stories/sf-tasks (no PR, no branch)', color: 'PURPLE' as GitHubProjectColor },
       { name: 'sf-story', description: 'Delivers user-observable value', color: 'BLUE' as GitHubProjectColor },
       { name: 'sf-task', description: 'Delivers a technical action (refactor, infra, tooling)', color: 'GRAY' as GitHubProjectColor },
-      { name: 'sf-issue', description: 'Defect or unexpected behavior to investigate and fix', color: 'RED' as GitHubProjectColor }
+      { name: 'sf-issue', description: 'Defect or unexpected behavior to investigate and fix', color: 'RED' as GitHubProjectColor },
+      { ...SPIKE_ISSUE_TYPE }
     ]
   },
   solo: {
@@ -106,7 +109,8 @@ export const WORKFLOW_PRESETS = {
       { name: 'sf-epic', description: 'Grouper for related sf-stories/sf-tasks (no PR, no branch)', color: 'PURPLE' as GitHubProjectColor },
       { name: 'sf-story', description: 'Delivers user-observable value', color: 'BLUE' as GitHubProjectColor },
       { name: 'sf-task', description: 'Delivers a technical action (refactor, infra, tooling)', color: 'GRAY' as GitHubProjectColor },
-      { name: 'sf-issue', description: 'Defect or unexpected behavior to investigate and fix', color: 'RED' as GitHubProjectColor }
+      { name: 'sf-issue', description: 'Defect or unexpected behavior to investigate and fix', color: 'RED' as GitHubProjectColor },
+      { ...SPIKE_ISSUE_TYPE }
     ]
   }
 }
@@ -456,7 +460,7 @@ export async function updateGitHubProjectStatuses(projectUrl: string, statuses: 
 
     const match = projectUrl.match(/github\.com\/(orgs|users)\/([^/]+)\/projects\/(\d+)/)
     if (!match) {
-      console.log(chalk.yellow(`⚠️  Unrecognized GitHub Project URL (${projectUrl}) — Status field not updated.`))
+      console.log(chalk.yellow(`⚠️  workflow.projectUrl is not the URL of a GitHub Project (https://github.com/orgs/<owner>/projects/<number>) — Status field not updated.`))
       return false
     }
     const [, kind, owner, number] = match
@@ -588,7 +592,7 @@ export function workflowConfigFromPreset(presetKey: keyof typeof WORKFLOW_PRESET
       requireCodeReview: true,
       template: preset.name,
       statuses: preset.statuses.map((status) => ({ ...status })),
-      issueTypes: tool === 'github-projects' ? preset.issueTypes.map((issueType) => ({ ...issueType })) : undefined,
+      issueTypes: tool === 'github-projects' || tool === 'jira' ? preset.issueTypes.map((issueType) => ({ ...issueType })) : undefined,
       branchNaming: { ...DEFAULT_BRANCH_NAMING },
       commitFormat: { ...DEFAULT_COMMIT_FORMAT, types: [...DEFAULT_COMMIT_FORMAT.types] }
     },
@@ -779,23 +783,34 @@ export async function promptWorkflowConfiguration(
   let aiRulesConfig: AIRules | undefined
 
   if (existingWorkflows.length > 0) {
+    // A template that names a tracker whose adapter declares no contract is listed, and cannot be picked (#1503). When none can
+    // be, a picker of disabled choices has nothing to return, so it is not shown: the only way on is a new workflow.
+    const usableWorkflows = existingWorkflows.filter((w) => !boardToolRefusal(w.tool))
     console.log(chalk.gray('Found existing workflow templates:\n'))
     existingWorkflows.forEach((w) => {
-      console.log(chalk.gray(`  - ${w.name}: ${w.description || w.tool}`))
+      const unusable = boardToolRefusal(w.tool) ? ` (cannot be used: ${w.tool} has no adapter contract yet)` : ''
+      console.log(chalk.gray(`  - ${w.name}: ${w.description || w.tool}${unusable}`))
     })
     console.log()
 
-    const { useExisting } = await inquirer.prompt([
-      {
-        type: 'list',
-        name: 'useExisting',
-        message: 'Use an existing workflow or create a new one?',
-        choices: [
-          { name: 'Use existing workflow template', value: true },
-          { name: 'Create new workflow', value: false }
-        ]
-      }
-    ])
+    if (usableWorkflows.length === 0) {
+      console.log(chalk.yellow('None of these templates can be used yet, so a new workflow is created instead.\n'))
+    }
+
+    const { useExisting } =
+      usableWorkflows.length === 0
+        ? { useExisting: false }
+        : await inquirer.prompt([
+            {
+              type: 'list',
+              name: 'useExisting',
+              message: 'Use an existing workflow or create a new one?',
+              choices: [
+                { name: 'Use existing workflow template', value: true },
+                { name: 'Create new workflow', value: false }
+              ]
+            }
+          ])
 
     if (useExisting) {
       const { selectedWorkflow } = await inquirer.prompt([
@@ -803,9 +818,11 @@ export async function promptWorkflowConfiguration(
           type: 'list',
           name: 'selectedWorkflow',
           message: 'Select workflow template:',
+          // A template that names a tracker whose adapter declares no contract is listed, and cannot be picked (#1503)
           choices: existingWorkflows.map((w) => ({
             name: `${w.name} - ${w.description || w.tool}`,
-            value: w.name
+            value: w.name,
+            ...(boardToolRefusal(w.tool) ? { disabled: `${w.tool} has no adapter contract yet` } : {})
           }))
         }
       ])
@@ -815,6 +832,8 @@ export async function promptWorkflowConfiguration(
       if (!template) {
         throw new Error(`Failed to load workflow template: ${selectedWorkflow}`)
       }
+      const unsupportedTemplate = boardToolRefusal(template.tool)
+      if (unsupportedTemplate) throw new Error(unsupportedTemplate)
 
       workflowConfig = { ...template }
       aiRulesConfig = template.aiRules || {}
@@ -905,8 +924,11 @@ export async function promptWorkflowConfiguration(
           ])
           workflowConfig.projectUrl = url
         }
+      } else if (template.tool === 'jira') {
+        // Reached by its key and its mapping, which `sf workflow use` asks for once the project exists (#1577)
+        delete workflowConfig.projectUrl
       } else if (template.tool !== 'none') {
-        // For other tools (Jira, Notion, Linear), just ask for URL
+        // For other tools (Notion, Linear), just ask for URL
         const { projectUrl } = await inquirer.prompt([
           {
             type: 'input',
@@ -943,22 +965,29 @@ export async function promptWorkflowConfiguration(
   }
 
   // Step 3: Create new workflow - offer auto-creation for GitHub Projects
+  // A tracker whose adapter declares no contract is shown but cannot be picked: the workflow scripts would refuse
+  // every ticket command of a project that uses it (#1503)
+  const selectable = (tool: string) => (boardToolRefusal(tool) ? { disabled: 'no adapter contract yet' } : {})
   const choices = [
     {
       name: available.includes('github-projects') ? chalk.green('✓ GitHub Projects (built-in, authenticated)') : 'GitHub Projects (built-in)',
-      value: 'github-projects'
+      value: 'github-projects',
+      ...selectable('github-projects')
     },
     {
       name: available.includes('jira') ? chalk.green('✓ Jira (Atlassian, credentials found)') : 'Jira (Atlassian)',
-      value: 'jira'
+      value: 'jira',
+      ...selectable('jira')
     },
     {
       name: available.includes('notion') ? chalk.green('✓ Notion (credentials found)') : 'Notion',
-      value: 'notion'
+      value: 'notion',
+      ...selectable('notion')
     },
     {
       name: available.includes('linear') ? chalk.green('✓ Linear (credentials found)') : 'Linear',
-      value: 'linear'
+      value: 'linear',
+      ...selectable('linear')
     },
     { name: 'None (no project management integration)', value: 'none' }
   ]
@@ -977,10 +1006,13 @@ export async function promptWorkflowConfiguration(
         name: 'tool',
         message: 'Choose your project management tool:',
         choices,
-        default: recommended !== 'none' ? recommended : 'github-projects'
+        default: recommended !== 'none' && !boardToolRefusal(recommended) ? recommended : 'github-projects'
       }
     ]))
   }
+
+  const unsupportedTool = boardToolRefusal(tool)
+  if (unsupportedTool) throw new Error(unsupportedTool)
 
   if (tool === 'none') {
     return {
@@ -1126,21 +1158,11 @@ export async function promptWorkflowConfiguration(
       projectUrl = url
     }
   } else if (tool === 'jira') {
-    const { domain, projectKey } = await inquirer.prompt([
-      {
-        type: 'input',
-        name: 'domain',
-        message: 'Jira domain (e.g., mycompany.atlassian.net):',
-        validate: (input) => input.includes('atlassian.net') || 'Invalid Jira domain'
-      },
-      {
-        type: 'input',
-        name: 'projectKey',
-        message: 'Jira project key (e.g., PROJ):',
-        validate: (input) => /^[A-Z]+$/.test(input) || 'Invalid project key (must be uppercase letters)'
-      }
-    ])
-    projectUrl = `https://${domain}/browse/${projectKey}`
+    // The statuses are what a Jira project is mapped to. Its key and the mapping are asked by `sf workflow use`, once the project exists (#1577)
+    const presetResult = await promptWorkflowPreset(presetOverride)
+    workflowStatuses = presetResult.statuses
+    isPreconfiguredWorkflow = presetResult.isPreconfigured
+    selectedPresetKey = presetResult.presetKey
   } else if (tool === 'notion') {
     const { url } = await inquirer.prompt([
       {
@@ -1261,13 +1283,13 @@ export async function promptWorkflowConfiguration(
 
   workflowConfig = {
     tool,
-    projectUrl,
+    projectUrl: tool === 'jira' ? undefined : projectUrl,
     workingBranch,
     prTargetBranch,
     requireCodeReview,
     template: selectedPresetKey ? WORKFLOW_PRESETS[selectedPresetKey].name : undefined,
     statuses: workflowStatuses.length > 0 ? workflowStatuses : DEFAULT_STATUSES[tool as keyof typeof DEFAULT_STATUSES],
-    issueTypes: tool === 'github-projects' ? DEFAULT_ISSUE_TYPES : undefined,
+    issueTypes: tool === 'github-projects' || tool === 'jira' ? DEFAULT_ISSUE_TYPES : undefined,
     branchNaming: DEFAULT_BRANCH_NAMING,
     commitFormat: DEFAULT_COMMIT_FORMAT
   }

@@ -171,6 +171,16 @@ describe('reading the labels of a ticket (#1105)', () => {
       expect(facts.warnings).toEqual(['the complexity of #8 could not be read (the ticket has no complexity label): the route record carries none; pass --complexity <level>'])
     })
 
+    // #1575: a ticket named by a key is asked for and named as it is, without the `#` of a number
+    it('asks for a key as it is, and names it without a # in both warnings', async () => {
+      const exec = answering('nature:internal\n')
+      const none = await resolveRouteFacts(root, { ticket: 'PROJ-8' }, { exec })
+      expect(exec.mock.calls[0][1]).toEqual([CLI, 'get-labels', 'PROJ-8'])
+      expect(none.warnings).toEqual(['the complexity of PROJ-8 could not be read (the ticket has no complexity label): the route record carries none; pass --complexity <level>'])
+      const unread = await resolveRouteFacts(root, { ticket: 'PROJ-8' }, { exec: failing({ code: 4 }) })
+      expect(unread.warnings).toEqual([`the complexity of PROJ-8 could not be read (${CLI} get-labels PROJ-8 exited with code 4): the route record carries none; pass --complexity <level>`])
+    })
+
     it('says nothing about a nature it could not find, and nothing about a failed read when the complexity was given', async () => {
       expect(await resolveRouteFacts(root, { ticket: 8, complexity: 'low' }, { exec: failing({ code: 1 }) })).toMatchObject({ complexity: 'low', nature: null, warnings: [] })
       expect(await resolveRouteFacts(root, { ticket: 8, complexity: 'low' }, { exec: answering('bug\n') })).toMatchObject({ complexity: 'low', nature: null, warnings: [] })

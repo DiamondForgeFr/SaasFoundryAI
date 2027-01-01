@@ -198,7 +198,15 @@ Après **acceptation**, l'agent lance le même correctif sans `--dry-run`. La pa
 What changed » de la version gagne une ligne, et rien n'est ajouté. Appliquer le correctif une seconde fois n'écrit rien. Si l'écriture s'arrête en cours de route, la commande sort avec le code 6 et
 affiche ce qui est appliqué et ce qui reste ; la relancer termine le travail.
 
-La Story déjà générée pour la FR (#43) garde le texte qu'avait la FR à sa génération. Le `followUps` du résultat la nomme, et vous mettez son corps à jour à la main.
+La Story déjà générée pour la FR (#43) garde le texte qu'avait la FR à sa génération. Le `followUps` du résultat la nomme, avec la commande qui la remet en phase ; l'agent la prévisualise donc aussi :
+
+```bash
+.claude/skills/sf-srs/scripts/srs-cli.sh resync-story --fr FR-AUTH-001 --dry-run
+```
+
+Elle indique, pour la Story, les sections qu'elle réécrirait (ici l'Objective et les Acceptance Criteria), celles qu'elle retiendrait parce que quelqu'un y a écrit, et le commentaire qu'elle
+posterait. Après **acceptation**, l'agent la lance sans `--dry-run`. En Backlog, la Story est réécrite et le changement est d'abord consigné dans un commentaire ; une fois qu'elle a avancé, elle
+reçoit seulement un commentaire. Si #43 a été générée avant cette commande, elle ne porte pas de marqueur de synchronisation et la simulation le dit.
 
 ## Rédiger depuis un code existant
 
@@ -236,11 +244,11 @@ Vérifiez `NOTION_API_TOKEN`, le partage explicite de la page racine et l'accès
 
 Une Story produit doit provenir de sa page FR via le spawner. Le bypass est réservé aux tickets réellement méta, avec une raison explicite.
 
-### Les références d'une FR, ou un UR / DS / TC, n'ont pas été modifiés
+### Un UR / DS / TC, ou une référence de FR, n'a pas été modifié
 
-`apply-update` ajoute un UR, FR, DS, TC ou NFR et modifie sur place une FR qui existe (section 9). Il ne modifie pas les références d'une FR (`urRefs`, `dsRefs`, `tcRefs`, qui sont aussi listées dans
-les tableaux des UR, DS et TC — [#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)), ni un UR, DS, TC ou NFR qui existe déjà. Un correctif qui demande le premier est refusé avec le
-code 2 et rien n'est écrit ; faites ces changements à la main pendant la prochaine revue humaine.
+`apply-update` ajoute un UR, FR, DS, TC ou NFR et modifie sur place une FR qui existe, références comprises (`urRefs`, `dsRefs`, `tcRefs` ; section 9). Il ne modifie pas un UR, DS, TC ou NFR qui
+existe déjà, et une référence vers un identifiant qu'aucune ligne du tableau UR, DS ou TC de la fonctionnalité ne liste est refusée avec le code 2 sans rien écrire : ajoutez d'abord la ligne, ou
+faites le changement à la main pendant la prochaine revue humaine.
 
 ## Et ensuite ?
 

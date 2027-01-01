@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/DiamondForgeFr/SaasFoundryAI/master/schemas/saasfoundry-manifest.schema.json",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "projectName": "saasfoundryai-cli",
   "structure": "cli",
   "language": {
@@ -72,6 +72,11 @@
         "name": "sf-issue",
         "description": "Defect or unexpected behavior to investigate and fix",
         "color": "RED"
+      },
+      {
+        "name": "sf-spike",
+        "description": "An idea to explore, which ends on a decision (no PR, no branch)",
+        "color": "YELLOW"
       }
     ],
     "localCi": {
@@ -114,6 +119,9 @@
       "delegation": {
         "ticketDelivery": "allowed",
         "decidedAt": "2026-10-19T15:34:52.506Z"
+      },
+      "tests": {
+        "maxConcurrentFullRuns": 1
       }
     },
     "email": {
@@ -128,9 +136,9 @@
     ".agents/skills/sf-integration-rules/SKILL.md": "4cafc8ea9362b98bf083152f8e173ca500eb17fa0ca3f0e32c353e284583a0e7",
     ".agents/skills/sf-integration-rules/topology.md": "ff14ff0a6597c33afa504ec830211615b0e545c0bc7733d02bece44050180199",
     ".agents/skills/sf-srs/data/clustering-rules.json": "3110294b18bf3229a320ea70f5878d18c1e874b8bbc511e61ee0c948dcf0bfee",
-    ".agents/skills/sf-srs/scripts/detect-eval-signals.sh": "59bdb4d7757b91d9b7c833350f28c5d609c323fd19fe804c61a9c3a89032c481",
-    ".agents/skills/sf-srs/scripts/srs-cli.sh": "2c4d6d8654dd54dfd49ee3901c5714447fcfb8042739a1a06a52fbcf943fb406",
-    ".agents/skills/sf-srs/SKILL.md": "0c30f30bbcadcedf247c3a52c81fa58da3aa2d07b2f84d8689eef74c767db3b6",
+    ".agents/skills/sf-srs/scripts/detect-eval-signals.sh": "034999523f623ea2b250e2b6ed1798612635d01ae6f7696b830027761af82d80",
+    ".agents/skills/sf-srs/scripts/srs-cli.sh": "825c3c936f5308de533d993b5039e1037e4cc62ace916aa9401228b75859014f",
+    ".agents/skills/sf-srs/SKILL.md": "c18edbb7ef0b7af478eaffaa3232f73fa47dd0cdf517ef4d95a55c7a7ad15f17",
     ".agents/skills/sf-srs/templates/examples/example-epic.md": "1a8381f1d27a117e363754a3003924d7abe3e2ef663b77b5084b9e1e348c0350",
     ".agents/skills/sf-srs/templates/examples/example-epic.spec.json": "028ec65c05b42717ad94ef207263754625431ad3ce2b482d0439dd994acbc52d",
     ".agents/skills/sf-srs/templates/examples/example-three-levels.spec.json": "710c232072e333a0fb6918629e25d3caa73952ea2bf4d11b284703cd0fbcb41c",
@@ -139,63 +147,68 @@
     ".agents/skills/sf-srs/templates/tickets/examples/issue.md": "94a670bcf7b3124026b3515dc96d0abc2f4801e8294fc0229bbcbfe815623cdd",
     ".agents/skills/sf-srs/templates/tickets/examples/story.md": "b061472b1540b1342f3424b777a0ddb5849ce1e62d2544627645a07e2f7a301f",
     ".agents/skills/sf-srs/templates/tickets/examples/task.md": "d3e00d8872d580137055917cce2729d1100a36e5cc9e655b0612333ea84c6364",
-    ".agents/skills/sf-srs/templates/tickets/README.md": "86a02da6116ff743c16415bfe0288abf46cd67a7b3424571a245a693768f873f",
-    ".agents/skills/sf-tool-github-projects/github-projects-cli.sh": "022a4c95db858d875fce690e09b34a2b3dfd65249985165b07ecb0b180e6be88",
-    ".agents/skills/sf-tool-github-projects/SKILL.md": "b809444e2a131eea9f0b8750fcb7ae299825126c91d0a62db23b4017e63e1d9e",
+    ".agents/skills/sf-srs/templates/tickets/README.md": "49adfba81d3b02d322b2c95ce038d33254c99364c6c210154a93766acc5e7b03",
+    ".agents/skills/sf-tool-github-projects/github-projects-cli.sh": "498a2f49aca4bc6097594cbbd15281de132056df42e388fb402faa65cb9962b0",
+    ".agents/skills/sf-tool-github-projects/SKILL.md": "aea776d594d9266815c16df26d47680dd61c055fbcfc238b2ddad0c5e4ffe9c2",
     ".agents/skills/sf-workflow/complexity/bug.yml": "696346684f60c1875b9181c6f4d720256eee2a7da3d3662c87d688a2bfab1319",
     ".agents/skills/sf-workflow/complexity/complex.yml": "0c0dda16d92bdbb1af37dbef23d05c53d01ad650cca83e77471aec31b00819d3",
     ".agents/skills/sf-workflow/complexity/low.yml": "f82fe36165ffe628f1c4167b91498abbab0e24e7450ad7dce193f008182a78e9",
     ".agents/skills/sf-workflow/complexity/medium.yml": "68dcb96e91601743475accf7251618b306c88a63354fbee0b68a6f0a8ccb9293",
-    ".agents/skills/sf-workflow/complexity/README.md": "a5038a9614ee2dcbc275bd2a4d8397fd2cbeee7957f2857759eef2de8a8ea039",
-    ".agents/skills/sf-workflow/escape-hatches.md": "a66ab7eb4742abd39eee51603fc244eb211764fc648f49691c254b6f631e042b",
+    ".agents/skills/sf-workflow/complexity/README.md": "0127abce3d55760b6c5524db61a80cbb9e1009718a6e6560120a16ed177a47b7",
+    ".agents/skills/sf-workflow/escape-hatches.md": "6b418ca7fdead85733216312669b07bbd765cc4dcbc8d08bd074bf07875c974c",
     ".agents/skills/sf-workflow/scripts/analyze.sh": "ae0f8b6f87a40c206671e37ccac56a891f18e8e4676bf5966696c9536d49023a",
-    ".agents/skills/sf-workflow/scripts/detect-complexity.sh": "77428e150f2e662a5c87a51386adb5a93489206297e223b420fcfaf6f5148f78",
+    ".agents/skills/sf-workflow/scripts/detect-complexity.sh": "85ca48b951b64b16df226c04cbb5be1367c4abb4024e85727f9a5bb2905b5d56",
     ".agents/skills/sf-workflow/scripts/examine.sh": "fa7b4758fb7b973c476998a14b7c34cd25f220e11bc7f468e0251638acf2ffea",
     ".agents/skills/sf-workflow/scripts/plan.sh": "cec9907f9800b41a22251352ef8cc2d589a6e55212f75ce743dcbc1f7a9cbac6",
-    ".agents/skills/sf-workflow/SKILL.md": "a32be16da56ae13160d718a69da739d5d334088570c8627928a720247acb0f57",
-    ".agents/skills/sf-workflow/statuses/1-backlog.md": "8f85751b2dc1371f416d06518c5316fc213485bf6049015b7890f0c4acb1d213",
-    ".agents/skills/sf-workflow/workflow-cli.sh": "bac6beb81d7658604053ca3061ee5d4fca570f1359354e6fdc166d6b3a32af02",
-    ".claude/rules/claude-code.md": "2eafdde282421c15bfea3645b722ac0dfffbe0c5c04c3ce7fe3763b341717178",
-    ".claude/agents/sf-light.md": "e8304d2408100d144ce2c7919ea559dc04073057385ec1624b531a25e894a05b",
-    ".claude/agents/sf-edit.md": "473dd0e265d0788b1aca0e37c34ade429fd40158a146f1988d6df70818b21594",
-    ".claude/agents/sf-build.md": "fbca0925bb47a918624b36b3e40d7a8f9387ab97acca330064faa89cc3dabfb6",
-    ".claude/agents/sf-fix.md": "5478575ff1fc69bbb24e26ffcdf89399c450d18c1a520996e68679644e9a6218",
-    ".claude/agents/sf-plan.md": "1fe45a0d1c74509975ea00e6bb3a10069431844179e4ab4c08d7a7d4aae15bee",
-    ".claude/agents/sf-terminal.md": "23989e4c1216f23fcec5954efecedb9554488f795ff4a3985a70ed6aa3de4df8",
-    ".codex/agents/sf-light.toml": "d0bf7f17e7c5ea2e0db6b06482ff4570af6430454f79ca17c81a9ac6cc7a8c6d",
-    ".codex/agents/sf-edit.toml": "548cdbd0bde956c98101cc7929abb83f609e36d047bc766d7687ae052788504d",
-    ".codex/agents/sf-build.toml": "7da73905a951b4cdec723c7fc230ee536615f71e5121bffb12d960a97f5a8b89",
-    ".codex/agents/sf-fix.toml": "76ffa58ca24ee846071729339e4480a0749a0f5f3a1896363bf1208ffdb341bc",
-    ".codex/agents/sf-plan.toml": "a55a0dba7b4ab1de612cc4e0ccf43b1de8388efe46050e210f3aa4eac33e5d8d",
-    ".codex/agents/sf-terminal.toml": "f0beec9cf7be93343f5fca1d2138df04bba3d5b66a8cf6d08dfc49d1cb8213f1",
-    ".agents/skills/sf-workflow/statuses/2-in-progress.md": "034ffead3aa8fd5f4ebcdb01497b6a3985810266a98d6bb825aba76305254c61",
-    ".agents/skills/sf-workflow/statuses/2a-ai-drafting.md": "b4568e21054d243aa818a1b2aa232c276743dc824b74d04bb820a4c07389b1c1",
+    ".agents/skills/sf-workflow/SKILL.md": "e2afffdee4d39c8ad687cfb1159016eb6d23ab328c7e240b81e74d3af371fcf6",
+    ".agents/skills/sf-workflow/statuses/1-backlog.md": "7930d56ae61e6a22a82d242bd26e2759e8afcbaa7645d450b3076969d2ac0d01",
+    ".agents/skills/sf-workflow/workflow-cli.sh": "850312cbf7f9842ea8fc8b003c8dabd98bbaa4c95ecaca220f8e731895ac0b49",
+    ".claude/rules/claude-code.md": "b9a7b837945734b7caae39675a88b03b3b301e0f7d212b4bb0bd85b7a82c0a62",
+    ".claude/agents/sf-light.md": "4bcd954071f58a841ee1247b81334790865ba0c0eb5d1de51578e37c4157c944",
+    ".claude/agents/sf-edit.md": "829382c428dd34d33aac97e72bf2c0b39d0f3b1c54b6689efbb42b311747366a",
+    ".claude/agents/sf-build.md": "68e8e7cffaddea4e57d602b99ad48ab59c965f4798826329995b197b2a3a873a",
+    ".claude/agents/sf-fix.md": "f6aa61620a0f6fc4d2b6d34ea07f6a8588b14909abef75f9e93abe4784bfae55",
+    ".claude/agents/sf-plan.md": "1deb36ab62e8674395c3eb19a31ef7af4dca18e147e6316d712370adacadc84f",
+    ".claude/agents/sf-terminal.md": "01c41f6bbb6ad9ea43fddd22d05155949ed577f190cca8973975fc64deefe6d5",
+    ".codex/agents/sf-light.toml": "b37559022a00befd6c57da77105dd27c1896c1536d2018ef1b9044f1ff8467d9",
+    ".codex/agents/sf-edit.toml": "745dee7f187cdb3cffae6e7db8438a5227b1b34bb116a3a5650cbe9aa332a583",
+    ".codex/agents/sf-build.toml": "a4950b056caea4c9bfe6336f6559eead0e4dc4e017053b8a822de9849f64a407",
+    ".codex/agents/sf-fix.toml": "23a6f8bd42e199d7984306a13c6acde0dd06294786ea8371c6ee172cc331c477",
+    ".codex/agents/sf-plan.toml": "7467ab201da3e0b83d47490fff41bf8323c8bb5438889fca50b599d2cfed6d56",
+    ".codex/agents/sf-terminal.toml": "ee8d903cff94246140bbbe4020e59217657da0fadbfa7eabb014879086d82b40",
+    ".agents/skills/sf-workflow/statuses/2-in-progress.md": "7ca66b5a5c4960158b7d9f4c4007446e2f9f0e69ec06a7b8a2cacb7ba2ff33f3",
+    ".agents/skills/sf-workflow/statuses/2a-ai-drafting.md": "634fe6d728c9c264a64e935b14842231483dd87ac2bbbefcee5705d94785b1ea",
     ".agents/skills/sf-workflow/statuses/2b-human-review.md": "dcb341b746383d403a7fee81a2a412c7ec3a4c8458f2b1c6fc176a6ad9a786ee",
-    ".agents/skills/sf-workflow/statuses/2c-spawning.md": "15442a3bae2297f4eb9928e48e71bf1b0fc4975864487a3188a92352c5b25f51",
-    ".agents/skills/sf-workflow/statuses/3-ai-testing.md": "e0dbd0ef82d701593febb14cd9faa17ca15ae6076727f5e08e17f544c02c8c77",
-    ".agents/skills/sf-workflow/statuses/4-in-review.md": "6b1a29ed9986883da301713540d158693b9984374573294a534b4c8921d7bb82",
-    ".agents/skills/sf-workflow/statuses/5-done.md": "23dbf6fb0646986cd33026ec83be93dde8da4baf9700d8be493e18eacb7100ae",
-    ".kimi-code/agents/sf-light.md": "835392b706d8cf69e75175e6d33975407e44abe8cc570eafa5a93360772c6c33",
-    ".kimi-code/agents/sf-edit.md": "14613283663f11d82e46a1c4aa95f7259ec40f0ed08264ff2a4829a260daca99",
-    ".kimi-code/agents/sf-build.md": "97f1cdefb9b8943cd3faa0434f968a0da8a3caed7e3c37f353640ce331d378ff",
-    ".kimi-code/agents/sf-fix.md": "486a64bfe868c28a2d1e7d72ef2059cfb851e4bd04520a0e37b19648287b31aa",
-    ".kimi-code/agents/sf-plan.md": "e73e8ff89c91c9b7c7e60616a33f98bf3a8c8c4ec736bfa2949a8698cc93f44f",
-    ".kimi-code/agents/sf-terminal.md": "b3ce36746e55474390f55020ca98617bfbf201698ab48405c959a80df52b1570",
+    ".agents/skills/sf-workflow/statuses/2c-spawning.md": "c535b344c672eefc31fc92bc8255374b66a4944a6e945bbfdc620d05cb3426d1",
+    ".agents/skills/sf-workflow/statuses/3-ai-testing.md": "08c91e7dcf2f910b408db32a30825fadeff1c5296723bce102ea70253fa79f43",
+    ".agents/skills/sf-workflow/statuses/4-in-review.md": "9a9becb69c6fc7f053679abed822a58b8387d54c7d7c83fcaf4caf21a4fb9d64",
+    ".agents/skills/sf-workflow/statuses/5-done.md": "00d434517490df99fe594408a08944c2e211ba53db28fcddfcb0e890ad1c21f1",
+    ".kimi-code/agents/sf-light.md": "515d89028aad616c39942c7f1366eb5dd89c2183bf56038a363086f0c3db4d79",
+    ".kimi-code/agents/sf-edit.md": "a84baab4f3476fcca566eb84df00de48833416ca5af3e441b07582fdc2ab0490",
+    ".kimi-code/agents/sf-build.md": "60f783f279d7f21b8da284fb040fd4c6bc3b348729c0b6a0a0aeaadf5e307582",
+    ".kimi-code/agents/sf-fix.md": "a814be3d3aaf6147f225edd1f5eaf55d9305d663b8bbac562ec5758db58599da",
+    ".kimi-code/agents/sf-plan.md": "4635bf0fe4def2aba28004f7357780f6ea985481fe79d9c413467fe1b89047f5",
+    ".kimi-code/agents/sf-terminal.md": "578d9c4b08263c5adcc9ff54a5aa2901028dc86d72eb67ca1705ad337182e387",
     ".agents/skills/sf-workflow/ui-checklist.md": "3a459602f503cd8c16908980b41e1604fa7a12a99a777d31e9552ff148d95df2",
     ".agents/skills/sf-srs/reference/codebase-drafting.md": "fcc4a147220788e22bbc007128b2f4838c32a36a0ef1f62d2618c2c523de4189",
-    ".agents/skills/sf-srs/reference/conversational-hook.md": "828f74cb0dd3a70568ec12cae285f5085a66076ed3b323c89c2fedd6063408ff",
-    ".agents/skills/sf-srs/reference/freshness-eval.md": "d290b82d2760a955cfd1a6a12022d5055a76ab5594d7c8301699f6ced6c7a021",
-    ".agents/skills/sf-srs/reference/spawning.md": "2fb19bcdb16bbe89041c15e3e25915600e27d4f6110a3ff457a897d3f31c62cc",
+    ".agents/skills/sf-srs/reference/conversational-hook.md": "af8dbda3d44042c44e93fb2811b604a81c4f456d68eeb99be69bf988fc8604d0",
+    ".agents/skills/sf-srs/reference/freshness-eval.md": "c110e189690da6aed8b50d951d627f4739d3b206cc2078538f41461dfa9b1415",
+    ".agents/skills/sf-srs/reference/spawning.md": "0cd63a78b7829441735a7c74433d33d7ce167847cbbe359a9be565c4f3aa5acf",
     ".agents/skills/sf-srs/reference/writing.md": "ac890c9cad6ed69394b3b414d6b24b64511ec59bdbca09ce921bd15eba415fe8",
-    ".agents/skills/sf-workflow/reference/delegation.md": "a37f53af0dd668a30b30601aa4d158adfb93b44277c3c8076a7adf330afbcffc",
-    ".agents/skills/sf-workflow/reference/pull-requests.md": "8dcfaad9c98eabb71dab6d73bab9d570fd1405e0dd73a2acf368de6b7b2a86f6",
-    ".agents/skills/sf-workflow/reference/ui-gate.md": "168e8bda9d280b905d8aed365f68945acdf36bbfa1a64dbfdef0432b68eca4ea",
+    ".agents/skills/sf-workflow/reference/delegation.md": "302d821d980bf023c99b98c09f28b75a24703876cd4af2130bb545065fab496f",
+    ".agents/skills/sf-workflow/reference/pull-requests.md": "b018d9dff614816bcf6c5e23a995eb249be467418c31488a07b871a4ee07cced",
+    ".agents/skills/sf-workflow/reference/ui-gate.md": "d5d13ba556b1bf0533dde15932e0d80bbf69754b157cd16b3d9d0ab94a9c6ad7",
     "scripts/saasfoundry/dependency-scan.cjs": "84c21f4bf02e2f57ed3dfa5a53766f84ecaf32a5e6e6930dbfc0a95e6d9b0b6a",
-    "scripts/saasfoundry/dependency-policy.cjs": "c465e31489d531d98ddc1880f1560d46092b225131736744e91dd416d63de8b5",
-    "scripts/saasfoundry/dependency-report.schema.json": "ba78fac82e65cf65ac0d8647271fca733b4d57c31853330fe159e6e7f2451fe7",
-    ".github/workflows/dependency-security.yml": "cf6d3f25f82467892eeed02e7013d75e52fc40ea8ec73364398d654bf5598589"
+    "scripts/saasfoundry/dependency-policy.cjs": "9ce344aaec270a7ff2944a3b40af8dfe51402977330379c0f020136c4ab61ab0",
+    "scripts/saasfoundry/dependency-report.schema.json": "288f06108c35b19624a2b502187677f44ca0bb9fe7bf4db1454941264f46c73b",
+    ".github/workflows/dependency-security.yml": "d898163cdbe1d045fef53d69f8f92558f7340e889502cee03f750a3f22add207",
+    ".agents/skills/sf-workflow/github-pr-cli.sh": "f09accef4de57594b292273faa8ae1cd704e5916c6a307c12e5baa8ff69a6ab8",
+    ".agents/skills/sf-workflow/ticket-rules.sh": "bede8e45bfd749bf020547099790b867a736b1dea79288688ed0975dc30c42ce",
+    ".agents/skills/sf-workflow/reference/shared-blocker.md": "64588c095a31a418f5823c389b9ec31a785224951ed7a9b23a7aaeb5b546a266",
+    ".agents/skills/sf-workflow/lib/ticket-key.sh": "9e7b67186bf9a90eee555e0ce91cd1bf6f4037dfd19ffacdc2b9d1a8ea896ce1",
+    ".agents/skills/sf-workflow/reference/spikes.md": "a8e975f90338dac9ffe70d039f5c0a1a556ffdedc03fa67a8035197fd2117ae8"
   },
-  "manifestVersion": 4,
+  "manifestVersion": 7,
   "security": {
     "scan": {
       "checks": ["Dependency security / Dependency security"],
@@ -205,6 +218,25 @@
         "format": "moltenterm"
       },
       "dependencyfiles": ["security/dependencies.json", "scripts/saasfoundry/dependency-*.cjs"]
+    }
+  },
+  "ci": {
+    "resources": {
+      "github": {},
+      "local": {}
+    },
+    "policy": {
+      "mode": "fixed"
+    },
+    "placement": {
+      "agentTests": "local",
+      "prReady": "github",
+      "nightly": "github",
+      "release": "github"
+    },
+    "overflow": {
+      "to": "github",
+      "when": "loaded"
     }
   }
 }

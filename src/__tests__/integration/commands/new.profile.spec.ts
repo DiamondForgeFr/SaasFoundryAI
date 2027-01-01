@@ -1,7 +1,10 @@
+import { readFileSync } from 'fs'
 import { mkdir, readFile, readdir, rm } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
+import Ajv from 'ajv'
+import addFormats from 'ajv-formats'
 import inquirer from 'inquirer'
 
 jest.mock('inquirer')
@@ -45,7 +48,9 @@ jest.mock('terminal-link', () => ({
   default: (text: string) => text
 }))
 
+import { readCiPlacement } from '../../../ci/placement'
 import { newCommand } from '../../../commands/new'
+import { targetManifestVersion } from '../../../migrations/manifest/registry'
 import { GENERATED_INSTRUCTIONS } from '../../../harness/agent-instructions'
 import { SESSION_START_COMMAND } from '../../../harness/session-start-hook'
 import { harnessInstallerMeta } from '../../../installers/harness.installer'
@@ -333,6 +338,49 @@ describe('newCommand (--profile integration)', () => {
 
     const manifest = JSON.parse(await readFile('.saasfoundry.json', 'utf8'))
     expect(manifest.language).toEqual({ srs: 'en', tickets: 'en', codeComments: 'en' })
+  })
+
+  // #1415 — a new project records the same placement migration 005 gives an older one, so that `sf update` has nothing to add and `sf ci placement`
+  // reads a value instead of a default. The manifest is the current version, and the schema accepts what was written.
+  describe('the placement of the CI (#1415)', () => {
+    const DEFAULT_CI = {
+      resources: { github: {}, local: {} },
+      policy: { mode: 'fixed' },
+      placement: { agentTests: 'local', prReady: 'local', nightly: 'github', release: 'github' }
+    }
+    const schemaValidator = (): ((manifest: unknown) => boolean) => {
+      const ajv = new Ajv({ strict: false })
+      addFormats(ajv)
+      return ajv.compile(JSON.parse(readFileSync(join(__dirname, '../../../../schemas/saasfoundry-manifest.schema.json'), 'utf8')))
+    }
+
+    it.each([
+      ['stack', stackOpts],
+      ['harness', { nonInteractive: true, profile: 'harness', projectName: 'acme', mainBranch: 'main' }],
+      ['full', { ...stackOpts, profile: undefined }]
+    ] as const)('the %s profile carries the default placement at the current manifest version, and the schema accepts it', async (_profile, options) => {
+      await newCommand(options as Parameters<typeof newCommand>[0])
+
+      const manifest = JSON.parse(await readFile('.saasfoundry.json', 'utf8'))
+      expect(manifest.ci).toEqual(DEFAULT_CI)
+      expect(manifest.manifestVersion).toBe(targetManifestVersion())
+      const validate = schemaValidator()
+      expect(validate(manifest)).toBe(true)
+    })
+
+    it('reads, in a new project, what it records: no issue, and every kind where the default puts it', async () => {
+      await newCommand({ nonInteractive: true, profile: 'harness', projectName: 'acme', mainBranch: 'main' })
+
+      const reading = readCiPlacement(JSON.parse(await readFile('.saasfoundry.json', 'utf8')))
+      expect(reading.issues).toEqual([])
+      expect(reading.source).toBe('manifest')
+      expect(reading.kinds.map((kind) => [kind.kind, kind.resource])).toEqual([
+        ['agentTests', 'local'],
+        ['prReady', 'local'],
+        ['nightly', 'github'],
+        ['release', 'github']
+      ])
+    })
   })
 
   it('harness profile refuses to run when a manifest already exists', async () => {

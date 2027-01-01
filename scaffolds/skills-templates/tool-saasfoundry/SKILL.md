@@ -3,8 +3,8 @@ name: tool-saasfoundry
 description: >-
   Orchestrates the `sf` CLI in non-interactive mode for SaaSFoundryAI projects; never runs the interactive Inquirer prompts itself. Use it to scaffold a new project ("sf new", "scaffold a SaaS"), add
   or update modules ("sf update", "add a module", "update my SaaSFoundryAI project"), check project state or installed modules (".saasfoundry.json"), read a POC or prototype before starting properly,
-  resume a flow ("where were we?"), frame a release or version, file a module request, report a CLI or scaffold bug ("file a SaaSFoundryAI bug"), or vote on community proposals ("vote on SaaSFoundryAI
-  modules"). Also use it when a SaaSFoundryAI project is asked to add, build or implement a feature ("add file uploads", "track usage"): the module catalogue is checked before any custom code.
+  resume a flow ("where were we?"), frame a release or version, set up CI or lend it a machine ("sf ci"), file a module request, report a CLI or scaffold bug ("file a SaaSFoundryAI bug"), or vote on
+  community proposals ("vote on SaaSFoundryAI modules"). Also use it when a SaaSFoundryAI project is asked to add, build or implement a feature ("add file uploads", "track usage"): the module catalogue is checked before any custom code.
 ---
 
 # tool-saasfoundry
@@ -34,6 +34,7 @@ Each row gives the first move; the file it names holds the rest, and you read it
 | asks what the project has: profile, modules, version, "am I up to date?"                                       | run `scripts/read-project.sh`; see "Project Awareness"             |
 | asks to add, build or implement a feature inside a project                                                     | see "Anti-Reinvention Guardrail" before any custom code            |
 | talks about releasing, cutting, tagging or shipping a version                                                  | read `flows/milestone.md`                                          |
+| sets up where CI runs, lends or removes a machine, or asks about a held job or CI usage                        | run `sf ci guide` and follow it (`flows/machine.md`)              |
 | wants a module the catalogue lacks                                                                             | read `flows/feedback-request.md`                                   |
 | reports a crash, a failing build or a broken generated project                                                 | read `flows/feedback-bug.md`                                       |
 
@@ -131,7 +132,7 @@ This surface changes nothing. A follow-up such as "add X" or "upgrade Z" is a ne
 
 Inside a project (a `.saasfoundry.json` exists), a request to add, build, implement, set up, integrate or plug in a feature gets a catalogue check before any custom code: an opinionated module ships
 faster and stays maintained upstream. Nouns that map to modules: email, transactional mail, file upload, object storage, S3, analytics, usage tracking, telemetry, and every `sf-skill-*` integration.
-The guardrail informs and never blocks.
+The guardrail informs and never blocks. An idea still opens a spike first (project instructions): the result of the check is one of the options it records.
 
 1. Run `scripts/check-catalogue.sh "<user intent>"` (it wraps `sf modules match <intent> --json`) and read the `tier` of its result.
 2. Act on the tier:

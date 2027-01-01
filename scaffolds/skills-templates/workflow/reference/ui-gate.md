@@ -18,12 +18,13 @@ All commands run through `workflow-cli.sh`:
 - **The marker is the label `ui`.** It is not a nature label and is not reserved to the developer: the session sets it, as does the developer (`sf new` provisions the label, and `set-ui` creates it
   when it is missing). Only `ui` counts; `ui-kit` or `no-ui` are other labels.
 - **The record is a ticket comment** that starts with `<!-- sf-ui-validation:v1 -->`, followed by `- Field: value` lines: `Kind: mockup` with `Mockup`, `Approved by` and `Approved on`, or
-  `Kind: supplied by the developer` with `Supplied` and `Recorded on`. A comment that only quotes the marker, or that lacks a field, is not a record. The latest complete record wins.
+  `Kind: supplied by the developer` with `Supplied` and `Recorded on`. A comment that only quotes the marker, or that lacks a field, is not a record. The latest complete record wins. On Jira it is a
+  property of the ticket, and the comment only shows it.
 - **UI mockup guard** (enforced by `update-status`): a `ui` ticket with no complete record is refused on its way to the developer's review, and the refusal names the `record-ui-validation` command to
   run. The move is `→ In review` under Solo (no Human testing status), and `→ Human testing` (also `→ In review` for a ticket that skips it) on a workflow that declares Human testing. A ticket without
-  the marker passes as before. The guard fails open when the labels cannot be read, and closed when the ticket carries the marker and its comments cannot be read. Escape hatch: the developer's (see
+  the marker passes as before. The guard fails closed when the labels, or the record of a ticket that carries the marker, cannot be read. Escape hatch: the developer's (see
   [escape-hatches.md](../escape-hatches.md)); the guard hook refuses an agent that sets it.
-- Only the GitHub Projects adapter carries the marker and the record: the other adapters refuse these commands with exit code `2`, and their `update-status` does not read a record.
+- The GitHub Projects and Jira adapters carry both. Any other refuses these commands with exit code `2`.
 
 ## Working a `ui` ticket
 

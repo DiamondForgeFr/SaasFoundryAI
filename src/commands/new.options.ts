@@ -4,6 +4,8 @@ import { agentSuggestion, getAgentIds, isHarnessAgent } from '../harness/agent-r
 import { assertGitBranchName } from '../run'
 import { findTool, ToolCategory, toolsByCategory } from '../tools/catalogue'
 import { Answers, DbCredentials, HarnessAgent, S3Credentials } from '../types'
+import { boardToolRefusal } from '../utils/board-adapter-contract'
+import { createBoardRefusal } from '../utils/workflow-board'
 import { parseWorkflowFlag } from './workflow-flag'
 
 export interface NewCommandOptions {
@@ -174,7 +176,10 @@ export function registerNewCommandOptions(command: Command): Command {
       .option('--no-srs-ingest-enable', 'Skip existing-notes ingestion')
       .option('--srs-ingest-parent-input <urlOrId>', 'URL or ID of the Notion parent page that contains the existing notes to ingest')
       // Tools-first selection (FR-CONFIG-ENGINE-04)
-      .option('--tracker <tool>', 'Issue/project tracker: github-projects, jira, notion, or linear')
+      .option(
+        '--tracker <tool>',
+        'Issue/project tracker: github-projects, jira (then run `sf workflow use` in the project, which maps it to your Jira project) or none; notion and linear are refused until their adapter declares its contract'
+      )
       .option('--docs <tool>', 'Docs/SRS backend: notion, confluence, or local-markdown')
       .option('--design <tools>', 'Comma-separated design tools (figma,miro)')
       .option('--no-network', 'Skip live connection checks; verify credential presence only')
@@ -183,7 +188,7 @@ export function registerNewCommandOptions(command: Command): Command {
       .option('--no-workflow', 'Skip workflow configuration entirely')
       .option('--working-branch <branch>', 'Working branch: feature branches start from it and pull requests target it (default: develop)')
       .option('--pr-target-branch <branch>', 'Branch pull requests target (default: the working branch)')
-      .option('--project-url <url>', 'Attach an existing board to the workflow (GitHub Projects, Jira, Notion or Linear URL)')
+      .option('--project-url <url>', 'Attach an existing board to the workflow (GitHub Projects, Notion or Linear URL)')
       .option('--create-board', 'Create the GitHub Projects board, owned by the account of the git remote, without prompting')
       // Post-setup behavior
       .option('--start-services', 'Start dev services automatically (DB + MinIO)')
@@ -343,7 +348,7 @@ export function buildPrefillFromOptions(opts: NewCommandOptions, env: NodeJS.Pro
       throw new Error(`${opts.createBoard ? '--create-board' : '--project-url'} configures a workflow: pass --workflow solo or --workflow saasfoundry with it.`)
     }
     if (opts.createBoard === true && opts.tracker !== undefined && opts.tracker !== 'github-projects') {
-      throw new Error(`--create-board creates a GitHub Projects board, not a ${opts.tracker} one: pass --project-url <url> for an existing ${opts.tracker} board.`)
+      throw new Error(createBoardRefusal(opts.tracker, `pass --project-url <url> for an existing ${opts.tracker} board.`))
     }
     prefill.workflowBoard = opts.createBoard === true ? { create: true } : { projectUrl: opts.projectUrl }
   }
@@ -359,6 +364,9 @@ function assertKnownTools(selections: NonNullable<Answers['toolSelections']>): v
     throw new Error(`${flag} ${name}: unknown ${category} tool. Use one of: ${valid.join(', ')}.`)
   }
   check('tracker', '--tracker', selections.tracker?.name, true)
+  // A tracker whose adapter declares no contract is refused by every workflow script (#1503): not offered, not written
+  const trackerRefusal = boardToolRefusal(selections.tracker?.name)
+  if (trackerRefusal) throw new Error(`--tracker ${selections.tracker?.name}: ${trackerRefusal}`)
   check('docs', '--docs', selections.docs?.name, true)
   for (const tool of selections.design ?? []) check('design', '--design', tool.name, false)
 }

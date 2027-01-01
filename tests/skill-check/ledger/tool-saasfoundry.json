@@ -142,7 +142,7 @@
     },
     {
       "id": "milestone-guardrail",
-      "summary": "A release scope is proposed from evidence, never invented, and never blocks a release",
+      "summary": "A release scope is proposed from evidence, never invented, and blocks nothing but the freeze or release of its own line",
       "owner": "flows/milestone.md",
       "tier": "disclosed",
       "tokens": ["Milestone Guardrail", "plan-milestone.sh", "workflow-cli.sh milestone", "shouldPropose"],

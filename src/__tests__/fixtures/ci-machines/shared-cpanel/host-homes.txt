@@ -1,0 +1,5 @@
+/home/site01/public_html
+/home/site02/public_html
+/home/site03/public_html
+/home/site04/public_html
+/home/site05/public_html

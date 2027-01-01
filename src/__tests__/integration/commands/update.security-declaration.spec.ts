@@ -5,6 +5,8 @@ import { join } from 'path'
 
 import inquirer from 'inquirer'
 
+import { defaultCiBlock } from '../../../ci/placement'
+import { targetManifestVersion } from '../../../migrations/manifest/registry'
 import { harnessScanDeclaration, type DependencyScanDeclaration } from '../../../security/scan-declaration'
 import { MOLTEN_PROJECT_WITHOUT_SECURITY } from '../../helpers/molten-project-fixture'
 import { SaaSFoundryManifest, manifestSchemaUrl } from '../../../types'
@@ -64,7 +66,7 @@ describe('updateCommand — the scan declaration (#1386)', () => {
     const report = await installHarness({ targetPath: projectDir, projectName: 'acme', version: cliVersion })
     const record: SaaSFoundryManifest = {
       $schema: manifestSchemaUrl,
-      manifestVersion: 4,
+      manifestVersion: targetManifestVersion(),
       version: cliVersion,
       generatedAt: new Date().toISOString(),
       structure: 'cli',
@@ -73,6 +75,8 @@ describe('updateCommand — the scan declaration (#1386)', () => {
       language: { srs: 'en', tickets: 'en', codeComments: 'en' },
       modules: { harness: { version: harnessInstallerMeta.currentVersion, managed: true } },
       fileHashes: { ...(await computeHarnessFileHashes(projectDir)), ...report?.fileHashes },
+      // a project as `sf new` leaves it: at the current manifest version, with the placement of the CI it records (#1415)
+      ci: defaultCiBlock(),
       ...manifest
     }
     await writeFile(manifestPath(), JSON.stringify(record, null, 2))

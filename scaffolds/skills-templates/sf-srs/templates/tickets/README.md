@@ -8,11 +8,9 @@ and emits a Markdown string suitable for posting to any ticketing backend that a
 The TypeScript source lives in the CLI repository:
 
 - `src/builders/srs/templates/tickets/epic.tpl.ts` — exports `renderEpicTicketBody(spec: EpicTicketBodySpec): string` and `renderEpicTicketTitle(spec): string`
-- `src/builders/srs/templates/tickets/story.tpl.ts` — exports `renderStoryTicketBody(spec: StoryTicketBodySpec): string`
+- `src/builders/srs/templates/tickets/story.tpl.ts` — exports `renderStoryTicketBody(spec: StoryTicketBodySpec): string` and `renderAmendmentStoryBody(spec: AmendmentStoryBodySpec): string`
 - `src/builders/srs/templates/tickets/task.tpl.ts` — exports `renderTaskTicketBody(spec: TaskTicketBodySpec): string`
 - `src/builders/srs/templates/tickets/issue.tpl.ts` — exports `renderIssueTicketBody(spec: IssueTicketBodySpec): string`
-
-The skill bundle ships this README as reference; the subtask spawner (SUB-9) loads the compiled module from `dist/` (or the TS source via `tsx` in dogfood mode).
 
 ## Spec contracts
 
@@ -92,6 +90,13 @@ Produced by `renderStoryTicketBody(spec)` in this order:
 6. `## Dependencies` — bulleted list (placeholder when empty)
 7. `## Constraints` — bulleted list (placeholder when empty)
 8. `## Design References` — `DS-XXX` bulleted list (placeholder when empty)
+
+Spawn ends the body with `<!-- sf-srs-story: <FR-id> … -->`, a hash per section that `sf srs resync-story` reads.
+
+## Amendment Story sections
+
+`renderAmendmentStoryBody(spec)` renders the `spawn --amendment` Story of an `srs:update` ticket. Line 1 is `<!-- sf-srs-amendment: #N -->` (`inspect-srs-tickets` reads it as `amends`). Then
+`## Objective`, `## Scope (Functional Requirements)`, one `## FR-ID — Title` per FR (an `[AC | Criterion | Change]` table, removed criteria quoted) and `## Specifications`.
 
 ## Task ticket sections
 

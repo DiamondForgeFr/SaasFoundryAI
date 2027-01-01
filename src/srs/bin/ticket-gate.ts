@@ -6,7 +6,7 @@ const USAGE = 'sf srs ticket-gate [status] | exempt <bug|internal-task|task...|n
 
 /** What each kind covers, said the way the board CLI classifies a ticket: the developer reads it to choose. */
 const MEANING =
-  'A bug is a ticket of type issue, or a task created with --complexity bug; an internal task is a task created with --nature internal; task is any task. A story and an epic always come from a drafted SRS page.'
+  'A bug is a ticket of type issue, or a task created with --complexity bug; an internal task is a task created with --internal (or the nature internal); task is any task. A story and an epic always come from a drafted SRS page. A ticket that drafts the SRS (--drafting new|update) passes whatever this list says: it writes the SRS, and the drafting guards hold it.'
 
 function describe(state: SrsTicketGateState): string {
   const origin = state.source === 'manifest' ? 'recorded in .saasfoundry.json' : 'the default: nothing is recorded in .saasfoundry.json'

@@ -8,11 +8,13 @@ import {
   parseTaskKind,
   resolveRoute,
   routingOverrideIssues,
+  shipsFamilyAliases,
   validateRoutingGrid,
   type RoutingOverrides,
   type RoutingProvider,
   type TaskKind
 } from '../../../harness/routing-grid'
+import { isFamilyAlias } from '../../../harness/model-versions'
 
 type Fixture = Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 const clone = (): Fixture => JSON.parse(JSON.stringify(grid))
@@ -41,21 +43,141 @@ describe('shipped task-kind allocation grid (#930)', () => {
       }
     }
     const measured = TASK_KINDS.filter((kind) => resolveRoute(kind, 'claude-code').evidence!.status === 'measured')
-    expect(measured).toEqual(['bug-fix', 'multi-file-feature', 'planning', 'terminal-ci'])
+    expect(measured).toEqual(['scoped-edit', 'bug-fix', 'multi-file-feature', 'tests', 'planning'])
   })
 
   it('seeds the benchmark-backed candidates and never Haiku for terminal work', () => {
-    expect(resolveRoute('bug-fix', 'claude-code').candidate).toEqual({ id: 'anthropic/claude-code/claude-opus-5-5/medium', model: 'claude-opus-5-5', effort: 'medium' })
-    expect(resolveRoute('multi-file-feature', 'claude-code').candidate.model).toBe('claude-sonnet-5-5')
-    expect(resolveRoute('terminal-ci', 'claude-code').candidate).toMatchObject({ model: 'claude-opus-5-5', effort: 'xhigh' })
+    expect(resolveRoute('bug-fix', 'claude-code').candidate).toEqual({ id: 'anthropic/claude-code/opus/medium', model: 'opus', effort: 'medium' })
+    expect(resolveRoute('multi-file-feature', 'claude-code').candidate).toMatchObject({ model: 'opus', effort: 'low' })
+    expect(resolveRoute('terminal-ci', 'claude-code').candidate).toMatchObject({ model: 'opus', effort: 'high' })
     expect(resolveRoute('planning', 'codex').candidate.id).toBe('openai/codex/gpt-6.1-sol/medium')
     expect(resolveRoute('terminal-ci', 'claude-code', { tiers: { terminal: { 'claude-code': { model: 'claude-haiku-5-5', effort: 'max' } } } }).excluded).toBe(true)
+  })
+
+  // #1516 AC-1: a Claude Code candidate names a family, which Claude Code resolves to a version of the family
+  describe('Claude Code names a family, never a version (#1516, FR-AEX-016)', () => {
+    it('names opus, sonnet or haiku for every tier, and no catalogued version', () => {
+      expect(Object.entries(grid.tiers).map(([tier, candidates]) => [tier, candidates['claude-code'].model, candidates['claude-code'].effort])).toEqual([
+        ['light', 'haiku', 'medium'],
+        ['edit', 'sonnet', 'medium'],
+        ['build', 'opus', 'low'],
+        ['fix', 'opus', 'medium'],
+        ['plan', 'opus', 'high'],
+        ['terminal', 'opus', 'high']
+      ])
+      for (const candidates of Object.values(grid.tiers)) expect(isFamilyAlias(candidates['claude-code'].model)).toBe(true)
+      expect(shipsFamilyAliases('claude-code')).toBe(true)
+    })
+
+    it('resolves every task kind to the alias of its tier, with an id that names no version', () => {
+      for (const kind of TASK_KINDS) {
+        const { candidate } = resolveRoute(kind, 'claude-code')
+        expect(isFamilyAlias(candidate.model)).toBe(true)
+        expect(candidate.id).toBe(`anthropic/claude-code/${candidate.model}/${candidate.effort}`)
+        expect(candidate.id).not.toMatch(/claude-(opus|sonnet|haiku)-\d/)
+      }
+    })
+
+    it('leaves Codex and Kimi Code on the models they named, byte for byte (AC-2)', () => {
+      expect(Object.entries(grid.tiers).map(([tier, candidates]) => [tier, candidates.codex, candidates.kimi])).toEqual([
+        ['light', { model: 'gpt-6.1-sol', effort: 'low' }, { model: 'k3', effort: 'low' }],
+        ['edit', { model: 'gpt-6.1-sol', effort: 'medium' }, { model: 'k3', effort: 'high' }],
+        ['build', { model: 'gpt-6.1-sol', effort: 'medium' }, { model: 'k3.1-pro', effort: 'high' }],
+        ['fix', { model: 'gpt-6.1-sol', effort: 'medium' }, { model: 'k3.1-pro', effort: 'high' }],
+        ['plan', { model: 'gpt-6.1-sol', effort: 'medium' }, { model: 'k3.1-pro', effort: 'high' }],
+        ['terminal', { model: 'gpt-6.1-sol', effort: 'high' }, { model: 'k3.1-pro', effort: 'max' }]
+      ])
+      expect(shipsFamilyAliases('codex')).toBe(false)
+      expect(shipsFamilyAliases('kimi')).toBe(false)
+    })
+
+    it('names the family in every exclusion for Claude Code, with the efforts it kept (AC-3)', () => {
+      const rules = Object.entries(grid.kinds).flatMap(([kind, entry]) =>
+        (entry.excluded as Array<{ provider: string; model: string; efforts?: string[] }>).filter((rule) => rule.provider === 'claude-code').map((rule) => [kind, rule.model, rule.efforts ?? null])
+      )
+      expect(rules).toEqual([
+        ['bug-fix', 'haiku', ['low']],
+        ['multi-file-feature', 'haiku', ['low', 'medium']],
+        ['terminal-ci', 'haiku', null]
+      ])
+    })
+
+    it('keeps Haiku off terminal-ci in every form: the alias, a version, a cloud id, a dated snapshot, any case and the older generations of ids', () => {
+      for (const model of [
+        'haiku',
+        'claude-haiku-5-5',
+        'claude-haiku-5-6',
+        'claude-haiku-9-9',
+        'us.anthropic.claude-haiku-5-6-v1:0',
+        'claude-haiku-5-5-20261001',
+        'HAIKU',
+        'Haiku',
+        'CLAUDE-HAIKU-5-5',
+        'claude-3-5-haiku-20241022',
+        'claude-3-haiku-20240307'
+      ]) {
+        for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+          expect({ model, effort, excluded: resolveRoute('terminal-ci', 'claude-code', { tiers: { terminal: { 'claude-code': { model, effort } } } }).excluded }).toEqual({
+            model,
+            effort,
+            excluded: true
+          })
+        }
+      }
+      // Sonnet and Opus are not excluded for it, in any form, nor is the Haiku of another host
+      for (const model of ['sonnet', 'SONNET', 'opus', 'claude-sonnet-5-5', 'CLAUDE-OPUS-5-5', 'claude-3-5-sonnet-20241022', 'claude-3-opus-20240229']) {
+        expect({ model, excluded: resolveRoute('terminal-ci', 'claude-code', { tiers: { terminal: { 'claude-code': { model, effort: 'xhigh' } } } }).excluded }).toEqual({ model, excluded: false })
+      }
+      expect(resolveRoute('terminal-ci', 'claude-code').excluded).toBe(false)
+    })
+
+    // #1516 point 7: a family alias runs whichever version Claude Code resolves, so the evidence says the version it was measured on and claims no other
+    it('says on which version each measured Claude Code entry was measured, and none of a later one', () => {
+      const measured = TASK_KINDS.map((kind) => [kind, resolveRoute(kind, 'claude-code').evidence!] as const).filter(([, evidence]) => evidence.status === 'measured')
+      expect(measured.map(([kind, evidence]) => [kind, evidence.measuredOn])).toEqual([
+        ['scoped-edit', 'claude-sonnet-5-6'],
+        ['bug-fix', 'claude-opus-5-5'],
+        ['multi-file-feature', 'claude-opus-5-6'],
+        ['tests', 'claude-opus-5-6'],
+        ['planning', 'claude-opus-5-5']
+      ])
+      for (const [, evidence] of measured) if (evidence.measuredOn!.endsWith('5-5')) expect(JSON.stringify(evidence)).not.toMatch(/5[.-]6/)
+      // Nothing is claimed for Codex and Kimi Code: their evidence is exactly what it was
+      for (const kind of TASK_KINDS) for (const provider of ['codex', 'kimi'] as const) expect(resolveRoute(kind, provider).evidence).not.toHaveProperty('measuredOn')
+    })
+
+    it('refuses a measuredOn that is not a model, or that sits on an entry nothing was measured for', () => {
+      const withEvidence = (change: (evidence: Fixture) => void): Fixture => {
+        const data = clone()
+        change(data.kinds['bug-fix'].evidence['claude-code'])
+        return data
+      }
+      expect(() => validateRoutingGrid(withEvidence((evidence) => (evidence.measuredOn = 'claude-opus-5-5')))).not.toThrow()
+      expect(() => validateRoutingGrid(withEvidence((evidence) => (evidence.measuredOn = 'not a model')))).toThrow(/measuredOn/)
+      expect(() => validateRoutingGrid(withEvidence((evidence) => (evidence.measuredOn = 5)))).toThrow(/measuredOn/)
+      expect(() =>
+        validateRoutingGrid(
+          withEvidence((evidence) => {
+            Object.assign(evidence, { status: 'provisional', score: null, costPerTaskUsd: null })
+          })
+        )
+      ).toThrow(/measuredOn/)
+    })
+
+    it('applies the exclusion of a kind to the efforts it names, whatever the version of the family', () => {
+      const at = (kind: TaskKind, model: string, effort: 'low' | 'medium' | 'high') =>
+        resolveRoute(kind, 'claude-code', { tiers: { light: { 'claude-code': { model, effort } } }, kinds: { [kind]: { tier: 'light' } } }).excluded
+      for (const model of ['haiku', 'claude-haiku-5-5', 'claude-haiku-5-6']) {
+        expect([at('bug-fix', model, 'low'), at('bug-fix', model, 'medium')]).toEqual([true, false])
+        expect([at('multi-file-feature', model, 'low'), at('multi-file-feature', model, 'medium'), at('multi-file-feature', model, 'high')]).toEqual([true, true, false])
+      }
+    })
   })
 
   it('returns a copy that cannot change routing', () => {
     const copy = getRoutingGrid()
     copy.tiers.fix['claude-code'].model = 'tampered'
-    expect(resolveRoute('bug-fix', 'claude-code').candidate.model).toBe('claude-opus-5-5')
+    expect(resolveRoute('bug-fix', 'claude-code').candidate.model).toBe('opus')
   })
 
   it.each<[string, (data: Fixture) => void]>([
@@ -85,7 +207,7 @@ describe('shipped task-kind allocation grid (#930)', () => {
 describe('project routing overrides (#930 AC-3, TC-AEX-008)', () => {
   it('a project override wins for its kind, every other kind still resolves from the shipped grid', () => {
     const overrides: RoutingOverrides = { kinds: { 'scoped-edit': { tier: 'build' } } }
-    expect(resolveRoute('scoped-edit', 'claude-code', overrides)).toMatchObject({ tier: 'build', source: 'project', candidate: { model: 'claude-sonnet-5-5' }, evidence: null })
+    expect(resolveRoute('scoped-edit', 'claude-code', overrides)).toMatchObject({ tier: 'build', source: 'project', candidate: { model: 'opus', effort: 'low' }, evidence: null })
     for (const kind of TASK_KINDS.filter((kind) => kind !== 'scoped-edit')) expect(resolveRoute(kind, 'claude-code', overrides).source).toBe('shipped')
   })
 
@@ -95,7 +217,7 @@ describe('project routing overrides (#930 AC-3, TC-AEX-008)', () => {
       tiers: { light: { codex: { model: 'gpt-6-luna', effort: 'max' } }, docs: { 'claude-code': { model: 'claude-sonnet-5-5', effort: 'low' } } }
     }
     expect(resolveRoute('exploration', 'codex', overrides)).toMatchObject({ source: 'project', candidate: { model: 'gpt-6-luna' } })
-    expect(resolveRoute('exploration', 'claude-code', overrides)).toMatchObject({ source: 'shipped', candidate: { model: 'claude-haiku-5-5' } })
+    expect(resolveRoute('exploration', 'claude-code', overrides)).toMatchObject({ source: 'shipped', candidate: { model: 'haiku' } })
     expect(resolveRoute('prose', 'claude-code', overrides)).toMatchObject({ tier: 'docs', source: 'project' })
     expect(() => resolveRoute('prose', 'codex', overrides)).toThrow("Tier 'docs' has no codex candidate")
   })
@@ -136,7 +258,7 @@ describe('project routing overrides (#930 AC-3, TC-AEX-008)', () => {
       ['plan', ['planning']],
       ['terminal', ['terminal-ci']]
     ])
-    expect(tiers[3]).toMatchObject({ provider: 'claude-code', source: 'shipped', candidate: { model: 'claude-opus-5-5', effort: 'medium' }, excludedFor: [] })
+    expect(tiers[3]).toMatchObject({ provider: 'claude-code', source: 'shipped', candidate: { model: 'opus', effort: 'medium' }, excludedFor: [] })
     expect(tiers[3].elsewhere).toContainEqual({ kind: 'scoped-edit', tier: 'edit' })
     expect(tiers[3].elsewhere.map((entry) => entry.kind)).not.toContain('bug-fix')
   })
@@ -212,7 +334,8 @@ describe('Kimi Code in the shipped grid (FR-MAH-021)', () => {
   })
 
   it('leaves the routes of Claude Code and Codex where they were', () => {
-    expect(resolveRoute('bug-fix', 'claude-code').candidate.id).toBe('anthropic/claude-code/claude-opus-5-5/medium')
+    // Claude Code names the family of the model it named (#1516): the evidence of the route is the one it was
+    expect(resolveRoute('bug-fix', 'claude-code').candidate.id).toBe('anthropic/claude-code/opus/medium')
     expect(resolveRoute('bug-fix', 'codex').candidate.id).toBe('openai/codex/gpt-6.1-sol/medium')
     expect(resolveRoute('bug-fix', 'claude-code').evidence!.status).toBe('measured')
   })

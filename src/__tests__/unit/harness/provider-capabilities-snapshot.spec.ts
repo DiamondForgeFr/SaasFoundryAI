@@ -13,6 +13,15 @@ import { routingSummary } from '../../../status/render'
  * hard-coded both providers; this spec renders the same things from the profiles and compares them. It only calls
  * what both commits export. Record the file again only from a commit whose behaviour is the intended reference:
  * `SF_WRITE_GOLDEN=1 npx jest provider-capabilities-snapshot --selectProjects unit`.
+ *
+ * #1516 recorded it again on purpose: the shipped Claude Code tiers name a family (`opus`, `sonnet`, `haiku`) instead of a version,
+ * so the Claude Code routes, their tier agents and the exclusions moved. Nothing of Codex moved: its half of the file is the bytes it was.
+ *
+ * #1524 recorded it again on purpose: every tier agent of both hosts gained one instruction line, the one on a shared blocker. Nothing else moved.
+ *
+ * #1520 recorded it again on purpose: the shipped Claude Code allocation changed (the edit, build and terminal tiers, and the evidence of the
+ * kinds they serve), so the Claude Code routes and tier agents moved. No Codex candidate and no Codex tier agent moved: in its half of the file
+ * only the wording of one evidence note did (`multi-file-feature`).
  */
 const GOLDEN = join(__dirname, 'fixtures', 'provider-capabilities', 'claude-code-and-codex.json')
 

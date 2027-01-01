@@ -31,6 +31,9 @@ const RUNTIME_EXCLUSIONS = [
   `apps/${PROJECT_NAME}-web/coverage`,
   `apps/${PROJECT_NAME}-web/logs`
 ] as const
+// The 8 MiB default is the budget of the frozen fixture. The updated project also holds its real lockfiles, its generated
+// client and the whole harness, which grows: the snapshot stays bounded, by the limit the current-update scenario has.
+const UPDATED_PROJECT_DIGEST_LIMITS = { maxAggregateBytes: 32 * 1024 * 1024 } as const
 const HISTORICAL_SOURCE_CANARIES = [`apps/${PROJECT_NAME}-web/test-results/.last-run.json`, `apps/${PROJECT_NAME}-web/playwright-report/index.html`] as const
 const INHERITED_ENVIRONMENT = ['PATH', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot', 'COMSPEC', 'PATHEXT', 'SHELL'] as const
 
@@ -497,11 +500,11 @@ export async function runPreviousReleaseUpdateLifecycle(options: PreviousRelease
 
   await runPreviousReleaseLifecycleHook('Previous-release post-update runtime hook', options.afterUpdate, { projectRoot, manifest }, deadline, options.signal)
 
-  const stableDigest = await canonicalTreeDigest(projectRoot, { exclude: RUNTIME_EXCLUSIONS })
+  const stableDigest = await canonicalTreeDigest(projectRoot, { exclude: RUNTIME_EXCLUSIONS, limits: UPDATED_PROJECT_DIGEST_LIMITS })
   await runUpdate(options, projectRoot, ['--non-interactive', '--accept-template-updates', '--target-profile', 'full', '--workflow', 'solo'], deadline, sterileHome)
   await runUpdate(options, projectRoot, moduleArgs, deadline, sterileHome)
   await assertNoTransitionArtifacts(projectRoot)
-  const repeatedDigest = await canonicalTreeDigest(projectRoot, { exclude: RUNTIME_EXCLUSIONS })
+  const repeatedDigest = await canonicalTreeDigest(projectRoot, { exclude: RUNTIME_EXCLUSIONS, limits: UPDATED_PROJECT_DIGEST_LIMITS })
   if (repeatedDigest !== stableDigest) throw new Error(`The second identical update was not idempotent (${stableDigest} != ${repeatedDigest}).`)
   await assertHistoricalSourceCanariesRemoved(projectRoot)
 

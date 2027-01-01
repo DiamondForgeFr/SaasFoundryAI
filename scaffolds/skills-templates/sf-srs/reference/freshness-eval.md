@@ -26,13 +26,12 @@ Exit codes: 0 overall score at or above the threshold (FRESH), or no FR to evalu
 | `code-without-fr` | An implementation finding is outside the matched set but its area already carries other matches (or mismatches a hint filter)     | warn     |
 | `fr-untested`     | An FR is mapped to code findings in its area but no test coverage is detected (no `endpoint.hasTests`, no test finding, no hints) | warn     |
 
-The overall score is the unweighted mean of FR coverage, endpoint coverage and test coverage, each a percentage. UR, DS, TC and NFR are reported with `score: null` and a note: deeper drift on them
-needs the adapter to preserve table-row cells on `fetchPage`, which is a follow-up.
+The overall score is the unweighted mean of FR, endpoint and test coverage, each a percentage. UR, DS, TC and NFR report `score: null` and a note: deeper drift needs the adapter to preserve table-row
+cells on `fetchPage` (a follow-up).
 
 ## Three-layer matcher
 
-The eval is AI-augmented by design: the CLI runs the deterministic checks so that agent tokens go only to the semantic review tooling cannot do. No LLM is ever invoked from the tool, so cost for
-non-agent users stays at zero.
+The CLI runs the deterministic checks, so agent tokens go only to the semantic review tooling cannot do; it invokes no LLM, so cost for non-agent users stays at zero.
 
 - **L1, deterministic.** `eval-srs` matches every FR against all scanner findings whose `area` overlaps, not only endpoints: `ui-flow`, `entity` and `test` findings count too, so frontend-only,
   data-only and test-driven FRs are recognised without human intervention.

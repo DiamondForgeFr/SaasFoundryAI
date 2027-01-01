@@ -1,4 +1,5 @@
 import { agentsWith, getAgentProfile, type TierAgentFormat, type TierAgentsCapability } from './agent-registry'
+import { isFamilyAlias } from './model-versions'
 import { ROUTING_GRID_VERSION, isRoutingProvider, listTierAssignments, type AutoKinds, type RoutingOverrides, type RoutingProvider, type TaskKind, type TierAssignment } from './routing-grid'
 import type { HarnessAgent } from '../types'
 
@@ -154,11 +155,18 @@ export const TIER_AGENT_PATH = new RegExp(
     .join('|')})$`
 )
 
-/** What a tier is, in one sentence: the model and effort when the file carries them, otherwise how the model is chosen. */
+/**
+ * What a tier is, in one sentence: the model and effort when the file carries them, otherwise how the model is chosen. A file whose model is a
+ * **family alias** (`opus`, `sonnet`, `haiku`: Claude Code's tiers, #1516) says that the tier runs the version of the family that Claude Code resolves
+ * (normally the latest one, the session's own version when it is of the same family), and names no version: the host resolves the alias, and which
+ * version ran is read from the ledger.
+ */
 function summary(assignment: TierAssignment, target: TierAgentsCapability): string {
-  return target.modelBinding === 'file'
-    ? `SaaSFoundry ${assignment.tier} tier: ${assignment.candidate.model} at ${assignment.candidate.effort} effort.`
-    : `SaaSFoundry ${assignment.tier} tier delegate. Pass the model alias that sf agents route names for the task.`
+  if (target.modelBinding !== 'file') return `SaaSFoundry ${assignment.tier} tier delegate. Pass the model alias that sf agents route names for the task.`
+  const { model, effort } = assignment.candidate
+  return isFamilyAlias(model)
+    ? `SaaSFoundry ${assignment.tier} tier: the version of the ${model} family that Claude Code resolves, at ${effort} effort.`
+    : `SaaSFoundry ${assignment.tier} tier: ${model} at ${effort} effort.`
 }
 
 /** The kinds a tier serves and the tier to use for the others. */
@@ -195,6 +203,14 @@ export const SUBTASK_ONLY_LINE =
   "An escape hatch, and the nature label of a ticket, are the developer's to apply: when a guard refuses, stop and report it."
 
 /**
+ * A red dependency check a delegate meets may block every pull request, not only its own (#1524): it neither fixes that in its pull request nor hands it on,
+ * and the reference it follows has its last line name the ticket, so the block is not counted as its failure.
+ */
+export const SHARED_BLOCKER_LINE =
+  'A red dependency check may not be yours: when `sf security classify` says `shared` or `split`, neither fix nor delegate the shared part, ' +
+  'and follow `reference/shared-blocker.md` of the workflow skill.'
+
+/**
  * What every tier agent ends its final message with (#1035). The host hooks know what a delegation cost;
  * only the delegate knows whether it did the job, so it says so in one line the harness parses. The kind,
  * ticket and trial come from the route record the id points to, not from the delegate. Kept short: it is
@@ -209,11 +225,14 @@ export const DELEGATION_REPORT_LINE =
  * Waiting for one's own background work (#1241). A delegate that ended its turn while a job it started still ran was
  * stopped early, wrote `fail` about unfinished work, and the routing read it. The capture now records such a stop as
  * interim; the line keeps the delegate from producing it, and names the `pending` keyword for a turn that ends anyway.
+ * A `pass` or `fail` sent with a monitor still armed kept the agent alive for hours (#1449): before a verdict, the
+ * delegate stops every job and monitor it started.
  */
 export const BACKGROUND_WORK_LINE =
-  'Never write your final message while a background job you started (a test suite, a commit hook, `molten ci run`) still runs: ' +
-  'wait for it (on Claude Code, the Monitor tool with an until-loop), never with a foreground sleep, and stop the monitors you no longer need. ' +
-  'If a turn ends while one still runs (the host wakes you when it reports), end that turn with `SF-DELEGATION: pending route=<id>`, never with a verdict.'
+  'Never write your final message while a background job you started (a test suite, `molten ci run`) still runs: ' +
+  'wait for it (on Claude Code, the Monitor tool with an until-loop), never with a foreground sleep. ' +
+  'Stop every job and monitor you started before a `pass` or `fail` (Claude Code: TaskStop). ' +
+  'If a turn ends while one still runs, end it with `SF-DELEGATION: pending route=<id>`, never with a verdict.'
 
 /** `subtaskOnly`: the host opens no worktree for its delegate (its profile says `worktrees: none`), so the agent is handed sub-tasks and never a whole ticket. */
 function instructions(assignment: TierAssignment, subtaskOnly: boolean): string {
@@ -228,6 +247,7 @@ function instructions(assignment: TierAssignment, subtaskOnly: boolean): string 
     // below and the workflow skill's "Delegated ticket delivery" say the same thing. A host with no
     // worktree for its delegate hands it sub-tasks only.
     `- ${subtaskOnly ? SUBTASK_ONLY_LINE : WHOLE_TICKET_LINE}`,
+    `- ${SHARED_BLOCKER_LINE}`,
     '- Report back what you changed or found, with file:line references, and anything you could not finish.',
     `- ${BACKGROUND_WORK_LINE}`,
     `- ${DELEGATION_REPORT_LINE}`

@@ -2,8 +2,8 @@
 
 A hands-on walkthrough of the SaaSFoundryAI team workflow, from an idea in your backlog to a verified merge. You will drive one real ticket through the complete seven-status preset.
 
-**Time required**: ~20 minutes **Prerequisites**: a project generated with `sf new` and a GitHub Project board wired to it. GitHub Projects provides the complete v1 contract; Jira and Linear are
-experimental board adapters, while Notion is the v1 SRS backend.
+**Time required**: ~20 minutes **Prerequisites**: a project generated with `sf new` and a GitHub Project board wired to it. GitHub Projects provides the complete v1 contract; the Jira adapter covers
+part of it, the Linear one is an experimental board adapter, and Notion is the v1 SRS backend.
 
 ## The example feature
 
@@ -60,8 +60,9 @@ $WF create-ticket story "Add /api/version endpoint" --body-file version.md --com
 `version.md` holds the body: `Expose the current package.json version at GET /api/version. Returns { version: string }. No auth required, public endpoint.` Without `--body-file`, the ticket gets the
 skeleton of its type. The command prints `✓ Ticket #42 created`; the steps below use 42 for that number.
 
-On a project with an SRS, feature tickets come from `sf srs spawn`. A bug (type `issue`, or `--complexity bug`) and an internal task (`task --nature internal`) are created directly, and the CLI
-records `srs-exempt: <kind>` on them (`sf srs ticket-gate` sets which kinds pass). Any other ticket outside the SRS needs the developer's `--bypass-srs "<reason>"`.
+On a project with an SRS, feature tickets come from `sf srs spawn`. A bug (type `issue`, or `--complexity bug`) and an internal task (`task --internal`) are created directly, and the CLI records
+`srs-exempt: <kind>` on them (`sf srs ticket-gate` sets which kinds pass). A ticket that drafts or amends the SRS is created directly too, with `task --drafting <new|update>`: it carries its `srs:new`
+or `srs:update` label and follows the drafting lifecycle. Any other ticket outside the SRS needs the developer's `--bypass-srs "<reason>"`.
 
 ::: tip Let your coding agent do this If your current agent can discover the installed `sf-workflow` skill, you can simply say:
 

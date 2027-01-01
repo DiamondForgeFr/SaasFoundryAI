@@ -67,6 +67,7 @@ emit_rules() {
       "meaning": "Describes a user need / outcome",
       "target": "new UR on the Epic page",
       "patch_kind": "add-ur",
+      "note": "For a feature the SRS already holds. A need no ticket or SRS page holds yet is an idea: propose no patch, open a spike first.",
       "example": "users should be able to log in with SSO",
       "regex_hints": [
         "(?i)\\busers? (should|need|want|must)\\b",
@@ -79,6 +80,7 @@ emit_rules() {
       "meaning": "Defines a new feature or rule",
       "target": "new FR page under the Epic",
       "patch_kind": "add-fr",
+      "note": "For a feature the SRS already holds. A new feature with no ticket is an idea: propose no patch, open a spike first.",
       "example": "we need a feature that lets admins export audit logs as CSV",
       "regex_hints": [
         "(?i)\\b(new feature|add a feature|feature that|functionality to)\\b",
@@ -139,15 +141,16 @@ emit_rules() {
     }
   },
   "patch_shape": {
-    "kind": "add-ur | add-fr | add-ds | add-tc | add-nfr | update-fr",
-    "pageId": "<version page id for add-ur / add-fr / add-nfr, FR page id for add-ds / add-tc>; update-fr names its FR by `frId` and takes no pageId",
+    "kind": "add-ur | add-fr | add-ds | add-tc | add-nfr | update-fr | update-epic",
+    "pageId": "<version page id for add-ur / add-fr / add-nfr, FR page id for add-ds / add-tc, feature or version page id for update-epic>; update-fr names its FR by `frId` and takes no pageId",
     "item": "UrItem | FrSpec | DsItem | TcItem | NfrItem — same shapes as src/builders/srs/types.ts; an FrSpec may carry `change`, the line its version's change list gains; update-fr takes `changes` instead of an item",
     "note": "optional free-text annotation appended as a paragraph (update-fr echoes it in the result and writes it nowhere)",
-    "update_fr": "{ \"kind\": \"update-fr\", \"frId\": \"FR-AEX-014\", \"changes\": { \"description\": \"…\", \"acceptanceCriteria\": { \"add\": [\"…\"], \"remove\": [\"exact text\"] } }, \"change\": \"the line the version's change list gains\", \"versionPageId\": \"optional: the version that records it, for an FR of an earlier version\" }. `changes` may carry title, description, priority (P1 | P2 | P3), complexity, endpoint, requestBody, securityRationale, acceptanceCriteria and validationRules; a list takes the whole array (it replaces the list, order kept) or { add, remove } (exact text). id, group and the references (urRefs, dsRefs, tcRefs) are refused. Run `apply-update --dry-run` first, show the old → new plan, and apply only on accept."
+    "update_fr": "{ \"kind\": \"update-fr\", \"frId\": \"FR-AEX-014\", \"changes\": { \"description\": \"…\", \"acceptanceCriteria\": { \"add\": [\"…\"], \"remove\": [\"exact text\"] } }, \"change\": \"the line the version's change list gains\", \"versionPageId\": \"optional: the version that records it, for an FR of an earlier version\" }. `changes` may carry title, description, priority (P1 | P2 | P3), complexity, endpoint, requestBody, securityRationale, acceptanceCriteria and validationRules; a list takes the whole array (it replaces the list, order kept) or { add, remove, replace }: remove and replace address a criterion by exact text, or by id (\"AC-2\", from its own label, else its position). urRefs, dsRefs and tcRefs take ids (the whole array, or { add, remove }) that the feature's UR, DS or TC table lists, and those rows' Related FR follows; id and group are refused. Under an srs:update ticket add \"ticket\": \"<n>\": the change is recorded as `Changed for #N` on the FR page and on the version's line. Run `apply-update --dry-run` first, show the old → new plan, and apply only on accept.",
+    "update_epic": "{ \"kind\": \"update-epic\", \"pageId\": \"<feature or version page id>\", \"changes\": { \"scope\": \"…\", \"businessValue\": \"…\" }, \"change\": \"the line recorded on the version's change list, or the feature's Changes section\", \"ticket\": \"optional: the srs:update ticket\" }. It rewords the Scope or Business Value of a feature or version where it stands; an FR page is refused."
   },
   "scope_limits_v1": {
     "add_only": "A new UR, DS, TC or NFR is appended to its table. Changing an existing UR, DS, TC or NFR in place is out of scope: propose an appended item documenting the change.",
-    "update_fr": "Changing an existing FR is update-fr (#945): the FR page, its row in the version and feature FR tables and one line of the version's change list are amended in place and nothing is appended. Its references are refused (#1056). The Story already spawned from the FR keeps its old text (#1057): the result's `followUps` names it. A backend that cannot amend a page exits 5 and writes nothing.",
+    "update_fr": "Changing an existing FR is update-fr (#945): the FR page, its row in the version and feature FR tables and one line of the version's change list are amended in place and nothing is appended. Its references also update the Related FR cells of the feature's UR, DS and TC tables (#1056). The Story already spawned from the FR is re-synced apart (#1057): the result's `followUps` names it and `sf srs resync-story --fr <id> --dry-run` previews what it would change, applied on accept; under an srs:update ticket `spawn --amendment` files the Story that says what changed. A backend that cannot amend a page exits 5 and writes nothing.",
     "append_placement": "add-ur / add-ds / add-tc / add-nfr go to their table on the feature page, with the version of the target page (#917). Only when the page is not part of the SRS or the table is missing are they appended under an 'Added …' heading; the result's `placed` says which, and `notPlaced` says why.",
     "add_fr": "Creates the FR page under the target version, then adds its row to the version's FR table, a line to its 'What changed in this version' (the FrSpec's `change`, or 'Adds <id> — <title>'), and its rows to the feature's tables."
   },

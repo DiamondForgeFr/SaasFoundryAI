@@ -235,7 +235,8 @@ ou la vérification de formatage en lecture seule échoue sur l'index Git.
 
 **Correction**
 
-- Utilisez un message comme `feat(#317): calibrate SRS intent detector`. Le ticket est un numéro : `fix(#TBD): …` échoue sur la règle `ticket-reference`. Créez d'abord le ticket.
+- Utilisez un message comme `feat(#317): calibrate SRS intent detector`. Le ticket est un numéro : `fix(#TBD): …` échoue sur la règle `ticket-reference`. Créez d'abord le ticket. Dans un projet dont
+  les tickets ont des clés ([`set-ticket-key`](cli/sf-workflow.md#cles-de-ticket)), le scope est la clé, `fix(PROJ-12): …`, et l'en-tête ne contient aucun `#`.
 - **`Workflow branch guard (#1232): commit refused on "…"`** (ou `push refused`) : la branche n'est pas l'une de celles que nomme le workflow, à savoir `.saasfoundry.json` → `workflow.branchNaming`
   (`feature/{N}-…`, `fix/{N}-…`, `rc-{version}`) et les branches principale, de travail et de release. Renommez-la d'après son ticket : `git branch -m fix/<N>-<description>`. Un HEAD détaché et une
   branche `worktree-agent-<id>` committent librement et sont contrôlés au push : poussez-les vers la branche du ticket, `git push origin HEAD:fix/<N>-<description>`. Pour une branche ponctuelle et

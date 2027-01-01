@@ -149,8 +149,10 @@ All commands are driven from two wrappers :
 
 ## Continuous evaluation (conversational)
 
-Outside of the drafter lifecycle, `tools.srs.enabled = true` turns on a conversational hook : when a chat turn reads like a new **User Requirement**, **Functional Requirement**, **Design decision**,
-or **Test Case**, or like a change to an existing **Functional Requirement**, Claude **interjects**, proposes a diff, and — on accept — applies it through `srs-cli.sh apply-update`.
+Outside of the drafter lifecycle, `tools.srs.enabled = true` turns on a conversational hook : when a chat turn adds a **User Requirement**, **Functional Requirement**, **Design decision**, or **Test
+Case** to a feature the SRS already holds, or changes an existing **Functional Requirement**, Claude **interjects**, proposes a diff, and — on accept — applies it through `srs-cli.sh apply-update`.
+
+An idea that no ticket or SRS page holds yet gets no diff: it [opens a spike first](/workflow/github-integration#an-idea-opens-a-spike-first).
 
 Detection heuristics (summarised here ; canonical list lives in
 [`sf-srs/SKILL.md § Conversational eval hook`](https://github.com/DiamondForgeFr/SaasFoundryAI/blob/develop/.claude/skills/sf-srs/SKILL.md)) :
@@ -180,16 +182,38 @@ J'applique via `srs-cli.sh apply-update` ? [accept / edit / reject]
 ### Changing an existing FR
 
 A revision of an FR is not appended as a design item: it is applied to the FR where it is listed, with an `update-fr` patch that names the FR id and the fields that change (`title`, `description`,
-`priority`, `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria`, `validationRules`). The FR page (its Summary and Field/Value tables, its heading and page title for a
-new title), the FR table of its version and the FR table of its feature show the new values, and one line is added to the version's "What changed in this version". The adapter contract has an in-place
-update (`SrsAdapter.updateSections`) for this, implemented for Notion; a backend without it is refused with exit 5 and nothing is written.
+`priority`, `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria`, `validationRules`, and the references `urRefs`, `dsRefs`, `tcRefs`). The FR page (its Summary and
+Field/Value tables, its heading and page title for a new title), the FR table of its version and the FR table of its feature show the new values, and one line is added to the version's "What changed
+in this version". A change of references also reaches the feature's UR, DS and TC tables: the Related FR cell of each row an id names follows. The adapter contract has an in-place update
+(`SrsAdapter.updateSections`) for this, implemented for Notion; a backend without it is refused with exit 5 and nothing is written.
 
 - **Preview first** — `srs-cli.sh apply-update --dry-run < patch.json` prints the old → new value of every cell and the change line, and writes nothing. Claude shows it before it asks to apply.
-- **Refused before any write** — an unknown or duplicated FR id, an FR page that cannot take the change, an empty patch, an unknown field, and the references (`urRefs`, `dsRefs`, `tcRefs`), which are
-  also listed in the UR, DS and TC tables ([#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)).
+- **Refused before any write** — an unknown or duplicated FR id, an FR page that cannot take the change, an empty patch, an unknown field, and a reference to an id that no row of the feature's UR, DS
+  or TC table lists.
+- **References** — `urRefs`, `dsRefs` and `tcRefs` take the whole list (which sets every row of that table) or `{ "add": […], "remove": […] }` (which touches only the rows named). A reference the FR
+  page carries that no row lists is kept, and the result's `notPlaced` says so.
 - **Safe to repeat** — a cell already at its value is left alone and the change line is not written twice. A write that stops midway exits 6 with `applied`, `pending` and `before`; applying the same
   patch again finishes it.
-- **The Story keeps its old text** — a Story already spawned from the FR is not rewritten ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)); the result's `followUps` names it.
+- **The Story is re-synced separately** — a Story already spawned from the FR keeps the old text until `sf srs resync-story --fr <id>` brings it back in line; the result's `followUps` names the Story
+  and the command. In Backlog it is rewritten where the SRS wrote it and no one has since, and what the developer wrote is held and quoted in a comment; from the next status on, a comment only. Run it
+  with `--dry-run` first. See [`sf srs`](/cli/sf-srs#re-syncing-a-story-after-its-fr-is-amended).
+- **A criterion by id** — `acceptanceCriteria` accepts `{ "replace": [{ "id": "AC-2", "text": "…" }] }`: the criterion is rewritten where it stands, and `AC-<n>` is its own label, else its position.
+
+### Amending under an `srs:update` ticket
+
+An `srs:update` ticket changes pages that exist, so it drafts no spec and takes no reconciliation plan. Its `update-fr` and `update-epic` patches carry `"ticket": "<n>"`: each FR page gains
+`Changed for #<n> — <change> [acceptance criteria: AC-2 replaced]` in its Changes section, and the version's line ends `(#<n>)`. `update-epic` rewords the Scope or the Business Value of a feature or a
+version in the same way. Spawning then files **one** Story, `SRS amendment #<n> — FR-A, FR-B`, from those lines:
+
+```bash
+workflow-cli.sh transition-drafting <n> spawning --epic <feature> [--version <version>] [--fr <FR-A,FR-B>] --dry-run
+```
+
+The Story goes under the Epic of the version that records the change. A Done Epic, the version's or the one `--ticket` names, is never reopened (exit 10: pass `--ticket <open epic>`, or record the
+change on a later version); a re-run reuses the Story, and an `--fr` that names an FR with no `Changed for #<n>` line exits 2. The Story is found again by the marker its body opens with, and only when
+a maintainer wrote it or the board or an Epic holds it: the repository may be public, so any other ticket carrying the marker is ignored. A Scope or Business Value reworded on its own (`update-epic`)
+leaves no FR to deliver and spawns no Story. Applying a patch of the same ticket again completes the FR's `Changed for #<n>` line and never repeats it; a criterion replaced by its position is refused
+when the same patch removes an entry before it, since the position changes with the patch.
 
 ### Scope limits (intentional)
 

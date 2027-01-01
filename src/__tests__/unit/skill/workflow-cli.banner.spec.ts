@@ -6,6 +6,8 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { promisify } from 'util'
 
+import { ciRulesBlockOf, withCiRulesBlock } from '../../../ci/agent-rules'
+
 const execFileP = promisify(execFile)
 
 const REPO_ROOT = path.resolve(__dirname, '../../../..')
@@ -118,11 +120,15 @@ describe('workflow-cli update-status expectations banner (#436)', () => {
     }
   })
 
-  it('status files are byte-identical between the live skill and the scaffolded template', () => {
+  it('status files are byte-identical between the live skill and the scaffolded template, the placement block apart', () => {
     // The live skill is installed for the Solo preset, which the template keeps under statuses-solo/
     const templateDir = path.resolve(REPO_ROOT, 'scaffolds/skills-templates/workflow/statuses-solo')
     for (const f of readdirSync(STATUSES_DIR).filter((f) => f.endsWith('.md'))) {
-      expect(readFileSync(path.join(STATUSES_DIR, f), 'utf8')).toBe(readFileSync(path.join(templateDir, f), 'utf8'))
+      const live = readFileSync(path.join(STATUSES_DIR, f), 'utf8')
+      const template = readFileSync(path.join(templateDir, f), 'utf8')
+      // The block between the ci-rules markers follows the placement this repository records (#1507)
+      const placed = ciRulesBlockOf(live)
+      expect(live).toBe(placed === undefined ? template : withCiRulesBlock(template, placed))
     }
     expect(readFileSync(CLI, 'utf8')).toBe(readFileSync(path.resolve(REPO_ROOT, 'scaffolds/skills-templates/workflow/workflow-cli.sh'), 'utf8'))
   })

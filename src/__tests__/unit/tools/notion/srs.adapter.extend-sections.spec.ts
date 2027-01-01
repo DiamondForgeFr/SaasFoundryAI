@@ -137,6 +137,42 @@ describe('NotionSrsAdapter.extendSections', () => {
     expect(deletes).toEqual(['b-changes-empty'])
   })
 
+  // #1445 — an FR page has no Changes section until a ticket amends it: the section is created at the end of the page
+  describe('a missing section created at the end of the page', () => {
+    const frPage = [h2('b-summary', 'Summary'), table('t-summary', 6), h2('b-detail', 'FR-LIVE-001 — Notes'), table('t-detail', 2)]
+    const changes = (createAtEnd: boolean | undefined) => ({ kind: 'list-items' as const, heading: 'Changes', items: ['Changed for #2964 — Amends FR-LIVE-001'], createAtEnd })
+
+    it('appends the heading and the bullet after the last block, where nothing is placed before another heading', async () => {
+      const { adapter, appends } = fakeClient({ page: frPage })
+
+      await expect(adapter.extendSections('page', [changes(true)])).resolves.toEqual(['extended'])
+
+      expect(appends).toHaveLength(1)
+      expect(appends[0]).not.toHaveProperty('position')
+      expect(JSON.stringify(appends[0].children)).toContain('Changes')
+      expect(JSON.stringify(appends[0].children)).toContain('Changed for #2964 — Amends FR-LIVE-001')
+    })
+
+    it('adds to the section once it exists, and repeats nothing', async () => {
+      const withSection = [...frPage, h2('b-changes', 'Changes'), li('b-c1', 'Changed for #12 — an earlier amendment')]
+      const { adapter, appends } = fakeClient({ page: withSection })
+
+      await expect(adapter.extendSections('page', [changes(true)])).resolves.toEqual(['extended'])
+      expect(appends[0]).toMatchObject({ position: { type: 'after_block', after_block: { id: 'b-c1' } } })
+
+      const repeated = fakeClient({ page: [...withSection, li('b-c2', 'Changed for #2964 — Amends FR-LIVE-001')] })
+      await expect(repeated.adapter.extendSections('page', [changes(true)])).resolves.toEqual(['unchanged'])
+      expect(repeated.appends).toEqual([])
+    })
+
+    it('leaves the section unplaced when the addition does not ask for it', async () => {
+      const { adapter, appends } = fakeClient({ page: frPage })
+
+      await expect(adapter.extendSections('page', [changes(undefined)])).resolves.toEqual(['unplaced'])
+      expect(appends).toEqual([])
+    })
+  })
+
   it('leaves unplaced a table of an unknown width, or a missing section', async () => {
     const { adapter, appends } = fakeClient({ page: featurePage })
 

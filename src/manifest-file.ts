@@ -4,6 +4,7 @@ import { lstat, open, rename, unlink } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
 import { acquireManifestMutationLock, recoverTechnicalStackTransition, TECHNICAL_TRANSITION_JOURNAL } from './scaffold/technical-stack.transaction'
+import { parseManifestText } from './manifest-text'
 import type { SaaSFoundryManifest } from './types'
 
 interface FileIdentity {
@@ -192,7 +193,7 @@ export async function mutateProjectManifestSafe(
     if (pendingJournal) throw new Error('A technical stack transition requires recovery before the project manifest can be changed.')
 
     const snapshot = await readManifestFileSafe(resolve(root, '.saasfoundry.json'))
-    const current = JSON.parse(snapshot.bytes.toString('utf8')) as SaaSFoundryManifest
+    const current = parseManifestText(snapshot.bytes.toString('utf8'))
     const replacement = (await mutate(current)) ?? current
     await replaceManifestFileSafe(snapshot, Buffer.from(`${JSON.stringify(replacement, null, 2)}\n`))
     return replacement

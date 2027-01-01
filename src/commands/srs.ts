@@ -7,6 +7,7 @@ import { parseArgs as parseEvalArgs, runEvalSrs } from '../srs/bin/eval-srs'
 import { parseArgs as parseListVersionsArgs, runListVersions } from '../srs/bin/list-versions'
 import { parseArgs as parseNextIdsArgs, runNextIds } from '../srs/bin/next-ids'
 import { parseArgs as parseNormalizeArgs, runNormalize } from '../srs/bin/normalize'
+import { parseArgs as parseResyncArgs, runResyncStory } from '../srs/bin/resync-story'
 import { parseArgs as parseSpawnArgs, runSpawn } from '../srs/bin/spawn'
 import { runTicketGate } from '../srs/bin/ticket-gate'
 import { parseArgs as parseValidateArgs, runValidate } from '../srs/bin/validate'
@@ -35,13 +36,22 @@ Actions:
                                          --reconciliation-plan requires verified board, SRS, and implementation
                                          evidence, reuses exact canonical FR tickets, and blocks ambiguity;
                                          without --ticket the version Epic is created, or adopted on a re-run
+                                         --amendment --drafting-ticket <n> [--fr <FR-A,FR-B>] files the one Story of an
+                                         srs:update ticket, from the "Changed for #N" lines of the FR pages, under the Epic
+                                         of the version that records the change; no plan, and a Done Epic is never reopened
   normalize [--feature <url-or-id>] [--version-name <name>] [--apply] [--manifest] [--root-page <id>]
                                          Enumerate FR page children of an Epic and create Story sub-tickets
   apply-update [--patch <path>] [--dry-run] [--manifest]
                                          Apply a conversational eval-hook patch: add-ur | add-fr | add-ds | add-tc | add-nfr
                                          place the item in the feature and version tables; update-fr changes an
-                                         existing FR in place (FR page, version table, feature table, one change line).
-                                         --dry-run (update-fr only) prints the old to new plan and writes nothing
+                                         existing FR in place (FR page, version table, feature table, one change line);
+                                         update-epic rewords the Scope or Business Value of a feature or version.
+                                         --dry-run (update-fr and update-epic only) prints the old to new plan and writes nothing
+  resync-story --fr <FR-ID> [--page <fr-page-id>] [--ticket <n>] [--dry-run] [--manifest]
+                                         Bring the Story spawned from an FR back in line with the FR page after it was
+                                         amended. A Story in the first status of the workflow is rewritten where the
+                                         SRS wrote it and no one has since; any other open Story is told by a comment.
+                                         Closed Stories are not touched. --dry-run reads everything and writes nothing
   eval [--path <dir>] [--root-page <id>] [--threshold <pct>] [--json] [--manifest]
                                          Score SRS freshness vs. codebase (batch)
   ticket-gate [status] | exempt <bug|internal-task|task...|none> [--json]
@@ -53,7 +63,7 @@ Common options:
 
 Exit codes (shared contract):
   0 success · 2 bad input · 3 missing backend · 4 unknown backend · 5 runtime ·
-  6 write partial (rollbackHint; for apply-update: applied / pending / before) · 7 write ok but pendingIngestion clear failed
+  6 write partial (rollbackHint; for apply-update: applied / pending / before; for resync-story: applied / pending) · 7 write ok but pendingIngestion clear failed
 
 For details, see .claude/skills/sf-srs/SKILL.md.
 `
@@ -145,6 +155,11 @@ export async function srsCommand(subcommand?: string, ...rest: string[]): Promis
       case 'apply-update': {
         const options = parseApplyArgs(argv)
         code = await runApplyUpdate(options)
+        break
+      }
+      case 'resync-story': {
+        const options = parseResyncArgs(argv)
+        code = await runResyncStory(options)
         break
       }
       case 'eval': {

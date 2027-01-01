@@ -121,7 +121,9 @@ Le ticket de rédaction est terminé et garde son label `srs:*` comme provenance
 
 ## Évaluation continue en conversation
 
-Lorsque `tools.srs.enabled = true`, l'agent détecte les formulations qui ressemblent à une nouvelle exigence, ou à un changement d'une FR existante :
+Une idée qu'aucun ticket ni aucune page SRS ne porte encore ne donne pas de diff : elle [ouvre d'abord un spike](/fr/workflow/github-integration#une-idee-ouvre-d-abord-un-spike).
+
+Lorsque `tools.srs.enabled = true`, l'agent détecte les formulations qui ajoutent une exigence à une fonctionnalité déjà dans la SRS, ou qui changent une FR existante :
 
 | Signal                          | Proposition                      |
 | ------------------------------- | -------------------------------- |
@@ -136,19 +138,42 @@ Il présente un diff et attend `accept`, `edit` ou `reject`. L'acceptation appel
 ### Modifier une FR existante
 
 Une révision de FR n'est pas ajoutée comme élément de conception : elle est appliquée à la FR là où elle est listée, avec un correctif `update-fr` qui désigne l'identifiant de la FR et les champs qui
-changent (`title`, `description`, `priority`, `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria`, `validationRules`). La page de la FR (ses tableaux Summary et
-Field/Value, et pour un nouveau titre sa section et le titre de la page), le tableau des FR de sa version et celui de sa fonctionnalité affichent les nouvelles valeurs, et une ligne est ajoutée à «
-What changed in this version » de la version. Le contrat d'adaptateur a une mise à jour sur place (`SrsAdapter.updateSections`) pour cela, implémentée pour Notion ; un backend qui ne l'a pas est
-refusé avec le code 5 et rien n'est écrit.
+changent (`title`, `description`, `priority`, `complexity`, `endpoint`, `requestBody`, `securityRationale`, `acceptanceCriteria`, `validationRules`, et les références `urRefs`, `dsRefs`, `tcRefs`). La
+page de la FR (ses tableaux Summary et Field/Value, et pour un nouveau titre sa section et le titre de la page), le tableau des FR de sa version et celui de sa fonctionnalité affichent les nouvelles
+valeurs, et une ligne est ajoutée à « What changed in this version » de la version. Un changement de références atteint aussi les tableaux UR, DS et TC de la fonctionnalité : la cellule Related FR de
+chaque ligne qu'un identifiant nomme suit. Le contrat d'adaptateur a une mise à jour sur place (`SrsAdapter.updateSections`) pour cela, implémentée pour Notion ; un backend qui ne l'a pas est refusé
+avec le code 5 et rien n'est écrit.
 
 - **Prévisualiser d'abord** : `srs-cli.sh apply-update --dry-run < patch.json` affiche l'ancienne et la nouvelle valeur de chaque cellule et la ligne de changement, sans rien écrire. L'agent le montre
   avant de demander l'application.
-- **Refusé avant toute écriture** : un identifiant de FR inconnu ou en double, une page de FR qui ne peut pas recevoir le changement, un correctif vide, un champ inconnu, et les références (`urRefs`,
-  `dsRefs`, `tcRefs`), qui sont aussi listées dans les tableaux des UR, DS et TC ([#1056](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1056)).
+- **Refusé avant toute écriture** : un identifiant de FR inconnu ou en double, une page de FR qui ne peut pas recevoir le changement, un correctif vide, un champ inconnu, et une référence vers un
+  identifiant qu'aucune ligne du tableau UR, DS ou TC de la fonctionnalité ne liste.
+- **Références** : `urRefs`, `dsRefs` et `tcRefs` prennent la liste entière (qui fixe toutes les lignes de ce tableau) ou `{ "add": […], "remove": […] }` (qui ne touche que les lignes nommées). Une
+  référence que la page de la FR porte mais qu'aucune ligne ne liste est conservée, et le `notPlaced` du résultat le dit.
 - **Rejouable** : une cellule déjà à sa valeur est laissée telle quelle et la ligne de changement n'est pas écrite deux fois. Une écriture qui s'arrête en cours de route sort avec le code 6 et affiche
   `applied`, `pending` et `before` ; appliquer de nouveau le même correctif la termine.
-- **La Story garde son ancien texte** : une Story déjà générée depuis la FR n'est pas réécrite ([#1057](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1057)) ; le `followUps` du résultat la
-  nomme.
+- **La Story se remet en phase à part** : une Story déjà générée depuis la FR garde l'ancien texte jusqu'à ce que `sf srs resync-story --fr <id>` la remette en phase ; le `followUps` du résultat nomme
+  la Story et la commande. En Backlog, elle est réécrite là où le SRS a écrit et que personne n'a modifié depuis, et ce que le développeur a écrit est retenu et cité dans un commentaire ; à partir du
+  statut suivant, un commentaire seulement. Lancez-la d'abord avec `--dry-run`. Voir [`sf srs`](/fr/cli/sf-srs#remettre-en-phase-une-story-apres-l-amendement-de-sa-fr).
+- **Un critère par son identifiant** : `acceptanceCriteria` accepte `{ "replace": [{ "id": "AC-2", "text": "…" }] }` : le critère est reformulé là où il se trouve, et `AC-<n>` est sa propre étiquette,
+  sinon sa position.
+
+### Amender sous un ticket `srs:update`
+
+Un ticket `srs:update` modifie des pages qui existent : il ne rédige aucune spécification et ne demande aucun plan de réconciliation. Ses correctifs `update-fr` et `update-epic` portent
+`"ticket": "<n>"` : chaque page FR reçoit `Changed for #<n> — <changement> [acceptance criteria: AC-2 replaced]` dans sa section Changes, et la ligne de la version se termine par `(#<n>)`.
+`update-epic` reformule de la même façon le Scope ou la Business Value d'une fonctionnalité ou d'une version. La génération crée alors **une seule** Story, `SRS amendment #<n> — FR-A, FR-B`, à partir
+de ces lignes :
+
+```bash
+workflow-cli.sh transition-drafting <n> spawning --epic <feature> [--version <version>] [--fr <FR-A,FR-B>] --dry-run
+```
+
+La Story va sous l'Epic de la version qui consigne le changement. Un Epic Done, celui de la version ou celui que nomme `--ticket`, n'est jamais rouvert (code 10 : passez `--ticket <epic ouvert>`, ou
+consignez le changement sur une version ultérieure) ; une relance réutilise la Story, et un `--fr` qui nomme une FR sans ligne `Changed for #<n>` sort avec le code 2. La Story se retrouve par le
+marqueur par lequel son corps commence, et seulement si un mainteneur l'a écrite ou si le tableau ou un Epic la contient : le dépôt peut être public, donc tout autre ticket qui porte le marqueur est
+ignoré. Un Scope ou une Business Value reformulé seul (`update-epic`) ne laisse aucune FR à livrer et ne crée aucune Story. Appliquer de nouveau un correctif du même ticket complète la ligne
+`Changed for #<n>` de la FR sans la répéter ; un critère remplacé par sa position est refusé quand le même correctif retire une entrée avant lui, car la position change avec le correctif.
 
 ### Limites volontaires
 

@@ -20,7 +20,11 @@ jest.setTimeout(60_000)
  * A fresh `git init -b main` project with a bare `origin`, a tool CLI that logs its calls
  * (FAKE_NO_COMPLEXITY drops the complexity label) and a `gh` that knows no pull request.
  */
-async function buildSandbox(options: { initialBranch?: string } = {}) {
+/** `lacking`: the adapter declares its contract without that core command; `issueTypes`: what the manifest declares. */
+async function buildSandbox(options: { initialBranch?: string; lacking?: string; issueTypes?: string[] } = {}) {
+  const core = ['status', 'update-status', 'get-labels', 'get-issue-type', 'get-parent', 'list-incomplete-children']
+  const contract = { contract: 1, commands: core.filter((command) => command !== options.lacking), optional: { ticket: ['comment'] } }
+  const capabilities = options.lacking ? `capabilities) echo '${JSON.stringify(contract)}' ;;` : ''
   const root = mkdtempSync(path.join(tmpdir(), 'sf-wfcli-bootstrap-'))
   const dir = path.join(root, 'project')
   const origin = path.join(root, 'origin.git')
@@ -37,16 +41,26 @@ async function buildSandbox(options: { initialBranch?: string } = {}) {
 
   await writeFile(
     path.join(dir, '.saasfoundry.json'),
-    JSON.stringify({ mainBranch: 'main', workflow: { tool: 'github-projects', projectUrl: 'https://github.com/orgs/FakeOrg/projects/42', workingBranch: 'develop', prTargetBranch: 'develop' } })
+    JSON.stringify({
+      mainBranch: 'main',
+      workflow: {
+        tool: 'github-projects',
+        projectUrl: 'https://github.com/orgs/FakeOrg/projects/42',
+        workingBranch: 'develop',
+        prTargetBranch: 'develop',
+        issueTypes: options.issueTypes?.map((name) => ({ name }))
+      }
+    })
   )
   writeFileSync(
     path.join(toolDir, 'github-projects-cli.sh'),
     `#!/bin/bash
 printf '%s\\n' "$*" >> '${toolLog}'
 case "$1" in
+  ${capabilities}
   get-labels) [ -z "$FAKE_NO_COMPLEXITY" ] && echo "complexity: low" ;;
   list-incomplete-children) printf '%s' '[]' ;;
-  get-issue-type) printf '%s' '{"name":"sf-task"}' ;;
+  get-issue-type) printf '{"name":"%s"}' "\${FAKE_ISSUE_TYPE:-sf-task}" ;;
   update-status) echo "✓ Ticket #$2 → $3" ;;
   comment) cat > '${commentFile}'; echo "✓ Comment recorded on #$2" ;;
 esac
@@ -154,6 +168,52 @@ describe('workflow-cli.sh bootstrap', () => {
     const result = await sandbox.run(['bootstrap', '1'], { FAKE_NO_COMPLEXITY: '1' })
 
     expect(result.code).toBe(2)
+    expect(() => sandbox.git('rev-parse', '--verify', 'HEAD')).toThrow()
+  })
+
+  // A spike owns no branch: refused before anything is committed or pushed, or it would be left stuck short of Done (#1528)
+  it('refuses a spike before committing or pushing anything', async () => {
+    sandbox = await buildSandbox()
+
+    const result = await sandbox.run(['bootstrap', '1'], { FAKE_ISSUE_TYPE: 'sf-spike' })
+
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain('spike #1 owns no branch or pull request')
+    expect(() => sandbox.git('rev-parse', '--verify', 'HEAD')).toThrow()
+    expect(sandbox.git('ls-remote', '--heads', 'origin')).toBe('')
+    expect(sandbox.toolCalls().some((call) => call.startsWith('update-status') || call.startsWith('comment'))).toBe(false)
+  })
+
+  it('refuses a spike on the resume path too', async () => {
+    sandbox = await buildSandbox()
+    sandbox.git('remote', 'set-url', 'origin', path.join(sandbox.dir, 'missing.git'))
+    await sandbox.run(['bootstrap', '1'])
+    sandbox.git('remote', 'set-url', 'origin', sandbox.origin)
+
+    const resumed = await sandbox.run(['bootstrap', '1'], { FAKE_ISSUE_TYPE: 'sf-spike' })
+
+    expect(resumed.code).toBe(2)
+    expect(resumed.stderr).toContain('spike #1 owns no branch or pull request')
+    expect(sandbox.git('ls-remote', '--heads', 'origin')).toBe('')
+  })
+
+  // The type is asked of the adapter only where the project declares spikes: elsewhere a board that cannot say one still bootstraps
+  it('bootstraps with an adapter that lacks get-issue-type on a project without spikes', async () => {
+    sandbox = await buildSandbox({ lacking: 'get-issue-type' })
+
+    const result = await sandbox.run(['bootstrap', '1'])
+
+    expect(result.code).toBe(0)
+    expect(sandbox.toolCalls()).toContain('update-status 1 Done')
+  })
+
+  it('refuses that adapter before committing on a project that declares sf-spike', async () => {
+    sandbox = await buildSandbox({ lacking: 'get-issue-type', issueTypes: ['sf-task', 'sf-spike'] })
+
+    const result = await sandbox.run(['bootstrap', '1'])
+
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain("does not declare 'get-issue-type'")
     expect(() => sandbox.git('rev-parse', '--verify', 'HEAD')).toThrow()
   })
 

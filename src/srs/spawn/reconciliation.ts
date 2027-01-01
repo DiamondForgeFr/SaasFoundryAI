@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 
+import { showTicket } from '../../workflow/ticket-key'
+
 export type ReconciliationClassification = 'delivered' | 'partial' | 'missing' | 'superseded'
 
 export interface ReconciliationSourceEvidence {
@@ -45,12 +47,35 @@ export interface ExistingSrsTicket {
   url: string
   srsLinks: string[]
   /**
+   * The ticket an SRS amendment Story was spawned for: its body OPENS with `<!-- sf-srs-amendment: #N -->`
+   * (#1445). A number is without its `#`; in key style it is the key (#1575). Such a Story links the pages of
+   * the FRs it amends without being the Story of any of them.
+   * Absent from tickets inspected by a CLI that predates the field, which then all count as they always did.
+   */
+  amends?: string | null
+  /**
+   * Who wrote the ticket, as GitHub's `author_association` says (`OWNER`, `MEMBER`, `COLLABORATOR`,
+   * `CONTRIBUTOR`, `NONE`…). The repository may be public, so a ticket that carries the amendment
+   * marker is adopted only when a maintainer wrote it, or the board or an Epic already holds it.
+   */
+  authorAssociation?: string | null
+  /** Set on the record of the delivery parent itself, which an inspection made with `withParent` appends to the candidates. */
+  isParent?: boolean
+  /**
    * Every FR id the title or the body names. A body cites other FRs as a matter of course
    * (scope, acceptance criteria, dependencies), so ownership is never read from this list:
    * see `declaredFrIds` (#1117).
    */
   frIds: string[]
+  /** The level its complexity label says, null when it has none (#1579). Absent when the tool does not say it: GitHub's inspection does not. */
+  complexity?: string | null
 }
+
+/** An open ticket its tool says has no complexity label. */
+export const lacksComplexity = (ticket: ExistingSrsTicket): boolean => ticket.state === 'OPEN' && ticket.complexity === null
+
+/** GitHub's `author_association` of someone who may write to the repository. */
+export const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR'])
 
 export type ReconciliationAction = 'create' | 'reuse' | 'skip'
 
@@ -196,8 +221,16 @@ function isAggregateEpic(ticket: ExistingSrsTicket): boolean {
   return ticket.issueType?.toLowerCase() === 'sf-epic'
 }
 
+/**
+ * A Story spawned for an amendment (#1445) links the FR pages it amends, as the FR's own Story does,
+ * but it is not that Story: matched as such, it would make every later spawn of the version ambiguous.
+ */
+export function isAmendmentTicket(ticket: ExistingSrsTicket): boolean {
+  return Boolean(ticket.amends)
+}
+
 function isFrDeliveryTicket(ticket: ExistingSrsTicket): boolean {
-  return !isAggregateEpic(ticket) && !isClosedAsNotPlanned(ticket)
+  return !isAggregateEpic(ticket) && !isAmendmentTicket(ticket) && !isClosedAsNotPlanned(ticket)
 }
 
 function canonicalMatches(requirement: ReconciliationRequirement, tickets: ExistingSrsTicket[]): ExistingSrsTicket[] {
@@ -214,11 +247,11 @@ export function findTicketsForFr(requirement: ReconciliationRequirement, tickets
 
 /** The tickets closed as not planned that carry this FR's page, so a preview can say it left them out. */
 function ignoredMatches(requirement: ReconciliationRequirement, tickets: ExistingSrsTicket[]): ExistingSrsTicket[] {
-  return tickets.filter((ticket) => !isAggregateEpic(ticket) && isClosedAsNotPlanned(ticket) && matchesCanonicalPage(ticket, requirement))
+  return tickets.filter((ticket) => !isAggregateEpic(ticket) && !isAmendmentTicket(ticket) && isClosedAsNotPlanned(ticket) && matchesCanonicalPage(ticket, requirement))
 }
 
 function ambiguousPageReason(frId: string, exact: ExistingSrsTicket[]): string | undefined {
-  if (exact.length > 1) return `${frId} is ambiguous: canonical SRS page matches tickets ${exact.map((ticket) => `#${ticket.number}`).join(', ')}`
+  if (exact.length > 1) return `${frId} is ambiguous: canonical SRS page matches tickets ${exact.map((ticket) => showTicket(ticket.number)).join(', ')}`
   return undefined
 }
 
@@ -242,14 +275,14 @@ function declaredFrIds(ticket: ExistingSrsTicket): string[] {
 function unsafeReuseReason(requirement: ReconciliationRequirement, frId: string, tickets: ExistingSrsTicket[], exact: ExistingSrsTicket[], parentTicket: string | null): string | undefined {
   const idOnly = tickets.filter(isFrDeliveryTicket).filter((ticket) => declaredFrIds(ticket).includes(frId) && !matchesCanonicalPage(ticket, requirement))
   if (exact.length === 0 && idOnly.length > 0) {
-    return `${frId} is ambiguous: ticket ${idOnly.map((ticket) => `#${ticket.number}`).join(', ')} matches the id but not the canonical SRS page`
+    return `${frId} is ambiguous: ticket ${idOnly.map((ticket) => showTicket(ticket.number)).join(', ')} matches the id but not the canonical SRS page`
   }
   const ticket = exact[0]
   if (ticket?.parentNumber && ticket.parentNumber !== parentTicket) {
     // No delivery parent yet means no Epic was recognised: the Story's own parent may well be the
     // version's Epic, and naming it is how the user says so
     const hint = parentTicket === null ? `; pass --ticket ${ticket.parentNumber} if that is this version's Epic` : ''
-    return `${frId} already belongs to parent #${ticket.parentNumber} through ticket #${ticket.number}; it will not be reparented implicitly${hint}`
+    return `${frId} already belongs to parent ${showTicket(ticket.parentNumber)} through ticket ${showTicket(ticket.number)}; it will not be reparented implicitly${hint}`
   }
   return undefined
 }

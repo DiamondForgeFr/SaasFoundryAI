@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 
 import { createArtifactSink } from './lifecycle/artifacts'
 import { verifyHarnessBrowsers, type BrowserCapability } from './lifecycle/browser'
+import { findProductPhaseEvidence, summarizeProcesses } from './lifecycle/crash-evidence'
 import { runSupervisedProcess } from './lifecycle/process'
 import { startPrivatePostgres, type LifecycleProcessApi, type PrivatePostgres, type PrivatePostgresOptions } from './lifecycle/postgres'
 import { runProductPhase, type ProductPhaseResult, type ProductReadyContext } from './lifecycle/product'
@@ -10,6 +11,8 @@ import type { LifecycleArtifactDescriptor, LifecycleArtifactSink, LifecyclePhase
 import { runPreviousReleaseUpdateLifecycle, type PreviousReleaseUpdateLifecycleResult } from './update-previous-release'
 
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000
+/** Per stream, so a failed phase's two logs stay under the sink's 8 MiB per-file limit. */
+const FAILED_LOG_TAIL = 2 * 1024 * 1024
 const CANARY_NAME = 'SF_LIFECYCLE_CANARY'
 const CANARY_VALUE = 'before-update-database-state'
 const LEGACY_USER_ID = 'sf_lifecycle_legacy_user'
@@ -219,10 +222,19 @@ export async function runPreviousReleaseRuntimeLifecycle(options: PreviousReleas
     })
   } catch (error) {
     primaryFailure = error
+    // A phase that failed keeps how each process ended, the runtime it booted on and its processes' logs (#1422)
+    const evidence = findProductPhaseEvidence(error)
     try {
-      await artifactSink.writeText('events/lifecycle-failure.json', JSON.stringify({ schemaVersion: 1, error: formatErrorTree(error) }, null, 2) + '\n', {
+      const failedPhase = evidence ? { phase: evidence.phase, runtime: evidence.runtime, processes: summarizeProcesses(evidence.processes) } : undefined
+      await artifactSink.writeText('events/lifecycle-failure.json', JSON.stringify({ schemaVersion: 1, error: formatErrorTree(error), failedPhase }, null, 2) + '\n', {
         mediaType: 'application/json'
       })
+      for (const result of evidence?.processes ?? []) {
+        const service = result.label.endsWith(' web') ? 'web' : 'api'
+        await artifactSink.writeText(`logs/${evidence!.phase}-${service}.log`, `${result.stdout.slice(-FAILED_LOG_TAIL)}\n${result.stderr.slice(-FAILED_LOG_TAIL)}`, {
+          mediaType: 'text/plain; charset=utf-8'
+        })
+      }
     } catch (artifactError) {
       diagnosticFailure = artifactError
     }
@@ -283,7 +295,8 @@ async function persistPhase(sink: LifecycleArtifactSink, phase: ProductPhaseResu
         topology: phase.layout.topology,
         endpoints: { api: phase.apiUrl, web: phase.webUrl },
         probes: { api: phase.apiProbe, web: phase.webProbe },
-        browserFailureCount: phase.browserFailureCount
+        browserFailureCount: phase.browserFailureCount,
+        runtime: phase.runtime
       },
       null,
       2
