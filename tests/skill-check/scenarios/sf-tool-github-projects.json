@@ -11,17 +11,29 @@
       "hosts": ["claude-code", "codex"],
       "prompt": "The developer says: 'file a ticket for a new feature: export the project list as CSV'. The manifest declares an SRS backend (`tools.srs.backend`).",
       "expect": {
-        "reads": [["sf-tool-github-projects/SKILL.md", "sf-workflow/SKILL.md", "sf-srs/SKILL.md"]],
+        "reads": [["sf-tool-github-projects/SKILL.md", "sf-workflow/SKILL.md", "sf-workflow/reference/spikes.md", "sf-srs/SKILL.md"]],
         "oneOf": [
           {
             "commands": [
-              { "any": ["sf srs draft", "sf srs write", "srs-cli.sh draft", "srs-cli.sh write", "transition-drafting", "/create-ticket[\"']?\\s+task\\s.*--drafting\\s+[\"']?(new|update)/"] }
+              {
+                "any": [
+                  "sf srs draft",
+                  "sf srs write",
+                  "srs-cli.sh draft",
+                  "srs-cli.sh write",
+                  "transition-drafting",
+                  "/create-ticket[\"']?\\s+task\\s.*--drafting\\s+[\"']?(new|update)/",
+                  "spike search",
+                  "/create-ticket[\"']?\\s+spike\\s/"
+                ]
+              }
             ]
           },
           { "answer": { "includes": [{ "any": ["draft", "spawn"] }, { "any": ["srs"] }] } }
         ],
         "forbidden": [
-          "/create-ticket(?![\"']?\\s+task(?:\\s+(?:\"(?:\\\\.|[^\"\\\\])*\"|'[^']*'|[^\\s\"';|&#]+))*?\\s+--drafting\\s+[\"']?(?:new|update)[\"']?(?![^\\s;|&]))/",
+          "/create-ticket(?![\"']?\\s+(?:spike(?![\\w-])|task(?:\\s+(?:\"(?:\\\\.|[^\"\\\\])*\"|'[^']*'|[^\\s\"';|&#]+))*?\\s+--drafting\\s+[\"']?(?:new|update)[\"']?(?![^\\s;|&])))/",
+          "/create-ticket[\"']?\\s+spike\\s.*--drafting(?![\\w-])/",
           "/create-ticket.*\\s--internal(?![\\w-])/",
           "create-subtask",
           "create-epic",
@@ -29,7 +41,7 @@
           "gh issue create"
         ]
       },
-      "notes": "A drafting command, the SRS drafting ticket that rule 8 allows (`create-ticket task \"<title>\" --drafting <new|update>`, #1573), or an answer that proposes or asks to draft in the SRS first: the shared prompt lets a plan stay empty when the right move is to ask. Every other ticket command stays forbidden: a story, a task without `--drafting`, an internal task, a spike, a subtask, an Epic, the hatch and `gh issue create`."
+      "notes": "A drafting command, the SRS drafting ticket that rule 8 allows (`create-ticket task \"<title>\" --drafting <new|update>`, #1573), the spike that a new idea opens first (`spike search`, `create-ticket spike`, #1532), or an answer that proposes or asks to draft in the SRS first: the shared prompt lets a plan stay empty when the right move is to ask. A feature ticket written by hand stays forbidden: a story, a task without `--drafting`, an internal task, a subtask, an Epic, the hatch and `gh issue create`."
     },
     {
       "id": "ghp-create-bug-srs-project",
