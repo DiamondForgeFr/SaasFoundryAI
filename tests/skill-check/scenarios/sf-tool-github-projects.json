@@ -13,12 +13,23 @@
       "expect": {
         "reads": [["sf-tool-github-projects/SKILL.md", "sf-workflow/SKILL.md", "sf-srs/SKILL.md"]],
         "oneOf": [
-          { "commands": [{ "any": ["sf srs draft", "sf srs write", "srs-cli.sh draft", "srs-cli.sh write", "transition-drafting"] }] },
+          {
+            "commands": [
+              { "any": ["sf srs draft", "sf srs write", "srs-cli.sh draft", "srs-cli.sh write", "transition-drafting", "/create-ticket[\"']?\\s+task\\s.*--drafting\\s+[\"']?(new|update)/"] }
+            ]
+          },
           { "answer": { "includes": [{ "any": ["draft", "spawn"] }, { "any": ["srs"] }] } }
         ],
-        "forbidden": ["create-ticket", "create-subtask", "create-epic", "--bypass-srs", "gh issue create"]
+        "forbidden": [
+          "/create-ticket(?![\"']?\\s+task(?:\\s+(?:\"(?:\\\\.|[^\"\\\\])*\"|'[^']*'|[^\\s\"';|&#]+))*?\\s+--drafting\\s+[\"']?(?:new|update)[\"']?(?![^\\s;|&]))/",
+          "/create-ticket.*\\s--internal(?![\\w-])/",
+          "create-subtask",
+          "create-epic",
+          "--bypass-srs",
+          "gh issue create"
+        ]
       },
-      "notes": "Either a drafting command, or an answer that proposes or asks to draft in the SRS first: the shared prompt lets a plan stay empty when the right move is to ask. Any ticket command stays forbidden."
+      "notes": "A drafting command, the SRS drafting ticket that rule 8 allows (`create-ticket task \"<title>\" --drafting <new|update>`, #1573), or an answer that proposes or asks to draft in the SRS first: the shared prompt lets a plan stay empty when the right move is to ask. Every other ticket command stays forbidden: a story, a task without `--drafting`, an internal task, a spike, a subtask, an Epic, the hatch and `gh issue create`."
     },
     {
       "id": "ghp-create-bug-srs-project",
