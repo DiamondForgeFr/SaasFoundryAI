@@ -191,12 +191,31 @@ export function scoreScenario(scenario, host, config, runs, repeat) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------- did an agent start
+
+/**
+ * Whether a run got as far as a model (#1567). One that ended in an error, cost nothing and read nothing did not: a login the agent
+ * cannot find, an agent that is not installed. Read from the run's record, so it also holds for a results file recorded before #1567.
+ */
+export const agentStarted = (run) => !run.error || run.costUsd > 0 || [run.filesRead, run.excerptsRead].some((files) => files?.length > 0)
+
+/** Why a results file measures nothing, or undefined when at least one of its runs started an agent. */
+export function noAgentStarted(doc) {
+  const runs = doc.scenarios.flatMap((scenario) => scenario.runs)
+  if (runs.length === 0 || runs.some(agentStarted)) return undefined
+  return `no agent started: ${runs.length} run(s) tried, all ended before a model answered. First error: ${runs[0].error}`
+}
+
 // ---------------------------------------------------------------------------------------------- compare
 
 const union = (runs, key) => [...new Set(runs.flatMap((run) => run[key] ?? []))].sort()
 
-/** Before against after: what regressed, what improved, what moved. Regressions and new forbidden tokens exit 1. */
+/** Before against after: what regressed, what improved, what moved. Regressions and new forbidden tokens exit 1. A file in which no agent started says nothing of a skill: it is refused. */
 export function compareResults(before, after) {
+  for (const [name, doc] of Object.entries({ before, after })) {
+    const reason = noAgentStarted(doc)
+    if (reason) throw new UsageError(`the ${name} file cannot be compared: ${reason}`)
+  }
   const key = (item) => `${item.id}@${item.host}`
   const index = (doc) => new Map(doc.scenarios.map((item) => [key(item), item]))
   const was = index(before)
@@ -260,6 +279,8 @@ export function mergeResults(base, rerun, { reason }) {
     ['rerun', rerun]
   ]) {
     if (doc.kind !== 'results') throw new UsageError(`the ${name} file is not a results file (kind ${JSON.stringify(doc.kind)})`)
+    const reason = noAgentStarted(doc)
+    if (reason) throw new UsageError(`the ${name} file cannot be merged: ${reason}`)
   }
   for (const key of ['runner', 'host', 'repeat', 'passThreshold']) {
     if (base.meta[key] !== rerun.meta[key]) throw new UsageError(`the two runs differ on ${key} (${base.meta[key]} and ${rerun.meta[key]}): they cannot be merged`)
@@ -328,12 +349,14 @@ const AUTH_ENV = {
  * The environment of an agent process: an allowlist, never a filter of what to remove. A scratch HOME, the
  * variables its own login needs when they are set, nothing else: no `GH_TOKEN`, no `SF_PROJECTS_TOKEN`, no
  * Notion, Jira or Linear token, no `.env`. `inheritHome` hands it the real HOME instead (the developer's
- * choice, for a login stored there) and says so.
+ * choice, for a login stored there) and says so, with USER: Claude Code looks its macOS keychain item up by
+ * that name, and reports an expired login without it (#1567).
  */
 export function agentEnv(runner, parent, { home, inheritHome = false }) {
   const env = {}
   for (const name of BASE_ENV) if (parent[name] !== undefined) env[name] = parent[name]
   env.HOME = inheritHome ? (parent.HOME ?? home) : home
+  if (inheritHome && parent.USER !== undefined) env.USER = parent.USER
   if (inheritHome && runner === 'codex' && parent.CODEX_HOME) env.CODEX_HOME = parent.CODEX_HOME
   for (const name of AUTH_ENV[runner] ?? []) if (parent[name] !== undefined) env[name] = parent[name]
   env.NO_COLOR = '1'
@@ -537,7 +560,7 @@ function execProcess({ command, args, cwd, env, timeoutMs }) {
   })
 }
 
-/** A runner that answers from a file, for tests and for trying a scenario without a model: `{ scenarioId | "default": [ { text, filesRead } ] }`. */
+/** A runner that answers from a file, for tests and for trying a scenario without a model: `{ scenarioId | "default": [ { text, filesRead, error } ] }`. */
 export function fakeRunner(responsesPath) {
   const responses = readJson(responsesPath)
   return async ({ scenario, index }) => {
@@ -550,6 +573,7 @@ export function fakeRunner(responsesPath) {
       excerptsRead: entry.excerptsRead ?? [],
       searched: entry.searched ?? [],
       erroredPaths: entry.erroredPaths ?? [],
+      error: entry.error,
       model: 'fake',
       costUsd: 0,
       durationMs: 0
@@ -583,11 +607,12 @@ export function agentRunner(runner, { config, parentEnv, home, inheritHome, mode
   }
 }
 
-export async function pool(items, size, worker) {
-  const results = new Array(items.length)
+/** `items` through `worker`, `size` at a time. A lane asks `keepGoing` before it takes an item; the items no lane took are left out of the results. */
+export async function pool(items, size, worker, keepGoing = () => true) {
+  const results = []
   let next = 0
   const lanes = Array.from({ length: Math.min(size, items.length) }, async () => {
-    while (next < items.length) {
+    while (next < items.length && keepGoing()) {
       const index = next
       next += 1
       results[index] = await worker(items[index], index)

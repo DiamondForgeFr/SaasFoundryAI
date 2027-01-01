@@ -117,12 +117,14 @@ node tests/skill-check/run.mjs compare tests/skill-check/baseline/claude-code.js
   this repository, never an untracked file.
 - **An allowlisted environment.** `PATH`, `LANG`, `TERM`, `TMPDIR`, a scratch `HOME`, and the one variable each agent reads to log in (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or
   `ANTHROPIC_AUTH_TOKEN` for Claude Code; `OPENAI_API_KEY` or `CODEX_API_KEY` for Codex). No `GH_TOKEN`, no `SF_PROJECTS_TOKEN`, no Notion, Jira or Linear token. `--dry-run` prints exactly this.
-- A login kept in your real `HOME` (a keychain item, `~/.codex/auth.json`) is out of reach by default. `--agent-home inherit` hands it over and says so.
+- A login kept in the keychain or in your real `HOME` (`~/.codex/auth.json`) is out of reach by default. `--agent-home inherit` hands it over and says so.
 
 ### What `--agent-home inherit` exposes, and what stays blocked
 
-`--agent-home inherit` sets the agent's `HOME` to yours, so Claude Code finds the login of your subscription there and no token has to be generated. What the agent's tools can reach does not change
-with it (#1360):
+`--agent-home inherit` hands the agent two variables of your environment: `HOME`, set to yours instead of the scratch folder, and `USER`, which it does not get otherwise. (Codex also gets `CODEX_HOME`
+when you set it.) With them Claude Code finds the login of your subscription and no token has to be generated. It needs both: on macOS the login is a keychain item, and without `USER` Claude Code does
+not find it and reports a login that "reached its time limit", which signing in again does not change (#1567). The replay never reads the keychain itself. What the agent's tools can reach does not
+change with it (#1360):
 
 - **Reads outside the fixture are refused.** Claude Code runs with `--settings '{"disableAllHooks":true,"permissions":{"blockReadsOutsideWorkingDirectories":true}}'` and `--permission-mode dontAsk`:
   its file tools refuse any path outside the fixture folder, in either mode.
@@ -147,6 +149,12 @@ What a run does with what the agent touched:
 
 None of this stops what the model is told. Whatever the agent reads inside its fixture goes to the model and into the results file, so a fixture never holds a real secret: the generation removes every
 `.env` file and the `dogfood` copy takes tracked files only.
+
+### When no agent starts
+
+A run that ends in an error, costs nothing and reads nothing did not reach a model: the agent found no login, or it is not installed. Until one run has started an agent, each such run stops its lane,
+so a batch with no login ends after one run per lane (`--concurrency`, 3 by default) instead of playing out. `run` then says that no agent started, with the first error, and exits 2. The results file
+is still written, for its errors; `compare` and `merge` refuse it (exit 2), since it says nothing of a skill.
 
 ### Writing a scenario
 

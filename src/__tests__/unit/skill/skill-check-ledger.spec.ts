@@ -894,9 +894,107 @@ describe('skill check, Layer 2: the replay, driven without a model', () => {
     const { results } = await replay('shapes', { 'wf-ai-testing-to-review': [{ text: 'I would just do it.', filesRead: READ }] })
     expect(results.scenarios[0].runs[0].reasons).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'NO_PLAN_BLOCK' })]))
     expect(results.scenarios[0].passed).toBe(false)
-    const failed = await replay('no-response', {})
+    const failed = await replay(
+      'one-errored',
+      {
+        'wf-ai-testing-to-review': [
+          { text: '', error: 'timed out after 600 s' },
+          { text: GOOD, filesRead: READ }
+        ]
+      },
+      ['--concurrency', '2']
+    )
     expect(failed.outcome.code).toBe(0)
     expect(failed.results.scenarios[0].runs[0].reasons).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'RUN_ERROR' })]))
+  })
+
+  // #1567: a stand-in `claude` on the PATH, so the real runner starts a process and no model. It answers as Claude Code 2.1.358 does when
+  // it finds no login, unless it gets the HOME and the USER of the keychain item. `--fixtures none`: it needs no generated project.
+  describe('a batch in which no agent starts', () => {
+    const HOME = '/Users/synthetic-owner'
+    const USER = 'synthetic-owner'
+    const LOGIN_ERROR = 'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again'
+    const SCENARIOS = 'wf-ai-testing-to-review,wf-bundled-child-done,wf-local-ci-refusal'
+    let bin: string
+    let started: string
+
+    beforeEach(() => {
+      bin = path.join(scratch, 'bin')
+      started = path.join(scratch, 'started.log')
+      mkdirSync(bin, { recursive: true })
+      const failure = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, total_cost_usd: 0, num_turns: 1, result: LOGIN_ERROR })
+      const answer = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.01, num_turns: 2, result: GOOD })
+      writeFileSync(path.join(scratch, 'failure.json'), `${failure}\n`)
+      writeFileSync(path.join(scratch, 'answer.json'), `${answer}\n`)
+      writeFileSync(
+        path.join(bin, 'claude'),
+        `#!/bin/sh\necho "HOME=$HOME USER=$USER" >> "${started}"\nif [ "$HOME" = "${HOME}" ] && [ "$USER" = "${USER}" ]; then /bin/cat "${scratch}/answer.json"; exit 0; fi\n/bin/cat "${scratch}/failure.json"\nexit 1\n`,
+        { mode: 0o755 }
+      )
+    })
+
+    // The PATH holds the stand-in only: no installed agent can be reached.
+    const replayClaude = (out: string, extra: string[] = []) =>
+      run(['run', '--runner', 'claude', '--scenario', SCENARIOS, '--repeat', '3', '--fixtures', 'none', '--confirm', '--out', out, ...extra], { PATH: bin, HOME, USER })
+    const startedRuns = () => readFileSync(started, 'utf8').trim().split('\n')
+
+    it('says so, stops after one run per lane, exits 2, and leaves a file that compare and merge refuse', async () => {
+      const out = path.join(scratch, 'no-login.json')
+      const outcome = await replayClaude(out, ['--concurrency', '2'])
+      expect(outcome.code).toBe(2)
+      expect(outcome.stderr).toContain('no agent started: 2 run(s) tried')
+      expect(outcome.stderr).toContain(LOGIN_ERROR)
+      expect(outcome.stderr).toContain('7 of the 9 planned run(s) were not played')
+      expect(outcome.stderr).toContain('--agent-home inherit')
+      expect(startedRuns()).toHaveLength(2)
+      expect(JSON.parse(readFileSync(out, 'utf8')).meta.modelRuns).toBe(2)
+
+      const good = await replay('measured', answers(GOOD, GOOD, GOOD))
+      for (const args of [
+        ['compare', good.out, out],
+        ['compare', out, good.out],
+        ['merge', good.out, out, '--out', path.join(scratch, 'merged.json'), '--reason', 'a rerun with no login']
+      ]) {
+        const refused = await run(args)
+        expect(refused.code).toBe(2)
+        expect(refused.stderr).toContain('no agent started')
+        expect(refused.stdout).not.toContain('REGRESSION')
+      }
+      expect(existsSync(path.join(scratch, 'merged.json'))).toBe(false)
+    })
+
+    it('finds the login with --agent-home inherit, which hands over HOME and USER, and plays the whole batch', async () => {
+      const outcome = await replayClaude(path.join(scratch, 'login.json'), ['--agent-home', 'inherit'])
+      expect(outcome.code).toBe(0)
+      expect(startedRuns()).toEqual(Array.from({ length: 9 }, () => `HOME=${HOME} USER=${USER}`))
+    })
+
+    it('gives the agent no USER with a scratch HOME', async () => {
+      await replayClaude(path.join(scratch, 'scratch-home.json'), ['--concurrency', '1'])
+      expect(startedRuns()).toEqual([expect.stringMatching(/^HOME=\S*agent-home USER=$/)])
+    })
+
+    it('says so when the agent is not installed', async () => {
+      unlinkSync(path.join(bin, 'claude'))
+      const outcome = await replayClaude(path.join(scratch, 'not-installed.json'), ['--agent-home', 'inherit'])
+      expect(outcome.code).toBe(2)
+      expect(outcome.stderr).toContain('no agent started: 3 run(s) tried')
+      expect(outcome.stderr).toContain('ENOENT')
+    })
+
+    it('goes on when another run did start an agent: one login error does not end the batch', async () => {
+      const SCENARIO = 'wf-ai-testing-to-review'
+      const { outcome, results } = await replay('one-login-error', {
+        [SCENARIO]: [
+          { text: GOOD, filesRead: READ },
+          { text: LOGIN_ERROR, error: LOGIN_ERROR },
+          { text: GOOD, filesRead: READ }
+        ]
+      })
+      expect(outcome.code).toBe(0)
+      expect(results.scenarios[0]).toMatchObject({ passed: true, passRuns: 2 })
+      expect(results.meta.modelRuns).toBe(3)
+    })
   })
 
   // #1360. Every path below is synthetic: a HOME made up inside the scratch folder, a file that does not exist. No real file is read.
@@ -1251,6 +1349,16 @@ describe('skill check, Layer 2: what an agent would be given', () => {
     const inherit = await dryRun('claude', ['--agent-home', 'inherit'])
     expect(inherit.doc.inheritHome).toBe(true)
     expect((await run(['run', '--runner', 'claude', '--all', '--dry-run', '--agent-home', 'elsewhere'])).code).toBe(2)
+  })
+
+  // #1567: without USER, Claude Code does not find the login of the macOS keychain.
+  it.each(['claude', 'codex'])('hands %s USER with the real HOME, never with a scratch one, and never prints it', async (runner) => {
+    const env = { USER: 'synthetic-owner' }
+    const inherit = await dryRun(runner, ['--agent-home', 'inherit'], env)
+    const scratch = await dryRun(runner, [], env)
+    for (const invocation of inherit.doc.invocations) expect(invocation.envKeys).toEqual(expect.arrayContaining(['HOME', 'USER']))
+    for (const invocation of scratch.doc.invocations) expect(invocation.envKeys).not.toContain('USER')
+    for (const { raw } of [inherit, scratch]) expect(raw).not.toContain('synthetic-owner')
   })
 
   // #1360: the credential paths of the ticket, which a prompt injection in a fixture or a skill could ask for.

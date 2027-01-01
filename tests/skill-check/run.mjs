@@ -10,6 +10,7 @@ import { baselineCommit, measureAll, measureGenerated, renderTable, writeBudgets
 import {
   agentEnv,
   agentRunner,
+  agentStarted,
   buildInvocation,
   compareResults,
   composePrompt,
@@ -18,6 +19,7 @@ import {
   loadReplayConfig,
   loadScenarios,
   mergeResults,
+  noAgentStarted,
   parseClaudeStream,
   parseCodexStream,
   planRuns,
@@ -50,11 +52,12 @@ Layer 2, a real agent, run by a session and never by CI:
            [--plan]                              print how many model runs this is, and stop
            [--dry-run]                           print the invocations and their environment, and stop
            [--confirm]                           required to start a real agent: it spends tokens
-           [--agent-home inherit]                give the agent your HOME (a login stored there); the credential paths stay denied
+           [--agent-home inherit]                give the agent your HOME and USER (a login stored there or in the keychain); the credential paths stay denied
            [--fixtures-dir <dir>] [--keep-fixtures] [--timeout-sec 600] [--max-budget-usd 1.5]
            [--keep-streams <dir>]                write each run's raw agent stream there (<scenario>-<n>.jsonl, unredacted: never commit it)
            [--fake-responses <file>]             answers for --runner fake
-                                                 exit 1 when an agent read or searched a path outside its fixture
+                                                 exit 1 when an agent read or searched a path outside its fixture,
+                                                 exit 2 when no agent started (no login): the batch stops early
   compare  <before.json> <after.json>          files read, commands planned, forbidden tokens; exit 1 on a regression
   merge    <base.json> <rerun.json> --out <f> --reason "<why>"
                                                a full run with some scenarios replaced by a rerun of them (after a recalibration)
@@ -63,7 +66,8 @@ Layer 2, a real agent, run by a session and never by CI:
 
 Results files never hold an absolute path of the machine: run and merge write them redacted.
 Common: --root <dir> (default: this repository), --json.
-Exit codes: 0 ok, 1 the check failed, a scenario regressed or an agent read outside its fixture, 2 usage error.
+Exit codes: 0 ok, 1 the check failed, a scenario regressed or an agent read outside its fixture, 2 usage error or no agent started
+(a results file in which none did is refused by compare and merge).
 `
 
 const SECRET_NAMES = /TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL/i
@@ -270,7 +274,7 @@ async function cmdRun(opts) {
     }
     if (inheritHome) {
       process.stderr.write(
-        `warning: --agent-home inherit gives the agent your real HOME, for the login stored there. ${runner === 'claude' ? 'Its file tools stay confined to the fixture and the credential paths of replay.json are denied.' : 'Codex gets no deny rule: its read-only sandbox can read any file your user can (see the README).'}\n`
+        `warning: --agent-home inherit gives the agent your real HOME and USER, for the login stored there or in the keychain. ${runner === 'claude' ? 'Its file tools stay confined to the fixture and the credential paths of replay.json are denied.' : 'Codex gets no deny rule: its read-only sandbox can read any file your user can (see the README).'}\n`
       )
     }
 
@@ -298,9 +302,13 @@ async function cmdRun(opts) {
     const commonRoots = pathRoots({ fixtures: fixturesDir, scratch, repo: root, home: parentEnv.HOME })
     const fixtureDirs = Object.fromEntries(Object.entries(fixtures).map(([id, fixture]) => [id, fixture.dir]))
     const jobs = selected.flatMap((scenario) => Array.from({ length: repeat }, (_, index) => ({ scenario, index })))
-    const done = await pool(jobs, Number(opts.concurrency ?? config.concurrency), async ({ scenario, index }) => {
+    // Until one run has started an agent, a run that could not stops its lane: a batch with no login ends after one run per lane (#1567).
+    const seen = { started: false, notStarted: false }
+    const keepGoing = () => seen.started || !seen.notStarted
+    const playOne = async ({ scenario, index }) => {
       const cwd = fixtures[scenario.fixture]?.dir ?? emptyDir
       const result = await run({ scenario, prompt: composePrompt(config, scenario), cwd, index }).catch((error) => ({ text: '', filesRead: [], error: String(error?.message ?? error) }))
+      seen[agentStarted(result) ? 'started' : 'notStarted'] = true
       const scored = scoreRun(scenario, config, result)
       // Checked on the paths as the agent gave them, before any redaction: a path outside the fixture flags the run.
       const errored = new Set(result.erroredPaths ?? [])
@@ -311,7 +319,8 @@ async function cmdRun(opts) {
         process.stderr.write(`OUTSIDE ${scenario.id} #${index + 1}: ${outsideReads.map((item) => `${redact(item.path)}${item.errored ? ' (errored)' : ''}`).join(', ')}\n`)
       }
       return { scenario, index, run: { ...scored, outsideReads, costUsd: result.costUsd, durationMs: result.durationMs, model: result.model, error: result.error } }
-    })
+    }
+    const done = await pool(jobs, Number(opts.concurrency ?? config.concurrency), playOne, keepGoing)
 
     const results = selected.map((scenario) => {
       const runs = done
@@ -334,7 +343,7 @@ async function cmdRun(opts) {
         repeat,
         passThreshold: Math.ceil((repeat * config.passNumerator) / config.passDenominator - 1e-9),
         agentHome: inheritHome ? 'inherit' : 'scratch',
-        modelRuns: jobs.length
+        modelRuns: done.length
       },
       scenarios: results,
       totals: {
@@ -354,6 +363,12 @@ async function cmdRun(opts) {
     if (opts.out) {
       mkdirSync(dirname(resolve(opts.out)), { recursive: true })
       writeFileSync(resolve(opts.out), `${formatJson(redacted)}\n`)
+    }
+    const nothingMeasured = noAgentStarted(redacted)
+    if (nothingMeasured) {
+      const hint =
+        inheritHome || runner === 'fake' ? '' : '\nThe agent had a scratch HOME, which holds no login: set the variable it logs in with, or add --agent-home inherit to use the login of your HOME.'
+      throw new UsageError(`${nothingMeasured}\n${jobs.length - done.length} of the ${jobs.length} planned run(s) were not played. Nothing was measured: there is nothing to compare.${hint}`)
     }
     const outside = doc.totals.outsideRuns
     const human = [
