@@ -158,7 +158,7 @@ afterEach(async () => {
  * also take the `set -euo pipefail` of the script for its own.
  */
 const stub = (file: string, lines: string[]): void => {
-  writeFileSync(file, ['#!/bin/bash', 'set +e +u +o pipefail', 'PATH=/usr/bin:/bin', ...lines, ''].join('\n'))
+  writeFileSync(file, ['#!/bin/bash', 'set +e +u +o pipefail', `PATH="${hermeticPath('/usr/bin:/bin')}"`, ...lines, ''].join('\n'))
   chmodSync(file, 0o755)
 }
 const realTool = (name: string): string => execFileSync('/usr/bin/which', [name], { encoding: 'utf8' }).trim()
