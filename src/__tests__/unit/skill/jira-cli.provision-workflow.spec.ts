@@ -1,10 +1,13 @@
 import { readFileSync } from 'fs'
 import path from 'path'
 
+import { endLeftRun, whileTested } from '../../helpers/jira-left-run'
 import { NEW_ID, type NewProject, newSite, type NewSite, SITE_STATUSES, siteStatuses, type World, writesOf } from '../../helpers/jira-new-project'
 import { at, buildProvisionSandbox, manifest, NAME, type Provisioned, provisionOn, type Report, resetProvision, setClock } from '../../helpers/jira-provision-run'
 import { expectNoPrivate, type Preset, removeSandbox, runOnSite, type Sandbox, type SiteEvent } from '../../helpers/jira-site-stub'
 
+// A run takes one to three seconds on a quiet machine, and is ended after 60 s (runOnSite). A test makes a few of them, never one for each call of a tool:
+// what has to hold whatever call fails is one test for each call (#1645)
 jest.setTimeout(120_000)
 
 // FR-BRD-007 (#1581), slice 3: the statuses and the workflow of the new project, then Releases, the description and the board. The site answers as a real one
@@ -15,6 +18,12 @@ beforeAll(async () => {
 })
 afterAll(() => removeSandbox(sandbox))
 beforeEach(() => resetProvision(sandbox))
+// A test that timed out is still waiting for its run: that run is ended, and what it used is not given to the next test
+afterEach(async () => {
+  if (!(await endLeftRun(sandbox))) return
+  await removeSandbox(sandbox)
+  sandbox = await buildProvisionSandbox()
+})
 
 const STATUSES: Record<Preset, [string, string][]> = {
   solo: [
@@ -50,7 +59,9 @@ const TEMPLATE = ['10201', '10202']
 
 const mine = (site: NewSite): NewProject => site.world.projects.find(({ id }) => id === NEW_ID) as NewProject
 const sentTo = (site: NewSite, request: string): unknown[] => site.world.writes.filter((write) => write.request === request).map(({ body }) => body)
-const run = async (site: NewSite, preset: Preset = 'solo', env: Record<string, string> = {}): Promise<Provisioned> => provisionOn(sandbox, site, preset, env)
+const run = (site: NewSite, preset: Preset = 'solo', env: Record<string, string> = {}, args?: string[]): Promise<Provisioned> => whileTested(sandbox, provisionOn(sandbox, site, preset, env, args))
+/** A run whose nth call of jq gives nothing. */
+const withoutJqCall = (site: NewSite, call: number): Promise<Provisioned> => run(site, 'solo', { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: call % 2 ? '0' : '5' })
 /** A run that ends well: the same statuses on the site, and nothing removed. */
 const whole = async (site: NewSite, preset: Preset = 'solo'): Promise<Provisioned> => {
   const result = await run(site, preset)
@@ -111,7 +122,7 @@ describe('a project with the workflow of the preset (AC-1)', () => {
         }
       }
     }
-    const verified = await runOnSite(sandbox, site, mapped, ['verify', '--json'], {})
+    const verified = await whileTested(sandbox, runOnSite(sandbox, site, mapped, ['verify', '--json'], {}))
     const report = JSON.parse(verified.stdout) as { ok: boolean; checks: { name: string; status: string }[] }
     expect([verified.code, report.ok]).toEqual([0, true])
     // The columns are set by hand
@@ -129,7 +140,7 @@ describe('a project with the workflow of the preset (AC-1)', () => {
   })
 
   it('says for a person, without --json, what is there and what comes next', async () => {
-    const result = await provisionOn(sandbox, newSite(), 'solo', {}, ['provision', '--name', NAME, '--account', 'admin'])
+    const result = await run(newSite(), 'solo', {}, ['provision', '--name', NAME, '--account', 'admin'])
     expect(result.code).toBe(0)
     expect(result.stdout).toContain(`✓ Project PROJ, "${NAME}", was created, with its 5 statuses and its workflow.\n`)
     expect(result.stdout).toContain('open to everybody on the site')
@@ -231,15 +242,18 @@ describe('the statuses of the whole site (AC-3)', () => {
     expect(result.stderr).toContain('(ids 10002, 3) were not compared after the change of the workflow: check them in Jira.')
   })
 
-  it('that changed are said whatever call of jq fails afterwards', async () => {
+  describe('that changed are said whatever call of jq fails afterwards', () => {
     const changed = (): NewSite => at(newSite(), TASK, (_request, { world }) => void ((world.statuses.find(({ id }) => id === '3') as { description: string }).description = 'Autre texte factice'))
-    const { jqCalls } = await undone(changed())
-    for (let call = jqCalls - 25; call <= jqCalls; call++) {
+    /** How many calls of jq such a run makes: counted once, by the first test that needs it. */
+    let jqCalls: number | undefined
+    it.each(Array.from({ length: 26 }, (_, index) => 25 - index))('%i before the last one', async (before) => {
+      jqCalls ??= (await undone(changed())).jqCalls
+      const call = jqCalls - before
       const site = changed()
-      const { stderr } = await run(site, 'solo', { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: call % 2 ? '0' : '5' })
+      const { stderr } = await withoutJqCall(site, call)
       const applied = siteStatuses(site).some(({ description }) => description === 'Autre texte factice')
       expect([call, applied && !/of the whole site/.test(stderr)]).toEqual([call, false])
-    }
+    })
   })
 
   it('that somebody changes before the update stop the run, and no update is sent', async () => {
@@ -549,31 +563,43 @@ describe('once the workflow is in place nothing is removed, and the run succeeds
 
 describe('a tool that gives nothing', () => {
   // Whatever call of jq fails: the project is whole, in the trash, or there and named. Never a success with something missing that is not said
-  it('leaves no project that is not named, whatever call of jq fails', async () => {
-    const good = await whole(newSite())
-    const checks = 17
-    expect(good.jqCalls).toBeGreaterThan(checks + 30)
-    const outcomes: Record<string, number> = {}
-    for (let call = checks; call <= good.jqCalls; call++) {
+  describe('leaves no project that is not named, whatever call of jq fails', () => {
+    /** The calls of a good run, without the ones of its first checks. Jest names its tests before it runs one, so the last call is written here. */
+    const [FIRST, LAST] = [17, 65]
+    const CALLS = Array.from({ length: LAST - FIRST + 1 }, (_, index) => FIRST + index)
+    const outcomes = new Map<number, string>()
+    const breaking = async (call: number): Promise<void> => {
       const site = newSite()
-      const { code, report, stderr } = await run(site, 'solo', { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: call % 2 ? '0' : '5' })
+      const { code, report, stderr } = await withoutJqCall(site, call)
       const there = site.world.projects.some(({ trashed }) => !trashed)
       const { outcome } = report
-      outcomes[outcome] = (outcomes[outcome] ?? 0) + 1
-      expect([call, outcome === 'nothing' ? site.world.projects.length : there]).toEqual([call, outcome === 'nothing' ? 0 : outcome !== 'removed'])
-      expect([call, code]).toEqual([call, outcome === 'created' ? 0 : 1])
-      if (outcome === 'created') expect([call, site.world.flow.statuses.length >= 5]).toEqual([call, true])
-      else expect([call, stderr.includes('PROJ') || outcome === 'nothing']).toEqual([call, true])
+      outcomes.set(call, outcome)
+      expect(outcome === 'nothing' ? site.world.projects.length : there).toBe(outcome === 'nothing' ? 0 : outcome !== 'removed')
+      expect(code).toBe(outcome === 'created' ? 0 : 1)
+      if (outcome === 'created') expect(site.world.flow.statuses.length).toBeGreaterThanOrEqual(5)
+      else expect(stderr.includes('PROJ') || outcome === 'nothing').toBe(true)
       // No update leaves without every status of the preset
       const updates = sentTo(site, 'POST workflows/update') as { workflows: { statuses: unknown[] }[] }[]
-      expect([call, updates.filter(({ workflows }) => workflows[0].statuses.length !== STATUSES.solo.length)]).toEqual([call, []])
+      expect(updates.filter(({ workflows }) => workflows[0].statuses.length !== STATUSES.solo.length)).toEqual([])
       // A project that is there comes with the ids of every status made for it
       if (there && outcome !== 'unknown') {
         const made = site.world.statuses.filter(({ id, project }) => project === NEW_ID && !TEMPLATE.includes(id)).map(({ id }) => id)
-        expect([call, report.statuses.map(({ id }) => id)]).toEqual([call, made])
+        expect(report.statuses.map(({ id }) => id)).toEqual(made)
       }
       expect(siteStatuses(site)).toEqual(SITE_STATUSES)
     }
-    expect(outcomes.removed).toBeGreaterThan(10)
-  }, 600_000)
+
+    it('and these are all the calls of a good run: set LAST to their number when it changes', async () => {
+      expect((await whole(newSite())).jqCalls).toBe(LAST)
+    })
+
+    it.each(CALLS)('call %i', breaking)
+
+    it('and more than ten of them undo the project', async () => {
+      const removed = (): number => [...outcomes.values()].filter((outcome) => outcome === 'removed').length
+      // Every call was made above, unless this test runs alone
+      for (const call of CALLS) if (removed() <= 10 && !outcomes.has(call)) await breaking(call)
+      expect(removed()).toBeGreaterThan(10)
+    })
+  })
 })
