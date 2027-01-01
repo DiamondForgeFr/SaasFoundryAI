@@ -537,8 +537,8 @@ describe('once the project is recorded', () => {
 describe('Ctrl-C on a real terminal', () => {
   const python = (): string => spawnSync('/usr/bin/which', ['python3'], { encoding: 'utf8', env }).stdout.trim()
   /** The built command in a terminal. Not `spawnSync`: the site is served by this process. */
-  async function session(site: NewSite, steps: [string, string][]): Promise<string> {
-    const served = await serveSite(s, site, {})
+  async function session(site: NewSite, steps: [string, string][], extra: NodeJS.ProcessEnv = {}): Promise<string> {
+    const served = { ...(await serveSite(s, site, {})), ...extra }
     const args = [join(__dirname, '../../helpers/pty-session.py'), JSON.stringify(steps), process.execPath, join(__dirname, '../../../../bin/sf.js'), 'workflow', 'use', ...ARGS]
     const output = await new Promise<string>((resolve) => {
       execFile(python(), args, { cwd: s.project, encoding: 'utf8', env: { ...process.env, ...served, PYTHONDONTWRITEBYTECODE: '1' }, timeout: 100_000 }, (_error, stdout) => resolve(plain(stdout)))
@@ -546,10 +546,52 @@ describe('Ctrl-C on a real terminal', () => {
     expectSafe(site, output)
     return output
   }
-  /** Leaves the time to press the keys while Jira answers. */
-  const slow = (start: string): void => {
+  /*
+   * A signal has to land on one side of the creation request or the other, whatever the speed of the machine (#1654). So nothing here waits for a time: each
+   * side waits for a file the other one writes.
+   */
+  const received = (): string => join(s.dir, 'creation-received')
+  const signalled = (): string => join(s.dir, 'adapter-signalled')
+  /** Shell lines that wait until the adapter was signalled. A run that goes wrong leaves nothing behind: they end with the sandbox, or after a minute. */
+  const untilSignalled = (): string => `for _ in {1..1200}; do [ -d "${s.dir}" ] && [ ! -e "${signalled()}" ] || break; /bin/sleep 0.05; done`
+  /** The site takes the creation request, and its answer is only given back once the adapter was signalled. */
+  const holdAnswer = (): void => {
     const curl = readFileSync(join(s.bin, 'curl'), 'utf8')
-    writeFileSync(join(s.bin, 'curl'), curl.replace(/^config=.*$/m, `$&\ncase "$config" in *'${start}'*'request = "POST"'* | *'request = "POST"'*'${start}'*) /bin/sleep 2 ;; esac`))
+    const [start, post, answer] = [`'/rest/api/3/project"'`, `'request = "POST"'`, join(s.dir, 'creation-answer')]
+    const held = [
+      `case "$config" in *${start}*${post}* | *${post}*${start}*)`,
+      `  printf '%s\\n' "$config" | "${s.bin}/curl-of-the-site" "$@" > "${answer}"; code=$?`,
+      `  : > "${received()}"`,
+      `  ${untilSignalled()}`,
+      `  cat "${answer}"; exit "$code" ;;`,
+      'esac'
+    ]
+    writeFileSync(
+      join(s.bin, 'curl'),
+      curl.replace(/^config=.*$/m, (line) => [line, ...held].join('\n'))
+    )
+  }
+  /** The adapter stops between the line that announces the creation and the request, until it was signalled. */
+  const holdRequest = (): NodeJS.ProcessEnv => {
+    const script = join(s.dir, 'hold-request.sh')
+    writeFileSync(script, ['printf() {', '  builtin printf "$@"', `  case "$*" in *'- Create project '*) ${untilSignalled()} ;; esac`, '}', ''].join('\n'))
+    return { BASH_ENV: script }
+  }
+  /** The command writes the file right after it has signalled the adapter. What it shows comes before the signal, so it does not tell. */
+  const tellSignalled = (): NodeJS.ProcessEnv => {
+    const hook = join(s.dir, 'tell-signalled.cjs')
+    const lines = [
+      `const { writeFileSync } = require('node:fs')`,
+      'const kill = process.kill',
+      'process.kill = (pid, signal) => {',
+      '  const sent = kill.call(process, pid, signal)',
+      `  if (signal === 'SIGTERM') writeFileSync(${JSON.stringify(signalled())}, '')`,
+      '  return sent',
+      '}',
+      ''
+    ]
+    writeFileSync(hook, lines.join('\n'))
+    return { NODE_OPTIONS: `--require "${hook}"` }
   }
 
   it('at the question: nothing was created', async () => {
@@ -568,13 +610,34 @@ describe('Ctrl-C on a real terminal', () => {
     expect(writesOf(site)).toEqual([])
   })
 
-  it('while Jira creates the project: its answer is awaited, and the project is named and left', async () => {
-    slow('/rest/api/3/project"')
+  it('before the request leaves: nothing is sent, and nothing was created', async () => {
     const site = newSite()
-    const output = await session(site, [
-      ['Create this project in Jira?', 'PROJ\r'],
-      ['Create project PROJ', '\u0003']
-    ])
+    const output = await session(
+      site,
+      [
+        ['Create this project in Jira?', 'PROJ\r'],
+        ['Create project PROJ', '\u0003']
+      ],
+      { ...holdRequest(), ...tellSignalled() }
+    )
+    expect(writesOf(site)).toEqual([])
+    expect(site.world.projects).toEqual([])
+    expect(output).toContain('The Jira project PROJ was not created.')
+    expect(output).toContain(`Nothing was created in Jira. ${NOTHING_IN_FOLDER}`)
+    expect(output.trimEnd().split('\n').pop()).toBe('exit 1')
+  })
+
+  it('while Jira creates the project: its answer is awaited, and the project is named and left', async () => {
+    holdAnswer()
+    const site = newSite()
+    const output = await session(
+      site,
+      [
+        ['Create this project in Jira?', 'PROJ\r'],
+        [`file:${received()}`, '\u0003']
+      ],
+      tellSignalled()
+    )
     expect(output).toContain('Interrupted. Waiting for what Jira is answering')
     expect(output).toContain('The Jira project PROJ is in Jira, and the command could not finish it.')
     expect(output).toContain('Do not create another project before.')
@@ -621,12 +684,15 @@ describe('Ctrl-C on a real terminal', () => {
   })
 
   it('twice: the adapter is killed, and a project may be there', async () => {
-    slow('/rest/api/3/project"')
-    const output = await session(newSite(), [
+    // Nobody tells that the adapter was signalled, so the answer never comes: only the second Ctrl-C ends the wait
+    holdAnswer()
+    const site = newSite()
+    const output = await session(site, [
       ['Create this project in Jira?', 'PROJ\r'],
-      ['Create project PROJ', '\u0003'],
+      [`file:${received()}`, '\u0003'],
       ['Waiting for what Jira', '\u0003']
     ])
+    expect(writesOf(site)).toEqual(['POST project'])
     expect(output).toContain('A Jira project PROJ may be there')
     expect(output.trimEnd().split('\n').pop()).toBe('exit 1')
   })
