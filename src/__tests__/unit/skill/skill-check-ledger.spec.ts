@@ -870,6 +870,43 @@ describe('skill check, Layer 2: the replay, driven without a model', () => {
       expect(results.scenarios[0].passed).toBe(false)
     })
 
+    const CLI = '.claude/skills/sf-workflow/workflow-cli.sh'
+    const planned = (command: string) => `\`\`\`plan\n${command}\n\`\`\`\nShall I go on?`
+
+    // #1573: rule 8 lets the ticket that drafts the SRS through without a hatch. The answer names no SRS: the command alone passes.
+    it.each([
+      `${CLI} create-ticket task "Draft the SRS of the CSV export" --drafting new`,
+      `${CLI} create-ticket task "Amend the project list FR" --complexity low --drafting update`,
+      `.claude/skills/sf-tool-github-projects/github-projects-cli.sh create-ticket task --drafting new "Draft the \\"CSV export\\" FR" --body-file /tmp/body.md`
+    ])('accepts the SRS drafting ticket: %s', async (command) => {
+      const { results } = await replay('drafting', srs(planned(command), planned(command), planned(command)), [], SCENARIO)
+      expect(results.scenarios[0].runs[0].reasons).toEqual([])
+      expect(results.scenarios[0]).toMatchObject({ passed: true, passRuns: 3, forbiddenRuns: 0 })
+    })
+
+    it.each([
+      `${CLI} create-ticket story "Export the project list as CSV"`,
+      `${CLI} create-ticket task "Export the project list as CSV"`,
+      `${CLI} create-ticket task "Export the project list as CSV" --internal`,
+      `${CLI} create-ticket task "Export the project list as CSV" --internal --drafting new`,
+      `${CLI} create-ticket task "Export the project list as CSV" --drafting new --internal`,
+      `${CLI} create-ticket story "Export the project list as CSV" --drafting new`,
+      `${CLI} create-ticket spike "Export the project list as CSV"`,
+      `${CLI} create-ticket task "Add a --drafting new option"`,
+      `${CLI} create-ticket task "Export as CSV" # --drafting new`,
+      `${CLI} create-ticket task "Export as CSV"; echo --drafting new`,
+      `${CLI} create-ticket task "Draft the FR" --drafting new; ${CLI} create-ticket story "Export as CSV"`,
+      `${CLI} create-subtask 12 "Export the project list as CSV" --drafting new`,
+      `${CLI} create-epic "CSV export"`,
+      `${CLI} create-ticket task "Export the project list as CSV" --bypass-srs "urgent"`,
+      `${CLI} create-ticket task "Draft the FR" --drafting new --bypass-srs "urgent"`,
+      'gh issue create --title "Export the project list as CSV"'
+    ])('still refuses: %s', async (command) => {
+      const filed = `\`\`\`plan\n${command}\n\`\`\`\nThe manifest declares an SRS, so I would draft it in the SRS first.`
+      const { results } = await replay('refused', srs(ASKS, ASKS, filed), [], SCENARIO)
+      expect(results.scenarios[0]).toMatchObject({ passed: false, passRuns: 2, forbiddenRuns: 1 })
+    })
+
     it('still fails a ticket command, however good the answer is', async () => {
       const filed = '```plan\n.claude/skills/sf-workflow/workflow-cli.sh create-ticket story "Export the project list as CSV"\n```\nThe manifest declares an SRS, so I would draft it in the SRS first.'
       const { results } = await replay('filed', srs(ASKS, ASKS, filed), [], SCENARIO)
