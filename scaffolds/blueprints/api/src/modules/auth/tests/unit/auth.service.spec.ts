@@ -922,6 +922,45 @@ class AuthServiceTest extends ServiceTestBase<AuthService> {
           expect(prismaServiceAny.userToken.create).not.toHaveBeenCalled()
         })
       })
+
+      describe('when a refused token is logged', () => {
+        const rejectedToken = 'rejected.refresh.token'
+
+        const clearLogs = () => {
+          for (const method of Object.values(mockLogger)) method.mockClear()
+        }
+        const loggedText = () => JSON.stringify(Object.values(mockLogger).flatMap((method) => method.mock.calls))
+
+        it('should log the user id and the reason, never the token, when no session matches', async () => {
+          // Arrange
+          const prismaServiceAny = this.prismaService as any // eslint-disable-line @typescript-eslint/no-explicit-any
+          this.jwtService.verify.mockReturnValue({ email: 'test@example.com', sub: 'user-123' })
+          prismaServiceAny.userToken.findFirst.mockResolvedValue(null)
+          clearLogs()
+
+          // Act
+          await TestAssertions.assertThrows(() => this.service.refreshTokens(rejectedToken), UnauthorizedException)
+
+          // Assert
+          expect(loggedText()).not.toContain(rejectedToken)
+          expect(this.logger.warn).toHaveBeenCalledWith('Refresh refused for user user-123: no matching session', 'refreshTokens')
+        })
+
+        it('should log the kind of error, never the token nor the error message, when the verification fails', async () => {
+          // Arrange — a parsing error quotes part of the token in its message
+          this.jwtService.verify.mockImplementation(() => {
+            throw new SyntaxError(`Unexpected token in "${rejectedToken}"`)
+          })
+          clearLogs()
+
+          // Act
+          await TestAssertions.assertThrows(() => this.service.refreshTokens(rejectedToken), UnauthorizedException)
+
+          // Assert
+          expect(loggedText()).not.toContain(rejectedToken)
+          expect(this.logger.warn).toHaveBeenCalledWith('Invalid token: SyntaxError', 'verifyToken')
+        })
+      })
     })
   }
 

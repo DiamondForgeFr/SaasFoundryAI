@@ -641,8 +641,9 @@ export class AuthService {
     try {
       const decoded = this.jwtService.verify(token, { secret }) as TokenPayload
       return decoded
-    } catch {
-      this.logger.warn(`Invalid token: ${token}`, 'verifyToken')
+    } catch (error) {
+      // Only the error name: the token is a credential, and a parsing error quotes part of it in its message
+      this.logger.warn(`Invalid token: ${error instanceof Error ? error.name : 'Unknown error'}`, 'verifyToken')
       throw new UnauthorizedException('Invalid token')
     }
   }
@@ -690,7 +691,8 @@ export class AuthService {
       })
 
       if (!tokenRecord) {
-        this.logger.warn(`Invalid refresh token: ${refreshToken}`, 'refreshTokens')
+        // Never the token: it passed the signature check, so it is a credential
+        this.logger.warn(`Refresh refused for user ${payload.sub}: no matching session`, 'refreshTokens')
         throw new UnauthorizedException('Invalid refresh token')
       }
 
