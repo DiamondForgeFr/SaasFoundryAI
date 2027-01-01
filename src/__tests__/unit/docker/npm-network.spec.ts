@@ -39,4 +39,15 @@ describe('lifecycle npm network retry', () => {
     expect(isNpmEnvironmentFailure('npm error code ERESOLVE could not resolve')).toBe(false)
     expect(isNpmEnvironmentFailure('Lifecycle scenario new-monorepo reached its teardown reserve within the 1800s budget.')).toBe(false)
   })
+
+  // #1644 — only the wrapper, which reads the project's package.json, can tell a publication from a wrong version
+  it('reads an ETARGET as a product failure unless the wrapper marked it, and never runs a marked failure again', async () => {
+    const etarget = 'npm error code ETARGET\nnpm error notarget No matching version found for @aws-sdk/core@^3.982.5.'
+    expect(isNpmEnvironmentFailure(etarget)).toBe(false)
+    expect(isNpmEnvironmentFailure(`${etarget}\n${NPM_ENVIRONMENT_FAILURE_MARKER}: npm ci in /p found no version matching @aws-sdk/core@^3.982.5`)).toBe(true)
+
+    const marked = jest.fn().mockRejectedValue(new Error(`npm error code ECONNRESET\n${etarget}\n${NPM_ENVIRONMENT_FAILURE_MARKER}: npm ci in /p found no version`))
+    await expect(withNpmNetworkRetry(marked)).rejects.toThrow('ETARGET')
+    expect(marked).toHaveBeenCalledTimes(1)
+  })
 })

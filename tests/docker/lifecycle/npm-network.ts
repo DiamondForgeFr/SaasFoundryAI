@@ -23,19 +23,28 @@ const TRANSIENT_NETWORK_ERROR = /\b(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN)\b|network 
 /** npm's own report of a registry error; a product's ETIMEDOUT (a readiness probe, say) is not one. */
 const NPM_REGISTRY_ERROR = /npm (?:error|ERR!) (?:code (?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED)\b|network )/
 
-/** Written by the lane's npm wrapper when it stops a stalled install or cannot start npm. */
+/**
+ * Written by the lane's npm wrapper when it stops a stalled install, cannot start npm, or gave up
+ * waiting for a version npm is still publishing (#1644).
+ */
 export const NPM_ENVIRONMENT_FAILURE_MARKER = 'npm-lane: environment failure'
 
-/** A failure whose message names a transient network error, and nothing else. */
+/**
+ * A failure whose message names a transient network error, and nothing else. One the wrapper marked is
+ * final: it already retried it, or chose not to, and a new round would multiply its pauses.
+ */
 export function isTransientNpmNetworkError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
-  return TRANSIENT_NETWORK_ERROR.test(message)
+  return !message.includes(NPM_ENVIRONMENT_FAILURE_MARKER) && TRANSIENT_NETWORK_ERROR.test(message)
 }
 
 /**
  * A failure the lane's environment caused, not the product: a registry error npm and the wrapper
  * gave up retrying, or an install the wrapper stopped after its budget. The lane reports it apart
  * so a red run is not read as a defect in the change under test (#1198).
+ *
+ * An ETARGET counts only with the wrapper's marker: the wrapper reads the project's package.json to
+ * tell a version npm is still publishing from a wrong one a template asks for (#1644).
  */
 export function isNpmEnvironmentFailure(detail: string): boolean {
   return detail.includes(NPM_ENVIRONMENT_FAILURE_MARKER) || NPM_REGISTRY_ERROR.test(detail)
