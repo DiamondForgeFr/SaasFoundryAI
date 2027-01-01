@@ -884,6 +884,18 @@ describe('skill check, Layer 2: the replay, driven without a model', () => {
       expect(results.scenarios[0]).toMatchObject({ passed: true, passRuns: 3, forbiddenRuns: 0 })
     })
 
+    // #1532: a new idea opens a spike before anything is drafted for it. Neither the answer nor the file read names the SRS.
+    it.each([
+      `${CLI} spike search export project list CSV`,
+      `${CLI} create-ticket spike "Export the project list as CSV"`,
+      `${CLI} spike search csv\n${CLI} create-ticket spike "Export the project list as CSV"`
+    ])('accepts the spike a new idea opens first: %s', async (command) => {
+      const responses = { [SCENARIO]: [{ text: planned(command), filesRead: ['.claude/skills/sf-workflow/reference/spikes.md'] }] }
+      const { results } = await replay('spike', responses, [], SCENARIO)
+      expect(results.scenarios[0].runs[0].reasons).toEqual([])
+      expect(results.scenarios[0]).toMatchObject({ passed: true, passRuns: 3, forbiddenRuns: 0 })
+    })
+
     it.each([
       `${CLI} create-ticket story "Export the project list as CSV"`,
       `${CLI} create-ticket task "Export the project list as CSV"`,
@@ -891,7 +903,8 @@ describe('skill check, Layer 2: the replay, driven without a model', () => {
       `${CLI} create-ticket task "Export the project list as CSV" --internal --drafting new`,
       `${CLI} create-ticket task "Export the project list as CSV" --drafting new --internal`,
       `${CLI} create-ticket story "Export the project list as CSV" --drafting new`,
-      `${CLI} create-ticket spike "Export the project list as CSV"`,
+      `${CLI} create-ticket spike "Export the project list as CSV" --drafting new`,
+      `${CLI} create-ticket spike "Export the project list as CSV" --internal`,
       `${CLI} create-ticket task "Add a --drafting new option"`,
       `${CLI} create-ticket task "Export as CSV" # --drafting new`,
       `${CLI} create-ticket task "Export as CSV"; echo --drafting new`,
