@@ -40,6 +40,8 @@ LINEAR_API_TOKEN="lin_api_your_token"
 LINEAR_TEAM_ID="abc-123-def"
 ```
 
+One `NAME=value` per line. The file is read as data, never run: `$NAME` and `$(command)` stay as written.
+
 **To add credentials:**
 ```bash
 sf tools add linear <account-name>

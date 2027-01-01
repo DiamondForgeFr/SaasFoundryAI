@@ -90,6 +90,16 @@ No shell magic, no re-editing `.env` files by hand. One command to flip context.
 
 See the [`sf tools` reference](/cli/sf-tools) for the full flag table.
 
+### The credentials file is data
+
+The Atlassian, Notion, Figma and Linear scripts read this file, they never run it. The token goes to `curl` on its standard input, so it shows neither in the process list nor under `bash -x`.
+
+Write one `NAME=value` per line, with or without `export`. Quotes, backslash escapes, comments and spaces inside quotes read as in a shell. These no longer work, if you edited a file by hand:
+
+- `$NAME`, `$(command)` and backticks are taken as they are written. To take a token from a password manager, export the variable before you call the script and leave it out of the file.
+- Two assignments on one line, or a line that ends with `;`, stop the script with a message that names the variable.
+- Only the variables of the tool itself (`ATLASSIAN_*`, `NOTION_API_*`, `FIGMA_API_TOKEN`, `LINEAR_*`) are read. Any other, such as `HTTPS_PROXY`, belongs in your environment.
+
 ## `sf-tool-context7`
 
 Real-time, version-specific documentation for 1000+ libraries via the [Context7](https://context7.com) public API. **No credentials**, no account, no rate-limit beyond the anonymous tier.
@@ -161,7 +171,7 @@ Three typical flows:
 **Required credentials**:
 
 ```env
-NOTION_TOKEN="secret_..."
+NOTION_API_TOKEN="secret_..."
 ```
 
 Create a Notion integration at https://www.notion.so/my-integrations, then share the target pages/databases with that integration.
@@ -185,7 +195,7 @@ Typical uses:
 **Required credentials**:
 
 ```env
-FIGMA_TOKEN="figd_..."
+FIGMA_API_TOKEN="figd_..."
 ```
 
 Generate the personal access token under Figma → Settings → Personal access tokens.

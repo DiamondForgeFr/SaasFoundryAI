@@ -90,6 +90,19 @@ Aucune manipulation du shell ni édition manuelle de fichiers `.env` : une comma
 
 Consultez la [référence de `sf tools`](/fr/cli/sf-tools) pour la liste complète des options.
 
+### Le fichier d'identifiants est une donnée
+
+Les scripts Atlassian, Notion, Figma et Linear lisent ce fichier, ils ne l'exécutent jamais. Le jeton passe à `curl` par son entrée standard : il n'apparaît ni dans la liste des processus, ni sous
+`bash -x`.
+
+Écrivez un `NOM=valeur` par ligne, avec ou sans `export`. Les guillemets, les échappements par `\`, les commentaires et les espaces entre guillemets se lisent comme dans un shell. Ceci ne fonctionne
+plus, si vous avez modifié un fichier à la main :
+
+- `$NOM`, `$(commande)` et les accents graves sont pris tels qu'ils sont écrits. Pour prendre un jeton dans un gestionnaire de mots de passe, exportez la variable avant d'appeler le script et ne la
+  mettez pas dans le fichier.
+- Deux affectations sur une même ligne, ou une ligne qui finit par `;`, arrêtent le script avec un message qui nomme la variable.
+- Seules les variables de l'outil lui-même (`ATLASSIAN_*`, `NOTION_API_*`, `FIGMA_API_TOKEN`, `LINEAR_*`) sont lues. Toute autre, comme `HTTPS_PROXY`, a sa place dans votre environnement.
+
 ## `sf-tool-context7`
 
 Cette skill fournit une documentation en temps réel, liée à une version précise, pour plus de 1 000 bibliothèques via l'[API publique Context7](https://context7.com). Elle ne demande **aucun
@@ -166,7 +179,7 @@ Trois parcours courants :
 **Identifiant nécessaire** :
 
 ```env
-NOTION_TOKEN="secret_..."
+NOTION_API_TOKEN="secret_..."
 ```
 
 Créez une intégration sur https://www.notion.so/my-integrations, puis partagez avec elle les pages ou bases ciblées.
@@ -192,7 +205,7 @@ Usages courants :
 **Identifiant nécessaire** :
 
 ```env
-FIGMA_TOKEN="figd_..."
+FIGMA_API_TOKEN="figd_..."
 ```
 
 Créez le jeton dans Figma → Settings → Personal access tokens.
