@@ -1,4 +1,5 @@
-import { createServer, Server } from 'node:net'
+import { once } from 'node:events'
+import { AddressInfo, connect, createServer, Server, Socket } from 'node:net'
 import { readFileSync } from 'node:fs'
 
 /**
@@ -27,16 +28,23 @@ jest.mock('child_process', () => ({
 import { openTerminal } from '../../../runners/terminal.runner'
 
 const held: Server[] = []
+const clients: Socket[] = []
 
-function hold(port: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', () => {
-      held.push(server)
-      resolve()
-    })
-  })
+/** Listens on a port the system picks: a fixed one can be held by any other process (#1654). */
+async function answeringPort(): Promise<number> {
+  const server = createServer()
+  held.push(server)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return (server.address() as AddressInfo).port
+}
+
+/** The local end of a connection of this process: nothing listens on it, and no other process can take it meanwhile. */
+async function silentPort(): Promise<number> {
+  const client = connect(await answeringPort(), '127.0.0.1')
+  clients.push(client)
+  await once(client, 'connect')
+  return client.localPort!
 }
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
@@ -56,6 +64,7 @@ afterEach(() => {
 })
 
 afterAll(async () => {
+  for (const client of clients) client.destroy()
   await Promise.all(held.map((s) => new Promise<void>((r) => s.close(() => r()))))
 })
 
@@ -95,14 +104,13 @@ describe('openTerminal — the command never travels as keystrokes', () => {
 describe('openTerminal — a tab that opened is not a command that ran', () => {
   it('returns false when the port never comes up', async () => {
     asMacCmux()
-    const ok = await openTerminal('.', { command: 'npm run dev', verify: { port: 45999, label: 'the API', timeoutSeconds: 1 } })
+    const ok = await openTerminal('.', { command: 'npm run dev', verify: { port: await silentPort(), label: 'the API', timeoutSeconds: 1 } })
     expect(ok).toBe(false)
   })
 
   it('returns true once the port answers', async () => {
     asMacCmux()
-    await hold(45998)
-    const ok = await openTerminal('.', { command: 'npm run dev', verify: { port: 45998, label: 'the API', timeoutSeconds: 5 } })
+    const ok = await openTerminal('.', { command: 'npm run dev', verify: { port: await answeringPort(), label: 'the API', timeoutSeconds: 5 } })
     expect(ok).toBe(true)
   })
 

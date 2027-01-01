@@ -4,6 +4,7 @@ A prompt behaves otherwise without a terminal: Ctrl-C reaches it as a key it rea
 
     pty-session.py '[["text to wait for", "keys to send"], ...]' command [argument...]
 
+`file:<path>` as the text waits for that file instead, for a moment the command shows nothing of (#1654).
 `SIGINT` or `SIGTERM` as the keys sends the signal to the command instead. What the command prints goes to stdout as it is. The last line says how it ended:
 `exit <code>`, `signal <number>`, or `timeout <text>` when a text did not come or the command did not end in time.
 """
@@ -55,9 +56,15 @@ def give_up(text):
     finish("timeout " + text)
 
 
+def reached(text, start):
+    if text.startswith("file:"):
+        return os.path.exists(text[len("file:"):])
+    return text.encode() in seen[start:]
+
+
 for text, keys in steps:
     start = len(seen)
-    found = read_until(lambda: text.encode() in seen[start:])
+    found = read_until(lambda: reached(text, start))
     if found is None:
         give_up(text)
     if not found:
