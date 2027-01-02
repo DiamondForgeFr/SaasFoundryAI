@@ -98,6 +98,14 @@ describe('GlobalExceptionFilter', () => {
     expect(logs).not.toContain('S3cr3t')
   })
 
+  it('stays fast on a hostile string', () => {
+    const started = Date.now()
+
+    run({ body: { note: ` is not valid JSON${'"'.repeat(100_000)}`, other: '"'.repeat(100_000), query: '?'.repeat(100_000) } })
+
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
   it('redacts a sensitive field of the response of an exception', () => {
     expect(run({ exception: new HttpException({ message: 'Expired', accessToken: SECRET }, 400) }).logs).not.toContain(SECRET)
   })
