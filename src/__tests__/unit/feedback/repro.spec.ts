@@ -5,6 +5,7 @@ import { collectReproContext, formatBugBody, type FileBugInput } from '../../../
 import { GITHUB_ISSUE_BODY_LIMIT, IssueBodyTooLargeError, countCharacters } from '../../../feedback/body-limit'
 import { REPRO_MANIFEST_BUDGET, coreSummary, renderManifestRepro, summarizeManifest } from '../../../feedback/repro'
 import { FULL_MANIFEST_FILE_COUNT, fullManifestFixture } from '../../helpers/full-manifest'
+import { cpuMs } from '../../helpers/machine-time'
 import { createTempDir } from '../../helpers/temp-dir'
 
 const INPUT: FileBugInput = { title: 'sf feedback bug --auto-repro fails', description: 'It fails on a fresh full project.', source: 'cli', cliVersion: '1.0.1', includeRepro: true }
@@ -379,9 +380,11 @@ describe('feedback/repro: the excerpt is bounded whatever the manifest holds (#9
   })
 
   it('does not hang or throw on a string of several megabytes', () => {
-    const started = Date.now()
-    const summary = summarizeManifest({ version: '1', structure: 'monorepo', projectName: 'a'.repeat(5_000_000) })
-    expect(Date.now() - started).toBeLessThan(2000)
+    let summary: unknown
+    const spent = cpuMs(() => {
+      summary = summarizeManifest({ version: '1', structure: 'monorepo', projectName: 'a'.repeat(5_000_000) })
+    })
+    expect(spent).toBeLessThan(2000)
     expect((summary as { projectName: string }).projectName.length).toBeLessThanOrEqual(201)
   })
 })

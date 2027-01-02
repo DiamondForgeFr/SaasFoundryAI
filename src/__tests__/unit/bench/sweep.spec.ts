@@ -4,17 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { snapshotProcesses, sweepGradingProcesses } from '../../../../tests/bench/sweep'
+import { isAlive as alive, untilGone } from '../../helpers/machine-time'
 
 // #934 — no process may survive a graded command: what was started under the grading folder is killed, and nothing else is.
 
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
 const SLEEPER = ['-e', 'setTimeout(() => {}, 120000)']
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 400))
 
@@ -53,8 +46,8 @@ describe('sweeping the processes of a grading folder', () => {
     const killed = await sweepGradingProcesses({ root, marker: 'SF_BENCH_GRADE_ID=sf-bench-abc123' })
     await settle()
     expect(killed.map((entry) => entry.pid).sort()).toEqual([marked, inFolder].sort())
-    expect(alive(marked)).toBe(false)
-    expect(alive(inFolder)).toBe(false)
+    await untilGone(marked)
+    await untilGone(inFolder)
   })
 
   it('never touches a process of another folder, of another marker, or the bench itself', async () => {
@@ -83,7 +76,7 @@ describe('sweeping the processes of a grading folder', () => {
     const killed = await sweepGradingProcesses({ root, marker: 'SF_BENCH_GRADE_ID=sf-bench-abc123' })
     await settle()
     expect(killed.map((entry) => entry.pid)).toEqual(expect.arrayContaining([parent.pid as number, childPid]))
-    expect(alive(childPid)).toBe(false)
+    await untilGone(childPid)
     expect(JSON.stringify(killed)).not.toContain('do-not-print-me')
   })
 
@@ -145,9 +138,9 @@ describe('sweeping the processes of a grading folder', () => {
       const killed = await sweepGradingProcesses({ root, marker: 'SF_BENCH_GRADE_ID=sf-bench-abc123', before })
       await settle()
       expect(killed.map((entry) => entry.pid).sort()).toEqual([group.pid, inFolder, scrubbed].sort())
-      expect(alive(group.pid)).toBe(false)
-      expect(alive(inFolder)).toBe(false)
-      expect(alive(scrubbed)).toBe(false)
+      await untilGone(group.pid)
+      await untilGone(inFolder)
+      await untilGone(scrubbed)
     })
 
     it('never kills a group that holds an ancestor of the bench: it kills the processes it found in it, one by one, and spares the others', async () => {
@@ -160,7 +153,7 @@ describe('sweeping the processes of a grading folder', () => {
       const killed = await sweepGradingProcesses({ root, marker: 'SF_BENCH_GRADE_ID=sf-bench-abc123', self: bench })
       await settle()
       expect(killed.map((entry) => entry.pid)).toEqual([job])
-      expect(alive(job)).toBe(false)
+      await untilGone(job)
       expect(alive(shell.pid)).toBe(true)
       expect(alive(bench)).toBe(true)
       expect(alive(editor)).toBe(true)
@@ -177,7 +170,7 @@ describe('sweeping the processes of a grading folder', () => {
       const killed = await sweepGradingProcesses({ root, marker: 'SF_BENCH_GRADE_ID=sf-bench-abc123', before })
       await settle()
       expect(killed.map((entry) => entry.pid)).toEqual([job])
-      expect(alive(job)).toBe(false)
+      await untilGone(job)
       expect(alive(terminal.pid)).toBe(true)
       expect(alive(bystander)).toBe(true)
     })

@@ -194,10 +194,9 @@ describe('the scan stops at the end of the port range', () => {
   it('reports the range it searched rather than throwing a socket error', async () => {
     // `listen(65536)` throws ERR_SOCKET_BAD_PORT synchronously, so a scan that walked off
     // the end surfaced that instead of the message this loop exists to produce.
-    await hold(65534)
-    await hold(65535)
-
-    await expect(resolve({ defaults: { web: 65534 }, scanLimit: 50 })).rejects.toThrow(/Could not find a free web port between 65534 and 65535/)
+    // The two last ports are the ones the project runs on, which the scan skips without a probe:
+    // they are fixed, and macOS gives them to outgoing connections too, so no test holds them (#1655).
+    await expect(resolveMailCatcherPort({ db: P, api: 65534, web: 65535 }, { start: 65534, scanLimit: 50 })).rejects.toThrow(/Could not find a free mail port between 65534 and 65535/)
   })
 })
 

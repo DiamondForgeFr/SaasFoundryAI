@@ -22,6 +22,7 @@ import {
   type MachineStore,
   type StoredAnalysis
 } from '../../../ci/machine/store'
+import { delaysOf } from '../../helpers/machine-time'
 import { reportSandbox, withoutGitEnv, type ReportSandbox } from '../../helpers/report-sandbox'
 import { countingFactory, fakeMachine, NONCE } from './fake-machine'
 
@@ -364,12 +365,11 @@ describe('the clone-local store of the machines (#1420)', () => {
 
     it('refuses a lock that is a directory, at once, and says what it is and what to do', async () => {
       mkdirSync(lockOf(), { recursive: true, mode: 0o700 })
-      const started = Date.now()
-      const error = await checkMachineStoreWritable(path).catch((caught: Error) => caught)
+      const { result: error, delays } = await delaysOf(() => checkMachineStoreWritable(path).catch((caught: Error) => caught))
       expect(error).toBeInstanceOf(MachineStoreError)
       expect((error as Error).message).toMatch(/^machines\.lock is not a lock file: it is a directory/)
       expect((error as Error).message).toMatch(/Remove it/)
-      expect(Date.now() - started).toBeLessThan(2500)
+      expect(delays).toEqual([])
       expect(statSync(lockOf()).isDirectory()).toBe(true)
     })
 
@@ -464,11 +464,13 @@ describe('the clone-local store of the machines (#1420)', () => {
       const lockOf = () => join(dirname(path), MACHINE_STORE_LOCK)
       const caught = async (waitMs?: number) => {
         const started = Date.now()
-        const error = await updateMachineLocal(path, 'mac-mini', () => ({ ssh: ALIAS }), waitMs === undefined ? {} : { waitMs }).then(
-          () => undefined,
-          (thrown: Error) => thrown
+        const { result: error, delays } = await delaysOf(() =>
+          updateMachineLocal(path, 'mac-mini', () => ({ ssh: ALIAS }), waitMs === undefined ? {} : { waitMs }).then(
+            () => undefined,
+            (thrown: Error) => thrown
+          )
         )
-        return { error, elapsedMs: Date.now() - started }
+        return { error, elapsedMs: Date.now() - started, delays }
       }
 
       it('clears an empty lock that is older than a few seconds, and goes on: its holder was killed before it wrote its token', async () => {
@@ -476,9 +478,9 @@ describe('the clone-local store of the machines (#1420)', () => {
         writeFileSync(lockOf(), '', { mode: 0o600 })
         const old = new Date(Date.now() - 60_000)
         utimesSync(lockOf(), old, old)
-        const { error, elapsedMs } = await caught(2000)
+        const { error, delays } = await caught(2000)
         expect(error).toBeUndefined()
-        expect(elapsedMs).toBeLessThan(1500)
+        expect(delays).toEqual([])
         expect(JSON.parse(readFileSync(path, 'utf8')).machines['mac-mini'].ssh).toBe(ALIAS)
         expect(readdirSync(dirname(path))).toEqual([MACHINE_STORE_FILE])
       })
@@ -486,7 +488,8 @@ describe('the clone-local store of the machines (#1420)', () => {
       it('waits for an empty lock that is a moment old, then says the store is locked: its holder may be about to write its token', async () => {
         mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
         writeFileSync(lockOf(), '', { mode: 0o600 })
-        const { error, elapsedMs } = await caught(200)
+        const { error, elapsedMs, delays } = await caught(200)
+        expect(delays).not.toEqual([])
         expect(error).toBeInstanceOf(MachineStoreError)
         expect((error as Error).message).toMatch(/locked by another command/)
         expect(elapsedMs).toBeGreaterThanOrEqual(190)
@@ -495,7 +498,7 @@ describe('the clone-local store of the machines (#1420)', () => {
 
       it('says at once, without waiting, that a lock which is a directory is not a lock file, and what to do', async () => {
         mkdirSync(lockOf(), { recursive: true, mode: 0o700 })
-        const { error, elapsedMs } = await caught()
+        const { error, delays } = await caught()
         expect(error).toBeInstanceOf(MachineStoreError)
         const message = (error as Error).message
         expect(message).toMatch(/^nothing was kept: /)
@@ -503,7 +506,7 @@ describe('the clone-local store of the machines (#1420)', () => {
         expect(message).toMatch(/directory/)
         expect(message).toMatch(/remove it/i)
         expect(message).not.toMatch(/locked by another command/)
-        expect(elapsedMs).toBeLessThan(2500)
+        expect(delays).toEqual([])
         expect(statSync(lockOf()).isDirectory()).toBe(true)
         expect(() => statSync(path)).toThrow()
       })
@@ -512,11 +515,11 @@ describe('the clone-local store of the machines (#1420)', () => {
       onPosix('says the same of a link that points nowhere, and leaves the link as it is', async () => {
         mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
         symlinkSync(join(dirname(path), 'nowhere'), lockOf())
-        const { error, elapsedMs } = await caught()
+        const { error, delays } = await caught()
         expect(error).toBeInstanceOf(MachineStoreError)
         expect((error as Error).message).toMatch(/machines\.lock is not a lock file/)
         expect((error as Error).message).toMatch(/link/)
-        expect(elapsedMs).toBeLessThan(2500)
+        expect(delays).toEqual([])
         expect(lstatSync(lockOf()).isSymbolicLink()).toBe(true)
         expect(() => statSync(path)).toThrow()
       })

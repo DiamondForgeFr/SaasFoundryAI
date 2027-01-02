@@ -47,10 +47,31 @@ afterAll(() => rmSync(inputs, { recursive: true, force: true }))
 function jq<T>(filter: string, input: string): T {
   const file = path.join(inputs, 'input.json')
   writeFileSync(file, input)
-  const result = spawnSync('jq', ['-c', '-L', LIB, `include "adf"; ${filter}`, file], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  const args = ['-c', '-L', LIB, `include "adf"; ${filter}`, file]
+  const options = { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 } as const
+  const result = jqCpuMs === null ? spawnSync('jq', args, options) : spawnSync('bash', ['-c', 'TIMEFORMAT="cpu %U %S"; time jq "$@"', 'bash', ...args], options)
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`jq exited ${result.status}: ${result.stderr.slice(0, 2000)}`)
+  if (jqCpuMs !== null) {
+    // The decimal mark is the one of the locale
+    const spent = /^cpu (\d+)[.,](\d{3}) (\d+)[.,](\d{3})$/m.exec(result.stderr)
+    if (!spent) throw new Error(`No time of jq in ${JSON.stringify(result.stderr.slice(0, 200))}`)
+    jqCpuMs += Number(spent[1] + spent[2]) + Number(spent[3] + spent[4])
+  }
   return JSON.parse(result.stdout) as T
+}
+
+/** What the calls of jq under measure spent so far; null when nothing is measured. */
+let jqCpuMs: number | null = null
+/** The processor time, in milliseconds, of the calls of jq that `work` makes: the clock on the wall also counts what the rest of the machine does (#1655). */
+function jqCpuOf(work: () => void): number {
+  jqCpuMs = 0
+  try {
+    work()
+    return jqCpuMs
+  } finally {
+    jqCpuMs = null
+  }
 }
 
 const TRIP = '(to_adf) as $adf | ($adf | to_markdown) as $normal | {adf: $adf, normal: $normal, again: ($normal | to_adf | to_markdown)}'
@@ -327,15 +348,15 @@ describe('hostile text', () => {
     ['fences', '```\n'.repeat(big / 4)],
     ['rules', '---\n'.repeat(big / 4)]
   ]
-  // A machine under load is slow, a quadratic one never ends: 30,000 characters take well under 2 seconds on a laptop.
+  // Of processor time: 30,000 characters take well under 2 seconds on a laptop, and a quadratic filter never ends.
   const BOUND = 20_000
 
   it.each(hostile)(
     '%s: nothing lost, valid, stable, in a bounded time',
     (_name, text) => {
-      const started = Date.now()
-      const { adf, normal, again } = trip(text)
-      expect(Date.now() - started).toBeLessThan(BOUND)
+      let read: Trip | undefined
+      expect(jqCpuOf(() => (read = trip(text)))).toBeLessThan(BOUND)
+      const { adf, normal, again } = read as Trip
       expect(again).toBe(normal)
       expectValid(adf, text)
       const kept = text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
@@ -345,16 +366,9 @@ describe('hostile text', () => {
     60_000
   )
 
-  /** How many times longer four times the size takes; each is the best of three runs. */
+  /** How many times more processor time four times the size takes; each is the best of three runs. */
   function growth(run: (size: number) => void, size: number): number {
-    const time = (of: number): number => {
-      const runs = [0, 1, 2].map(() => {
-        const started = process.hrtime.bigint()
-        run(of)
-        return Number(process.hrtime.bigint() - started) / 1e6
-      })
-      return Math.min(...runs)
-    }
+    const time = (of: number): number => Math.min(...[0, 1, 2].map(() => jqCpuOf(() => run(of))))
     const small = time(size)
     return time(4 * size) / small
   }
@@ -394,9 +408,7 @@ describe('hostile text', () => {
   it('converts 32 KB of a report in a bounded time', () => {
     const report = `## Test report\n\n${'- Scenario 1: `npm test` gives **pass**, see [the run](https://example.com/run/1)\n'.repeat(420)}`
     expect(report.length).toBeGreaterThan(32_767)
-    const started = Date.now()
-    expect(trip(report).normal).toBe(report.trimEnd())
-    expect(Date.now() - started).toBeLessThan(BOUND)
+    expect(jqCpuOf(() => expect(trip(report).normal).toBe(report.trimEnd()))).toBeLessThan(BOUND)
   }, 60_000)
 
   it('shows no control character in any text output', () => {
@@ -531,19 +543,26 @@ describe('texts drawn at random from the marks of Markdown', () => {
   })
 
   // An edit (#1579): a text written over another one says exactly what it says alone, and nothing the converter writes ever locks a description
-  it('a text over another one reads as the new one, and locks nothing', () => {
-    const texts = draw(4, 1500, 25)
-    const pairs = texts.map((text, index) => ({ old: `${text}\n\n${texts[(index + 1) % texts.length]}`, text: `${texts[(index + 2) % texts.length]}\n\n${text}` }))
-    const filter =
-      'map((.old | to_adf) as $held | (.text | to_adf) as $sent | ({$held, $sent} | adf_over) as $over | {over: $over.doc, lost: $over.lost, sent: $sent, locked: ($held | adf_locked)} | . + {a: (.over | to_markdown), b: (.sent | to_markdown)})'
-    jq<{ over: Node; a: string; b: string; locked: string[]; lost: string[] }[]>(filter, JSON.stringify(pairs)).forEach(({ over, a, b, locked, lost }, index) => {
-      expectValid(over, pairs[index].text)
-      if (a !== b) throw new Error(`Changed by the old text: ${JSON.stringify({ ...pairs[index], a, b })}`)
-      expect(locked).toEqual([])
-      // Of what the converter wrote itself, only the link of a bare address does not come back
-      expect(lost.filter((kind) => kind !== 'link')).toEqual([])
-    })
-  }, 120_000)
+  // 150 pairs for each call of jq: one call for the 1500 passed the 60 seconds a child process has, on a loaded machine (#1655)
+  it.each([0, 150, 300, 450, 600, 750, 900, 1050, 1200, 1350])(
+    'a text over another one reads as the new one, and locks nothing: 150 pairs from %i',
+    (from) => {
+      const texts = draw(4, 1500, 25)
+      const all = texts.map((text, index) => ({ old: `${text}\n\n${texts[(index + 1) % texts.length]}`, text: `${texts[(index + 2) % texts.length]}\n\n${text}` }))
+      const pairs = all.slice(from, from + 150)
+      expect(pairs).toHaveLength(150)
+      const filter =
+        'map((.old | to_adf) as $held | (.text | to_adf) as $sent | ({$held, $sent} | adf_over) as $over | {over: $over.doc, lost: $over.lost, sent: $sent, locked: ($held | adf_locked)} | . + {a: (.over | to_markdown), b: (.sent | to_markdown)})'
+      jq<{ over: Node; a: string; b: string; locked: string[]; lost: string[] }[]>(filter, JSON.stringify(pairs)).forEach(({ over, a, b, locked, lost }, index) => {
+        expectValid(over, pairs[index].text)
+        if (a !== b) throw new Error(`Changed by the old text: ${JSON.stringify({ ...pairs[index], a, b })}`)
+        expect(locked).toEqual([])
+        // Of what the converter wrote itself, only the link of a bare address does not come back
+        expect(lost.filter((kind) => kind !== 'link')).toEqual([])
+      })
+    },
+    120_000
+  )
 })
 
 describe('a description that is written over', () => {

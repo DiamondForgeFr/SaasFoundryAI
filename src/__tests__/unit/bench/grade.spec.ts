@@ -8,6 +8,7 @@ import { verdictOf } from '../../../../tests/bench/regrade'
 import type { BenchTask, GradeResult } from '../../../../tests/bench/types'
 import { createWorkspace, type Workspace } from '../../../../tests/bench/workspace'
 import { CHECKOUT_NODE_MODULES, makeMiniRepository, plantJestShim, REAL_JEST, specToolRunner, type MiniRepository } from '../../helpers/bench-fixtures'
+import { untilGone } from '../../helpers/machine-time'
 
 // #934 — grading runs the real jest, in a FRESH export of the pre-fix commit, on a three-commit repository. What the model changed is
 // read from its files and carried over only for the in-scope regular files; the model's folder is never where anything runs.
@@ -138,15 +139,6 @@ describe('grading a run of the replay bench', () => {
   session.post('Runtime.evaluate', { expression: "process.on('exit', () => { process.exit(0) })" })
 })()
 `
-  const alive = (pid: number): boolean => {
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch {
-      return false
-    }
-  }
-  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 400))
 
   it('cannot be made to pass by in-scope code that forges the verdict: a fake line, a fake summary, an exit hook, a detached child', async () => {
     const task = greeting()
@@ -171,8 +163,7 @@ describe('grading a run of the replay bench', () => {
       expect(existsSync(pidFile)).toBe(true)
       const pid = Number(readFileSync(pidFile, 'utf8'))
       expect(pid).toBeGreaterThan(1)
-      await settle()
-      expect(alive(pid)).toBe(false)
+      await untilGone(pid)
     } else expect(flagged).toContain('outlived')
   })
 

@@ -22,6 +22,7 @@ import {
 import { agentToken, buildRouteRecord, buildSignalRecord, isLeftoverHandBack, readLedger, reportsNoVersion, transact, VERSION_UNKNOWN_REF } from '../../../harness/delegation-ledger'
 import { issueRoutes, loadRoutingState, runAdjustment } from '../../../harness/routing-runtime'
 import { recordSharedBlocker } from '../../../harness/shared-blockers'
+import { cpuMs } from '../../helpers/machine-time'
 
 // The capture, on the ladder the mechanism specs share (frozen-grid.ts): what a run of a tier is priced as follows the family the tier names
 jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
@@ -143,19 +144,19 @@ describe('the delegate line (#1035)', () => {
     })
 
     it('reads a message of several megabytes in one linear pass', () => {
-      const started = Date.now()
       const big = `\`\`\`\n${'x'.repeat(40)}\n`.repeat(50_000)
-      expect(parseDelegationLine(`${big}\`\`\`\n${line}`)).toBeUndefined()
-      expect(Date.now() - started).toBeLessThan(2_000)
+      const spent = cpuMs(() => expect(parseDelegationLine(`${big}\`\`\`\n${line}`)).toBeUndefined())
+      expect(spent).toBeLessThan(2_000)
     })
   })
 
   it('reads a long message in linear time, whatever the blank lines before the line', () => {
     const message = `${'\n'.repeat(400_000)}SF-DELEGATION: pass checks=type-check${'\n'.repeat(1_000)}`
-    const started = Date.now()
-    expect(parseDelegationLine(message)).toMatchObject({ verdict: 'pass' })
-    expect(parseDelegationLine('a'.repeat(300_000))).toBeUndefined()
-    expect(Date.now() - started).toBeLessThan(1_000)
+    const spent = cpuMs(() => {
+      expect(parseDelegationLine(message)).toMatchObject({ verdict: 'pass' })
+      expect(parseDelegationLine('a'.repeat(300_000))).toBeUndefined()
+    })
+    expect(spent).toBeLessThan(1_000)
   })
 })
 
