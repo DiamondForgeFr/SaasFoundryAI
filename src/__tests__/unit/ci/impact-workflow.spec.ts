@@ -123,9 +123,14 @@ describe('impact-aware SaaSFoundry CI contract', () => {
 
     it.each(jobs)('%s collects the coverage of its own runs, when the plan asks for it, and sends it under its flag', (job, suites) => {
       expect(workflow.jobs[job].env?.COVERAGE).toBe("${{ needs.classify.outputs.coverage == 'true' && '--coverage --coverageReporters=lcov --coverageReporters=text-summary' || '' }}")
+      const runs = stepsOf(job).map(({ run }) => run ?? '')
+      // Jest fails once every test has passed when the folder of its report is missing
+      const folder = runs.indexOf('mkdir -p "$RUNNER_TEMP/tests"')
+      expect(folder).toBeGreaterThan(-1)
       for (const suite of suites) {
-        const run = stepsOf(job).find((step) => step.run?.startsWith(`npm run test:${suite} `))?.run
-        expect(run).toBe(`npm run test:${suite} -- --json --outputFile="$RUNNER_TEMP/tests/${suite}.json" --coverageDirectory=coverage/${suite} $COVERAGE`)
+        const at = runs.findIndex((run) => run.startsWith(`npm run test:${suite} `))
+        expect(runs[at]).toBe(`npm run test:${suite} -- --json --outputFile="$RUNNER_TEMP/tests/${suite}.json" --coverageDirectory=coverage/${suite} $COVERAGE`)
+        expect(folder).toBeLessThan(at)
       }
       const upload = stepUsing(job, 'codecov/codecov-action')
       expect(upload?.if).toBe("needs.classify.outputs.coverage == 'true'")

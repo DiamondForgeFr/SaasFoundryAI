@@ -232,6 +232,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # Jest does not create the folder of its report, and fails at the very end without it
+      - run: mkdir -p "$RUNNER_TEMP/tests"
       - run: npm run test:unit -- --json --outputFile="$RUNNER_TEMP/tests/unit.json" --coverageDirectory=coverage/unit $COVERAGE
       # The local CI runs the jq specs under a pinned jq, the one this runner ships (#1308): warn when the image moves on
       - run: npm run test:jq-compat -- --check-runner
@@ -290,6 +292,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: mkdir -p "$RUNNER_TEMP/tests"
       - run: npm run test:integration -- --json --outputFile="$RUNNER_TEMP/tests/integration.json" --coverageDirectory=coverage/integration $COVERAGE
       # The smoke suite has no job of its own, and runs whatever the step above found
       - if: ${{ !cancelled() }}
@@ -349,6 +352,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: mkdir -p "$RUNNER_TEMP/tests"
       - run: npm run test:e2e -- --json --outputFile="$RUNNER_TEMP/tests/e2e.json" --coverageDirectory=coverage/e2e $COVERAGE
       - name: Read what failed in the earlier attempts
         if: ${{ !cancelled() && github.run_attempt > 1 }}
