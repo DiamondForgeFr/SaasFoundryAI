@@ -57,7 +57,7 @@ fi
 match_json='{"cliVersion":"unknown","intent":"","results":[]}'
 if ! match_json=$(${SF_CLI_CMD} modules match "${intent}" --json 2>/dev/null); then
   echo "check-catalogue.sh: '${SF_CLI_CMD} modules match' failed — classifying as NONE" >&2
-  match_json='{"cliVersion":"unknown","intent":"'"${intent}"'","results":[]}'
+  match_json='{"cliVersion":"unknown","intent":"","results":[]}'
 fi
 
 node "${SCRIPT_DIR}/check-catalogue.js" <<EOF

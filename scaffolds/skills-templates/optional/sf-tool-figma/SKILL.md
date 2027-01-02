@@ -83,4 +83,5 @@ figma.com/design/:fileKey/branch/:branchKey/...   -> use branchKey as fileKey
 ## Gotchas
 - nodeId uses `:` in API, `-` in URLs — `parse-url` handles conversion
 - Images endpoint returns URLs that expire — download immediately
+- A comment is sent as written. Put it between single quotes (an apostrophe is `'\''`), so that your own shell leaves `$` and backticks alone
 - Credentials in `~/.claude/skills/tool-figma/.env` — never display or log

@@ -56,4 +56,5 @@ Pipe through `python3 -m json.tool` for pretty-print, or through `jq` to extract
 - JQL values with spaces must be quoted: `status = "In Progress"`
 - Issue creation requires valid issue type name (Task, Bug, Story, Epic...)
 - Confluence body uses Atlassian Storage Format (HTML-like)
+- Text arguments are sent as written. Put them between single quotes (an apostrophe is `'\''`), so that your own shell leaves `$` and backticks alone
 - Credentials in `~/.claude/skills/tool-atlassian/.env` — never display or log

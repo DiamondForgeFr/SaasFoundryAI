@@ -7,6 +7,12 @@ set -euo pipefail
 
 BASE="https://context7.com/api/v1"
 
+# Arguments are data (#1666): python3 receives them as arguments, never inside its source code, where a quote would end the string and the rest would run
+# as Python.
+
+# url_encode <text> [<kept>]: the text as one part of a URL. The characters of <kept> stay as they are.
+url_encode() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=sys.argv[2]))' "$1" "${2:-}"; }
+
 usage() {
   cat <<'EOF'
 Usage: context7-cli.sh <action> [args...]
@@ -31,7 +37,7 @@ ACTION="$1"; shift
 case "$ACTION" in
   search)
     [[ $# -lt 1 ]] && echo "Usage: context7-cli.sh search \"<LIBRARY_NAME>\"" && exit 1
-    QUERY=$(python3 -c "import urllib.parse;print(urllib.parse.quote('$1'))")
+    QUERY=$(url_encode "$1")
     curl -s "$BASE/search?query=$QUERY" | python3 -c "
 import json,sys
 d = json.load(sys.stdin)
@@ -58,12 +64,12 @@ for r in results[:15]:
     [[ $# -lt 1 ]] && echo "Usage: context7-cli.sh docs <LIBRARY_ID> [\"<TOPIC>\"]" && exit 1
     LIB_ID="$1"
     # Remove leading slash if present
-    LIB_ID="${LIB_ID#/}"
+    LIB_ID=$(url_encode "${LIB_ID#/}" /)
     TOPIC="${2:-}"
 
     URL="$BASE/$LIB_ID"
     if [[ -n "$TOPIC" ]]; then
-      TOPIC_ENCODED=$(python3 -c "import urllib.parse;print(urllib.parse.quote('$TOPIC'))")
+      TOPIC_ENCODED=$(url_encode "$TOPIC")
       URL="$URL?topic=$TOPIC_ENCODED"
     fi
 

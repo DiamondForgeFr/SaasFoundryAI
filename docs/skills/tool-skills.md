@@ -100,6 +100,16 @@ Write one `NAME=value` per line, with or without `export`. Quotes, backslash esc
 - Two assignments on one line, or a line that ends with `;`, stop the script with a message that names the variable.
 - Only the variables of the tool itself (`ATLASSIAN_*`, `NOTION_API_*`, `FIGMA_API_TOKEN`, `LINEAR_*`) are read. Any other, such as `HTTPS_PROXY`, belongs in your environment.
 
+### Arguments are data
+
+The Atlassian, Notion, Figma, Linear and Context7 scripts send the text you give them as it is: quotes, backslashes, new lines, `$(command)` and accents reach the API unchanged, and nothing in them is
+run. Your own shell still reads the line you type, so put a text that holds `$` or backticks between single quotes.
+
+An argument that is itself JSON (`jira edit`, and the properties, schema and filter of the Notion script) must be valid JSON: otherwise the script stops and sends nothing.
+
+Up to version 1.6.0, the Atlassian, Figma and Context7 scripts ran a crafted argument as Python code. `sf update` replaces them. If you edited one, the new script is beside yours as
+`<script>.saasfoundry.new`: merge it.
+
 ## `sf-tool-context7`
 
 Real-time, version-specific documentation for 1000+ libraries via the [Context7](https://context7.com) public API. **No credentials**, no account, no rate-limit beyond the anonymous tier.
