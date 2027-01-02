@@ -961,7 +961,7 @@ export function useAccountControllerFetchAccountUsers<TData = Awaited<ReturnType
 }
 
 /**
- * Update the users linked to an account.
+ * Update the users linked to an account. Only a platform admin adds a user who is not a member of the account (400 USERS_NOT_IN_ACCOUNT).
  * @summary Update account users
  */
 export const accountControllerUpdateAccountUsers = (id: string, updateAccountUsersDto: BodyType<UpdateAccountUsersDto>, signal?: AbortSignal) => {
@@ -995,7 +995,7 @@ export type AccountControllerUpdateAccountUsersMutationError = ErrorType<void>
 export type AccountControllerUpdateAccountUsersMutationVariables = { id: string; data: BodyType<UpdateAccountUsersDto> }
 
 /**
- * Update the users linked to an account.
+ * Update the users linked to an account. Only a platform admin adds a user who is not a member of the account (400 USERS_NOT_IN_ACCOUNT).
  * @summary Update account users
  */
 export const useAccountControllerUpdateAccountUsers = <TError = ErrorType<void>, TContext = unknown>(
@@ -1557,7 +1557,7 @@ export const useAccountControllerCreateReactivationRequest = <TError = ErrorType
   return useMutation(getAccountControllerCreateReactivationRequestMutationOptions(options), queryClient)
 }
 /**
- * Update a user attached to this account: their isActive flag and/or their scoped role assignments.
+ * Update a user attached to this account: their isActive flag and/or their scoped role assignments. Only a platform admin changes isActive for a user who also belongs to another account (403 USER_IN_OTHER_ACCOUNTS).
  * @summary Update account user
  */
 export const accountControllerUpdateAccountUser = (id: string, userId: string, signal?: AbortSignal) => {
@@ -1591,7 +1591,7 @@ export type AccountControllerUpdateAccountUserMutationError = ErrorType<unknown>
 export type AccountControllerUpdateAccountUserMutationVariables = { id: string; userId: string }
 
 /**
- * Update a user attached to this account: their isActive flag and/or their scoped role assignments.
+ * Update a user attached to this account: their isActive flag and/or their scoped role assignments. Only a platform admin changes isActive for a user who also belongs to another account (403 USER_IN_OTHER_ACCOUNTS).
  * @summary Update account user
  */
 export const useAccountControllerUpdateAccountUser = <TError = ErrorType<unknown>, TContext = unknown>(

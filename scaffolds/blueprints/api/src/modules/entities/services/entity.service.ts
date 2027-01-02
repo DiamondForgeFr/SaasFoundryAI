@@ -348,7 +348,8 @@ export class EntityService {
   }
 
   /**
-   * Update users linked to an entity
+   * Update users linked to an entity. The list replaces the current one; a user added must already be a
+   * member of the entity's account, unless the actor has platform reach.
    */
   async updateEntityUsers(userId: string, entityId: string, userIds: string[]): Promise<UpdateEntityUsersResponseDto> {
     this.logger.debug(`Managing users for entity ${entityId}`, 'updateEntityUsers')
@@ -385,6 +386,9 @@ export class EntityService {
       const currentUserIds = entity.users.map((link) => link.userId)
       const usersToRemove = currentUserIds.filter((id) => !userIds.includes(id))
       const usersToAdd = userIds.filter((id) => !currentUserIds.includes(id))
+
+      // Only platform reach links a user from outside the entity's account (#1657).
+      await this.accountAccessService.assertCanLinkUsers(userId, entity.accountId, usersToAdd)
 
       // Check if we're trying to remove all users
       if (usersToRemove.length === currentUserIds.length) {

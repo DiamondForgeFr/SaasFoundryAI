@@ -336,7 +336,12 @@ describe('Auth Module (e2e)', () => {
       const member = await setupTestUser(prismaService, memberConfig)
       adminAccountId = admin.accountId
       memberId = member.id
+      // The member belongs to the admin's account only: an account admin does not switch a user who also
+      // belongs to another account (#1657), and the helper gives every user an account of its own.
+      const memberRole = await prismaService.role.findFirstOrThrow({ where: { name: 'account-user', accountId: null } })
+      await prismaService.account.delete({ where: { id: member.accountId } })
       await prismaService.userAccountLink.create({ data: { userId: memberId, accountId: adminAccountId } })
+      await prismaService.userRoleAssignment.create({ data: { userId: memberId, roleId: memberRole.id, accountId: adminAccountId } })
 
       adminAgent = request.agent(app.getHttpServer())
       await adminAgent.post('/api/auth/signin').send({ email: adminConfig.email, password }).expect(200)

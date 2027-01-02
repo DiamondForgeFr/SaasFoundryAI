@@ -20,6 +20,7 @@ import { useAdminScope } from '@/hooks/auth/useAdminScope'
 import { useModuleAccess } from '@/hooks/auth/useModuleAccess'
 import { useDebounce } from '@/hooks/ui/useDebounce'
 import { formatDateShort, getInitials } from '@/utils/format'
+import { userStatusRefusalKeyOf } from '@/utils/user-status-refusal'
 
 /**
  * Components
@@ -600,16 +601,11 @@ export function AccountUsers() {
     try {
       await updateUserMutation.mutateAsync({ accountId, targetUserId: u.id, isActive: next })
     } catch (e: unknown) {
-      // Backend refuses deactivation when it would strand an account / the platform with no admin.
-      // The DTO carries a code prefix so the UI can route the user to the right recovery action.
-      const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message ?? ''
-      if (msg.startsWith('LAST_PLATFORM_ADMIN')) {
-        alert(tAccount('users.tk_last-platform-admin_'))
-      } else if (msg.startsWith('LAST_ACCOUNT_ADMIN')) {
-        alert(tAccount('users.tk_last-account-admin_'))
-      } else {
-        console.error('Failed to toggle user status', e)
-      }
+      // Backend refuses the change when it would strand an account / the platform with no admin, or
+      // when the user also belongs to another account. The message carries a code prefix.
+      const refusalKey = userStatusRefusalKeyOf(e)
+      if (refusalKey) alert(tAccount(refusalKey))
+      else console.error('Failed to toggle user status', e)
     } finally {
       setTogglingUserId(null)
     }

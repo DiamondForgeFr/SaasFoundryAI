@@ -428,7 +428,11 @@ export class AccountController {
   @ScopeFrom('id', 'ACCOUNT', { includeEntityAssignments: true })
   @UseGuards(PermissionsGuard)
   /** Start -- Documentation */
-  @ApiOperation({ summary: 'Update account user', description: 'Update a user attached to this account: their isActive flag and/or their scoped role assignments.' })
+  @ApiOperation({
+    summary: 'Update account user',
+    description:
+      'Update a user attached to this account: their isActive flag and/or their scoped role assignments. Only a platform admin changes isActive for a user who also belongs to another account (403 USER_IN_OTHER_ACCOUNTS).'
+  })
   @ApiParam({ name: 'id', description: 'Account ID' })
   @ApiParam({ name: 'userId', description: 'Target user ID' })
   /** End -- Documentation */
@@ -451,7 +455,10 @@ export class AccountController {
   @ScopeFrom('id', 'ACCOUNT')
   @UseGuards(PermissionsGuard)
   /** Start -- Documentation */
-  @ApiOperation({ summary: 'Update account users', description: 'Update the users linked to an account.' })
+  @ApiOperation({
+    summary: 'Update account users',
+    description: 'Update the users linked to an account. Only a platform admin adds a user who is not a member of the account (400 USERS_NOT_IN_ACCOUNT).'
+  })
   @ApiParam({ name: 'id', description: 'Account ID' })
   @ApiResponse({ status: 200, description: 'The users have been successfully updated for the account', type: UpdateAccountUsersResponseDto })
   @ApiResponse({ status: 404, description: 'Account not found' })

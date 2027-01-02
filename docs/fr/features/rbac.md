@@ -87,6 +87,24 @@ l'état actif, `USER_ROLE_ALLOCATION` au niveau du compte pour les rôles de com
 utilisateurs et attribue des rôles dans son entité et dans le sous-arbre de celle-ci, et gère les rôles personnalisés de portée `ENTITY` utilisés uniquement dans ce sous-arbre (voir ci-dessous). Il ne
 modifie rien d'autre au niveau du compte : ni rôle de compte, ni état d'utilisateur, ni paramètre du compte.
 
+### Les membres d'un autre compte
+
+Un compte est une frontière. Deux refus gardent un administrateur de compte ou d'entité à l'intérieur de la sienne ; un administrateur de la plateforme (un rôle plateforme qui ouvre la section des
+comptes) passe les deux.
+
+| Action                                                                                           | Administrateur de compte ou d'entité                                                                                                                      | Administrateur de la plateforme |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Ajouter un utilisateur avec `PATCH /accounts/:id/users` ou `PATCH /entities/:id/users`           | Seulement un membre du compte, lié à celui-ci ou à l'une de ses entités. Sinon `400 USERS_NOT_IN_ACCOUNT`, et rien n'est écrit.                           | Tout utilisateur existant       |
+| Changer `isActive` avec `PATCH /accounts/:id/users/:userId` (administrateur de compte seulement) | Seulement pour un utilisateur qui n'appartient à aucun autre compte, par un lien ou par un rôle. Sinon `403 USER_IN_OTHER_ACCOUNTS`, et rien n'est écrit. | Tout utilisateur du compte      |
+
+La requête entière est refusée dès qu'un identifiant ajouté n'est pas celui d'un membre, retraits compris, et la réponse est la même pour un utilisateur d'un autre compte et pour un identifiant qui
+n'existe pas : elle ne nomme personne. Une personne qui n'a pas encore de compte actif rejoint le compte par une invitation ; une personne déjà active dans un autre compte est ajoutée par un
+administrateur de la plateforme, car une invitation vers une adresse active est refusée (voir « Inviter une adresse qui a déjà un compte actif » plus bas). Retirer des membres et ajouter des membres
+existants n'a pas changé.
+
+L'état actif appartient à l'utilisateur, pas au compte : le désactiver déconnecte la personne de tous ses comptes, c'est pourquoi un compte ne peut pas en décider pour un autre. Renvoyer la valeur
+actuelle ne change rien et n'est pas refusé. L'application web affiche la raison dans la liste des utilisateurs et dans la fenêtre de modification d'un utilisateur.
+
 ### Qui peut modifier un rôle
 
 Les routes de rôles (`POST /accounts/:id/roles`, `POST /accounts/platform/roles`, `PATCH` et `DELETE /accounts/roles/:roleId`, `PATCH /accounts/roles/:roleId/status`) portent un identifiant de rôle :
@@ -208,6 +226,23 @@ En 1.2.0, inviter une adresse qui appartenait déjà à un utilisateur actif ré
 avec `409 USER_ALREADY_ACTIVE` (voir « Inviter une adresse qui a déjà un compte actif » plus bas). Le correctif touche `invitation.service.ts` et `invitation.controller.ts`, les deux dialogues
 d'invitation, le hook `useInviteUserCreate`, le nouveau `utils/invitation-refusal.ts` et les traductions `account`, fusionnés par `sf update` comme les correctifs ci-dessus ; aucune migration de
 module n'est nécessaire. Un client qui lisait le `201` d'une adresse active reçoit désormais `409`.
+
+:::
+
+::: tip Mettre à jour un projet généré en 1.6.0 ou avant
+
+Jusqu'à la 1.6.0, un administrateur de compte ou d'entité qui connaissait l'identifiant d'un utilisateur d'un autre compte pouvait l'ajouter par les routes groupées, et un administrateur de compte
+pouvait ensuite le désactiver partout. Les règles de « Les membres d'un autre compte » ci-dessus ferment les deux. Les parcours qui changent de comportement :
+
+- **Ajouter un utilisateur extérieur au compte** (`PATCH /accounts/:id/users`, `PATCH /entities/:id/users`) : `400 USERS_NOT_IN_ACCOUNT` sauf si l'appelant est administrateur de la plateforme (`200`
+  avant). Un script ou un écran à vous qui s'appuyait dessus doit appeler la route en administrateur de la plateforme, ou envoyer une invitation si la personne n'a pas encore de compte actif.
+- **Changer l'état d'un utilisateur qui appartient aussi à un autre compte** (`PATCH /accounts/:id/users/:userId` avec `isActive`) : `403 USER_IN_OTHER_ACCOUNTS` sauf si l'appelant est administrateur
+  de la plateforme (`200` avant).
+
+Le correctif touche `account-access.service.ts`, `account.service.ts` et `entity.service.ts`, les descriptions de leurs contrôleurs, la page web `account-users.tsx`, `edit-user-dialog.tsx`, le nouveau
+`utils/user-status-refusal.ts` et les traductions `account` (plus le mock de test `service-mocks.ts`), fusionnés par `sf update` comme les correctifs ci-dessus ; aucune migration de module n'est
+nécessaire. Si vous avez modifié l'un des trois services, fusionnez son fichier annexe `.saasfoundry.new` : d'ici là, la route garde l'ancien comportement. Les utilisateurs déjà liés à plusieurs
+comptes avant la mise à jour le restent.
 
 :::
 

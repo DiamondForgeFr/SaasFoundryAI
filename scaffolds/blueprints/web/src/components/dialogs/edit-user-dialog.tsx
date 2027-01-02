@@ -10,6 +10,7 @@ import { Power, PowerOff, Shield, ShieldCheck } from 'lucide-react'
  */
 import { useAccountRoles } from '@/hooks/api/accounts/queries/useAccountRoles'
 import { useUpdateAccountUser } from '@/hooks/api/accounts/mutations/useUpdateAccountUser'
+import { userStatusRefusalKeyOf } from '@/utils/user-status-refusal'
 
 /**
  * Components
@@ -121,7 +122,10 @@ export function EditUserDialog({ isOpen, onOpenChange, target }: EditUserDialogP
       })
       onOpenChange(false)
     } catch (e) {
-      console.error('Failed to update user', e)
+      // The dialog sends the status with the roles: say why the API refused to change it, as the list does.
+      const refusalKey = userStatusRefusalKeyOf(e)
+      if (refusalKey) alert(tAccount(refusalKey))
+      else console.error('Failed to update user', e)
     }
   }
 

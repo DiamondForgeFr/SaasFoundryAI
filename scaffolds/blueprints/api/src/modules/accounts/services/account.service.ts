@@ -575,6 +575,10 @@ export class AccountService {
     return Boolean(found)
   }
 
+  /**
+   * Replace the users linked to an account. A user added must already be a member of the account (linked
+   * to one of its entities), unless the actor has platform reach.
+   */
   public async updateAccountUsers(userId: string, accountId: string, userIds: string[]): Promise<UpdateAccountUsersResponseDto> {
     this.logger.debug(`Managing users for account ${accountId}`, 'updateAccountUsers')
 
@@ -613,6 +617,9 @@ export class AccountService {
       const currentUserIds = account.usersLinked.map((link) => link.userId)
       const usersToRemove = currentUserIds.filter((id) => !userIds.includes(id))
       const usersToAdd = userIds.filter((id) => !currentUserIds.includes(id))
+
+      // Only platform reach links a user from outside the account (#1657).
+      await this.accountAccessService.assertCanLinkUsers(userId, accountId, usersToAdd)
 
       // Check if the account would have no active users after the update
       const remainingDirectUsers = currentUserIds.filter((id) => !usersToRemove.includes(id)).length
@@ -1928,8 +1935,9 @@ export class AccountService {
    * Authorization (the route guard only proves the actor holds ONE of the two permissions somewhere
    * in the account; each change is then checked here, in the scope it acts on, and only when it
    * actually changes something — a field or slice sent back unchanged is a no-op):
-   *   - `isActive` change          → `ACCOUNT_USER_MANAGEMENT` at ACCOUNT scope (PLATFORM or ACCOUNT assignment on this account)
-   *   - `accountRoleIds` change    → `USER_ROLE_ALLOCATION` at ACCOUNT scope
+   *   - `isActive` change          → `ACCOUNT_USER_MANAGEMENT` at ACCOUNT scope (PLATFORM or ACCOUNT assignment on this account),
+   *                                  and platform reach when the user also belongs to another account (403 `USER_IN_OTHER_ACCOUNTS`)
+   *   - `accountRoleIds` change    →`USER_ROLE_ALLOCATION` at ACCOUNT scope
    *   - an `entityRoleIds` slice   → `USER_ROLE_ALLOCATION` in the scope of THAT entity (PLATFORM, ACCOUNT on its account, ENTITY on it or an ancestor)
    *   - a role being granted must be a system/global role or belong to this account
    * An ENTITY assignment therefore never reaches the account level: an entity-admin cannot promote
@@ -1987,6 +1995,10 @@ export class AccountService {
       // Authority: each change is checked in the scope it acts on (the route guard checked none of this).
       // The plan keeps only the changes that really change something: those are the only ones written.
       const plan = await this.planAccountUserUpdate(actorUserId, accountId, targetUser, payload, requestedRoles)
+
+      // The flag is global: an account admin cannot switch a user who also belongs to another account (#1657).
+      // Checked before the last-admin guard, whose answer may name another account of the user.
+      if (plan.setActive !== null) await this.accountAccessService.assertCanChangeUserStatus(actorUserId, accountId, targetUserId)
 
       // Last-admin guard — refuse a deactivation that would leave any account, or the platform
       // itself, with no remaining active admin. The user must deactivate the whole account

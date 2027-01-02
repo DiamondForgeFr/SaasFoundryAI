@@ -128,6 +128,9 @@ export const mockAccountAccessService = {
   getSubtreeEntityIds: jest.fn(),
   isPlatformAdmin: jest.fn(),
   isAccountAdminOn: jest.fn(),
+  // Account boundary (#1657): both resolve (allowed) — make them reject to test a refusal.
+  assertCanLinkUsers: jest.fn(),
+  assertCanChangeUserStatus: jest.fn(),
   // Scope-aware checks (RBAC scope isolation): `hasPermissionInScope` answers false by default,
   // `assertPermissionInScope` resolves (permission held) — make it reject with a ForbiddenException to test a denial.
   resolveEntityTarget: jest.fn(),

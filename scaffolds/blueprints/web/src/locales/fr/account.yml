@@ -103,6 +103,7 @@ users:
   tk_edit-cta_: Modifier
   tk_last-platform-admin_: Impossible de désactiver le dernier administrateur plateforme actif. Promouvez un autre utilisateur d'abord.
   tk_last-account-admin_: Impossible de désactiver le dernier administrateur actif de ce compte. Désactivez plutôt le compte entier.
+  tk_user-in-other-accounts_: Cet utilisateur appartient aussi à un autre compte. Seul un administrateur de la plateforme peut modifier son statut.
   kpi:
     tk_total_: Total
     tk_account-linked_: Lié au compte

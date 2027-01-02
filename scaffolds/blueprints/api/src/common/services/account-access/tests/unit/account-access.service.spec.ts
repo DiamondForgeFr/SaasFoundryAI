@@ -1,7 +1,7 @@
 /**
  * Resources
  */
-import { ForbiddenException } from '@nestjs/common'
+import { BadRequestException, ForbiddenException } from '@nestjs/common'
 
 /**
  * Dependencies
@@ -36,7 +36,8 @@ const entityRow = (entityId: string, entityAccountId: string, grants: Grants) =>
 describe('AccountAccessService (scope resolution)', () => {
   const prisma = {
     entity: { findMany: jest.fn() },
-    userRoleAssignment: { findMany: jest.fn() },
+    user: { count: jest.fn() },
+    userRoleAssignment: { findMany: jest.fn(), findFirst: jest.fn() },
     $queryRaw: jest.fn()
   }
   const logger = { warn: jest.fn(), error: jest.fn(), debug: jest.fn(), log: jest.fn() }
@@ -274,6 +275,89 @@ describe('AccountAccessService (scope resolution)', () => {
 
       await expect(attempt).rejects.toBeInstanceOf(ForbiddenException)
       await expect(attempt).rejects.toThrow('No role allocation here')
+    })
+  })
+
+  describe('account boundary (#1657)', () => {
+    /** `isPlatformAdmin` looks for one PLATFORM assignment carrying PLATFORM_ACCOUNTS. */
+    const givenPlatformReach = (held: boolean) => prisma.userRoleAssignment.findFirst.mockResolvedValue(held ? { id: 'assignment-1' } : null)
+    const outcomeOf = (attempt: Promise<void>) =>
+      attempt.then(
+        () => null,
+        (error: unknown) => error
+      )
+
+    describe('assertCanLinkUsers', () => {
+      it('lets a non-platform actor add members of the account, linked to it or to one of its entities', async () => {
+        givenPlatformReach(false)
+        prisma.user.count.mockResolvedValue(2)
+
+        await expect(service.assertCanLinkUsers('actor', A, ['u1', 'u2', 'u1'])).resolves.toBeUndefined()
+
+        expect(prisma.user.count).toHaveBeenCalledWith({
+          where: { id: { in: ['u1', 'u2'] }, OR: [{ accountsLinked: { some: { accountId: A } } }, { entitiesLinked: { some: { entity: { accountId: A } } } }] }
+        })
+      })
+
+      it('refuses the whole list when one id is not a member, with a message that names no id', async () => {
+        givenPlatformReach(false)
+        prisma.user.count.mockResolvedValue(1)
+
+        const error = await outcomeOf(service.assertCanLinkUsers('actor', A, ['member', 'outsider']))
+
+        expect(error).toBeInstanceOf(BadRequestException)
+        expect((error as Error).message).toBe('USERS_NOT_IN_ACCOUNT: one or more users are not members of this account')
+      })
+
+      it('lets platform reach link anyone, without looking at the memberships', async () => {
+        givenPlatformReach(true)
+
+        await expect(service.assertCanLinkUsers('actor', A, ['outsider'])).resolves.toBeUndefined()
+
+        expect(prisma.user.count).not.toHaveBeenCalled()
+      })
+
+      it('runs no query when nobody is added (a removal)', async () => {
+        await expect(service.assertCanLinkUsers('actor', A, [])).resolves.toBeUndefined()
+
+        expect(prisma.userRoleAssignment.findFirst).not.toHaveBeenCalled()
+        expect(prisma.user.count).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('assertCanChangeUserStatus', () => {
+      it('looks for a link or a role in another account, directly or through an entity', async () => {
+        givenPlatformReach(false)
+        prisma.user.count.mockResolvedValue(0)
+
+        await expect(service.assertCanChangeUserStatus('actor', A, 'target')).resolves.toBeUndefined()
+
+        const elsewhere = { accountId: { not: A } }
+        expect(prisma.user.count).toHaveBeenCalledWith({
+          where: {
+            id: 'target',
+            OR: [{ accountsLinked: { some: elsewhere } }, { entitiesLinked: { some: { entity: elsewhere } } }, { roleAssignments: { some: { OR: [elsewhere, { entity: elsewhere }] } } }]
+          }
+        })
+      })
+
+      it('refuses with a 403 and its code when the user also belongs to another account', async () => {
+        givenPlatformReach(false)
+        prisma.user.count.mockResolvedValue(1)
+
+        const error = await outcomeOf(service.assertCanChangeUserStatus('actor', A, 'target'))
+
+        expect(error).toBeInstanceOf(ForbiddenException)
+        expect((error as Error).message).toMatch(/^USER_IN_OTHER_ACCOUNTS: /)
+      })
+
+      it('lets platform reach change the status of any user', async () => {
+        givenPlatformReach(true)
+
+        await expect(service.assertCanChangeUserStatus('actor', A, 'target')).resolves.toBeUndefined()
+
+        expect(prisma.user.count).not.toHaveBeenCalled()
+      })
     })
   })
 })
