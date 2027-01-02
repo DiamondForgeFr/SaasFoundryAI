@@ -187,7 +187,7 @@ L'absence du module est un mode de développement valide : les contenus rendus s
 réelle (préproduction, production).
 
 Avec le module installé et sans capteur, évitez une vraie clé sur une branche de fonctionnalité : supprimez `MAIL_CATCHER_URL` et utilisez la clé factice. Elle provoque un rejet explicite sans
-contacter un compte de production ; les logs conservent le contenu de débogage.
+contacter un compte de production ; les logs donnent le statut et la raison, jamais le contenu de l'email. En développement, prenez le token dans le log de débogage de l'API.
 
 ## Configurer le compte MailerSend
 
@@ -201,13 +201,14 @@ contacter un compte de production ; les logs conservent le contenu de débogage.
 
 ### Les emails n'arrivent pas
 
-- `MailerSend error` : inspectez le domaine, la clé et la limite de débit.
+- `Failed to send email to ...: MailerSend answered 422: ...` : la ligne donne le statut, le message de MailerSend et l'identifiant de la requête quand il y en a un. Inspectez le domaine, la clé et la
+  limite de débit. La clé d'API, le contenu de l'email et la query string de ses liens ne sont jamais écrits dans les logs.
 - aucune ligne : vérifiez `MailerSendService` dans `email.module.ts` et installez le module si nécessaire.
 - un identifiant de message est présent : consultez l'activité MailerSend pour les bounces et blocages.
 
 ### `Failed to send email: fetch failed`
 
-Vérifiez l'accès HTTPS sortant à `api.mailersend.com` et la présence de `MAILERSEND_API_KEY`.
+Le code qui suit, comme `(ENOTFOUND)` ou `(ECONNREFUSED)`, dit pourquoi. Vérifiez l'accès HTTPS sortant à `api.mailersend.com` et la présence de `MAILERSEND_API_KEY`.
 
 ### « The mail catcher at http://localhost:8025 did not answer »
 

@@ -231,6 +231,11 @@ EXPOSE 8080
 HEALTHCHECK CMD wget --quiet --tries=1 --spider http://127.0.0.1:8080/ || exit 1
 ```
 
+The links sent by email (account confirmation, password reset, invitation) carry a token in their query string. The access log of the web image records the method, path, status, size and time of each
+request, and drops the query string from the request and from the referer. The `Referrer-Policy: strict-origin` header keeps browsers from sending the address of a page at all. The nginx error log has
+no configurable format: if the image cannot serve its own `index.html`, the line still quotes the full request. A reverse proxy or load balancer that you put in front of the container writes its own
+logs: configure it the same way.
+
 The API image also ships its Prisma schema, the SQL under `prisma/sql` and `npm run db:update`, which brings a database up to date without ever resetting it. The generated deployment workflows publish
 both images to the GitHub Container Registry and, once the `DEPLOY_*` repository variables are set, deploy them over SSH to any host running Docker Compose.
 

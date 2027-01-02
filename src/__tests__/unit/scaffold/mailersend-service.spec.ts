@@ -23,12 +23,12 @@ const SENDER = { MAILERSEND_API_KEY: 'ms_test_fake_key_12345', MAILERSEND_SENDER
 /** What `fetch` answers. A rejection is a connection that never happened. */
 type FetchAnswer = { ok: boolean; status: number } | Error
 
-function loadService(env: Env, answer: FetchAnswer = { ok: true, status: 200 }) {
+function loadService(env: Env, answer: FetchAnswer = { ok: true, status: 200 }, sendFailure?: unknown) {
   const { outputText } = ts.transpileModule(readFileSync(TEMPLATE, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, experimentalDecorators: true }
   })
 
-  const mailerSendSend = jest.fn().mockResolvedValue({ headers: { 'x-message-id': 'ms-1' } })
+  const mailerSendSend = jest.fn().mockImplementation(() => (sendFailure === undefined ? Promise.resolve({ headers: { 'x-message-id': 'ms-1' } }) : Promise.reject(sendFailure)))
   const fetchMock = jest.fn().mockImplementation(() => (answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer)))
   const logger = { debug: jest.fn(), error: jest.fn() }
   const chain = new Proxy({}, { get: () => () => chain })
@@ -156,5 +156,82 @@ describe('MailerSendService with a mail catcher (#976)', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:59999/messages')
+  })
+})
+
+/**
+ * #1674 — a failed send wrote the whole error to the logs. The failures below have the shapes the real SDK
+ * (mailersend 3.7.0) throws, read from a run against a local server: an `Error` that carries the request when
+ * the network fails, a plain object when MailerSend refuses the message.
+ */
+describe('MailerSendService when a send fails (#1674)', () => {
+  const KEY = SENDER.MAILERSEND_API_KEY
+  const TOKEN = 'eyJhbGciOi.T0ken-Value.sig'
+  const LINK = `https://app.acme.test/signin?confirmAccountToken=${TOKEN}`
+  const REQUEST = { from: { email: 'noreply@acme.test' }, to: [{ email: MAIL.to }], subject: MAIL.subject, text: LINK, html: `<a href="${LINK}">Confirm</a>` }
+
+  async function failWith(failure: unknown, env: Env = {}) {
+    const { service, logger } = loadService({ NODE_ENV: 'production', ...env }, undefined, failure)
+    const thrown = (await service.sendEmail({ ...MAIL, html: REQUEST.html, text: REQUEST.text }).catch((error: unknown) => error)) as Error
+    const logged = [...logger.debug.mock.calls, ...logger.error.mock.calls].flat().join('\n')
+    return { thrown, logged, everything: `${logged}\n${thrown.message}\n${thrown.stack}`, error: logger.error.mock.calls.map(([message]) => message).join('\n') }
+  }
+
+  it('writes neither the message nor its link when the network fails, and says why', async () => {
+    const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+    const failure = Object.assign(new Error('fetch failed'), {
+      cause: Object.assign(new TypeError('fetch failed'), { cause: refused }),
+      config: { url: 'https://api.mailersend.com/v1/email', method: 'POST', headers: {}, data: REQUEST, body: JSON.stringify(REQUEST) }
+    })
+
+    const { thrown, everything, error } = await failWith(failure)
+
+    expect(everything).not.toContain(TOKEN)
+    expect(everything).not.toContain('<a href')
+    expect(error).toBe(`Failed to send email to ${MAIL.to}: fetch failed (ECONNREFUSED)`)
+    expect(thrown.message).toBe('Failed to send email: fetch failed (ECONNREFUSED)')
+  })
+
+  it('gives the status, the message and the request of a refusal, and nothing else of the answer', async () => {
+    const failure = {
+      statusCode: 422,
+      headers: { 'content-type': 'application/json', 'set-cookie': 'session=C00kie', 'x-request-id': 'req-1' },
+      body: { message: 'The from.email domain must be verified. #MS42207', received: REQUEST, authorization: `Bearer ${KEY}` }
+    }
+
+    const { thrown, everything, error } = await failWith(failure)
+
+    for (const secret of [TOKEN, KEY, 'C00kie', '<a href']) expect(everything).not.toContain(secret)
+    expect(error).toBe(`Failed to send email to ${MAIL.to}: MailerSend answered 422: The from.email domain must be verified. #MS42207 (request req-1)`)
+    expect(thrown.message).toContain('MailerSend answered 422')
+  })
+
+  it.each([
+    ['a page of a proxy', { statusCode: 403, headers: {}, body: `<html>${LINK}</html>` }, 'MailerSend answered 403'],
+    ['an empty answer', { statusCode: 502 }, 'MailerSend answered 502'],
+    ['something that is not an error', `boom ${LINK}`, 'Unknown error'],
+    ['nothing', null, 'Unknown error']
+  ])('copes with %s', async (_, failure, reason) => {
+    const { everything, error } = await failWith(failure)
+
+    expect(everything).not.toContain(TOKEN)
+    expect(error).toBe(`Failed to send email to ${MAIL.to}: ${reason}`)
+  })
+
+  // What `fetch` answers to a key that holds a line break: the message quotes the header, and the stack the message
+  it('hides the API key an invalid header quotes, in the logs and in the error it throws', async () => {
+    const key = 'mlsn.Secret\nKey-Value'
+
+    const { everything, error } = await failWith(new TypeError(`Headers.append: "Bearer ${key}" is an invalid header value.`), { MAILERSEND_API_KEY: key })
+
+    expect(everything).not.toMatch(/Secret|Key-Value/)
+    expect(error).toContain('"Bearer ***REDACTED***" is an invalid header value.')
+  })
+
+  it('hides the query string of a link quoted by the provider, and keeps an ordinary question mark', async () => {
+    const { everything, error } = await failWith({ statusCode: 422, body: { message: `Is this link valid? ${LINK}` } })
+
+    expect(everything).not.toContain(TOKEN)
+    expect(error).toContain('Is this link valid? https://app.acme.test/signin?***REDACTED***')
   })
 })

@@ -89,20 +89,46 @@ export class MailerSendService {
       this.logger.debug(`Email sent successfully to ${options.to}`, 'MailerSendService')
       this.logger.debug(`Message ID: ${response.headers['x-message-id']}`, 'MailerSendService')
     } catch (error) {
-      let errorMessage = 'Unknown error'
-      let errorStack: string | undefined = undefined
+      const reason = this.withoutCredentials(this.explainFailure(error))
+      const stack = error instanceof Error && error.stack ? this.withoutCredentials(error.stack) : undefined
 
-      if (error instanceof Error) {
-        errorMessage = error.message
-        errorStack = error.stack
-        this.logger.error(`MailerSend error details: ${JSON.stringify(error, null, 2)}`, 'MailerSendService')
-      } else {
-        this.logger.error(`MailerSend error (not an Error instance): ${JSON.stringify(error, null, 2)}`, 'MailerSendService')
-      }
-
-      this.logger.error(`Failed to send email to ${options.to}: ${errorMessage}`, errorStack, 'MailerSendService')
-      throw new Error(`Failed to send email: ${errorMessage}`)
+      this.logger.error(`Failed to send email to ${options.to}: ${reason}`, stack, 'MailerSendService')
+      throw new Error(`Failed to send email: ${reason}`)
     }
+  }
+
+  /**
+   * Why a send failed. Picks named fields and never serializes the error: on a network failure, the error of
+   * the SDK carries the whole request, so the content of the message and the token of its link.
+   */
+  private explainFailure(error: unknown): string {
+    // MailerSend refused the message: the SDK throws a plain object, not an Error
+    const { statusCode, body, headers } = (error ?? {}) as { statusCode?: number; body?: { message?: unknown }; headers?: Record<string, string> }
+    if (statusCode) {
+      const message = typeof body?.message === 'string' ? `: ${body.message}` : ''
+      const requestId = headers?.['x-request-id'] ?? headers?.['cf-ray']
+      return `MailerSend answered ${statusCode}${message}${requestId ? ` (request ${requestId})` : ''}`
+    }
+    if (!(error instanceof Error)) return 'Unknown error'
+
+    // `fetch failed` says nothing on its own: the reason (ECONNREFUSED, ENOTFOUND...) is the code of one of its causes
+    let cause: unknown = error
+    while (cause instanceof Error) {
+      const { code, cause: next } = cause as { code?: unknown; cause?: unknown }
+      if (typeof code === 'string') return `${error.message} (${code})`
+      cause = next
+    }
+    return error.message
+  }
+
+  /**
+   * An error can quote the header it refused, and so the key, or a link: hides the keys this service sends and
+   * the query string of any address.
+   */
+  private withoutCredentials(text: string): string {
+    return [this.env.get('MAILERSEND_API_KEY'), this.env.get('SF_LIFECYCLE_MAILBOX_CAPABILITY')]
+      .reduce<string>((safe, secret) => (secret ? safe.split(secret).join('***REDACTED***') : safe), text)
+      .replace(/\?[^\s"'<>]+/g, '?***REDACTED***')
   }
 
   /**

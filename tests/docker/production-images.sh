@@ -6,6 +6,7 @@
 # (`npm run db:update`), start both containers on the project network, then check that
 #   - each image's own HEALTHCHECK command passes,
 #   - the API answers /api/health and the web image serves the SPA and proxies /api,
+#   - the web container logs no token of the links sent by email (#1674),
 #   - the proxy survives an API redeploy on a new address.
 #
 # Usage: npm run test:docker:images [-- monorepo|multirepo]   (requires `npm run build`)
@@ -55,6 +56,24 @@ check_healthcheck() {
   local container=$1 test
   test="$(docker inspect -f '{{index .Config.Healthcheck.Test 1}}' "$container")"
   docker exec "$container" sh -c "$test" >/dev/null || fail "HEALTHCHECK of $container failed: $test"
+}
+
+# The links sent by email carry a token in the query string: neither the request nor the referer may log it (#1674).
+check_web_logs() {
+  local container=$1 base=$2 structure=$3 link path logs headers
+  for link in 'signin?confirmAccountToken' 'reset-password?resetPasswordToken' 'user-invitation?invitationToken'; do
+    [[ "$(http_code "$base/$link=LEAKED-token")" == 200 ]] || fail "$structure — the web image does not serve /$link"
+    # What the page loads next: a browser that ignores the Referrer-Policy sends the whole address
+    curl -s -o /dev/null -m 5 -e "$base/$link=LEAKED-token" "$base/" || fail "$structure — the web index did not answer"
+  done
+  logs="$(docker logs "$container" 2>&1)"
+  [[ "$logs" != *LEAKED-token* ]] || fail "$structure — the web container logs the token of an email link: $(grep -m1 LEAKED-token <<<"$logs")"
+  for path in signin reset-password user-invitation; do
+    [[ "$logs" == *"\"GET /$path HTTP/1.1\" 200 "* ]] || fail "$structure — the web container does not log the request to /$path"
+    [[ "$logs" == *"\"$base/$path\""* ]] || fail "$structure — the web container does not log the referer /$path"
+  done
+  headers="$(curl -s -m 5 -D - -o /dev/null "$base/signin")"
+  [[ "$headers" == *'Referrer-Policy: strict-origin'$'\r'* ]] || fail "$structure — the web image lets browsers send the address of a page as the referer"
 }
 
 free_port() { node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})'; }
@@ -136,6 +155,7 @@ check_structure() {
   [[ "$(http_code "http://127.0.0.1:$web_port/login")" == 200 ]] || fail "$structure — the web image does not serve SPA routes"
   [[ "$(http_code "http://127.0.0.1:$web_port/api/health")" == 200 ]] || fail "$structure — the web image does not proxy /api"
   check_healthcheck "$web_container"
+  check_web_logs "$web_container" "http://127.0.0.1:$web_port" "$structure"
 
   progress "$structure — redeploying the API on a new address"
   docker rm -f "$api_container" >/dev/null

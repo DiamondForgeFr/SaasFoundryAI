@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs'
+import { globSync, readFileSync } from 'fs'
 import { load } from 'js-yaml'
 import { resolve } from 'path'
 
@@ -174,6 +174,61 @@ describe('nginx.conf (#861)', () => {
     expect(conf).toContain('set $api_upstream http://saasfoundry-api:3500;')
     expect(conf).toContain('proxy_pass $api_upstream;')
     expect(conf).not.toMatch(/proxy_pass http/)
+  })
+})
+
+/**
+ * #1674 — the links sent by email carry a token in the query string, and the default log format records the
+ * whole request and the referer. `tests/docker/production-images.sh` checks the same on the running image.
+ */
+describe('nginx.conf logs (#1674)', () => {
+  const conf = read('blueprints/web/nginx.conf')
+  const directives = conf
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('#'))
+    .join('\n')
+  const format = /log_format no_query ([^;]+);/.exec(directives)?.[1] ?? ''
+
+  /** What nginx's `map` gives for a value: the entry of its regular expression, run here by JavaScript. */
+  const mapped = (source: string, value: string): string | undefined => {
+    const pattern = new RegExp(`map \\$${source} \\$\\w+ \\{[^}]*"~\\*([^"]+)"`).exec(directives)?.[1]
+    return pattern && new RegExp(pattern, 'i').exec(value)?.[1]
+  }
+
+  it('is the only web server configuration the scaffolds ship', () => {
+    const shipped = globSync('**/*nginx*', { cwd: SCAFFOLDS, exclude: ['**/node_modules/**'] })
+    expect(shipped).toEqual(['blueprints/web/nginx.conf'])
+  })
+
+  it('writes every access log with the format that has no query string', () => {
+    expect([...directives.matchAll(/access_log ([^;]+);/g)].map((match) => match[1])).toEqual(['/var/log/nginx/access.log no_query'])
+  })
+
+  it('logs the method, path, status, size and time, never a variable that holds the query string', () => {
+    for (const variable of ['$request_method', '$logged_path', '$status', '$body_bytes_sent', '$time_local', '$logged_referer']) expect(format).toContain(variable)
+    expect(format).not.toMatch(/\$(request|request_uri|args|query_string|http_referer|arg_\w+|is_args)\b(?!_)/)
+  })
+
+  it.each([
+    '/signin?confirmAccountToken=T0ken',
+    '/reset-password?resetPasswordToken=T0ken',
+    '/user-invitation?invitationToken=T0ken',
+    '/signin%3FconfirmAccountToken=T0ken',
+    '/signin%3fconfirmAccountToken=T0ken'
+  ])('keeps the path only of %s, in the request and in the referer', (link) => {
+    const path = link.split(/\?|%3f/i)[0]
+    expect(mapped('request_uri', link)).toBe(path)
+    expect(mapped('http_referer', `https://app.acme.test${link}`)).toBe(`https://app.acme.test${path}`)
+  })
+
+  it('leaves an address without a query string whole', () => {
+    expect(mapped('request_uri', '/api/users/42')).toBe('/api/users/42')
+    expect(mapped('http_referer', 'https://app.acme.test/users')).toBe('https://app.acme.test/users')
+  })
+
+  // The error log has no format: it quotes the referer as the browser sent it, so the browser must not send the address
+  it('asks browsers for the origin only in the referer', () => {
+    expect(directives).toContain('add_header Referrer-Policy "strict-origin" always;')
   })
 })
 
