@@ -25,7 +25,7 @@ const NPM_REGISTRY_ERROR = /npm (?:error|ERR!) (?:code (?:ECONNRESET|ETIMEDOUT|E
 
 /**
  * Written by the lane's npm wrapper when it stops a stalled install, cannot start npm, or gave up
- * waiting for a version npm is still publishing (#1644).
+ * waiting for a version, or the file of a version, npm is still publishing (#1644, #1675).
  */
 export const NPM_ENVIRONMENT_FAILURE_MARKER = 'npm-lane: environment failure'
 
@@ -43,8 +43,9 @@ export function isTransientNpmNetworkError(error: unknown): boolean {
  * gave up retrying, or an install the wrapper stopped after its budget. The lane reports it apart
  * so a red run is not read as a defect in the change under test (#1198).
  *
- * An ETARGET counts only with the wrapper's marker: the wrapper reads the project's package.json to
- * tell a version npm is still publishing from a wrong one a template asks for (#1644).
+ * An ETARGET or an E404 counts only with the wrapper's marker: the wrapper reads the project's
+ * package.json to tell a version npm is still publishing from a wrong one a template asks for (#1644,
+ * #1675).
  */
 export function isNpmEnvironmentFailure(detail: string): boolean {
   return detail.includes(NPM_ENVIRONMENT_FAILURE_MARKER) || NPM_REGISTRY_ERROR.test(detail)

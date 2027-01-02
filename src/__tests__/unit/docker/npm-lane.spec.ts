@@ -24,7 +24,7 @@ const lane = require(join(LANE_DIR, 'npm-lane.cjs')) as {
   laneEnvironment: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv
   DEFAULT_PUBLISH_ATTEMPTS: number
   DEFAULT_PUBLISH_PAUSE_MS: number
-  missingVersion: (output: string) => { name: string; range: string } | undefined
+  missingVersion: (output: string) => { name: string; range: string; unserved?: boolean } | undefined
   projectRequest: (missing: { name: string; range: string }, args: readonly string[], cwd: string) => string | undefined
 }
 
@@ -109,6 +109,19 @@ if (mode === 'env') {
     console.error('npm error notarget No matching version found for ' + process.env.FAKE_SPEC + '.')
     console.error("npm error notarget In most cases you or one of your dependencies are requesting a package version that doesn't exist.")
     console.error('npm error A complete log of this run can be found in: /root/.npm/_logs/debug-0.log')
+    process.exit(1)
+  }
+} else if (mode === 'e404') {
+  // What npm printed on 2027-01-02 (#1675), after an ETARGET on the first run when FAKE_SPEC is set.
+  if (calls === 1 && process.env.FAKE_SPEC) {
+    console.error('npm error code ETARGET\\nnpm error notarget No matching version found for ' + process.env.FAKE_SPEC + '.')
+    process.exit(1)
+  }
+  if (calls < Number(process.env.FAKE_PUBLISHED_AT || Infinity)) {
+    console.error('npm error code E404')
+    console.error('npm error 404 Not Found - GET ' + process.env.FAKE_URL + ' - Not found')
+    console.error('npm error 404')
+    console.error("npm error 404  The requested resource 'x@" + process.env.FAKE_URL + "' could not be found or you do not have permission to access it.")
     process.exit(1)
   }
 }
@@ -323,18 +336,106 @@ if (mode === 'env') {
       for (const scenario of ALL_SCENARIOS) expect(waitedMs).toBeLessThanOrEqual((scenario.timeoutSeconds * 1_000) / 4)
     })
   })
+
+  // #1675 — npm lists a version before it serves its file: the previous-release check failed on it on 2027-01-02
+  describe('when npm does not serve the file of a version', () => {
+    const REGISTRY = 'https://registry.npmjs.org'
+    const URL = `${REGISTRY}/watchpack/-/watchpack-2.9.3.tgz`
+    const FILE = { name: 'watchpack', range: '2.9.3', unserved: true }
+    const notFound = (address: string) => `npm error code E404\nnpm error 404 Not Found - GET ${address} - Not found\nnpm error 404\n`
+    const projectWith = (manifest: Record<string, unknown>): string => {
+      const dir = mkdtempSync(join(root, 'project-'))
+      writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest))
+      return dir
+    }
+    const e404 = (extra: NodeJS.ProcessEnv = {}) => fakeEnv('e404', { FAKE_URL: URL, SF_LANE_NPM_PUBLISH_PAUSE_MS: '10', ...extra })
+
+    it('gives up after its last attempt, and reports the package and the version as an environment failure', async () => {
+      const env = e404({ SF_LANE_NPM_PUBLISH_ATTEMPTS: '3' })
+      const outcome = await runLane(['ci'], env, projectWith({ devDependencies: { webpack: '5.1.0' } }))
+      expect(outcome.status).toBe(1)
+      expect(callCount(env)).toBe(3)
+      const verdict = outcome.stderr.trimEnd().split('\n').at(-1)!
+      expect(verdict).toContain('watchpack@2.9.3')
+      expect(isNpmEnvironmentFailure(verdict)).toBe(true)
+      expect(isTransientNpmNetworkError(outcome.stderr)).toBe(false)
+    })
+
+    it('counts its attempts with those of a version npm did not list', async () => {
+      const env = e404({ FAKE_SPEC: 'watchpack@^2.9.3', SF_LANE_NPM_PUBLISH_ATTEMPTS: '3' })
+      const outcome = await runLane(['install'], env, projectWith({}))
+      expect(outcome.status).toBe(1)
+      expect(callCount(env)).toBe(3)
+      expect(outcome.stderr).toContain('found no version matching watchpack@^2.9.3')
+      expect(outcome.stderr).toContain('was refused the file of watchpack@2.9.3')
+    })
+
+    it('fails at once, as a product failure, when the project itself asks for that version', async () => {
+      const env = e404()
+      const outcome = await runLane(['install'], env, projectWith({ dependencies: { watchpack: '2.9.3' } }))
+      expect(outcome.status).toBe(1)
+      expect(callCount(env)).toBe(1)
+      expect(outcome.stderr).toContain('package.json asks for watchpack@2.9.3, whose file npm does not serve')
+      expect(isNpmEnvironmentFailure(outcome.stderr)).toBe(false)
+    })
+
+    it.each<[string, Record<string, unknown>]>([
+      ['overrides', { overrides: { watchpack: '2.9.3' } }],
+      ['an alias', { dependencies: { watch: 'npm:watchpack@2.9.3' } }],
+      ['a file address', { dependencies: { watchpack: URL } }]
+    ])('finds the version a package.json asks for in %s', (_, manifest) => {
+      const dir = projectWith(manifest)
+      expect(lane.projectRequest(FILE, ['ci'], dir)).toBe(join(dir, 'package.json'))
+    })
+
+    it('finds the version on the command line, and leaves to npm the one it chose for a range', () => {
+      const dir = projectWith({ dependencies: { watchpack: '^2.9.0' } })
+      for (const spec of ['watchpack@2.9.3', URL, `watchpack@${URL}`]) expect(lane.projectRequest(FILE, ['install', spec], dir)).toBe(`npm install ${spec}`)
+      expect(lane.projectRequest(FILE, ['install', 'watchpack'], dir)).toBeUndefined()
+    })
+
+    it.each([
+      ['a package', URL, 'watchpack', '2.9.3'],
+      ['a scoped package', `${REGISTRY}/@babel/core/-/core-7.30.1.tgz`, '@babel/core', '7.30.1'],
+      ['an encoded scope', `${REGISTRY}/%40babel%2fcore/-/core-7.30.1.tgz`, '@babel/core', '7.30.1'],
+      ['a pre-release', `${REGISTRY}/@scope/a-2-b/-/a-2-b-1.0.0-rc.1.tgz`, '@scope/a-2-b', '1.0.0-rc.1'],
+      ['a registry with a path', 'http://127.0.0.1:4873/repository/npm/@scope/name/-/name-1.0.0.tgz', '@scope/name', '1.0.0'],
+      ['a registry with a path, no scope', 'http://127.0.0.1:4873/repository/npm/watchpack/-/watchpack-2.9.3.tgz', 'watchpack', '2.9.3']
+    ])('reads the version of %s in the address npm reports', (_, address, name, range) => {
+      expect(lane.missingVersion(notFound(address))).toEqual({ name, range, unserved: true })
+      expect(lane.missingVersion(`npm \x1b[31merror\x1b[39m \x1b[94m404\x1b[39m Not Found - GET ${address} - Not found`)).toEqual({ name, range, unserved: true })
+    })
+
+    it.each([`${REGISTRY}/nope`, `${REGISTRY}/@scope%2fnope`, 'http://127.0.0.1:4873/repository/npm/nope', 'https://codeload.github.com/o/r/tar.gz/v1.0.0'])(
+      'reads no version in the E404 of %s',
+      (address) => {
+        expect(lane.missingVersion(notFound(address))).toBeUndefined()
+      }
+    )
+  })
 })
 
 describe('lifecycle npm lane against a local registry', () => {
   const PACKAGE = 'sf-lane-fixture'
   /** Listed as published while the PACKAGE version it needs is not there yet (#1644). */
   const DEPENDENT = 'sf-lane-dependent'
+  const FILE = `/${PACKAGE}/-/${PACKAGE}-1.1.0.tgz`
   let root: string
   let server: Server
   let registry: string
   let resetsLeft = 0
   let resets = 0
   let unpublishedReads = 0
+  /** How many more requests for the file of PACKAGE 1.1.0 are refused, though the version is listed (#1675). */
+  let unservedReads = 0
+  let requests: string[] = []
+
+  beforeEach(() => {
+    resetsLeft = 0
+    unpublishedReads = 0
+    unservedReads = 0
+    requests = []
+  })
 
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), 'sf-npm-lane-registry-'))
@@ -354,6 +455,7 @@ describe('lifecycle npm lane against a local registry', () => {
         request.socket.destroy()
         return
       }
+      requests.push(request.url!)
       if (request.url === `/${PACKAGE}` || request.url === `/${DEPENDENT}`) {
         response.setHeader('content-type', 'application/json')
         // As registry.npmjs.org answers: npm then reuses the list for five minutes without asking again
@@ -363,13 +465,15 @@ describe('lifecycle npm lane against a local registry', () => {
         response.end(JSON.stringify({ name: versions[0].name, 'dist-tags': { latest: '1.0.0' }, versions: Object.fromEntries(versions.map((entry) => [entry.version, entry])) }))
         return
       }
-      if (request.url?.endsWith('.tgz')) {
+      if (request.url?.endsWith('.tgz') && !(request.url === FILE && unservedReads-- > 0)) {
         response.setHeader('content-type', 'application/octet-stream')
         response.end(bytes)
         return
       }
       response.statusCode = 404
-      response.end('{}')
+      // A 404 that may be cached: npm must still ask for the file again
+      response.setHeader('cache-control', 'public, max-age=300')
+      response.end(JSON.stringify({ error: 'Not found' }))
     })
     await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening))
     registry = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -380,10 +484,10 @@ describe('lifecycle npm lane against a local registry', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  const project = (name: string): string => {
+  const project = (name: string, dependencies: Record<string, string> = {}): string => {
     const dir = join(root, name)
     mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0', private: true }))
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0', private: true, dependencies }))
     writeFileSync(join(dir, '.npmrc-empty'), '')
     return dir
   }
@@ -443,4 +547,71 @@ describe('lifecycle npm lane against a local registry', () => {
     },
     SPAWN_HEAVY_TIMEOUT_MS
   )
+
+  // #1675 — the version is listed, its file is not served yet
+  describe('whose file of a listed version is not served yet', () => {
+    const REFUSED = `was refused the file of ${PACKAGE}@1.1.0`
+    const publishEnv = (dir: string, attempts: number) => installEnv(dir, { SF_LANE_NPM_PUBLISH_ATTEMPTS: String(attempts), SF_LANE_NPM_PUBLISH_PAUSE_MS: '10' })
+    const fileReads = () => requests.filter((url) => url === FILE).length
+    const installed = (dir: string) => existsSync(join(dir, 'node_modules', PACKAGE, 'package.json'))
+
+    it.each([
+      ['a dependency needs', { [DEPENDENT]: '1.0.0' }],
+      ['npm chose for a range of the project', { [PACKAGE]: '^1.1.0' }]
+    ])('installs a version %s once its file is served', async (title, dependencies) => {
+      const dir = project(`serving-${title.split(' ')[0]}`, dependencies)
+      unservedReads = 1
+      const outcome = await runLane(['install'], publishEnv(dir, 2), dir)
+      expect({ status: outcome.status, stderr: outcome.stderr }).toEqual({ status: 0, stderr: expect.stringContaining(REFUSED) })
+      expect(fileReads()).toBe(2)
+      expect(installed(dir)).toBe(true)
+    })
+
+    // The command of the failed run: `sf update` refreshes the lock, then runs `npm ci`
+    it('installs from a lock that names the version once its file is served', async () => {
+      const dir = project('serving-lock', { [DEPENDENT]: '1.0.0' })
+      expect((await runLane(['install', '--package-lock-only'], publishEnv(dir, 1), dir)).status).toBe(0)
+      unservedReads = 1
+      const outcome = await runLane(['ci'], publishEnv(dir, 2), dir)
+      expect({ status: outcome.status, stderr: outcome.stderr }).toEqual({ status: 0, stderr: expect.stringContaining(REFUSED) })
+      expect(installed(dir)).toBe(true)
+    })
+
+    it('reports an environment failure when the file never comes', async () => {
+      const dir = project('never-served', { [DEPENDENT]: '1.0.0' })
+      unservedReads = Infinity
+      const outcome = await runLane(['install'], publishEnv(dir, 3), dir)
+      expect(outcome.status).toBe(1)
+      expect(fileReads()).toBe(3)
+      const verdict = outcome.stderr.trimEnd().split('\n').at(-1)!
+      expect(verdict).toContain(REFUSED)
+      expect(isNpmEnvironmentFailure(verdict)).toBe(true)
+    })
+
+    it.each([
+      [3, 0],
+      [2, 1]
+    ])('waits for the version, then for its file, within one budget: %i attempts end with status %i', async (attempts, status) => {
+      const dir = project(`both-${attempts}`, { [DEPENDENT]: '1.0.0' })
+      unpublishedReads = 1
+      unservedReads = 1
+      const outcome = await runLane(['install'], publishEnv(dir, attempts), dir)
+      expect({ status: outcome.status, stderr: outcome.stderr }).toEqual({ status, stderr: expect.stringContaining(REFUSED) })
+      expect(outcome.stderr).toContain(`found no version matching ${PACKAGE}@^1.1.0`)
+      expect(isNpmEnvironmentFailure(outcome.stderr)).toBe(status !== 0)
+    })
+
+    it.each([
+      ['the version a package.json asks for', { [PACKAGE]: '1.1.0' }, FILE],
+      ['an unknown package', { 'sf-lane-unknown': '^1.0.0' }, '/sf-lane-unknown']
+    ])('fails at once, as a product failure, on %s', async (title, dependencies, url) => {
+      const dir = project(`product-${title.split(' ')[0]}`, dependencies)
+      unservedReads = Infinity
+      const outcome = await runLane(['install'], publishEnv(dir, 3), dir)
+      expect(outcome.status).toBe(1)
+      expect(outcome.stderr).toContain('npm error code E404')
+      expect(requests.filter((asked) => asked === url)).toHaveLength(1)
+      expect(isNpmEnvironmentFailure(outcome.stderr)).toBe(false)
+    })
+  })
 })
