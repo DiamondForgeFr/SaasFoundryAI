@@ -226,7 +226,8 @@ To force the dev-log behaviour even with the module installed and no catcher (e.
 MAILERSEND_API_KEY="ms_test_fake_key_12345abcdef67890ghijklmnopqrstuvwxyz"
 ```
 
-MailerSend will reject the key, the `sendEmail()` call will throw, and your logs will show the failure — you will still see the rendered HTML in the debug log.
+MailerSend will reject the key, the `sendEmail()` call will throw, and your logs will show the status and the reason. They never hold the content of the email: in development, take the token from the
+debug log of the API.
 
 ## MailerSend account setup
 
@@ -242,13 +243,14 @@ MailerSend will reject the key, the `sendEmail()` call will throw, and your logs
 
 **Check** the API server logs for `MailerSendService` entries:
 
-- `MailerSend error: ...` → inspect the error body. The two common causes are an unverified sender domain and a rate-limited API key.
+- `Failed to send email to ...: MailerSend answered 422: ...` → the line gives the status, the message of MailerSend and the request id when there is one. The two common causes are an unverified
+  sender domain and a rate-limited API key. The API key, the content of the email and the query string of its links are never written to the logs.
 - No log line at all → the module may not be installed. Grep for `MailerSendService` in `email.module.ts`. If it is absent, run `sf update --add-modules email ...`.
 - `Message ID: ...` was logged but the mail is still missing → check the MailerSend dashboard "Activity" view. The recipient may have bounced or marked a previous send as spam.
 
 ### "Failed to send email: fetch failed"
 
-The MailerSend API is unreachable from your server. Check:
+The MailerSend API is unreachable from your server. The code that follows, such as `(ENOTFOUND)` or `(ECONNREFUSED)`, says why. Check:
 
 - Outbound HTTPS to `api.mailersend.com` is allowed (corporate proxies, VPC egress rules).
 - `MAILERSEND_API_KEY` is set (not `undefined` or a placeholder). The log on service init prints the first 5 chars of the key — if it shows `undefi`, the env var is missing.
