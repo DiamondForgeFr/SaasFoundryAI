@@ -406,6 +406,24 @@ class EntityServiceTest extends ServiceTestBase<EntityService> {
           await TestAssertions.assertThrows(() => this.service.updateEntityUsers(mockUser.id, mockEntity.id, ['2']), ForbiddenException)
         })
 
+        it('checks the added users against the account of the entity, and writes nothing when one is from outside it (#1657)', async () => {
+          // Arrange
+          this.accountAccessService.validateUserEntityAccess.mockResolvedValue({
+            entity: { id: mockEntity.id, accountId: mockAccount.id, parentEntityId: null, isActive: true },
+            userId: mockUser.id,
+            via: 'entity-admin'
+          })
+          this.accountAccessService.assertCanLinkUsers.mockRejectedValueOnce(new BadRequestException('USERS_NOT_IN_ACCOUNT: refused'))
+          const prismaServiceAny = this.prismaService as any // eslint-disable-line @typescript-eslint/no-explicit-any
+          prismaServiceAny.entity.findUnique.mockResolvedValue(mockEntityWithUsers)
+          prismaServiceAny.$transaction.mockClear()
+
+          // Act & Assert
+          await TestAssertions.assertThrows(() => this.service.updateEntityUsers(mockUser.id, mockEntity.id, ['1', 'outsider']), BadRequestException, 'USERS_NOT_IN_ACCOUNT: refused')
+          expect(this.accountAccessService.assertCanLinkUsers).toHaveBeenLastCalledWith(mockUser.id, mockEntityWithUsers.accountId, ['outsider'])
+          expect(prismaServiceAny.$transaction).not.toHaveBeenCalled()
+        })
+
         it('should throw BadRequestException if removing all users would leave account without active users', async () => {
           // Arrange
           this.accountAccessService.validateUserEntityAccess.mockResolvedValue({

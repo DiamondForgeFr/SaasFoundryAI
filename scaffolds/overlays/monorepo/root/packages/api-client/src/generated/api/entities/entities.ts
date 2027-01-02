@@ -146,7 +146,7 @@ export const useEntitiesControllerUpdateEntity = <TError = ErrorType<unknown>, T
   return useMutation(getEntitiesControllerUpdateEntityMutationOptions(options), queryClient)
 }
 /**
- * Update the users linked to an entity.
+ * Update the users linked to an entity. Only a platform admin adds a user who is not a member of the entity's account (400 USERS_NOT_IN_ACCOUNT).
  * @summary Update entity users
  */
 export const entitiesControllerUpdateEntityUsers = (id: string, updateEntityUsersDto: BodyType<UpdateEntityUsersDto>, signal?: AbortSignal) => {
@@ -180,7 +180,7 @@ export type EntitiesControllerUpdateEntityUsersMutationError = ErrorType<void>
 export type EntitiesControllerUpdateEntityUsersMutationVariables = { id: string; data: BodyType<UpdateEntityUsersDto> }
 
 /**
- * Update the users linked to an entity.
+ * Update the users linked to an entity. Only a platform admin adds a user who is not a member of the entity's account (400 USERS_NOT_IN_ACCOUNT).
  * @summary Update entity users
  */
 export const useEntitiesControllerUpdateEntityUsers = <TError = ErrorType<void>, TContext = unknown>(

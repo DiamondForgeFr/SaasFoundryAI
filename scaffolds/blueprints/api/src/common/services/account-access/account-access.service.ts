@@ -1,7 +1,7 @@
 /**
  * Resources
  */
-import { ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common'
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common'
 import { Prisma } from '@/generated/prisma/client'
 
 /**
@@ -64,6 +64,10 @@ export interface ScopedGrants {
  * markers seeded on the `entity-admin` role.
  */
 const ENTITY_ADMIN_MARKER_PERMISSIONS = ['USER_ENTITIES_INVITATION', 'ENTITY_USER_MANAGEMENT'] as const
+
+/** Code prefixes of the account-boundary refusals (#1657): a client reads the prefix, never the sentence. */
+export const USERS_NOT_IN_ACCOUNT = 'USERS_NOT_IN_ACCOUNT'
+export const USER_IN_OTHER_ACCOUNTS = 'USER_IN_OTHER_ACCOUNTS'
 
 /**
  * Declaration
@@ -203,6 +207,55 @@ export class AccountAccessService {
       }
     })
     return Boolean(found)
+  }
+
+  /**
+   * Account boundary of the bulk link routes (#1657): only platform reach may link a user from outside
+   * the account. Any other actor may add members of the account only, a member being linked to it or to
+   * one of its entities. Call it with the ids being ADDED, before any write: one outsider refuses the
+   * whole request.
+   *
+   * An id of another account and an id that does not exist get the same 400, and the message names no
+   * id: the answer never tells whether a user exists.
+   */
+  async assertCanLinkUsers(actorUserId: string, accountId: string, addedUserIds: string[]): Promise<void> {
+    const uniqueIds = [...new Set(addedUserIds)]
+    if (uniqueIds.length === 0) return
+    if (await this.isPlatformAdmin(actorUserId)) return
+
+    const members = await this.prisma.user.count({
+      where: { id: { in: uniqueIds }, OR: [{ accountsLinked: { some: { accountId } } }, { entitiesLinked: { some: { entity: { accountId } } } }] }
+    })
+    if (members === uniqueIds.length) return
+
+    this.logger.warn(`User ${actorUserId} tried to link users from outside account ${accountId}`, 'assertCanLinkUsers')
+    throw new BadRequestException(`${USERS_NOT_IN_ACCOUNT}: one or more users are not members of this account`)
+  }
+
+  /**
+   * Account boundary of `User.isActive` (#1657): the flag is global, so changing it reaches every account
+   * of the user. Only platform reach may change it for a user who also belongs to another account: linked
+   * to it or to one of its entities, or holding a role in either.
+   */
+  async assertCanChangeUserStatus(actorUserId: string, accountId: string, targetUserId: string): Promise<void> {
+    if (await this.isPlatformAdmin(actorUserId)) return
+
+    const elsewhere = { accountId: { not: accountId } }
+    const belongsElsewhere = await this.prisma.user.count({
+      where: {
+        id: targetUserId,
+        OR: [
+          { accountsLinked: { some: elsewhere } },
+          { entitiesLinked: { some: { entity: elsewhere } } },
+          // A PLATFORM assignment has neither an account nor an entity: it matches none of these.
+          { roleAssignments: { some: { OR: [elsewhere, { entity: elsewhere }] } } }
+        ]
+      }
+    })
+    if (belongsElsewhere === 0) return
+
+    this.logger.warn(`User ${actorUserId} tried to change the status of user ${targetUserId}, who also belongs to another account than ${accountId}`, 'assertCanChangeUserStatus')
+    throw new ForbiddenException(`${USER_IN_OTHER_ACCOUNTS}: this user also belongs to another account, only a platform administrator can change their status`)
   }
 
   /**

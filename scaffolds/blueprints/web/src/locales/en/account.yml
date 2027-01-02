@@ -103,6 +103,7 @@ users:
   tk_edit-cta_: Edit
   tk_last-platform-admin_: Cannot deactivate the last active platform administrator. Promote another user first.
   tk_last-account-admin_: Cannot deactivate the last active administrator of this account. Deactivate the whole account instead.
+  tk_user-in-other-accounts_: This user also belongs to another account. Only a platform administrator can change their status.
   kpi:
     tk_total_: Total
     tk_account-linked_: Account-linked

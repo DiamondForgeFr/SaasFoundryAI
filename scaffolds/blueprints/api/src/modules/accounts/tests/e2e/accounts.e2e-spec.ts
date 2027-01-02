@@ -287,6 +287,10 @@ describe('Accounts Module (e2e)', () => {
 
     describe('Account Users Management', () => {
       it('should update account users when authenticated', async () => {
+        // The second user is already a member of the account, through one of its entities: an account
+        // admin adds members of the account only (#1657).
+        await prismaService.userEntityLink.create({ data: { userId: testUser2.id, entityId } })
+
         // Add second user to account
         const response = await agent
           .patch(`/api/accounts/${accountId}/users`)
@@ -322,6 +326,8 @@ describe('Accounts Module (e2e)', () => {
         const updatedUserIds = updatedAccount?.usersLinked.map((link) => link.userId) || []
         expect(updatedUserIds).toContain(testUser.id)
         expect(updatedUserIds).toContain(testUser2.id)
+
+        await prismaService.userEntityLink.deleteMany({ where: { userId: testUser2.id, entityId } })
       })
 
       it('should reject updating account users without authentication', async () => {
@@ -865,6 +871,118 @@ describe('Accounts Module (e2e)', () => {
 
       it('still administers its own account', async () => {
         await otherAccountAdminAgent.get(`/api/accounts/${otherAccountAdmin.accountId}/users`).expect(200)
+      })
+    })
+
+    /**
+     * Account boundary (#1657): an account admin links members of its account only, and does not switch
+     * a user who also belongs to another account. Platform reach does both.
+     */
+    describe('an account admin stays inside its account', () => {
+      /** A well-formed id (the DTO wants a CUID) that no user has. */
+      const UNKNOWN_USER_ID = 'cjld2cjxh0000qzrmn831i7rn'
+      let strangerEntityId: string
+      let accountUserRoleId: number
+
+      const linkedUserIds = async () => (await prismaService.userAccountLink.findMany({ where: { accountId }, orderBy: { userId: 'asc' } })).map((link) => link.userId)
+      const setUsers = (actor: ReturnType<typeof request.agent>, userIds: string[]) => actor.patch(`/api/accounts/${accountId}/users`).send({ userIds })
+      const setStatus = (actor: ReturnType<typeof request.agent>, userId: string, isActive: boolean) => actor.patch(`/api/accounts/${accountId}/users/${userId}`).send({ isActive })
+      const isActive = async (userId: string) => (await prismaService.user.findUniqueOrThrow({ where: { id: userId } })).isActive
+
+      beforeAll(async () => {
+        strangerEntityId = (await prismaService.entity.create({ data: { accountId: strangerAdmin.accountId, isActive: true } })).id
+        accountUserRoleId = (await prismaService.role.findFirstOrThrow({ where: { name: 'account-user', accountId: null } })).id
+      })
+
+      afterAll(async () => {
+        await prismaService.entity.deleteMany({ where: { id: strangerEntityId } })
+      })
+
+      it('the bulk route refuses an outside user like an unknown id, and writes nothing, removals included', async () => {
+        const before = await linkedUserIds()
+        expect(before.length).toBeGreaterThan(1)
+
+        // Each list also drops every other member: a refused request must not remove them either.
+        const outside = await setUsers(agent, [testUser.id, strangerAdmin.id]).expect(400)
+        const unknown = await setUsers(agent, [testUser.id, UNKNOWN_USER_ID]).expect(400)
+
+        expect(outside.body.message).toMatch(/^USERS_NOT_IN_ACCOUNT: /)
+        expect(unknown.body).toEqual(outside.body)
+        expect(JSON.stringify(outside.body)).not.toContain(strangerAdmin.email)
+        expect(JSON.stringify(outside.body)).not.toContain(strangerAdmin.id)
+        expect(await linkedUserIds()).toEqual(before)
+      })
+
+      it('the account admin adds a member known through an entity, then removes it', async () => {
+        const before = await linkedUserIds()
+
+        await setUsers(agent, [...before, entityAdminUser.id]).expect(200)
+        expect(await linkedUserIds()).toEqual([...before, entityAdminUser.id].sort())
+
+        await setUsers(agent, before).expect(200)
+        expect(await linkedUserIds()).toEqual(before)
+      })
+
+      it('a platform admin links an outside user', async () => {
+        const before = await linkedUserIds()
+
+        await setUsers(platformAdminAgent, [...before, strangerAdmin.id]).expect(200)
+        expect(await linkedUserIds()).toContain(strangerAdmin.id)
+
+        await setUsers(platformAdminAgent, before).expect(200)
+        expect(await linkedUserIds()).toEqual(before)
+      })
+
+      it('an entity admin does not reach the bulk route of the account', async () => {
+        const before = await linkedUserIds()
+
+        await setUsers(entityAdminAgent, [...before, strangerAdmin.id]).expect(403)
+
+        expect(await linkedUserIds()).toEqual(before)
+      })
+
+      it('the account admin still switches a user of this account only, both ways', async () => {
+        const { user } = await createProbeUser('boundary-member@saasfoundryai.test', { roleId: accountUserRoleId, accountId }, { accountId, entityId })
+
+        await setStatus(agent, user.id, false).expect(200)
+        expect(await isActive(user.id)).toBe(false)
+        await setStatus(agent, user.id, true).expect(200)
+        expect(await isActive(user.id)).toBe(true)
+      })
+
+      it.each([
+        ['linked to another account', 'account-link'],
+        ['linked to an entity of another account', 'entity-link'],
+        ['holding an account role in another account', 'account-role'],
+        ['holding an entity role in another account', 'entity-role']
+      ])('a user %s is switched by a platform admin only, both ways', async (_case, kind) => {
+        const { user } = await createProbeUser(`boundary-${kind}@saasfoundryai.test`, { roleId: accountUserRoleId, accountId }, { accountId })
+        if (kind === 'account-link') await prismaService.userAccountLink.create({ data: { userId: user.id, accountId: strangerAdmin.accountId } })
+        if (kind === 'entity-link') await prismaService.userEntityLink.create({ data: { userId: user.id, entityId: strangerEntityId } })
+        if (kind === 'account-role') await prismaService.userRoleAssignment.create({ data: { userId: user.id, roleId: accountUserRoleId, accountId: strangerAdmin.accountId } })
+        if (kind === 'entity-role') await prismaService.userRoleAssignment.create({ data: { userId: user.id, roleId: entityUserRoleId, entityId: strangerEntityId } })
+
+        for (const next of [false, true]) {
+          const refused = await setStatus(agent, user.id, next).expect(403)
+          expect(refused.body.message).toMatch(/^USER_IN_OTHER_ACCOUNTS: /)
+          expect(await isActive(user.id)).toBe(!next)
+
+          await setStatus(platformAdminAgent, user.id, next).expect(200)
+          expect(await isActive(user.id)).toBe(next)
+        }
+
+        // The status sent back unchanged is a no-op, and the rest of the form still goes through.
+        await agent.patch(`/api/accounts/${accountId}/users/${user.id}`).send({ isActive: true, accountRoleIds: [] }).expect(200)
+      })
+
+      it('the refusal does not name the other account, even for its last admin, whom the platform cannot strand either', async () => {
+        const refused = await setStatus(agent, otherAccountAdmin.id, false).expect(403)
+        expect(refused.body.message).toMatch(/^USER_IN_OTHER_ACCOUNTS: /)
+        expect(JSON.stringify(refused.body)).not.toContain(otherAccountAdmin.accountId)
+
+        const stranded = await setStatus(platformAdminAgent, otherAccountAdmin.id, false).expect(400)
+        expect(stranded.body.message).toBe(`LAST_ACCOUNT_ADMIN:${otherAccountAdmin.accountId}`)
+        expect(await isActive(otherAccountAdmin.id)).toBe(true)
       })
     })
 

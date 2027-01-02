@@ -98,7 +98,10 @@ export class EntitiesController {
   @ScopeFrom('id', 'ENTITY')
   @UseGuards(PermissionsGuard)
   /** Start -- Documentation */
-  @ApiOperation({ summary: 'Update entity users', description: 'Update the users linked to an entity.' })
+  @ApiOperation({
+    summary: 'Update entity users',
+    description: "Update the users linked to an entity. Only a platform admin adds a user who is not a member of the entity's account (400 USERS_NOT_IN_ACCOUNT)."
+  })
   @ApiParam({ name: 'id', description: 'Entity ID' })
   @ApiResponse({ status: 200, description: 'The users have been successfully updated for the entity', type: UpdateEntityUsersResponseDto })
   @ApiResponse({ status: 400, description: 'Failed to update entity users' })

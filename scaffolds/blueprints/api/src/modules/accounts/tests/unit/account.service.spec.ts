@@ -608,6 +608,21 @@ class AccountServiceTest extends ServiceTestBase<AccountService> {
         )
       })
 
+      it('checks the added users only, and writes nothing when one is from outside the account (#1657)', async () => {
+        // Arrange
+        const prismaServiceAny = this.prismaService as any // eslint-disable-line @typescript-eslint/no-explicit-any
+        prismaServiceAny.account.findUnique.mockResolvedValue(mockAccountWithUsers)
+        prismaServiceAny.$transaction.mockClear()
+        prismaServiceAny.userAccountLink.findMany.mockClear()
+        this.accountAccessService.assertCanLinkUsers.mockRejectedValueOnce(new BadRequestException('USERS_NOT_IN_ACCOUNT: refused'))
+
+        // Act & Assert
+        await TestAssertions.assertThrows(() => this.service.updateAccountUsers(testUser.id, testAccount.id, [testUser.id, 'outsider']), BadRequestException, 'USERS_NOT_IN_ACCOUNT: refused')
+        expect(this.accountAccessService.assertCanLinkUsers).toHaveBeenLastCalledWith(testUser.id, testAccount.id, ['outsider'])
+        expect(prismaServiceAny.$transaction).not.toHaveBeenCalled()
+        expect(prismaServiceAny.userAccountLink.findMany).not.toHaveBeenCalled()
+      })
+
       it('should handle case where some users do not exist', async () => {
         // Arrange
         const prismaServiceAny = this.prismaService as any // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -1079,6 +1094,29 @@ class AccountServiceScopeTest extends AccountServiceTest {
         expect(this.accountAccessService.getPermissionChecker).not.toHaveBeenCalled()
         expect(checker.assert).not.toHaveBeenCalled()
         expect(tx.user.update).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['deactivate', true],
+        ['activate', false]
+      ])('does not %s a user who also belongs to another account: 403, nothing written, no last-admin answer (#1657)', async (_action, targetIsActive) => {
+        const { prisma } = given({ targetIsActive })
+        this.accountAccessService.assertCanChangeUserStatus.mockRejectedValueOnce(new ForbiddenException('USER_IN_OTHER_ACCOUNTS: refused'))
+
+        await TestAssertions.assertThrows(() => this.service.updateAccountUser(actorId, accountId, targetId, { isActive: !targetIsActive }), ForbiddenException, 'USER_IN_OTHER_ACCOUNTS: refused')
+
+        expect(this.accountAccessService.assertCanChangeUserStatus).toHaveBeenLastCalledWith(actorId, accountId, targetId)
+        expect(prisma.userRoleAssignment.findMany).not.toHaveBeenCalled()
+        expect(prisma.$transaction).not.toHaveBeenCalled()
+      })
+
+      it('does not ask for the account boundary when isActive does not change (#1657)', async () => {
+        given({ targetIsActive: true, accountRoles: [10], roles: [{ id: 11, scope: 'ACCOUNT', accountId: null }] })
+        this.accountAccessService.assertCanChangeUserStatus.mockClear()
+
+        await this.service.updateAccountUser(actorId, accountId, targetId, { isActive: true, accountRoleIds: [11] })
+
+        expect(this.accountAccessService.assertCanChangeUserStatus).not.toHaveBeenCalled()
       })
 
       it('requires USER_ROLE_ALLOCATION at ACCOUNT scope to change accountRoleIds, and writes nothing when refused', async () => {

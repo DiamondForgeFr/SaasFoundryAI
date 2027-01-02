@@ -526,6 +526,64 @@ describe('Entities Module (e2e)', () => {
         .expect(200)
     })
 
+    /**
+     * Account boundary (#1657): an account or entity admin links members of the entity's account only.
+     * Platform reach links anyone.
+     */
+    describe('linking users to an entity stays inside its account', () => {
+      /** A well-formed id (the DTO wants a CUID) that no user has. */
+      const UNKNOWN_USER_ID = 'cjld2cjxh0000qzrmn831i7rn'
+      let outsider: TestUser
+      let platformAdminAgent: ReturnType<typeof request.agent>
+
+      const linkedUserIds = async () => (await prismaService.userEntityLink.findMany({ where: { entityId: createdEntityId }, orderBy: { userId: 'asc' } })).map((link) => link.userId)
+      const setUsers = (actor: ReturnType<typeof request.agent>, userIds: string[]) => actor.patch(`/api/entities/${createdEntityId}/users`).send({ userIds })
+      /** The admin of the account, then the entity-admin of the entity (read when the case runs). */
+      const actors: [string, () => ReturnType<typeof request.agent>][] = [
+        ['the account admin', () => agent],
+        ['an entity admin', () => dualAdminAgent]
+      ]
+
+      beforeAll(async () => {
+        outsider = await setupTestUser(prismaService, { email: 'boundary-entity-outsider@billmate.test', password, firstname: 'Out', lastname: 'Sider', roles: ['account-admin'] })
+        probeEmails.push(outsider.email)
+        const platformAdmin = await setupTestUser(prismaService, { email: 'boundary-entity-platform@billmate.test', password, firstname: 'Platform', lastname: 'Admin', roles: ['platform-admin'] })
+        probeEmails.push(platformAdmin.email)
+        platformAdminAgent = request.agent(app.getHttpServer())
+        if (!(await loginTestUser(platformAdminAgent, platformAdmin.email, password))) throw new Error('Failed to login the platform admin')
+      })
+
+      it.each(actors)('%s is refused an outside user like an unknown id, and nothing is written', async (_name, actor) => {
+        await setUsers(agent, [dualAdmin.id, testUser.id]).expect(200)
+        const before = await linkedUserIds()
+
+        // Each list also drops a current user: a refused request must not remove it either.
+        const outside = await setUsers(actor(), [dualAdmin.id, outsider.id]).expect(400)
+        const unknown = await setUsers(actor(), [dualAdmin.id, UNKNOWN_USER_ID]).expect(400)
+
+        expect(outside.body.message).toMatch(/^USERS_NOT_IN_ACCOUNT: /)
+        expect(unknown.body).toEqual(outside.body)
+        expect(JSON.stringify(outside.body)).not.toContain(outsider.email)
+        expect(await linkedUserIds()).toEqual(before)
+      })
+
+      it.each(actors)('%s removes a user, then adds them back as a member of the account', async (_name, actor) => {
+        await setUsers(actor(), [dualAdmin.id]).expect(200)
+        expect(await linkedUserIds()).toEqual([dualAdmin.id])
+
+        await setUsers(actor(), [dualAdmin.id, testUser.id]).expect(200)
+        expect(await linkedUserIds()).toEqual([dualAdmin.id, testUser.id].sort())
+      })
+
+      it('a platform admin links an outside user', async () => {
+        await setUsers(platformAdminAgent, [dualAdmin.id, testUser.id, outsider.id]).expect(200)
+        expect(await linkedUserIds()).toContain(outsider.id)
+
+        await setUsers(platformAdminAgent, [dualAdmin.id, testUser.id]).expect(200)
+        expect(await linkedUserIds()).not.toContain(outsider.id)
+      })
+    })
+
     it('the account admin updates an entity of its account (200) but not one of another account (403)', async () => {
       await agent.patch(`/api/entities/${createdEntityId}`).send({ isActive: true }).expect(200)
       await agent.patch(`/api/entities/${foreignEntityId}`).send({ isActive: false }).expect(403)

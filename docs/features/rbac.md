@@ -87,6 +87,22 @@ the permission in the scope of each target. An entity administrator therefore re
 subtree, and manages the custom roles of `ENTITY` scope that are used only inside that subtree (see below). It changes nothing else at the account level: no account role, no user status, no account
 setting.
 
+### Members of another account
+
+An account is a boundary. Two refusals keep an account or entity administrator inside theirs; a platform administrator (a platform role that opens the accounts section) passes both.
+
+| Action                                                                                  | Account or entity administrator                                                                                                      | Platform administrator  |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
+| Add a user with `PATCH /accounts/:id/users` or `PATCH /entities/:id/users`              | Only a member of the account, linked to it or to one of its entities. Otherwise `400 USERS_NOT_IN_ACCOUNT`, and nothing is written.  | Any existing user       |
+| Change `isActive` with `PATCH /accounts/:id/users/:userId` (account administrator only) | Only for a user who belongs to no other account, by a link or by a role. Otherwise `403 USER_IN_OTHER_ACCOUNTS`, nothing is written. | Any user of the account |
+
+The whole request is refused when one added id is not a member, removals included, and the answer is the same for a user of another account and for an id that does not exist: it names nobody. A person
+who has no active account yet joins through an invitation; one who is already active in another account is added by a platform administrator, since an invitation to an active address is refused (see
+"Inviting an address that already has an active account" below). Removing members and adding existing ones is unchanged.
+
+The active flag belongs to the user, not to the account: turning it off signs the person out of every account, which is why one account cannot decide it for another. Sending the current value back
+changes nothing and is not refused. The web app shows the reason in the user list and in the user edit dialog.
+
 ### Who may change a role
 
 The role routes (`POST /accounts/:id/roles`, `POST /accounts/platform/roles`, `PATCH` and `DELETE /accounts/roles/:roleId`, `PATCH /accounts/roles/:roleId/status`) carry a role id, so the service
@@ -200,6 +216,22 @@ In 1.2.0 inviting an address that already belonged to an active user answered `2
 `409 USER_ALREADY_ACTIVE` (see "Inviting an address that already has an active account" below). The fix lives in `invitation.service.ts` and `invitation.controller.ts`, the two invite dialogs, the
 `useInviteUserCreate` hook, the new `utils/invitation-refusal.ts` and the `account` locales, merged by `sf update` like the fixes above; no module migration is needed. A client that read the `201` of
 an active address now gets `409`.
+
+:::
+
+::: tip Updating a project generated with 1.6.0 or earlier
+
+Up to 1.6.0, an account or entity administrator who knew the id of a user of another account could add that user with the bulk routes, and an account administrator could then deactivate them
+everywhere. The rules of "Members of another account" above close both. Flows that change behaviour:
+
+- **Adding a user from outside the account** (`PATCH /accounts/:id/users`, `PATCH /entities/:id/users`): `400 USERS_NOT_IN_ACCOUNT` unless the caller is a platform administrator (`200` before). A
+  script or a screen of yours that relied on it must call the route as a platform administrator, or send an invitation when the person has no active account yet.
+- **Changing the status of a user who also belongs to another account** (`PATCH /accounts/:id/users/:userId` with `isActive`): `403 USER_IN_OTHER_ACCOUNTS` unless the caller is a platform
+  administrator (`200` before).
+
+The fix lives in `account-access.service.ts`, `account.service.ts` and `entity.service.ts`, their controllers' descriptions, the web page `account-users.tsx`, `edit-user-dialog.tsx`, the new
+`utils/user-status-refusal.ts` and the `account` locales (plus the test mock `service-mocks.ts`), merged by `sf update` like the fixes above; no module migration is needed. If you edited one of the
+three services, merge its `.saasfoundry.new` sidecar: until then, the route keeps the former behaviour. Users linked across accounts before the update stay linked.
 
 :::
 

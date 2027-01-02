@@ -850,7 +850,7 @@
         ]
       },
       "patch": {
-        "description": "Update the users linked to an account.",
+        "description": "Update the users linked to an account. Only a platform admin adds a user who is not a member of the account (400 USERS_NOT_IN_ACCOUNT).",
         "operationId": "AccountController_updateAccountUsers",
         "parameters": [
           {
@@ -1340,7 +1340,7 @@
     },
     "/api/accounts/{id}/users/{userId}": {
       "patch": {
-        "description": "Update a user attached to this account: their isActive flag and/or their scoped role assignments.",
+        "description": "Update a user attached to this account: their isActive flag and/or their scoped role assignments. Only a platform admin changes isActive for a user who also belongs to another account (403 USER_IN_OTHER_ACCOUNTS).",
         "operationId": "AccountController_updateAccountUser",
         "parameters": [
           {
@@ -1658,7 +1658,7 @@
     },
     "/api/entities/{id}/users": {
       "patch": {
-        "description": "Update the users linked to an entity.",
+        "description": "Update the users linked to an entity. Only a platform admin adds a user who is not a member of the entity's account (400 USERS_NOT_IN_ACCOUNT).",
         "operationId": "EntitiesController_updateEntityUsers",
         "parameters": [
           {
