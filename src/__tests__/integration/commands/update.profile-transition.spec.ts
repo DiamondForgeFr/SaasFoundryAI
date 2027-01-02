@@ -285,7 +285,7 @@ describe('updateCommand profile transition', () => {
 
     expect(JSON.parse(chunks.join('')).profileTransition).toMatchObject({ status: 'blocked', reasonCode: 'unsafe-harness-path' })
     expect(await readFile('.saasfoundry.json')).toEqual(before)
-    expect((await import('node:fs/promises')).readdir(outside)).resolves.toEqual([])
+    await expect((await import('node:fs/promises')).readdir(outside)).resolves.toEqual([])
     await rm(outside, { recursive: true, force: true })
   })
 
