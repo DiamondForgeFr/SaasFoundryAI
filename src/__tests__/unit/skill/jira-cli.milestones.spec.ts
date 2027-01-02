@@ -4,6 +4,7 @@ import path from 'path'
 import { workflowCliMilestoneSource } from '../../../lines/milestones'
 import { workflowCliOpenTicketSource } from '../../../lines/open-tickets'
 import { execFileSync } from '../../helpers/bounded-child'
+import { eachJqCall, once } from '../../helpers/jira-jq-sweep'
 import {
   buildSandbox,
   CLASSIC,
@@ -368,14 +369,18 @@ describe('list and open-tickets never exit 2, and print nothing when they fail',
     expect(run.stderr).not.toMatch(/unknown/i)
   })
 
-  it.each(['0', '5'])('jq that breaks at any of its calls, with exit %s', async (code) => {
-    for (const args of COMMANDS) {
-      const { jqCalls, stdout } = await jira(siteWith(), args)
-      for (let call = 1; call <= jqCalls; call++) {
-        const run = await jira(siteWith(), args, { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code })
-        expect([args, call, run.code, run.stdout]).toEqual(run.code === 0 ? [args, call, 0, stdout] : [args, call, 1, ''])
-      }
-    }
+  describe.each(['0', '5'])('jq that breaks at any of its calls, with exit %s', (code) => {
+    describe.each([9, 8, 21, 21].map((calls, index) => ({ args: COMMANDS[index], calls })))('$args', ({ args, calls }) => {
+      const whole = once(() => jira(siteWith(), args))
+      eachJqCall({
+        calls,
+        count: async () => (await whole()).jqCalls,
+        check: async (call) => {
+          const run = await jira(siteWith(), args, { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code })
+          expect([run.code, run.stdout]).toEqual(run.code === 0 ? [0, (await whole()).stdout] : [1, ''])
+        }
+      })
+    })
   })
 })
 
@@ -469,13 +474,15 @@ describe('milestone of', () => {
     }
   )
 
-  it.each(['0', '5'])('jq that breaks at any of its calls, with exit %s, is never "none"', async (code) => {
-    const { jqCalls } = await of([OPEN])
-    for (let call = 1; call <= jqCalls; call++) {
-      const run = await of([OPEN], { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code })
-      if (run.code === 0) expect(run.stdout).toBe('v1.6.0\n')
-      else expect(run.stdout).toBe('')
-    }
+  describe.each(['0', '5'])('jq that breaks at any of its calls, with exit %s, is never "none"', (code) => {
+    eachJqCall({
+      calls: 4,
+      count: async () => (await of([OPEN])).jqCalls,
+      check: async (call) => {
+        const run = await of([OPEN], { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code })
+        expect(run.stdout).toBe(run.code === 0 ? 'v1.6.0\n' : '')
+      }
+    })
   })
 
   it.each([[['of']], [['of', '12']], [['of', 'OTHER-1']], [['of', 'PROJ-12', 'x']]])('refuses %j before any call', async (args) => {

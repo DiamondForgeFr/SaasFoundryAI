@@ -4,6 +4,7 @@ import path from 'path'
 import { promisify } from 'util'
 
 import { execFileSync } from '../../helpers/bounded-child'
+import { eachJqCall } from '../../helpers/jira-jq-sweep'
 import {
   allowComments,
   allowCreations,
@@ -524,23 +525,25 @@ describe('every way a creation can end (AC-2, section 3.4)', () => {
   })
 
   // Whatever tool breaks, and wherever: never two tickets, and never a ticket nobody is told of
-  it.each([
+  describe.each([
     ['nothing', '0'],
     ['a failure', '5']
-  ])('jq gives %s at any of its calls: one write at most, and the ticket is named or said to be possible', async (_name, code) => {
-    const { jqCalls } = await create(siteWith(), ['create-subtask', 'PROJ-5', 'Sample'])
-    expect(jqCalls).toBeGreaterThan(10)
-    for (let call = 1; call <= jqCalls; call++) {
-      const site = siteWith()
+  ])('jq gives %s at any of its calls: one write at most, and the ticket is named or said to be possible', (_name, code) => {
+    eachJqCall({
+      calls: 21,
+      count: async () => (await create(siteWith(), ['create-subtask', 'PROJ-5', 'Sample'])).jqCalls,
+      check: async (call) => {
+        const site = siteWith()
 
-      const run = await create(site, ['create-subtask', 'PROJ-5', 'Sample'], { env: { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code } })
+        const run = await create(site, ['create-subtask', 'PROJ-5', 'Sample'], { env: { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code } })
 
-      const made = 'PROJ-13' in site.issues
-      expect([call, posts(run)]).toEqual([call, made ? 1 : 0])
-      expect([call, run.stdout.includes('PROJ-13') || /A ticket may exist/.test(run.stderr)]).toEqual([call, made])
-      if (run.code === 0) expect(site.issues['PROJ-13']).toMatchObject({ summary: 'Sample', type: TYPE.subtask, parent: 'PROJ-5', properties: { 'sf.workflow': { status: 'Backlog' } } })
-      else if (!made) expect([call, run.stderr]).not.toEqual([call, ''])
-    }
+        const made = 'PROJ-13' in site.issues
+        expect(posts(run)).toBe(made ? 1 : 0)
+        expect(run.stdout.includes('PROJ-13') || /A ticket may exist/.test(run.stderr)).toBe(made)
+        if (run.code === 0) expect(site.issues['PROJ-13']).toMatchObject({ summary: 'Sample', type: TYPE.subtask, parent: 'PROJ-5', properties: { 'sf.workflow': { status: 'Backlog' } } })
+        else if (!made) expect(run.stderr).not.toBe('')
+      }
+    })
   })
 
   // The last one is a reader that is gone: the signal it sends would end the script before the ticket is noted
@@ -834,22 +837,24 @@ describe('the tickets this clone created are read as they are', () => {
       expect([run.code, run.stdout]).toEqual([1, ''])
     })
 
-    it.each([
+    describe.each([
       ['nothing', '0'],
       ['a failure', '5']
-    ])('jq gives %s at any of its calls: the open child is listed, or the command fails', async (_name, code) => {
-      await noted(`20013 PROJ-13 ${now}\n${others(1)}`)
-      const { jqCalls } = await children(refusing(withNewChild()))
-      expect(jqCalls).toBeGreaterThan(8)
-      for (let call = 1; call <= jqCalls; call++) {
-        const run = await runOnSite(sandbox, refusing(withNewChild()), manifestOf('solo'), ['list-incomplete-children', 'PROJ-4'], {
-          ...CLASSIC,
-          BROKEN_JQ_CALL: String(call),
-          BROKEN_JQ_EXIT: code
-        })
+    ])('jq gives %s at any of its calls: the open child is listed, or the command fails', (_name, code) => {
+      beforeEach(() => noted(`20013 PROJ-13 ${now}\n${others(1)}`))
+      eachJqCall({
+        calls: 19,
+        count: async () => (await children(refusing(withNewChild()))).jqCalls,
+        check: async (call) => {
+          const run = await runOnSite(sandbox, refusing(withNewChild()), manifestOf('solo'), ['list-incomplete-children', 'PROJ-4'], {
+            ...CLASSIC,
+            BROKEN_JQ_CALL: String(call),
+            BROKEN_JQ_EXIT: code
+          })
 
-        expect([call, run.code === 0 ? open(run) : run.stdout]).toEqual([call, run.code === 0 ? ['PROJ-5', 'PROJ-13'] : ''])
-      }
+          expect(run.code === 0 ? open(run) : run.stdout).toEqual(run.code === 0 ? ['PROJ-5', 'PROJ-13'] : '')
+        }
+      })
     })
 
     it('only the 50 it refused are read alone', async () => {

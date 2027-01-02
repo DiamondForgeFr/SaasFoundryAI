@@ -4,6 +4,7 @@ import path from 'path'
 import { buildWorkflowLabels } from '../../../installers/harness-provisioning'
 
 import { execFileSync } from '../../helpers/bounded-child'
+import { eachJqCall, once } from '../../helpers/jira-jq-sweep'
 import { buildSandbox, CLASSIC, type Kind, type Manifest, manifestOf, removeSandbox, runOnSite, type Sandbox, SCOPED, type Site, type SiteIssue, siteOf } from '../../helpers/jira-site-stub'
 
 jest.setTimeout(180_000)
@@ -186,31 +187,36 @@ describe('every read of a ticket', () => {
   })
 
   /** Each call of jq in turn fails, or gives nothing with exit 0: what is printed must never pass for an answer. */
-  it.each(
+  const CALLS: Record<string, number> = { status: 7, 'get-labels': 4, 'get-complexity': 4, 'get-issue-type': 8, 'get-parent': 4, 'get-ticket': 4, 'status --json': 7 }
+  describe.each(
     [...COMMANDS, 'status --json'].flatMap((command) => [
       [command, '5'],
       [command, '0']
     ])
-  )('%s gives no answer when a jq gives nothing, with exit %s', async (command, code) => {
+  )('%s gives no answer when a jq gives nothing, with exit %s', (command, code) => {
     const [name, ...flags] = command.split(' ')
     const broken = (call: string) => run(siteWith(), [name, 'PROJ-12', ...flags], undefined, { ...CLASSIC, BROKEN_JQ_CALL: call, BROKEN_JQ_EXIT: code })
-    const whole = await broken('')
-    expect(whole.code).toBe(0)
-    const harmless: number[] = []
-    for (let call = 1; call <= whole.jqCalls; call += 1) {
-      const result = await broken(String(call))
-      if (result.code === 0) {
-        expect({ call, stdout: result.stdout }).toEqual({ call, stdout: whole.stdout })
-        harmless.push(call)
-        continue
+    const whole = once(() => broken(''))
+    eachJqCall({
+      calls: CALLS[command],
+      count: async () => {
+        expect((await whole()).code).toBe(0)
+        return (await whole()).jqCalls
+      },
+      check: async (call) => {
+        const result = await broken(String(call))
+        // The first call only checks that the manifest is JSON, by its exit code
+        expect(result.code === 0).toBe(code === '0' && call === 1)
+        if (result.code === 0) {
+          expect(result.stdout).toBe((await whole()).stdout)
+          return
+        }
+        if (flags.length === 0) expect(result.stdout).toBe('')
+        else expect(JSON.parse(result.stdout)).toMatchObject({ status: '', drift: 'unread', error: 'unreadable' })
+        expect(result.stderr).not.toBe('')
+        expect(result.stderr).not.toContain('has no parent')
       }
-      if (flags.length === 0) expect({ call, stdout: result.stdout }).toEqual({ call, stdout: '' })
-      else expect({ call, json: JSON.parse(result.stdout) as unknown }).toMatchObject({ call, json: { status: '', drift: 'unread', error: 'unreadable' } })
-      expect(result.stderr).not.toBe('')
-      expect(result.stderr).not.toContain('has no parent')
-    }
-    // The first call only checks that the manifest is JSON, by its exit code
-    expect(harmless).toEqual(code === '0' ? [1] : [])
+    })
   })
 })
 
