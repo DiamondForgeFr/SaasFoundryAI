@@ -7,15 +7,12 @@ import { Request, Response } from 'express'
 /**
  * Dependencies
  */
+import { redact, redactText } from '@common/filters/redact-sensitive'
 import { Logger } from '@common/services/logger/logger.service'
 
 /**
  * Declaration
  */
-interface SanitizedData {
-  [key: string]: unknown
-}
-
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
   constructor(private readonly logger: Logger) {}
@@ -27,17 +24,18 @@ export class GlobalExceptionFilter implements ExceptionFilter {
 
     const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR
 
-    // Hide sensitive data
-    const sanitizedBody = this.sanitizeRequestData(request.body)
     const requestId = Array.isArray(request.headers['x-request-id']) ? request.headers['x-request-id'][0] : request.headers['x-request-id']
-    const errorMessage = exception instanceof HttpException ? JSON.stringify(exception.getResponse()) : exception.message
+
+    // Redact everything written to the logs: the message and the stack can quote the URL (unknown route) or the body (malformed JSON)
+    const errorMessage = exception instanceof HttpException ? JSON.stringify(redact(exception.getResponse())) : redact(exception.message)
+    const stack = exception.stack && redactText(exception.stack)
 
     // Detailed log for debugging
-    this.logger.error(`Error occurred: ${errorMessage}`, exception.stack, 'GlobalExceptionFilter', requestId, status)
+    this.logger.error(`Error occurred: ${errorMessage}`, stack, 'GlobalExceptionFilter', requestId, status)
 
     // Separate log for request details
     this.logger.debug(
-      `Request details - Method: ${request.method}, Path: ${request.path}, Body: ${JSON.stringify(sanitizedBody)}, Query: ${JSON.stringify(request.query)}`,
+      `Request details - Method: ${request.method}, Path: ${request.path}, Body: ${JSON.stringify(redact(request.body))}, Query: ${JSON.stringify(redact(request.query))}`,
       'GlobalExceptionFilter',
       requestId
     )
@@ -48,18 +46,5 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       path: request.url,
       message: exception instanceof HttpException ? exception.getResponse()['message'] || exception.message : process.env.NODE_ENV === 'production' ? 'Internal server error' : exception.message
     })
-  }
-
-  private sanitizeRequestData(data: Record<string, unknown>): SanitizedData {
-    if (!data) return data
-
-    const sensitiveFields = ['password', 'token', 'secret', 'creditCard']
-    const sanitized = { ...data }
-
-    for (const field of sensitiveFields) {
-      if (field in sanitized) sanitized[field] = '***REDACTED***'
-    }
-
-    return sanitized
   }
 }
