@@ -22,9 +22,18 @@ const decodeName = (name: string): string => {
   }
 }
 
+// A JSON parse error quotes its input: `Unexpected token 'x', ..."<input>"... is not valid JSON`.
+// Two linear searches rather than one pattern: on a long string of quotes, a pattern backtracks for seconds.
+const redactQuotedInput = (text: string): string => {
+  const end = text.lastIndexOf(' is not valid JSON')
+  const start = end < 0 ? -1 : text.slice(0, end).search(/Unexpected token|"/)
+
+  return start < 0 ? text : `${text.slice(0, start)}${REDACTED}${text.slice(end)}`
+}
+
 // Free text (error message, stack, URL): the value of a sensitive query parameter, and the input a JSON parse error quotes.
 export const redactText = (text: string): string => {
-  const parts = text.replace(/(?:Unexpected token|(?:\.\.\.)?")[\s\S]*is not valid JSON/g, `${REDACTED} is not valid JSON`).split(/([?&#\s])/)
+  const parts = redactQuotedInput(text).split(/([?&#\s])/)
   let hiding = false
 
   // Odd indexes are the separators. A `?` belongs to the value being hidden, the other separators end it.
