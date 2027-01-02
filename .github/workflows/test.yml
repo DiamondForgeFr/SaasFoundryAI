@@ -214,11 +214,15 @@ jobs:
       - run: npm run docs:build
       - run: npm run test:docs-integrity
 
+  # The three jobs that run the tests also collect the coverage of what they run, each under its flag, and Codecov adds the flags of a commit up: a job for the
+  # coverage alone ran the whole suite a second time (#1655). On a rerun they name the tests that failed before and pass now: see scripts/rerun-report.mjs.
   unit:
     name: Unit Tests
     needs: classify
     if: needs.classify.outputs.core_tests == 'true'
     runs-on: ubuntu-latest
+    env:
+      COVERAGE: ${{ needs.classify.outputs.coverage == 'true' && '--coverage --coverageReporters=lcov --coverageReporters=text-summary' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -228,15 +232,55 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run test:unit
+      - run: npm run test:unit -- --json --outputFile="$RUNNER_TEMP/tests/unit.json" --coverageDirectory=coverage/unit $COVERAGE
       # The local CI runs the jq specs under a pinned jq, the one this runner ships (#1308): warn when the image moves on
       - run: npm run test:jq-compat -- --check-runner
+      - name: Read what failed in the earlier attempts
+        if: ${{ !cancelled() && github.run_attempt > 1 }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: failed-tests-unit-*
+          path: ${{ runner.temp }}/earlier
+      - name: Name the tests that failed before and pass now
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: node scripts/rerun-report.mjs "$RUNNER_TEMP/tests" "$RUNNER_TEMP/earlier" "$RUNNER_TEMP/failed/attempt-$GITHUB_RUN_ATTEMPT.json"
+      - name: Keep the names of the failed tests for a rerun
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-tests-unit-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/failed
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Keep the coverage report
+        if: needs.classify.outputs.coverage == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-unit
+          path: coverage/**/lcov.info
+          retention-days: 7
+          overwrite: true
+      - name: Upload coverage to Codecov
+        if: needs.classify.outputs.coverage == 'true'
+        uses: codecov/codecov-action@v5
+        with:
+          files: ./coverage/unit/lcov.info
+          flags: unit
+          disable_search: true
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
 
   integration:
     name: Integration Tests
     needs: classify
     if: needs.classify.outputs.core_tests == 'true'
     runs-on: ubuntu-latest
+    env:
+      COVERAGE: ${{ needs.classify.outputs.coverage == 'true' && '--coverage --coverageReporters=lcov --coverageReporters=text-summary' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -246,13 +290,56 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run test:integration
+      - run: npm run test:integration -- --json --outputFile="$RUNNER_TEMP/tests/integration.json" --coverageDirectory=coverage/integration $COVERAGE
+      # The smoke suite has no job of its own, and runs whatever the step above found
+      - if: ${{ !cancelled() }}
+        run: npm run test:smoke -- --json --outputFile="$RUNNER_TEMP/tests/smoke.json" --coverageDirectory=coverage/smoke $COVERAGE
+      - name: Read what failed in the earlier attempts
+        if: ${{ !cancelled() && github.run_attempt > 1 }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: failed-tests-integration-*
+          path: ${{ runner.temp }}/earlier
+      - name: Name the tests that failed before and pass now
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: node scripts/rerun-report.mjs "$RUNNER_TEMP/tests" "$RUNNER_TEMP/earlier" "$RUNNER_TEMP/failed/attempt-$GITHUB_RUN_ATTEMPT.json"
+      - name: Keep the names of the failed tests for a rerun
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-tests-integration-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/failed
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Keep the coverage report
+        if: needs.classify.outputs.coverage == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-integration
+          path: coverage/**/lcov.info
+          retention-days: 7
+          overwrite: true
+      - name: Upload coverage to Codecov
+        if: needs.classify.outputs.coverage == 'true'
+        uses: codecov/codecov-action@v5
+        with:
+          files: ./coverage/integration/lcov.info,./coverage/smoke/lcov.info
+          flags: integration
+          disable_search: true
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
 
   e2e:
     name: E2E Tests
     needs: classify
     if: needs.classify.outputs.core_tests == 'true'
     runs-on: ubuntu-latest
+    env:
+      COVERAGE: ${{ needs.classify.outputs.coverage == 'true' && '--coverage --coverageReporters=lcov --coverageReporters=text-summary' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -262,7 +349,45 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run test:e2e
+      - run: npm run test:e2e -- --json --outputFile="$RUNNER_TEMP/tests/e2e.json" --coverageDirectory=coverage/e2e $COVERAGE
+      - name: Read what failed in the earlier attempts
+        if: ${{ !cancelled() && github.run_attempt > 1 }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: failed-tests-e2e-*
+          path: ${{ runner.temp }}/earlier
+      - name: Name the tests that failed before and pass now
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: node scripts/rerun-report.mjs "$RUNNER_TEMP/tests" "$RUNNER_TEMP/earlier" "$RUNNER_TEMP/failed/attempt-$GITHUB_RUN_ATTEMPT.json"
+      - name: Keep the names of the failed tests for a rerun
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-tests-e2e-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/failed
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Keep the coverage report
+        if: needs.classify.outputs.coverage == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-e2e
+          path: coverage/**/lcov.info
+          retention-days: 7
+          overwrite: true
+      - name: Upload coverage to Codecov
+        if: needs.classify.outputs.coverage == 'true'
+        uses: codecov/codecov-action@v5
+        with:
+          files: ./coverage/e2e/lcov.info
+          flags: e2e
+          disable_search: true
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
 
   lint_build:
     name: Lint, build and package
@@ -281,28 +406,6 @@ jobs:
       - run: npm run build
       - run: npm run package:check
       - run: npm run lint
-
-  coverage:
-    name: Coverage
-    needs: classify
-    if: needs.classify.outputs.coverage == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npx jest --coverage --coverageReporters=lcov --coverageReporters=text-summary
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
-        with:
-          files: ./coverage/lcov.info
-          fail_ci_if_error: false
-          token: ${{ secrets.CODECOV_TOKEN }}
 
   lifecycle_prepare:
     name: Prepare lifecycle image
@@ -503,7 +606,7 @@ jobs:
 
   validation_result:
     name: CI / Validation result
-    needs: [classify, guards, docs, unit, integration, e2e, lint_build, coverage, lifecycle_prepare, lifecycle]
+    needs: [classify, guards, docs, unit, integration, e2e, lint_build, lifecycle_prepare, lifecycle]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -524,7 +627,6 @@ jobs:
           INTEGRATION_RESULT: ${{ needs.integration.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
           LINT_BUILD_RESULT: ${{ needs.lint_build.result }}
-          COVERAGE_RESULT: ${{ needs.coverage.result }}
           LIFECYCLE_PREPARE_RESULT: ${{ needs.lifecycle_prepare.result }}
           LIFECYCLE_RESULT: ${{ needs.lifecycle.result }}
           MODE: ${{ needs.classify.outputs.mode }}
@@ -562,7 +664,6 @@ jobs:
           expect_result integration "$EXPECT_CORE" "$INTEGRATION_RESULT"
           expect_result e2e "$EXPECT_CORE" "$E2E_RESULT"
           expect_result lint_build "$EXPECT_CORE" "$LINT_BUILD_RESULT"
-          expect_result coverage "$EXPECT_COVERAGE" "$COVERAGE_RESULT"
           expect_result lifecycle_prepare "$EXPECT_LIFECYCLE" "$LIFECYCLE_PREPARE_RESULT"
           expect_result lifecycle "$EXPECT_LIFECYCLE" "$LIFECYCLE_RESULT"
 
