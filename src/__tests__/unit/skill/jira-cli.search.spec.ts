@@ -14,6 +14,7 @@ import {
   type SiteIssue,
   siteOf
 } from '../../helpers/jira-site-stub'
+import { eachJqCall, once } from '../../helpers/jira-jq-sweep'
 
 jest.setTimeout(300_000)
 
@@ -419,23 +420,28 @@ const REOPENED = (): Site => {
 const sent: string[] = []
 
 /** Each call of jq in turn fails, or gives nothing with exit 0: what is printed must never pass for a shorter list. */
-it.each(
+describe.each(
   [
-    ['list-incomplete-children PROJ-4', 'mixed children', MIXED] as const,
-    ['list-incomplete-children PROJ-4', 'a sub-task just reopened', REOPENED] as const,
-    ['list', 'mixed tickets', MIXED] as const
-  ].flatMap(([command, name, site]) => ['5', '0'].map((code) => [command, name, code, site] as const))
-)('%s, on %s, gives no answer when a jq gives nothing, with exit %s', async (command, _name, code, site) => {
+    ['list-incomplete-children PROJ-4', 'mixed children', MIXED, 22] as const,
+    ['list-incomplete-children PROJ-4', 'a sub-task just reopened', REOPENED, 16] as const,
+    ['list', 'mixed tickets', MIXED, 15] as const
+  ].flatMap(([command, name, site, calls]) => ['5', '0'].map((code) => [command, name, code, site, calls] as const))
+)('%s, on %s, gives no answer when a jq gives nothing, with exit %s', (command, _name, code, site, calls) => {
   const broken = (call: string) => run(site(), command.split(' '), undefined, { ...CLASSIC, BROKEN_JQ_CALL: call, BROKEN_JQ_EXIT: code })
-  const whole = await broken('')
-  expect(whole).toMatchObject({ code: 0, stderr: '' })
-  expect(whole.stdout).toContain('PROJ-11')
-  for (let call = 1; call <= whole.jqCalls; call += 1) {
-    const result = await broken(String(call))
-    // The first call only checks that the manifest is JSON, by its exit code
-    if (code === '0' && call === 1) expect(result.stdout).toBe(whole.stdout)
-    else expect({ call, failed: result.code !== 0, stdout: result.stdout }).toEqual({ call, failed: true, stdout: '' })
-  }
-  // Ids that were lost are noticed here, and not left for Jira to refuse
-  expect(sent).not.toContain('id in ()')
+  const whole = once(() => broken(''))
+  eachJqCall({
+    calls,
+    count: async () => {
+      expect(await whole()).toMatchObject({ code: 0, stderr: '', stdout: expect.stringContaining('PROJ-11') })
+      return (await whole()).jqCalls
+    },
+    check: async (call) => {
+      const result = await broken(String(call))
+      // The first call only checks that the manifest is JSON, by its exit code
+      if (code === '0' && call === 1) expect(result.stdout).toBe((await whole()).stdout)
+      else expect({ failed: result.code !== 0, stdout: result.stdout }).toEqual({ failed: true, stdout: '' })
+      // Ids that were lost are noticed here, and not left for Jira to refuse
+      expect(sent).not.toContain('id in ()')
+    }
+  })
 })

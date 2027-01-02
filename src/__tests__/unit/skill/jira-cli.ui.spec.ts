@@ -19,6 +19,7 @@ import {
   siteOf,
   wordsOf
 } from '../../helpers/jira-site-stub'
+import { eachJqCall } from '../../helpers/jira-jq-sweep'
 
 jest.setTimeout(300_000)
 
@@ -440,27 +441,27 @@ describe.each([
   ['nothing', '0'],
   ['a failure', '5']
 ])('jq gives %s at any of its calls', (_name, code) => {
-  const sweep = async (args: string[], check: (run: Run, site: Site) => void, change: Partial<SiteIssue> = {}): Promise<void> => {
-    const { jqCalls } = await jira(siteWith(change), args)
-    expect(jqCalls).toBeGreaterThan(2)
-    for (let call = 1; call <= jqCalls; call++) {
-      const site = siteWith(change)
-      const run = await jira(site, args, { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code })
-      check(run, site)
-    }
-  }
+  const sweep = (calls: number, args: string[], check: (run: Run, site: Site) => void, change: Partial<SiteIssue> = {}): void =>
+    eachJqCall({
+      calls,
+      count: async () => (await jira(siteWith(change), args)).jqCalls,
+      check: async (call) => {
+        const site = siteWith(change)
+        check(await jira(site, args, { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code }), site)
+      }
+    })
 
-  it('get-ui-validation prints the record, or fails', () =>
-    sweep(['get-ui-validation', 'PROJ-12'], (run) => expect(run.stdout).toBe(run.code === 0 ? `${JSON.stringify(MOCKUP)}\n` : ''), { properties: { [PROPERTY]: MOCKUP } }))
+  describe('get-ui-validation prints the record, or fails', () =>
+    sweep(4, ['get-ui-validation', 'PROJ-12'], (run) => expect(run.stdout).toBe(run.code === 0 ? `${JSON.stringify(MOCKUP)}\n` : ''), { properties: { [PROPERTY]: MOCKUP } }))
 
-  it('record-ui-validation says it is recorded only when it is, and comments on nothing else', () =>
-    sweep(['record-ui-validation', 'PROJ-12', ...MOCKUP_ARGS], (run, site) => {
+  describe('record-ui-validation says it is recorded only when it is, and comments on nothing else', () =>
+    sweep(12, ['record-ui-validation', 'PROJ-12', ...MOCKUP_ARGS], (run, site) => {
       if (run.code === 0) expect(heldBy(site)).toEqual(MOCKUP)
       else expect([run.stdout, commentsOf(site)]).toEqual(['', []])
     }))
 
-  it('clear-ui says the marker is gone only when it is', () =>
-    sweep(['clear-ui', 'PROJ-12'], (run, site) => {
+  describe('clear-ui says the marker is gone only when it is', () =>
+    sweep(7, ['clear-ui', 'PROJ-12'], (run, site) => {
       if (run.code === 0) expect(labelsOf(site)).toEqual(['complexity:low'])
       else expect(run.stdout).toBe('')
     }))

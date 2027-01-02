@@ -19,6 +19,7 @@ import {
   type Site,
   siteOf
 } from '../../helpers/jira-site-stub'
+import { eachJqCall, once } from '../../helpers/jira-jq-sweep'
 
 jest.setTimeout(120_000)
 
@@ -420,15 +421,19 @@ describe('what Jira does not answer (exit 1)', () => {
   })
 
   // Whatever call of jq fails, with or without an exit code: the whole plan or none of it
-  it.each(['0', '5'])('never prints a plan in part when jq gives nothing (exit %s)', async (exit) => {
-    const whole = await provision()
-    expect(whole.jqCalls).toBeGreaterThan(15)
-    for (let call = 1; call <= whole.jqCalls; call++) {
-      const run = await provision(freshSite(), project(), ARGS, { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
-      expect([call, run.code === 0 ? run.stdout === whole.stdout : run.stdout === '']).toEqual([call, true])
-      // An address that could not be read is not another site
-      expect(run.stderr).not.toContain('not on the same Jira site')
-    }
+  describe.each(['0', '5'])('never prints a plan in part when jq gives nothing (exit %s)', (exit) => {
+    const whole = once(() => provision())
+    eachJqCall({
+      calls: 19,
+      count: async () => (await whole()).jqCalls,
+      check: async (call) => {
+        const { stdout } = await whole()
+        const run = await provision(freshSite(), project(), ARGS, { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
+        expect(run.stdout).toBe(run.code === 0 ? stdout : '')
+        // An address that could not be read is not another site
+        expect(run.stderr).not.toContain('not on the same Jira site')
+      }
+    })
   })
 
   it('names the scopes of the setup token, for a scoped one only', async () => {

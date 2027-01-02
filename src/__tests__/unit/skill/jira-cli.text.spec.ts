@@ -3,6 +3,7 @@ import path from 'path'
 
 import { execFileSync } from '../../helpers/bounded-child'
 import { stubDeclares } from '../../helpers/board-contract'
+import { eachJqCall, once } from '../../helpers/jira-jq-sweep'
 import records from '../../fixtures/adf/records.json'
 import { modeOf } from '../../../srs/story-resync'
 import {
@@ -290,20 +291,23 @@ describe('jira-cli.sh get-ticket', () => {
     expect(existsSync(path.join(sandbox.project, 'ran'))).toBe(false)
   })
 
-  it.each([
-    ['', '5'],
-    ['', '0'],
-    ['--json', '5'],
-    ['--json', '0']
-  ])('get-ticket %s gives no answer when a jq gives nothing, with exit %s', async (flag, exit) => {
-    const site = siteWith({ comments: numbered(60) })
+  describe.each([
+    ['', '5', 4],
+    ['', '0', 4],
+    ['--json', '5', 13],
+    ['--json', '0', 13]
+  ])('get-ticket %s gives no answer when a jq gives nothing, with exit %s', (flag, exit, calls) => {
+    const site = (): Site => siteWith({ comments: numbered(60) })
     const flags = flag === '' ? [] : [flag]
-    const whole = await get(site, flags)
-    for (let call = 1; call <= whole.jqCalls; call += 1) {
-      const result = await get(site, flags, { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
-      if (result.code === 0) expect({ call, stdout: result.stdout }).toEqual({ call, stdout: whole.stdout })
-      else expect({ call, stdout: result.stdout }).toEqual({ call, stdout: '' })
-    }
+    const whole = once(() => get(site(), flags))
+    eachJqCall({
+      calls,
+      count: async () => (await whole()).jqCalls,
+      check: async (call) => {
+        const result = await get(site(), flags, { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
+        expect(result.stdout).toBe(result.code === 0 ? (await whole()).stdout : '')
+      }
+    })
   })
 
   it('reads 100 comments of 30 KB in a bounded time', async () => {
@@ -606,19 +610,22 @@ describe('jira-cli.sh comment', () => {
     })
   })
 
-  it.each(['5', '0'])('never says more than it knows when a jq gives nothing, with exit %s', async (exit) => {
-    const whole = await post(open(), 'x')
-    for (let call = 1; call <= whole.jqCalls; call += 1) {
-      const site = open()
-      const result = await post(site, 'x', { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
-      if (result.code === 0) expect({ call, stdout: result.stdout, comments: commentsOf(site) }).toEqual({ call, stdout: DONE, comments: [said('x')] })
-      else {
-        expect({ call, stdout: result.stdout }).toEqual({ call, stdout: '' })
-        expect(result.stderr).not.toBe('')
-        // Without the words of a doubt, nothing is there
-        if (!result.stderr.includes('not known whether')) expect({ call, sent: commentsOf(site).length }).toEqual({ call, sent: 0 })
+  describe.each(['5', '0'])('never says more than it knows when a jq gives nothing, with exit %s', (exit) => {
+    eachJqCall({
+      calls: 7,
+      count: async () => (await post(open(), 'x')).jqCalls,
+      check: async (call) => {
+        const site = open()
+        const result = await post(site, 'x', { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
+        if (result.code === 0) expect({ stdout: result.stdout, comments: commentsOf(site) }).toEqual({ stdout: DONE, comments: [said('x')] })
+        else {
+          expect(result.stdout).toBe('')
+          expect(result.stderr).not.toBe('')
+          // Without the words of a doubt, nothing is there
+          if (!result.stderr.includes('not known whether')) expect(commentsOf(site)).toHaveLength(0)
+        }
       }
-    }
+    })
   })
 
   it('keeps the title of a report behind a byte order mark', async () => {
@@ -753,13 +760,15 @@ describe('jira-cli.sh normal-text', () => {
     expect(result.stderr).not.toContain('canary')
   })
 
-  it.each(['5', '0'])('gives no text when jq gives nothing, with exit %s', async (exit) => {
-    const whole = await normal('x')
-    expect(whole.jqCalls).toBeGreaterThan(0)
-    for (let call = 1; call <= whole.jqCalls; call += 1) {
-      const result = await normal('x', ['-'], { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
-      expect({ call, code: result.code, stdout: result.stdout }).toEqual({ call, code: 2, stdout: '' })
-    }
+  describe.each(['5', '0'])('gives no text when jq gives nothing, with exit %s', (exit) => {
+    eachJqCall({
+      calls: 1,
+      count: async () => (await normal('x')).jqCalls,
+      check: async (call) => {
+        const result = await normal('x', ['-'], { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
+        expect({ code: result.code, stdout: result.stdout }).toEqual({ code: 2, stdout: '' })
+      }
+    })
   })
 })
 

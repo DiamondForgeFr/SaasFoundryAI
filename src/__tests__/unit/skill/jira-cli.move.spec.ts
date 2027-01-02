@@ -22,6 +22,7 @@ import {
   siteOf,
   type SiteTransition
 } from '../../helpers/jira-site-stub'
+import { eachJqCall } from '../../helpers/jira-jq-sweep'
 import { WAITS } from '../../helpers/sync-waits'
 
 jest.setTimeout(300_000)
@@ -628,25 +629,28 @@ describe('jira-cli.sh update-status', () => {
   })
 
   /** Each call of jq in turn gives nothing: whatever is said must hold, and the same command then ends well. */
-  it.each(['5', '0'])('never says more than it knows when a jq gives nothing, with exit %s', async (exit) => {
-    const whole = await move(siteWith())
-    for (let call = 1; call <= whole.jqCalls; call += 1) {
-      const site = siteWith()
-      const result = await runOnSite(sandbox, site, manifestOf('solo'), ['update-status', 'PROJ-12', 'AI Testing'], {
-        ...CLASSIC,
-        SF_WORKFLOW_ROUTED: 'update-status',
-        BROKEN_JQ_CALL: String(call),
-        BROKEN_JQ_EXIT: exit
-      })
-      expect(result.requests.filter((request) => request === SEND).length).toBeLessThanOrEqual(1)
-      if (result.code === 0) expect({ call, ...ticketOf(site), stdout: result.stdout }).toEqual({ call, status: '10004', record: 'AI Testing', stdout: MOVED })
-      else {
-        expect({ call, stdout: result.stdout, record: ticketOf(site).record }).toEqual({ call, stdout: '', record: 'In Progress' })
-        expect(result.stderr).not.toBe('')
-        if (ticketOf(site).status === '10004') expect(result.stderr).toContain(AGAIN)
+  describe.each(['5', '0'])('never says more than it knows when a jq gives nothing, with exit %s', (exit) => {
+    eachJqCall({
+      calls: 13,
+      count: async () => (await move(siteWith())).jqCalls,
+      check: async (call) => {
+        const site = siteWith()
+        const result = await runOnSite(sandbox, site, manifestOf('solo'), ['update-status', 'PROJ-12', 'AI Testing'], {
+          ...CLASSIC,
+          SF_WORKFLOW_ROUTED: 'update-status',
+          BROKEN_JQ_CALL: String(call),
+          BROKEN_JQ_EXIT: exit
+        })
+        expect(result.requests.filter((request) => request === SEND).length).toBeLessThanOrEqual(1)
+        if (result.code === 0) expect({ ...ticketOf(site), stdout: result.stdout }).toEqual({ status: '10004', record: 'AI Testing', stdout: MOVED })
+        else {
+          expect({ stdout: result.stdout, record: ticketOf(site).record }).toEqual({ stdout: '', record: 'In Progress' })
+          expect(result.stderr).not.toBe('')
+          if (ticketOf(site).status === '10004') expect(result.stderr).toContain(AGAIN)
+        }
+        expect(await move(site)).toMatchObject({ code: 0, stdout: MOVED })
       }
-      expect(await move(site)).toMatchObject({ code: 0, stdout: MOVED })
-    }
+    })
   })
 
   describe('two moves at once', () => {
@@ -808,14 +812,17 @@ describe('jira-cli.sh set-complexity', () => {
     expect(await set(site)).toMatchObject({ code: 1, stdout: '', requests: [LABELS] })
   })
 
-  it.each(['5', '0'])('never says that it is done when a jq gives nothing, with exit %s', async (exit) => {
-    const whole = await set(siteWith({ labels: ['complexity:low'] }))
-    for (let call = 1; call <= whole.jqCalls; call += 1) {
-      const site = siteWith({ labels: ['complexity:low'] })
-      const result = await set(site, 'medium', { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
-      if (result.code === 0) expect({ call, labels: labelsOf(site) }).toEqual({ call, labels: ['complexity:medium'] })
-      else expect({ call, stdout: result.stdout }).toEqual({ call, stdout: '' })
-    }
+  describe.each(['5', '0'])('never says that it is done when a jq gives nothing, with exit %s', (exit) => {
+    eachJqCall({
+      calls: 6,
+      count: async () => (await set(siteWith({ labels: ['complexity:low'] }))).jqCalls,
+      check: async (call) => {
+        const site = siteWith({ labels: ['complexity:low'] })
+        const result = await set(site, 'medium', { ...CLASSIC, BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: exit })
+        if (result.code === 0) expect(labelsOf(site)).toEqual(['complexity:medium'])
+        else expect(result.stdout).toBe('')
+      }
+    })
   })
 })
 

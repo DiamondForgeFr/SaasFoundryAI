@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import path from 'path'
 
 import { execFileSync } from '../../helpers/bounded-child'
+import { eachJqCall, once } from '../../helpers/jira-jq-sweep'
 import {
   allowCreations,
   allowReleases,
@@ -770,26 +771,34 @@ describe('a ticket created in a milestone', () => {
 
 describe('what holds for every write', () => {
   const HOSTILE = '"; $(touch hacked) `x` \\ v1.6.0 %s'
-  const WRITES: [string, () => Site, string[]][] = [
-    ['create', siteWith, ['create', 'v1.8.0', '--due', '2026-12-31', '--description', 'Text', '--version', 'page-1']],
-    ['assign', siteWith, ['assign', 'PROJ-12', 'v1.6.0']],
-    ['associate', siteWith, ['associate', 'v1.6.0', 'page-1']],
-    ['readiness', siteWith, ['readiness', 'v1.6.0', '--acknowledge', 'why']]
+  const WRITES: [string, number, string[]][] = [
+    ['create', 20, ['create', 'v1.8.0', '--due', '2026-12-31', '--description', 'Text', '--version', 'page-1']],
+    ['assign', 11, ['assign', 'PROJ-12', 'v1.6.0']],
+    ['associate', 12, ['associate', 'v1.6.0', 'page-1']],
+    ['readiness', 28, ['readiness', 'v1.6.0', '--acknowledge', 'why']]
   ]
 
-  it.each(WRITES)('%s: a call of jq that breaks never says that it is done when it is not', async (_name, site, args) => {
-    const whole = siteWith()
-    const { jqCalls, stdout } = await jira(whole, args)
+  describe.each(WRITES)('%s: a call of jq that breaks never says that it is done when it is not', (_name, calls, args) => {
     const state = ({ versions, issues, projectProperties }: Site): string => JSON.stringify([versions, issues, projectProperties]).replace(/\d\d:\d\d:\d\dZ/g, '')
-    for (const code of ['0', '5']) {
-      for (let call = 1; call <= jqCalls; call++) {
-        rmSync(NOTES(), { recursive: true, force: true })
-        const current = site()
-        const run = await jira(current, args, { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code })
-        if (run.code === 0) expect([call, run.stdout, state(current)]).toEqual([call, stdout, state(whole)])
-        else expect([call, run.stderr]).not.toEqual([call, ''])
-      }
-    }
+    const whole = once(async () => {
+      const site = siteWith()
+      const { jqCalls, stdout } = await jira(site, args)
+      return { jqCalls, stdout, state: state(site) }
+    })
+    describe.each(['0', '5'])('with exit %s', (code) => {
+      eachJqCall({
+        calls,
+        count: async () => (await whole()).jqCalls,
+        check: async (call) => {
+          const { stdout, state: wanted } = await whole()
+          rmSync(NOTES(), { recursive: true, force: true })
+          const current = siteWith()
+          const run = await jira(current, args, { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code })
+          if (run.code === 0) expect([run.stdout, state(current)]).toEqual([stdout, wanted])
+          else expect(run.stderr).not.toBe('')
+        }
+      })
+    })
   })
 
   it('a name, a page and a reason that a shell or jq would read are kept as they are, in no argument and in no suggested command', async () => {

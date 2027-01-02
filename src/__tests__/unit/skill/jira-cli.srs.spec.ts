@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, uti
 import path from 'path'
 
 import { execFileSync } from '../../helpers/bounded-child'
+import { eachJqCall } from '../../helpers/jira-jq-sweep'
 import {
   allowCreations,
   allowLinks,
@@ -375,21 +376,26 @@ describe('a ticket is never missed, or the command fails (AC-3)', () => {
     expect(run.stderr).toContain('OTHER-7 holds one of these FRs in another project than PROJ')
   })
 
-  it.each([
+  describe.each([
     ['nothing', '0'],
     ['a failure', '5']
-  ])('jq gives %s at any of its calls: the ticket is given, or the command fails', async (_name, code) => {
-    const site = siteWith({ 'PROJ-7': holding({ parent: 'PROJ-4' }) })
-    site.indexed['PROJ-7'] = null
-    mkdirSync(NOTES(), { recursive: true })
-    writeFileSync(path.join(NOTES(), 'jira-created'), `${issueId('PROJ-7')} PROJ-7 ${Math.floor(Date.now() / 1000)}\n`)
-    const { jqCalls } = await inspect(site)
-    expect(jqCalls).toBeGreaterThan(8)
-    for (let call = 1; call <= jqCalls; call++) {
-      const run = await jira(site, ['inspect-srs-tickets', 'PROJ-4', ...FR], { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code })
+  ])('jq gives %s at any of its calls: the ticket is given, or the command fails', (_name, code) => {
+    let site: Site
+    beforeEach(() => {
+      site = siteWith({ 'PROJ-7': holding({ parent: 'PROJ-4' }) })
+      site.indexed['PROJ-7'] = null
+      mkdirSync(NOTES(), { recursive: true })
+      writeFileSync(path.join(NOTES(), 'jira-created'), `${issueId('PROJ-7')} PROJ-7 ${Math.floor(Date.now() / 1000)}\n`)
+    })
+    eachJqCall({
+      calls: 29,
+      count: async () => (await inspect(site)).jqCalls,
+      check: async (call) => {
+        const run = await jira(site, ['inspect-srs-tickets', 'PROJ-4', ...FR], { BROKEN_JQ_CALL: String(call), BROKEN_JQ_EXIT: code })
 
-      expect([call, run.code === 0 ? numbers(run) : run.stdout]).toEqual([call, run.code === 0 ? ['PROJ-5', 'PROJ-7'] : ''])
-    }
+        expect(run.code === 0 ? numbers(run) : run.stdout).toEqual(run.code === 0 ? ['PROJ-5', 'PROJ-7'] : '')
+      }
+    })
   })
 })
 
