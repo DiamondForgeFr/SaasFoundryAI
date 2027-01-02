@@ -108,6 +108,24 @@ dépasse son délai : son `afterEach` revient au répertoire de départ alors qu
 donnez à la spec des chemins absolus ou un délai plus large. Un fichier que vous modifiez vous-même pendant l'exécution est signalé aussi : relancez la suite
 ([#1382](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1382)).
 
+### Une spec ne dépend pas de la machine
+
+Une spec qui échoue puis réussit sur le même commit cache un vrai défaut derrière une relance. Quatre règles évitent ses causes habituelles
+([#1655](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1655)) :
+
+- **Ports** : écoutez sur le port 0 et lisez le port donné par le système dans `server.address()`. `npm run check:spec-ports` refuse un numéro de port passé à `listen` ; il tourne à chaque commit et
+  sur GitHub, dans `npm run test:impact-contract`.
+- **Signaux et touches** : envoyez-les sur l'événement qu'ils doivent interrompre, jamais après un délai ni sur une ligne affichée avant cet événement. Quand la commande n'affiche rien à ce moment-là,
+  faites écrire un fichier par son double de test et attendez ce fichier : `file:<chemin>` dans `src/__tests__/helpers/pty-session.py`, `blockUntilFile` dans `src/__tests__/helpers/machine-time.ts`.
+- **Temps** : ne comparez pas une durée de l'horloge à une limite qui suppose une machine rapide. Vérifiez ce qui s'est passé (aucune attente demandée, le résultat n'est pas un dépassement) avec
+  `delaysOf`, ou mesurez le temps processeur avec `cpuMs`. Attendez la fin d'un processus avec `untilGone`, pas avec une pause fixe.
+- **Boucles** : un test par cas plutôt qu'un test qui lance un script des dizaines de fois sous une seule limite. `eachJqCall` le fait pour chaque appel de jq d'un script.
+
+N'augmentez pas une limite et ne relancez pas un test pour faire taire un échec : trouvez la cause. Sur GitHub, quand un test échoue puis réussit à la relance des jobs en échec de la même exécution,
+le résumé du job et un avertissement le nomment : ouvrez un ticket pour lui. Une nouvelle exécution du même commit n'est pas comparée à la précédente.
+
+Les jobs Unit, Integration et E2E de GitHub mesurent aussi la couverture de ce qu'ils lancent et l'envoient à Codecov, chacun sous son flag ; le job Integration lance la suite smoke.
+
 ## Commits conventionnels
 
 Chaque commit suit :

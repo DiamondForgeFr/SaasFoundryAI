@@ -111,6 +111,23 @@ ran from fails after its summary and names each file. The usual cause is a spec 
 started is still writing. Inspect the change with `git diff`, restore it with `git restore`, then give the spec absolute paths or a wider budget. A file you edit yourself during the run is reported
 too: rerun the suite ([#1382](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1382)).
 
+### A spec does not depend on the machine
+
+A spec that fails, then passes on the same commit, hides a real defect behind a rerun. Four rules avoid its usual causes ([#1655](https://github.com/DiamondForgeFr/SaasFoundryAI/issues/1655)):
+
+- **Ports**: listen on port 0 and read the port the system gave from `server.address()`. `npm run check:spec-ports` refuses a port number given to `listen`; it runs on every commit and on GitHub,
+  inside `npm run test:impact-contract`.
+- **Signals and keys**: send them on the event they have to interrupt, never after a delay, nor on a line displayed before that event. When the command shows nothing at that moment, have its test
+  double write a file and wait for that file: `file:<path>` in `src/__tests__/helpers/pty-session.py`, `blockUntilFile` in `src/__tests__/helpers/machine-time.ts`.
+- **Time**: do not compare a duration on the clock with a limit that assumes a fast machine. Check what happened (no wait was asked for, the result is not a timeout) with `delaysOf`, or measure the
+  processor time with `cpuMs`. Wait for the end of a process with `untilGone`, not with a fixed pause.
+- **Loops**: one test for each case, rather than one test that runs a script dozens of times under one limit. `eachJqCall` does it for each jq call of a script.
+
+Do not raise a limit or retry a test to silence a failure: find the cause. On GitHub, when a test fails, then passes when the failed jobs of the same run are rerun, the job summary and a warning name
+it: open a ticket for it. A new run of the same commit is not compared with the earlier one.
+
+The Unit, Integration and E2E jobs on GitHub also measure the coverage of what they run and send it to Codecov, each under its own flag; the Integration job runs the smoke suite.
+
 ## Conventional commits + commitlint
 
 Every commit message goes through `@commitlint/cli` with the rules in `commitlint.config.js`. The pattern is:
