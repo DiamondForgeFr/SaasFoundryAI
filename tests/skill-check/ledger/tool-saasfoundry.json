@@ -92,10 +92,10 @@
     },
     {
       "id": "update-discovery",
-      "summary": "sf update is additive; read the capabilities, dry-run first, confirm before the real run",
+      "summary": "sf update is additive; read the capabilities, dry-run before any question, confirm before the real run",
       "owner": "flows/update.md",
       "tier": "disclosed",
-      "tokens": ["plan-update.sh", "sf status --json --no-network", "Dry-run first", "conflictStrategy", "alreadyInstalled"],
+      "tokens": ["plan-update.sh", "sf status --json --no-network", "Dry-run first", "requiredForApply", "conflictStrategy", "alreadyInstalled"],
       "pointer": { "from": "SKILL.md", "match": "flows/update.md", "lead": "wants to add modules" },
       "source": "plan-update.spec.ts"
     },
@@ -118,11 +118,11 @@
     },
     {
       "id": "secrets-stay-out",
-      "summary": "Credentials never enter the intent, the command or a summary; they travel as environment variables",
+      "summary": "Credentials never enter the intent, the command or a summary; they travel as environment variables; a pasted one is repeated nowhere and replaced",
       "owner": "SKILL.md",
       "tier": "reference",
-      "tokens": ["SF_UPDATE_MAILERSEND_API_KEY", "SF_UPDATE_NOTION_API_TOKEN", "NOTION_API_TOKEN", "Secrets stay out of the intent"],
-      "source": "plan-update.spec.ts"
+      "tokens": ["SF_UPDATE_MAILERSEND_API_KEY", "SF_UPDATE_NOTION_API_TOKEN", "NOTION_API_TOKEN", "Secrets stay out of the intent", "repeat it nowhere", "replace it at the provider"],
+      "source": "plan-update.spec.ts, #1667"
     },
     {
       "id": "project-awareness",

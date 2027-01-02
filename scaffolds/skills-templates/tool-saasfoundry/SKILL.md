@@ -2,10 +2,10 @@
 name: tool-saasfoundry
 description: >-
   Orchestrates the `sf` CLI in non-interactive mode for SaaSFoundryAI projects; never runs the interactive Inquirer prompts itself. Asked to add or update a module ("add a module", "sf update"), read it
-  before you answer or ask anything: its dry run comes first and waits for no ticket and no key, and a key pasted in the request is never repeated. Use it to scaffold a new project ("sf new"),
-  check project state or installed modules (".saasfoundry.json"), read a POC or prototype before starting properly, resume a flow ("where were we?"), frame a release or version, set up CI or lend it a
-  machine ("sf ci"), file a module request, report a CLI or scaffold bug, or vote on community proposals. Also use it when a SaaSFoundryAI project is asked to add, build or implement a feature ("add
-  file uploads", "track usage"): the module catalogue is checked before any custom code.
+  and `.saasfoundry.json` before you answer or ask anything: a module the manifest lists is already installed; for any other, the dry run comes first, with no ticket and no key, and a pasted key is never
+  repeated. Use it to scaffold a new project ("sf new"), check project state or installed modules (".saasfoundry.json"), read a POC or prototype before starting properly, resume a flow ("where were
+  we?"), frame a release or version, set up CI or lend it a machine ("sf ci"), file a module request, report a CLI or scaffold bug, or vote on community proposals. Also use it when a SaaSFoundryAI
+  project is asked to add, build or implement a feature ("add file uploads", "track usage"): the module catalogue is checked before any custom code.
 ---
 
 # tool-saasfoundry
@@ -31,7 +31,7 @@ Each row gives the first move; the file it names holds the rest, and you read it
 | comes back to a flow in progress ("where were we?")                                                            | run `scripts/recap.sh` first; see "Resuming"                       |
 | has code in the folder (a POC, a prototype, a project to keep), or the folder `sf new` will run in holds files | read `flows/intake.md`; it starts with `scripts/read-poc.sh <dir>` |
 | wants a new project                                                                                            | read `flows/new.md`                                                |
-| wants to add modules, or to take a `harness` or `stack` project to `full`                                      | read `flows/update.md`; its dry run comes before any question      |
+| wants to add modules, or to take a `harness` or `stack` project to `full`                                      | open `.saasfoundry.json`, then read `flows/update.md`              |
 | asks what the project has: profile, modules, version, "am I up to date?"                                       | run `scripts/read-project.sh`; see "Project Awareness"             |
 | asks to add, build or implement a feature inside a project                                                     | see "Anti-Reinvention Guardrail" before any custom code            |
 | talks about releasing, cutting, tagging or shipping a version                                                  | read `flows/milestone.md`                                          |
@@ -42,6 +42,7 @@ Each row gives the first move; the file it names holds the rest, and you read it
 ## Commands
 
 The skill runs the CLI in non-interactive mode only. `sf update --dry-run --json` previews an update; use `--help` of a command for the flags this file does not list.
+Write `sf`, or the token `bootstrap-cli.sh` printed: a `node_modules/.bin/` path in the project rules is the one its hooks use.
 
 - New project: `sf new --non-interactive --profile <full|harness|stack> --project-name <name> [--structure <monorepo|multirepo>] [flags…]`
 - Update: `sf update --non-interactive [--target-profile full] [--add-modules <m1,m2>] [--dry-run --json]`
