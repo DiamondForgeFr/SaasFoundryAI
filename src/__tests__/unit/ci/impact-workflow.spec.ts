@@ -129,12 +129,14 @@ describe('impact-aware SaaSFoundry CI contract', () => {
       expect(folder).toBeGreaterThan(-1)
       for (const suite of suites) {
         const at = runs.findIndex((run) => run.startsWith(`npm run test:${suite} `))
-        expect(runs[at]).toBe(`npm run test:${suite} -- --json --outputFile="$RUNNER_TEMP/tests/${suite}.json" --coverageDirectory=coverage/${suite} $COVERAGE`)
+        // The smoke suite covers nothing of its own, and its report would not name the files from the repository
+        const coverage = suite === 'smoke' ? '' : ` --coverageDirectory=coverage/${suite} $COVERAGE`
+        expect(runs[at]).toBe(`npm run test:${suite} -- --json --outputFile="$RUNNER_TEMP/tests/${suite}.json"${coverage}`)
         expect(folder).toBeLessThan(at)
       }
       const upload = stepUsing(job, 'codecov/codecov-action')
       expect(upload?.if).toBe("needs.classify.outputs.coverage == 'true'")
-      expect(upload?.with).toMatchObject({ flags: job, files: suites.map((suite) => `./coverage/${suite}/lcov.info`).join(','), fail_ci_if_error: false })
+      expect(upload?.with).toMatchObject({ flags: job, files: `./coverage/${job}/lcov.info`, fail_ci_if_error: false })
     })
 
     it('integration runs the smoke suite even when its own failed', () => {

@@ -294,9 +294,10 @@ jobs:
       - run: npm ci
       - run: mkdir -p "$RUNNER_TEMP/tests"
       - run: npm run test:integration -- --json --outputFile="$RUNNER_TEMP/tests/integration.json" --coverageDirectory=coverage/integration $COVERAGE
-      # The smoke suite has no job of its own, and runs whatever the step above found
+      # The smoke suite has no job of its own, and runs whatever the step above found. Its coverage is not collected: every line it runs is covered by the other
+      # suites, and its only file, which Jest runs in its own process, leaves it a folder that is gone: the report would name the files from there.
       - if: ${{ !cancelled() }}
-        run: npm run test:smoke -- --json --outputFile="$RUNNER_TEMP/tests/smoke.json" --coverageDirectory=coverage/smoke $COVERAGE
+        run: npm run test:smoke -- --json --outputFile="$RUNNER_TEMP/tests/smoke.json"
       - name: Read what failed in the earlier attempts
         if: ${{ !cancelled() && github.run_attempt > 1 }}
         continue-on-error: true
@@ -330,7 +331,7 @@ jobs:
         if: needs.classify.outputs.coverage == 'true'
         uses: codecov/codecov-action@v5
         with:
-          files: ./coverage/integration/lcov.info,./coverage/smoke/lcov.info
+          files: ./coverage/integration/lcov.info
           flags: integration
           disable_search: true
           fail_ci_if_error: false
