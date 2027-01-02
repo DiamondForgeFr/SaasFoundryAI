@@ -14,9 +14,9 @@
  * - `install` and `ci` run under a per-install budget, well under the scenario budget, and a
  *   stalled one is stopped with a message that names it an environment failure;
  * - an install that failed on a transient network error is run once more;
- * - an install that failed because npm lacks a version only a dependency asks for is run again
- *   after a pause: npm is publishing a package set (#1644). A version the project itself asks for
- *   is a product failure, and fails at once.
+ * - an install that failed because npm lacks a version only a dependency asks for, or lists a
+ *   version without serving its file yet, is run again after a pause: npm is publishing (#1644,
+ *   #1675). A version the project itself asks for is a product failure, and fails at once.
  *
  * Nothing here is shipped to generated projects: the file exists only in the test image.
  */
@@ -111,10 +111,28 @@ function laneEnvironment(env) {
   return next
 }
 
-/** The package and range of npm's ETARGET, or undefined when the output reports none. */
+/**
+ * The package and range npm could not get, or undefined when the output reports none: the range of
+ * an ETARGET, or the exact version (`unserved`) of an E404 on a package file. npm asks for a file only
+ * at the address the registry, or a lock made from it, gives for a version. An E404 on any other
+ * address is a package the registry does not know, and is not reported here (#1675).
+ */
 function missingVersion(output) {
-  const spec = /^npm (?:error|ERR!) notarget No matching version found for (.+)\.\s*$/m.exec(stripVTControlCharacters(output))?.[1]
-  return spec === undefined ? undefined : splitSpec(spec)
+  const text = stripVTControlCharacters(output)
+  const spec = /^npm (?:error|ERR!) notarget No matching version found for (.+)\.\s*$/m.exec(text)?.[1]
+  if (spec !== undefined) return splitSpec(spec)
+  const address = /^npm (?:error|ERR!) 404 .*\bGET (\S+)/m.exec(text)?.[1]
+  const file = address && packageFile(address)
+  return file && { ...file, unserved: true }
+}
+
+/**
+ * The package and version of a registry's file address, or undefined for any other text:
+ * `<registry>/@scope/name/-/name-1.0.0-rc.1.tgz`, whatever path the registry itself has.
+ */
+function packageFile(address) {
+  const match = /\/((?:@[^/]+\/)?([^/@][^/]*))\/-\/(?:@[^/]+\/)?\2-(\d[^/]*)\.tgz(?:[?#]|$)/.exec(address.replace(/%2f/gi, '/').replace(/%40/g, '@'))
+  return match ? { name: match[1], range: match[3] } : undefined
 }
 
 /** `@scope/name@^1.0.0` → name and range. A name alone asks for any version, as npm reads it. */
@@ -161,13 +179,15 @@ function overrideEntries(overrides, parent) {
 /**
  * Where the project itself asks for this exact range: a package.json of the install, or its command
  * line. The CLI and its templates write those, so a version missing there is a product failure.
+ * A version npm lists without serving its file is asked for only by that exact version or its file's
+ * address: a range it satisfies names no wrong version, npm chose it (#1675).
  */
 function projectRequest(missing, args, cwd) {
   const asks = ([name, range]) => {
-    const wanted = range.startsWith('npm:') ? splitSpec(range.slice('npm:'.length)) : { name, range: range.trim() || '*' }
+    const wanted = packageFile(range) ?? (range.startsWith('npm:') ? splitSpec(range.slice('npm:'.length)) : { name, range: range.trim() || '*' })
     return wanted.name === missing.name && wanted.range === missing.range
   }
-  if (args.some((arg) => asks(Object.values(splitSpec(arg))))) return `npm ${args.join(' ')}`
+  if (args.some((arg) => asks(packageFile(arg) ? ['', arg] : Object.values(splitSpec(arg))))) return `npm ${args.join(' ')}`
   const declaring = projectDirs(args, cwd).find((dir) => {
     const { dependencies, devDependencies, optionalDependencies, peerDependencies, overrides } = readManifest(dir)
     return [dependencies, devDependencies, optionalDependencies, peerDependencies]
@@ -274,25 +294,29 @@ async function main(args, env = process.env, ownDir = __dirname) {
       const spec = `${missing.name}@${missing.range}`
       const request = projectRequest(missing, args, process.cwd())
       if (request) {
-        process.stderr.write(`npm-lane: ${request} asks for ${spec}, which npm does not have. The project itself asks for it: this is a product failure, so the install is not run again (#1644).\n`)
+        const lack = missing.unserved ? 'whose file npm does not serve' : 'which npm does not have'
+        process.stderr.write(`npm-lane: ${request} asks for ${spec}, ${lack}. The project itself asks for it: this is a product failure, so the install is not run again (#1644).\n`)
         return result.code ?? 1
       }
+      const found = missing.unserved ? `was refused the file of ${spec} (E404)` : `found no version matching ${spec}`
+      const asker = missing.unserved ? 'the project does not ask for that exact version' : 'only a dependency asks for it, not the project'
       const pauseSeconds = Math.round(publishPauseMs / 1000)
       if (publishAttempt >= publishAttempts) {
         // One line: the CLI keeps only the last lines of a failed command.
         process.stderr.write(
-          `${ENVIRONMENT_FAILURE_MARKER}: npm ${command} in ${process.cwd()} found no version matching ${spec} in ${publishAttempts} attempts, ${pauseSeconds}s apart. ` +
-            'Only a dependency asks for it, not the project: npm is still publishing it, or that dependency is broken if a later rerun says the same (#1644).\n'
+          `${ENVIRONMENT_FAILURE_MARKER}: npm ${command} in ${process.cwd()} ${found} after ${publishAttempts} attempts, ${pauseSeconds}s apart; ${asker}. ` +
+            'npm is still publishing it, or a dependency is broken if a later rerun says the same (#1644, #1675).\n'
         )
         return result.code ?? 1
       }
+      // One count for both cases: an install that meets one after the other does not wait longer.
       publishAttempt++
       process.stderr.write(
-        `npm-lane: npm ${command} found no version matching ${spec}, which only a dependency asks for: npm may still be publishing it. ` +
-          `Waiting ${pauseSeconds}s, then running it again (attempt ${publishAttempt} of ${publishAttempts}).\n`
+        `npm-lane: npm ${command} ${found}; ${asker}: npm may still be publishing it. Waiting ${pauseSeconds}s, then running it again (attempt ${publishAttempt} of ${publishAttempts}).\n`
       )
       await pause(publishPauseMs)
-      // npm keeps a package's version list for five minutes and does not ask again on ETARGET.
+      // npm keeps a package's version list for five minutes and does not ask again on ETARGET. It never
+      // caches a 404, but the list may name another version by now.
       childEnv.npm_config_prefer_online = 'true'
       continue
     }

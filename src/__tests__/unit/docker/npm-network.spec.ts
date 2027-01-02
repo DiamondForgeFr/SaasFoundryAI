@@ -50,4 +50,11 @@ describe('lifecycle npm network retry', () => {
     await expect(withNpmNetworkRetry(marked)).rejects.toThrow('ETARGET')
     expect(marked).toHaveBeenCalledTimes(1)
   })
+
+  // #1675 — the same holds for the file of a version npm lists and does not serve yet
+  it('reads an E404 as a product failure unless the wrapper marked it', () => {
+    const e404 = 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/watchpack/-/watchpack-2.9.3.tgz - Not found'
+    expect(isNpmEnvironmentFailure(e404)).toBe(false)
+    expect(isNpmEnvironmentFailure(`${e404}\n${NPM_ENVIRONMENT_FAILURE_MARKER}: npm ci in /p was refused the file of watchpack@2.9.3 (E404)`)).toBe(true)
+  })
 })

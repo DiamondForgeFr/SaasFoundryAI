@@ -36,18 +36,18 @@ environment. Settings on the lane's own processes never reached those installs, 
 
 Every `npm` the container runs goes through the lane's wrapper, `lifecycle/npm-lane/npm`, which `Dockerfile.test` puts first on `PATH`. It changes nothing generated projects ship.
 
-| Setting                             | Value    | Effect                                                                                                               |
-| ----------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
-| `npm_config_fetch_retries`          | `5`      | npm retries a failed request five times (its default is 2)                                                           |
-| `npm_config_fetch_retry_mintimeout` | `10000`  | first back-off, in ms                                                                                                |
-| `npm_config_fetch_retry_maxtimeout` | `60000`  | longest back-off, in ms                                                                                              |
-| `npm_config_fetch_timeout`          | `120000` | one request is abandoned and retried after 2 min (npm's default holds a dead socket for 5)                           |
-| `npm_config_update_notifier`        | `false`  | no registry call to check for a newer npm                                                                            |
-| `SF_SKIP_PLAYWRIGHT_INSTALL`        | `1`      | the generated web postinstall skips `npx playwright install --with-deps` (183 MiB from Playwright's CDN, plus apt)   |
-| `SF_LANE_NPM_INSTALL_TIMEOUT_MS`    | `600000` | budget of one `npm install` / `npm ci`; a stalled install is stopped with its process group, exit 124                |
-| `SF_LANE_NPM_INSTALL_ATTEMPTS`      | `2`      | an install that failed on `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `ECONNREFUSED` or `network aborted` runs once more |
-| `SF_LANE_NPM_PUBLISH_ATTEMPTS`      | `4`      | runs of an install that failed on `ETARGET` for a range only a dependency asks for                                   |
-| `SF_LANE_NPM_PUBLISH_PAUSE_MS`      | `120000` | pause before each of those runs, in ms                                                                               |
+| Setting                             | Value    | Effect                                                                                                                  |
+| ----------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `npm_config_fetch_retries`          | `5`      | npm retries a failed request five times (its default is 2)                                                              |
+| `npm_config_fetch_retry_mintimeout` | `10000`  | first back-off, in ms                                                                                                   |
+| `npm_config_fetch_retry_maxtimeout` | `60000`  | longest back-off, in ms                                                                                                 |
+| `npm_config_fetch_timeout`          | `120000` | one request is abandoned and retried after 2 min (npm's default holds a dead socket for 5)                              |
+| `npm_config_update_notifier`        | `false`  | no registry call to check for a newer npm                                                                               |
+| `SF_SKIP_PLAYWRIGHT_INSTALL`        | `1`      | the generated web postinstall skips `npx playwright install --with-deps` (183 MiB from Playwright's CDN, plus apt)      |
+| `SF_LANE_NPM_INSTALL_TIMEOUT_MS`    | `600000` | budget of one `npm install` / `npm ci`; a stalled install is stopped with its process group, exit 124                   |
+| `SF_LANE_NPM_INSTALL_ATTEMPTS`      | `2`      | an install that failed on `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `ECONNREFUSED` or `network aborted` runs once more    |
+| `SF_LANE_NPM_PUBLISH_ATTEMPTS`      | `4`      | runs of an install that failed on `ETARGET` for a range only a dependency asks for, or on a file npm does not serve yet |
+| `SF_LANE_NPM_PUBLISH_PAUSE_MS`      | `120000` | pause before each of those runs, in ms                                                                                  |
 
 The stalls were mostly not the npm registry. With `CI=true`, the generated web's `postinstall` downloaded Playwright's browsers and ran apt inside every `sf new` (`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`
 does not stop an explicit `playwright install`). On a loaded machine that download outlived the scenario budget. The lane drives the browsers the image already carries (`lifecycle/live-suite.ts`), so
@@ -63,6 +63,14 @@ While a large package set is being published, npm lists a package as the latest 
   version is still missing, the failure is one of the environment and names the package and the range;
 - a `package.json` of the project (its `overrides` included) or the install's command line asks for it: the CLI or a template wrote a wrong version. The install fails at once, as a product failure.
 
+npm can also list a version before it serves its file: an install, or an `npm ci` from a lock that names the version, then fails with `E404` on the address of that file (#1675). The wrapper reads the
+package and the version in the address, `<registry>/<name>/-/<name>-<version>.tgz`, and waits the same way. Both cases share the same count of runs, so an install that meets one after the other does
+not wait longer. Two cases fail at once, as product failures:
+
+- a `package.json` of the project or the command line asks for that exact version, or for the address of its file. A range such as `^2.9.0` is waited for: it names no wrong version, npm chose the one
+  it does not serve yet;
+- the `E404` is on any other address: the registry does not know the package.
+
 When a step fails on a registry error, a stopped install or a version npm is still publishing, the lifecycle says so: the step reads
 `failed on the environment (npm install), not on the product under test`, and `FINAL RESULTS` marks the scenario `ENVIRONMENT FAILURE at "<step>"`. Rerun the lane; a product failure never carries that
 mark.
@@ -73,7 +81,7 @@ or another name to isolate a run; `docker volume rm saasfoundry-lifecycle-npm-ca
 
 `src/__tests__/unit/docker/npm-lane.spec.ts` checks the wrapper without a real outage: a stalled fake install is stopped at its budget, and a real `npm install` against a local registry that resets
 its first three connections fails without retries, and succeeds with the retries the wrapper adds (npm's default of 2 would not survive three). The same registry then publishes a dependency between
-two attempts.
+two attempts, and lists a version before it serves its file.
 
 ## Production images
 
