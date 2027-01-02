@@ -43,6 +43,17 @@ beforeAll(() => {
 })
 afterAll(() => rmSync(inputs, { recursive: true, force: true }))
 
+/**
+ * The milliseconds of the line `cpu <user> <system>` that bash wrote. The decimal mark is the one of the locale, and bash 5.3 writes a time it rounds up to
+ * the next second as `0.:00`, for 1.000: a digit that holds ten.
+ */
+function cpuOf(stderr: string): number {
+  const spent = /^cpu (\d+)[.,](\d{3}|:00) (\d+)[.,](\d{3}|:00)$/m.exec(stderr)
+  if (!spent) throw new Error(`No time of jq in ${JSON.stringify(stderr.slice(0, 200))}`)
+  const ms = (seconds: string, rest: string): number => Number(seconds) * 1000 + (rest === ':00' ? 1000 : Number(rest))
+  return ms(spent[1], spent[2]) + ms(spent[3], spent[4])
+}
+
 // The input is a file: on macOS, the spawnSync of Node sometimes never ends a stdin of about 9 KB, and jq then waits for the rest of it for ever.
 function jq<T>(filter: string, input: string): T {
   const file = path.join(inputs, 'input.json')
@@ -53,10 +64,7 @@ function jq<T>(filter: string, input: string): T {
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`jq exited ${result.status}: ${result.stderr.slice(0, 2000)}`)
   if (jqCpuMs !== null) {
-    // The decimal mark is the one of the locale
-    const spent = /^cpu (\d+)[.,](\d{3}) (\d+)[.,](\d{3})$/m.exec(result.stderr)
-    if (!spent) throw new Error(`No time of jq in ${JSON.stringify(result.stderr.slice(0, 200))}`)
-    jqCpuMs += Number(spent[1] + spent[2]) + Number(spent[3] + spent[4])
+    jqCpuMs += cpuOf(result.stderr)
   }
   return JSON.parse(result.stdout) as T
 }
@@ -365,6 +373,15 @@ describe('hostile text', () => {
     },
     60_000
   )
+
+  it.each([
+    ['cpu 0.412 0.006', 418],
+    ['cpu 1,250 0,000', 1250],
+    ['cpu 0.:00 0.006', 1006],
+    ['cpu 1.:00 0.:00', 3000]
+  ])('reads the time bash writes: %s', (line, ms) => {
+    expect(cpuOf(`${line}\n`)).toBe(ms)
+  })
 
   /** How many times more processor time four times the size takes; each is the best of three runs. */
   function growth(run: (size: number) => void, size: number): number {
