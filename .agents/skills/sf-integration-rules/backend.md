@@ -217,8 +217,7 @@ The guard answers "may this user call this route in this scope"; **which rows th
 | A permission held in one scope                       | `hasPermissionInScope(userId, permission, scope)` / `assertPermissionInScope(...)` (throws 403)      |
 | Several checks in one request                        | `getPermissionChecker(userId, entityIds)`, then `checker.has(...)` / `checker.assert(...)` (403)     |
 | Platform authority / a section held in one scope     | `checker.hasOnPlatform(permission)` / `checker.hasSubModule(id, scope)` (`{ withSubModules: true }`) |
-| Link existing users to an account or an entity       | `assertCanLinkUsers(actorId, accountId, addedIds)` — account members only, or platform reach (400)   |
-| Change a user's `isActive`, which is global          | `assertCanChangeUserStatus(actorId, accountId, userId)` — in no other account, or platform (403)     |
+| Link existing users / switch the global `isActive`   | `assertCanLinkUsers(actor, account, ids)` (400) / `assertCanChangeUserStatus(...)` (403)             |
 | Everything a user holds in one scope                 | `getScopedGrants(userId, scope)` — modules, sections and permissions of the assignments that apply   |
 | An entity's account and ancestor chain               | `resolveEntityTarget(entityId)` / `resolveEntityTargets(entityIds)` (bulk) / `getAncestorEntityIds`  |
 | Entities a user may see in an account                | `resolveVisibleEntityIdsForAccount(userId, accountId)` — `null` means unrestricted                   |
