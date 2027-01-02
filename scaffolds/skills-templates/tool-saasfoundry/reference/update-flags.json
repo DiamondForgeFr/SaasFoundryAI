@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
-  "description": "Source of truth for the sf update command surface used by the tool-saasfoundry skill. Each entry maps an intent JSON field to its corresponding --flag on `sf update`. Both plan-update.sh and the skill's discovery conversation read this file — keep them in sync by editing here, never by hardcoding flag names elsewhere. sf update is ADD-ONLY today; module removal is not yet supported by the CLI.",
+  "description": "Source of truth for the sf update command surface used by the tool-saasfoundry skill. Each entry maps an intent JSON field to its corresponding --flag on `sf update`. Both plan-update.sh and the skill's discovery conversation read this file — keep them in sync by editing here, never by hardcoding flag names elsewhere. sf update is ADD-ONLY today; module removal is not yet supported by the CLI. A field marked `secret: true` never travels as its flag: the user sets its `env` variable, and plan-update.sh omits it.",
   "command": "sf update",
   "alwaysAppend": ["--non-interactive"],
   "fields": {
@@ -68,7 +68,7 @@
       "type": "boolean",
       "required": false,
       "default": false,
-      "description": "Preview the plan without mutating files. Pair with json=true for stable machine-readable stdout. Always recommend this first."
+      "description": "Preview the plan without mutating files. Pair with json=true for stable machine-readable stdout. Run it before any question: it needs no credential, and moduleAddition.requiredForApply lists what the real run requires."
     },
     "json": {
       "flag": "--json",
@@ -121,8 +121,8 @@
       "requiresWhen": "addModules includes storage or targetProfile is full and the technical stack is absent"
     },
     "s3Endpoint": { "flag": "--s3-endpoint", "type": "string", "required": false },
-    "s3AccessKey": { "flag": "--s3-access-key", "env": "SF_UPDATE_S3_ACCESS_KEY", "type": "string", "required": false, "secret": true },
-    "s3SecretKey": { "flag": "--s3-secret-key", "env": "SF_UPDATE_S3_SECRET_KEY", "type": "string", "required": false, "secret": true },
+    "s3AccessKey": { "flag": "--s3-access-key", "env": "SF_UPDATE_S3_ACCESS_KEY", "type": "string", "required": false, "secret": true, "requiresWhen": "s3Setup is credentials" },
+    "s3SecretKey": { "flag": "--s3-secret-key", "env": "SF_UPDATE_S3_SECRET_KEY", "type": "string", "required": false, "secret": true, "requiresWhen": "s3Setup is credentials" },
     "s3Bucket": { "flag": "--s3-bucket", "type": "string", "required": false },
     "s3Region": { "flag": "--s3-region", "type": "string", "required": false },
     "analytics": {
@@ -141,12 +141,12 @@
     },
     "context7ApiKey": { "flag": "--context7-api-key", "env": "SF_UPDATE_CONTEXT7_API_KEY", "type": "string", "required": false, "secret": true },
     "atlassianEmail": { "flag": "--atlassian-email", "type": "string", "required": false },
-    "atlassianApiToken": { "flag": "--atlassian-api-token", "env": "SF_UPDATE_ATLASSIAN_API_TOKEN", "type": "string", "required": false, "secret": true },
+    "atlassianApiToken": { "flag": "--atlassian-api-token", "env": "SF_UPDATE_ATLASSIAN_API_TOKEN", "type": "string", "required": false, "secret": true, "requiresWhen": "addModules includes sf-skill-atlassian" },
     "atlassianSite": { "flag": "--atlassian-site", "type": "string", "required": false },
     "atlassianCloudId": { "flag": "--atlassian-cloud-id", "type": "string", "required": false },
-    "notionApiToken": { "flag": "--notion-api-token", "env": "SF_UPDATE_NOTION_API_TOKEN", "type": "string", "required": false, "secret": true },
+    "notionApiToken": { "flag": "--notion-api-token", "env": "SF_UPDATE_NOTION_API_TOKEN", "type": "string", "required": false, "secret": true, "requiresWhen": "addModules includes sf-skill-notion or srs" },
     "notionApiVersion": { "flag": "--notion-api-version", "type": "string", "required": false },
-    "figmaApiToken": { "flag": "--figma-api-token", "env": "SF_UPDATE_FIGMA_API_TOKEN", "type": "string", "required": false, "secret": true },
+    "figmaApiToken": { "flag": "--figma-api-token", "env": "SF_UPDATE_FIGMA_API_TOKEN", "type": "string", "required": false, "secret": true, "requiresWhen": "addModules includes sf-skill-figma" },
     "srsBackend": {
       "flag": "--srs-backend",
       "type": "enum",
@@ -165,7 +165,7 @@
   },
   "recommendations": {
     "dryRun": {
-      "true": "Always recommend `--dry-run` first so the user sees the template-merge plan before files are mutated. Run the real command only after explicit approval.",
+      "true": "Run `--dry-run` first so the user sees the template-merge plan before files are mutated. Run the real command only after explicit approval.",
       "false": "Only skip dry-run if the user explicitly says 'just do it' and the addition is one small module with no template merge risk."
     },
     "conflictStrategy": {

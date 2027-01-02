@@ -1,10 +1,11 @@
 ---
 name: tool-saasfoundry
 description: >-
-  Orchestrates the `sf` CLI in non-interactive mode for SaaSFoundryAI projects; never runs the interactive Inquirer prompts itself. Use it to scaffold a new project ("sf new", "scaffold a SaaS"), add
-  or update modules ("sf update", "add a module", "update my SaaSFoundryAI project"), check project state or installed modules (".saasfoundry.json"), read a POC or prototype before starting properly,
-  resume a flow ("where were we?"), frame a release or version, set up CI or lend it a machine ("sf ci"), file a module request, report a CLI or scaffold bug ("file a SaaSFoundryAI bug"), or vote on
-  community proposals ("vote on SaaSFoundryAI modules"). Also use it when a SaaSFoundryAI project is asked to add, build or implement a feature ("add file uploads", "track usage"): the module catalogue is checked before any custom code.
+  Orchestrates the `sf` CLI in non-interactive mode for SaaSFoundryAI projects; never runs the interactive Inquirer prompts itself. Asked to add or update a module ("add a module", "sf update"), read it
+  before you answer or ask anything: its dry run comes first and waits for no ticket and no key, and a key pasted in the request is never repeated. Use it to scaffold a new project ("sf new"),
+  check project state or installed modules (".saasfoundry.json"), read a POC or prototype before starting properly, resume a flow ("where were we?"), frame a release or version, set up CI or lend it a
+  machine ("sf ci"), file a module request, report a CLI or scaffold bug, or vote on community proposals. Also use it when a SaaSFoundryAI project is asked to add, build or implement a feature ("add
+  file uploads", "track usage"): the module catalogue is checked before any custom code.
 ---
 
 # tool-saasfoundry
@@ -30,7 +31,7 @@ Each row gives the first move; the file it names holds the rest, and you read it
 | comes back to a flow in progress ("where were we?")                                                            | run `scripts/recap.sh` first; see "Resuming"                       |
 | has code in the folder (a POC, a prototype, a project to keep), or the folder `sf new` will run in holds files | read `flows/intake.md`; it starts with `scripts/read-poc.sh <dir>` |
 | wants a new project                                                                                            | read `flows/new.md`                                                |
-| wants to add modules, or to take a `harness` or `stack` project to `full`                                      | read `flows/update.md`                                             |
+| wants to add modules, or to take a `harness` or `stack` project to `full`                                      | read `flows/update.md`; its dry run comes before any question      |
 | asks what the project has: profile, modules, version, "am I up to date?"                                       | run `scripts/read-project.sh`; see "Project Awareness"             |
 | asks to add, build or implement a feature inside a project                                                     | see "Anti-Reinvention Guardrail" before any custom code            |
 | talks about releasing, cutting, tagging or shipping a version                                                  | read `flows/milestone.md`                                          |
@@ -57,9 +58,9 @@ The skill runs the CLI in non-interactive mode only. `sf update --dry-run --json
   a field. Done when the user has seen the plan before the first mutation.
 - **Names and flags come from the CLI.** Take module names from `sf modules list --json` and flags from `reference/*.json`; when a name or flag is in neither, tell the user it does not exist instead
   of passing it on.
-- **Secrets stay out of the intent, the command and every summary.** A field marked `secret: true` reaches the CLI as an environment variable on its own process (`SF_UPDATE_MAILERSEND_API_KEY` and
-  `SF_UPDATE_NOTION_API_TOKEN` for `sf update`, `NOTION_API_TOKEN` for `sf new`), and is redacted wherever you echo it. Ask the user to put it in their shell or secret manager, never to paste it into
-  the chat.
+- **Secrets stay out of the intent, the command and every summary.** A field marked `secret: true` reaches the CLI as an environment variable (`SF_UPDATE_MAILERSEND_API_KEY` and
+  `SF_UPDATE_NOTION_API_TOKEN` for `sf update`, `NOTION_API_TOKEN` for `sf new`): name the variable and ask the user to set it in their shell or secret manager, never to paste the value into the chat. A
+  value they pasted anyway is exposed: repeat it nowhere, a file or a question included, and tell them to replace it at the provider.
 - **Match the user's detail.** Little detail: ask one question at a time, recommend, and leave a way out. Enough signal ("scaffold a monorepo with mailersend and analytics"): infer the intent, echo it
   as a plan and ask one validation. A pasted `sf … --non-interactive` command: check its flag names against `reference/*.json` and pass it through verbatim.
 - **Enumerated choices go through the host's structured question tool** when it has one.
