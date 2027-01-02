@@ -94,12 +94,12 @@ load_credentials() {
     ACCOUNT_NAME=$(python3 -c "
 import json, sys
 try:
-    with open('$MANIFEST_PATH') as f:
+    with open(sys.argv[1]) as f:
         manifest = json.load(f)
         accounts = manifest.get('skillsAccounts', {})
-        print(accounts.get('$TOOL_NAME', ''), end='')
+        print(accounts.get(sys.argv[2], ''), end='')
 except: pass
-" 2>/dev/null)
+" "$MANIFEST_PATH" "$TOOL_NAME" 2>/dev/null)
 
     # Load centralized credentials if account is configured
     if [[ -n "$ACCOUNT_NAME" ]]; then
@@ -141,6 +141,68 @@ jira_put()  { atlassian_curl -H "Content-Type: application/json" -H "Accept: app
 confluence_get()  { atlassian_curl -H "Accept: application/json" "$CONFLUENCE_BASE$1"; }
 confluence_post() { atlassian_curl -H "Content-Type: application/json" -H "Accept: application/json" -X POST -d "$2" "$CONFLUENCE_BASE$1"; }
 confluence_put()  { atlassian_curl -H "Content-Type: application/json" -H "Accept: application/json" -X PUT -d "$2" "$CONFLUENCE_BASE$1"; }
+
+# Arguments are data (#1666): python3 receives them as arguments or environment variables, never inside its source code, where a quote would end the
+# string and the rest would run as Python.
+
+# url_encode <text>: the text as one part of a URL, a path segment or the value of a query parameter. A plain ID starts no process.
+url_encode() {
+  if (LC_ALL=C; [[ "$1" != *[!a-zA-Z0-9._~-]* ]]); then
+    printf '%s' "$1"
+  else
+    python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
+  fi
+}
+
+# build_json: the body of the request JSON_MODE names, from the environment variables the caller sets for this one call.
+build_json() {
+  python3 - <<'PY'
+import json, os, sys
+
+def rich_text(text):
+    return {'type': 'doc', 'version': 1, 'content': [{'type': 'paragraph', 'content': [{'type': 'text', 'text': text}]}]}
+
+mode = os.environ['JSON_MODE']
+if mode == 'create-issue':
+    fields = {'project': {'key': os.environ['PROJECT']}, 'issuetype': {'name': os.environ['TYPE']}, 'summary': os.environ['SUMMARY']}
+    if os.environ['DESC']:
+        fields['description'] = rich_text(os.environ['DESC'])
+    body = {'fields': fields}
+elif mode == 'edit-issue':
+    try:
+        body = {'fields': json.loads(os.environ['FIELDS_JSON'])}
+    except ValueError as error:
+        sys.exit(f'Error: the fields are not valid JSON, so nothing was sent: {error}')
+elif mode == 'transition':
+    body = {'transition': {'id': os.environ['TRANSITION_ID']}}
+elif mode == 'comment':
+    body = {'body': rich_text(os.environ['TEXT'])}
+elif mode == 'worklog':
+    body = {'timeSpent': os.environ['TIME_SPENT']}
+elif mode == 'create-page':
+    body = {
+        'spaceId': os.environ['SPACE_ID'],
+        'title': os.environ['TITLE'],
+        'body': {'representation': 'storage', 'value': os.environ['BODY_HTML']},
+        'status': 'current'
+    }
+elif mode == 'update-page':
+    try:
+        version = int(os.environ['VERSION'])
+    except ValueError:
+        sys.exit('Error: the version of the page must be a whole number, so nothing was sent')
+    body = {
+        'id': os.environ['PAGE_ID'],
+        'version': {'number': version},
+        'title': os.environ['TITLE'],
+        'body': {'representation': 'storage', 'value': os.environ['BODY_HTML']},
+        'status': 'current'
+    }
+else:
+    sys.exit(f'Unknown JSON_MODE: {mode}')
+print(json.dumps(body))
+PY
+}
 
 usage() {
   cat <<'EOF'
@@ -188,52 +250,53 @@ for p in d.get('values',[]):
         ;;
       issue)
         [[ $# -lt 1 ]] && echo "Usage: jira issue <KEY>" && exit 1
-        jira_get "/issue/$1?expand=renderedFields"
+        KEY=$(url_encode "$1")
+        jira_get "/issue/$KEY?expand=renderedFields"
         ;;
       search)
         [[ $# -lt 1 ]] && echo "Usage: jira search \"<JQL>\"" && exit 1
-        JQL="$1"; MAX="${2:-50}"
-        jira_get "/search?jql=$(python3 -c "import urllib.parse;print(urllib.parse.quote('$JQL'))")&maxResults=$MAX"
+        JQL=$(url_encode "$1")
+        MAX=$(url_encode "${2:-50}")
+        jira_get "/search?jql=$JQL&maxResults=$MAX"
         ;;
       create)
         [[ $# -lt 3 ]] && echo "Usage: jira create <PROJECT> <TYPE> \"<SUMMARY>\" [--desc \"<DESC>\"]" && exit 1
-        PROJECT="$1"; TYPE="$2"; SUMMARY="$3"
         DESC=""
         [[ "${4:-}" == "--desc" ]] && DESC="$5"
-        PAYLOAD=$(python3 -c "
-import json
-d={'fields':{'project':{'key':'$PROJECT'},'issuetype':{'name':'$TYPE'},'summary':'$SUMMARY'}}
-desc='$DESC'
-if desc:
-    d['fields']['description']={'type':'doc','version':1,'content':[{'type':'paragraph','content':[{'type':'text','text':desc}]}]}
-print(json.dumps(d))")
+        PAYLOAD=$(JSON_MODE=create-issue PROJECT="$1" TYPE="$2" SUMMARY="$3" DESC="$DESC" build_json)
         jira_post "/issue" "$PAYLOAD"
         ;;
       edit)
         [[ $# -lt 2 ]] && echo "Usage: jira edit <KEY> '<JSON_FIELDS>'" && exit 1
-        jira_put "/issue/$1" "{\"fields\":$2}"
+        KEY=$(url_encode "$1")
+        PAYLOAD=$(JSON_MODE=edit-issue FIELDS_JSON="$2" build_json)
+        jira_put "/issue/$KEY" "$PAYLOAD"
         ;;
       transitions)
         [[ $# -lt 1 ]] && echo "Usage: jira transitions <KEY>" && exit 1
-        jira_get "/issue/$1/transitions" | python3 -c "
+        KEY=$(url_encode "$1")
+        jira_get "/issue/$KEY/transitions" | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 for t in d.get('transitions',[]):
     print(f\"{t['id']:6s} {t['name']}\")"
         ;;
       transition)
         [[ $# -lt 2 ]] && echo "Usage: jira transition <KEY> <TRANSITION_ID>" && exit 1
-        jira_post "/issue/$1/transitions" "{\"transition\":{\"id\":\"$2\"}}"
+        KEY=$(url_encode "$1")
+        PAYLOAD=$(JSON_MODE=transition TRANSITION_ID="$2" build_json)
+        jira_post "/issue/$KEY/transitions" "$PAYLOAD"
         ;;
       comment)
         [[ $# -lt 2 ]] && echo "Usage: jira comment <KEY> \"<BODY>\"" && exit 1
-        BODY_JSON=$(python3 -c "
-import json
-print(json.dumps({'body':{'type':'doc','version':1,'content':[{'type':'paragraph','content':[{'type':'text','text':'$2'}]}]}}))")
-        jira_post "/issue/$1/comment" "$BODY_JSON"
+        KEY=$(url_encode "$1")
+        PAYLOAD=$(JSON_MODE=comment TEXT="$2" build_json)
+        jira_post "/issue/$KEY/comment" "$PAYLOAD"
         ;;
       worklog)
         [[ $# -lt 2 ]] && echo "Usage: jira worklog <KEY> <TIME>" && exit 1
-        jira_post "/issue/$1/worklog" "{\"timeSpent\":\"$2\"}"
+        KEY=$(url_encode "$1")
+        PAYLOAD=$(JSON_MODE=worklog TIME_SPENT="$2" build_json)
+        jira_post "/issue/$KEY/worklog" "$PAYLOAD"
         ;;
       *) echo "Unknown jira action: $ACTION"; usage ;;
     esac
@@ -249,38 +312,39 @@ for s in d.get('results',[]):
         ;;
       pages)
         [[ $# -lt 1 ]] && echo "Usage: confluence pages <SPACE_ID>" && exit 1
-        confluence_get "/spaces/$1/pages?limit=50" | python3 -c "
+        SPACE=$(url_encode "$1")
+        confluence_get "/spaces/$SPACE/pages?limit=50" | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 for p in d.get('results',[]):
     print(f\"{p['id']:12s} {p['title']}\")"
         ;;
       page)
         [[ $# -lt 1 ]] && echo "Usage: confluence page <PAGE_ID>" && exit 1
-        confluence_get "/pages/$1?body-format=atlas_doc_format"
+        PAGE=$(url_encode "$1")
+        confluence_get "/pages/$PAGE?body-format=atlas_doc_format"
         ;;
       search)
         [[ $# -lt 1 ]] && echo "Usage: confluence search \"<CQL>\"" && exit 1
+        CQL=$(url_encode "$1")
         # Use v1 API for CQL search
         atlassian_curl -H "Accept: application/json" \
-          "https://api.atlassian.com/ex/confluence/$ATLASSIAN_CLOUD_ID/rest/api/content/search?cql=$(python3 -c "import urllib.parse;print(urllib.parse.quote('$1'))")&limit=25"
+          "https://api.atlassian.com/ex/confluence/$ATLASSIAN_CLOUD_ID/rest/api/content/search?cql=$CQL&limit=25"
         ;;
       create)
         [[ $# -lt 3 ]] && echo "Usage: confluence create <SPACE_ID> \"<TITLE>\" \"<BODY_HTML>\"" && exit 1
-        PAYLOAD=$(python3 -c "
-import json
-print(json.dumps({'spaceId':'$1','title':'$2','body':{'representation':'storage','value':'$3'},'status':'current'}))")
+        PAYLOAD=$(JSON_MODE=create-page SPACE_ID="$1" TITLE="$2" BODY_HTML="$3" build_json)
         confluence_post "/pages" "$PAYLOAD"
         ;;
       update)
         [[ $# -lt 4 ]] && echo "Usage: confluence update <PAGE_ID> <VERSION> \"<TITLE>\" \"<BODY_HTML>\"" && exit 1
-        PAYLOAD=$(python3 -c "
-import json
-print(json.dumps({'id':'$1','version':{'number':int('$2')},'title':'$3','body':{'representation':'storage','value':'$4'},'status':'current'}))")
-        confluence_put "/pages/$1" "$PAYLOAD"
+        PAGE=$(url_encode "$1")
+        PAYLOAD=$(JSON_MODE=update-page PAGE_ID="$1" VERSION="$2" TITLE="$3" BODY_HTML="$4" build_json)
+        confluence_put "/pages/$PAGE" "$PAYLOAD"
         ;;
       comments)
         [[ $# -lt 1 ]] && echo "Usage: confluence comments <PAGE_ID>" && exit 1
-        confluence_get "/pages/$1/footer-comments?limit=25"
+        PAGE=$(url_encode "$1")
+        confluence_get "/pages/$PAGE/footer-comments?limit=25"
         ;;
       *) echo "Unknown confluence action: $ACTION"; usage ;;
     esac

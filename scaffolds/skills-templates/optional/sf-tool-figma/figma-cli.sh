@@ -94,12 +94,12 @@ load_credentials() {
     ACCOUNT_NAME=$(python3 -c "
 import json, sys
 try:
-    with open('$MANIFEST_PATH') as f:
+    with open(sys.argv[1]) as f:
         manifest = json.load(f)
         accounts = manifest.get('skillsAccounts', {})
-        print(accounts.get('$TOOL_NAME', ''), end='')
+        print(accounts.get(sys.argv[2], ''), end='')
 except: pass
-" 2>/dev/null)
+" "$MANIFEST_PATH" "$TOOL_NAME" 2>/dev/null)
 
     # Load centralized credentials if account is configured
     if [[ -n "$ACCOUNT_NAME" ]]; then
@@ -132,6 +132,21 @@ BASE="https://api.figma.com/v1"
 
 figma_curl() { curl_with_secret header "X-Figma-Token: $FIGMA_API_TOKEN" -s "$@"; }
 figma_get() { figma_curl "$BASE$1"; }
+
+# Arguments are data (#1666): python3 receives them as arguments, never inside its source code, where a quote would end the string and the rest would run
+# as Python.
+
+# url_encode <text>: the text as one part of a URL, a path segment or the value of a query parameter. A plain ID starts no process.
+url_encode() {
+  if (LC_ALL=C; [[ "$1" != *[!a-zA-Z0-9._~-]* ]]); then
+    printf '%s' "$1"
+  else
+    python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
+  fi
+}
+
+# json_object <name> <text>...: a JSON object of these texts.
+json_object() { python3 -c 'import json, sys; print(json.dumps(dict(zip(sys.argv[1::2], sys.argv[2::2])), separators=(",", ":")))' "$@"; }
 
 usage() {
   cat <<'EOF'
@@ -199,7 +214,7 @@ parse_figma_url() {
     node_id="${BASH_REMATCH[1]//-/:}"
   fi
 
-  echo "{\"fileKey\":\"$file_key\",\"nodeId\":\"$node_id\"}"
+  json_object fileKey "$file_key" nodeId "$node_id"
 }
 
 [[ $# -lt 1 ]] && usage
@@ -213,29 +228,36 @@ case "$ACTION" in
 
   file)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh file <FILE_KEY>" && exit 1
-    figma_get "/files/$1?depth=2"
+    FILE_KEY=$(url_encode "$1")
+    figma_get "/files/$FILE_KEY?depth=2"
     ;;
 
   file-nodes)
     [[ $# -lt 2 ]] && echo "Usage: figma-cli.sh file-nodes <FILE_KEY> <NODE_IDS>" && exit 1
-    figma_get "/files/$1/nodes?ids=$(python3 -c "import urllib.parse;print(urllib.parse.quote('$2'))")"
+    FILE_KEY=$(url_encode "$1")
+    NODE_IDS=$(url_encode "$2")
+    figma_get "/files/$FILE_KEY/nodes?ids=$NODE_IDS"
     ;;
 
   images)
     [[ $# -lt 2 ]] && echo "Usage: figma-cli.sh images <FILE_KEY> <NODE_IDS> [FORMAT]" && exit 1
-    FORMAT="${3:-png}"
-    SCALE="${4:-2}"
-    figma_get "/images/$1?ids=$(python3 -c "import urllib.parse;print(urllib.parse.quote('$2'))")&format=$FORMAT&scale=$SCALE"
+    FILE_KEY=$(url_encode "$1")
+    NODE_IDS=$(url_encode "$2")
+    FORMAT=$(url_encode "${3:-png}")
+    SCALE=$(url_encode "${4:-2}")
+    figma_get "/images/$FILE_KEY?ids=$NODE_IDS&format=$FORMAT&scale=$SCALE"
     ;;
 
   image-fills)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh image-fills <FILE_KEY>" && exit 1
-    figma_get "/files/$1/images"
+    FILE_KEY=$(url_encode "$1")
+    figma_get "/files/$FILE_KEY/images"
     ;;
 
   components)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh components <FILE_KEY>" && exit 1
-    figma_get "/files/$1/components" | python3 -c "
+    FILE_KEY=$(url_encode "$1")
+    figma_get "/files/$FILE_KEY/components" | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 for c in d.get('meta',{}).get('components',[]):
     print(f\"{c.get('node_id',''):10s} {c.get('name','')}\")
@@ -244,7 +266,8 @@ for c in d.get('meta',{}).get('components',[]):
 
   component-sets)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh component-sets <FILE_KEY>" && exit 1
-    figma_get "/files/$1/component_sets" | python3 -c "
+    FILE_KEY=$(url_encode "$1")
+    figma_get "/files/$FILE_KEY/component_sets" | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 for c in d.get('meta',{}).get('component_sets',[]):
     print(f\"{c.get('node_id',''):10s} {c.get('name','')}\")
@@ -253,7 +276,8 @@ for c in d.get('meta',{}).get('component_sets',[]):
 
   styles)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh styles <FILE_KEY>" && exit 1
-    figma_get "/files/$1/styles" | python3 -c "
+    FILE_KEY=$(url_encode "$1")
+    figma_get "/files/$FILE_KEY/styles" | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 for s in d.get('meta',{}).get('styles',[]):
     print(f\"{s.get('node_id',''):10s} {s.get('style_type',''):10s} {s.get('name','')}\")
@@ -262,17 +286,20 @@ for s in d.get('meta',{}).get('styles',[]):
 
   team-components)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh team-components <TEAM_ID>" && exit 1
-    figma_get "/teams/$1/components"
+    TEAM_ID=$(url_encode "$1")
+    figma_get "/teams/$TEAM_ID/components"
     ;;
 
   team-styles)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh team-styles <TEAM_ID>" && exit 1
-    figma_get "/teams/$1/styles"
+    TEAM_ID=$(url_encode "$1")
+    figma_get "/teams/$TEAM_ID/styles"
     ;;
 
   team-projects)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh team-projects <TEAM_ID>" && exit 1
-    figma_get "/teams/$1/projects" | python3 -c "
+    TEAM_ID=$(url_encode "$1")
+    figma_get "/teams/$TEAM_ID/projects" | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 for p in d.get('projects',[]):
     print(f\"{p.get('id',''):12s} {p.get('name','')}\")
@@ -281,7 +308,8 @@ for p in d.get('projects',[]):
 
   project-files)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh project-files <PROJECT_ID>" && exit 1
-    figma_get "/projects/$1/files" | python3 -c "
+    PROJECT_ID=$(url_encode "$1")
+    figma_get "/projects/$PROJECT_ID/files" | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 for f in d.get('files',[]):
     print(f\"{f.get('key',''):22s} {f.get('name',''):40s} {f.get('last_modified','')}\")
@@ -290,7 +318,8 @@ for f in d.get('files',[]):
 
   comments)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh comments <FILE_KEY>" && exit 1
-    figma_get "/files/$1/comments" | python3 -c "
+    FILE_KEY=$(url_encode "$1")
+    figma_get "/files/$FILE_KEY/comments" | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 for c in d.get('comments',[]):
     user = c.get('user',{}).get('handle','')
@@ -301,18 +330,22 @@ for c in d.get('comments',[]):
 
   add-comment)
     [[ $# -lt 2 ]] && echo "Usage: figma-cli.sh add-comment <FILE_KEY> \"<MESSAGE>\"" && exit 1
+    FILE_KEY=$(url_encode "$1")
+    PAYLOAD=$(json_object message "$2")
     figma_curl -H "Content-Type: application/json" \
-      -X POST -d "{\"message\":\"$2\"}" "$BASE/files/$1/comments"
+      -X POST -d "$PAYLOAD" "$BASE/files/$FILE_KEY/comments"
     ;;
 
   variables)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh variables <FILE_KEY>" && exit 1
-    figma_get "/files/$1/variables/local"
+    FILE_KEY=$(url_encode "$1")
+    figma_get "/files/$FILE_KEY/variables/local"
     ;;
 
   variable-collections)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh variable-collections <FILE_KEY>" && exit 1
-    figma_get "/files/$1/variables/local" | python3 -c "
+    FILE_KEY=$(url_encode "$1")
+    figma_get "/files/$FILE_KEY/variables/local" | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 meta = d.get('meta',{})
 for cid,c in meta.get('variableCollections',{}).items():
@@ -322,7 +355,8 @@ for cid,c in meta.get('variableCollections',{}).items():
 
   versions)
     [[ $# -lt 1 ]] && echo "Usage: figma-cli.sh versions <FILE_KEY>" && exit 1
-    figma_get "/files/$1/versions" | python3 -c "
+    FILE_KEY=$(url_encode "$1")
+    figma_get "/files/$FILE_KEY/versions" | python3 -c "
 import json,sys; d=json.load(sys.stdin)
 for v in d.get('versions',[])[:20]:
     user = v.get('user',{}).get('handle','')

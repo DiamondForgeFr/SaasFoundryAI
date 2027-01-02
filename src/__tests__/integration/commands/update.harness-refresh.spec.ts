@@ -195,15 +195,16 @@ describe('updateCommand — harness deposits refresh (FLOW 1b)', () => {
   })
 
   // #1585: the scripts that showed their token in the arguments of curl reach a project through the refresh, with no migration: same files, same commands.
-  it('replaces the tool scripts that exposed their token, and puts the new one beside a script the project edited (#1585)', async () => {
+  // #1666: so do the ones that ran their arguments as Python code.
+  it('replaces the tool scripts that exposed their token or ran their arguments, and puts the new one beside a script the project edited (#1585, #1666)', async () => {
     const { workflow } = workflowConfigFromPreset('solo', 'linear')
-    const advancedSkills = ['atlassian', 'figma', 'notion']
+    const advancedSkills = ['atlassian', 'figma', 'context7', 'notion']
     await installHarness({ targetPath: projectDir, projectName: 'acme', version: FRESH_VERSION, workflow, advancedSkills })
     const { computeHarnessFileHashes } = jest.requireActual<typeof import('../../../installers/harness.installer')>('../../../installers/harness.installer')
     const hashes = await computeHarnessFileHashes(projectDir)
     const template = (tool: string) => readFile(join(__dirname, '../../../../scaffolds/skills-templates', tool, `${tool.replace(/^.*[/-]/, '')}-cli.sh`), 'utf8')
     const scripts: Record<string, string> = {}
-    for (const tool of ['optional/sf-tool-atlassian', 'optional/sf-tool-figma', 'tools/notion', 'tools/linear']) {
+    for (const tool of ['optional/sf-tool-atlassian', 'optional/sf-tool-figma', 'optional/sf-tool-context7', 'tools/notion', 'tools/linear']) {
       const name = tool.replace(/^.*[/-]/, '')
       scripts[`.claude/skills/sf-tool-${name}/${name}-cli.sh`] = await template(tool)
     }

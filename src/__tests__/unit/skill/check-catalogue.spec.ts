@@ -1,6 +1,8 @@
 import { execFile } from 'child_process'
 import path from 'path'
 
+import { spawnSync } from '../../helpers/bounded-child'
+
 const SCRIPT = path.resolve(__dirname, '../../../../scaffolds/skills-templates/tool-saasfoundry/scripts/check-catalogue.js')
 const NODE = process.execPath
 
@@ -165,6 +167,18 @@ describe('skill/check-catalogue', () => {
       const { code, stderr } = await runWithInput({ intent: 'foo', match: { results: 'oops' } })
       expect(code).toBe(2)
       expect(stderr).toMatch(/input.match.results must be an array/)
+    })
+  })
+
+  // The fallback pasted the intent into a JSON string: a quote in it stopped the script (#1666).
+  describe('check-catalogue.sh without an answer of the CLI', () => {
+    it('classifies any intent as NONE, and keeps its text', () => {
+      const intent = 'it\'s a "chat" \\ on\ntwo lines $(x) é'
+      const env = { ...process.env, SF_CLI: 'false' }
+      const result = spawnSync('/bin/bash', [SCRIPT.replace(/\.js$/, '.sh'), intent], { env, encoding: 'utf8' })
+
+      expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: "check-catalogue.sh: 'false modules match' failed — classifying as NONE\n" })
+      expect(JSON.parse(result.stdout)).toMatchObject({ intent, tier: 'NONE' })
     })
   })
 

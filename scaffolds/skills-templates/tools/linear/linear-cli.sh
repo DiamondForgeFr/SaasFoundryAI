@@ -103,14 +103,14 @@ load_credentials() {
   # Check for project-level account configuration
   if [[ -f "$MANIFEST_PATH" ]]; then
     ACCOUNT_NAME=$(python3 -c "
-import json
+import json, sys
 try:
-    with open('$MANIFEST_PATH') as f:
+    with open(sys.argv[1]) as f:
         data = json.load(f)
         print(data.get('skillsAccounts', {}).get('linear', ''))
 except:
     pass
-" 2>/dev/null || echo "")
+" "$MANIFEST_PATH" 2>/dev/null || echo "")
 
     if [[ -n "$ACCOUNT_NAME" ]]; then
       CREDENTIALS_FILE="$CREDENTIALS_DIR/$ACCOUNT_NAME.env"
@@ -139,8 +139,12 @@ linear_api() {
 
   curl_with_secret header "Authorization: $LINEAR_API_TOKEN" -s -X POST https://api.linear.app/graphql \
     -H "Content-Type: application/json" \
-    -d "{\"query\": $(echo "$QUERY" | jq -Rs .)}"
+    -d "{\"query\": $(printf '%s' "$QUERY" | jq -Rs .)}"
 }
+
+# graphql_string <text>: the text as a string of a GraphQL query, its quotes included. Arguments are data (#1666): a quote in one must not end the string
+# and change the query. GraphQL reads the escapes of a JSON string.
+graphql_string() { printf '%s' "$1" | jq -Rs .; }
 
 # Command: create-issue
 cmd_create_issue() {
@@ -163,8 +167,8 @@ cmd_create_issue() {
   QUERY="mutation {
     issueCreate(input: {
       teamId: \"$LINEAR_TEAM_ID\"
-      title: \"$TITLE\"
-      description: \"$DESCRIPTION\"
+      title: $(graphql_string "$TITLE")
+      description: $(graphql_string "$DESCRIPTION")
     }) {
       success
       issue {
@@ -211,7 +215,7 @@ cmd_create_sub_issue() {
 
   # First, get parent issue's internal ID
   PARENT_QUERY="query {
-    issue(id: \"$PARENT_ID\") {
+    issue(id: $(graphql_string "$PARENT_ID")) {
       id
     }
   }"
@@ -228,8 +232,8 @@ cmd_create_sub_issue() {
   QUERY="mutation {
     issueCreate(input: {
       teamId: \"$LINEAR_TEAM_ID\"
-      title: \"$TITLE\"
-      parentId: \"$PARENT_INTERNAL_ID\"
+      title: $(graphql_string "$TITLE")
+      parentId: $(graphql_string "$PARENT_INTERNAL_ID")
     }) {
       success
       issue {
@@ -284,7 +288,7 @@ cmd_update_status() {
   }"
 
   STATE_RESULT=$(linear_api "$STATE_QUERY")
-  STATE_ID=$(echo "$STATE_RESULT" | jq -r ".data.team.states.nodes[] | select(.name == \"$STATUS_NAME\") | .id")
+  STATE_ID=$(echo "$STATE_RESULT" | jq -r --arg name "$STATUS_NAME" '.data.team.states.nodes[] | select(.name == $name) | .id')
 
   if [ -z "$STATE_ID" ] || [ "$STATE_ID" = "null" ]; then
     echo -e "${RED}Error: Status '${STATUS_NAME}' not found${NC}"
@@ -295,8 +299,8 @@ cmd_update_status() {
 
   # Update issue
   QUERY="mutation {
-    issueUpdate(id: \"$ISSUE_ID\", input: {
-      stateId: \"$STATE_ID\"
+    issueUpdate(id: $(graphql_string "$ISSUE_ID"), input: {
+      stateId: $(graphql_string "$STATE_ID")
     }) {
       success
       issue {
@@ -332,7 +336,7 @@ cmd_status() {
   ISSUE_ID=$1
 
   QUERY="query {
-    issue(id: \"$ISSUE_ID\") {
+    issue(id: $(graphql_string "$ISSUE_ID")) {
       identifier
       title
       state {
@@ -374,7 +378,7 @@ cmd_list() {
     QUERY="query {
       issues(filter: {
         team: { id: { eq: \"$LINEAR_TEAM_ID\" } }
-        state: { name: { eq: \"$STATUS_FILTER\" } }
+        state: { name: { eq: $(graphql_string "$STATUS_FILTER") } }
       }) {
         nodes {
           identifier

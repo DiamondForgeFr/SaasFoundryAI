@@ -103,6 +103,16 @@ plus, si vous avez modifié un fichier à la main :
 - Deux affectations sur une même ligne, ou une ligne qui finit par `;`, arrêtent le script avec un message qui nomme la variable.
 - Seules les variables de l'outil lui-même (`ATLASSIAN_*`, `NOTION_API_*`, `FIGMA_API_TOKEN`, `LINEAR_*`) sont lues. Toute autre, comme `HTTPS_PROXY`, a sa place dans votre environnement.
 
+### Les arguments sont des données
+
+Les scripts Atlassian, Notion, Figma, Linear et Context7 envoient le texte que vous leur donnez tel quel : guillemets, barres obliques inverses, sauts de ligne, `$(commande)` et accents arrivent
+inchangés à l'API, et rien de ce texte n'est exécuté. Votre propre shell lit toujours la ligne que vous tapez : mettez entre apostrophes un texte qui contient `$` ou des accents graves.
+
+Un argument qui est lui-même du JSON (`jira edit`, ainsi que les propriétés, le schéma et le filtre du script Notion) doit être du JSON valide : sinon, le script s'arrête et n'envoie rien.
+
+Jusqu'à la version 1.6.0, les scripts Atlassian, Figma et Context7 exécutaient comme du code Python un argument forgé. `sf update` les remplace. Si vous en avez modifié un, le nouveau script est à
+côté du vôtre, sous le nom `<script>.saasfoundry.new` : fusionnez-le.
+
 ## `sf-tool-context7`
 
 Cette skill fournit une documentation en temps réel, liée à une version précise, pour plus de 1 000 bibliothèques via l'[API publique Context7](https://context7.com). Elle ne demande **aucun

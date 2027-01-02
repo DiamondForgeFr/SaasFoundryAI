@@ -94,12 +94,12 @@ load_credentials() {
     ACCOUNT_NAME=$(python3 -c "
 import json, sys
 try:
-    with open('$MANIFEST_PATH') as f:
+    with open(sys.argv[1]) as f:
         manifest = json.load(f)
         accounts = manifest.get('skillsAccounts', {})
-        print(accounts.get('$TOOL_NAME', ''), end='')
+        print(accounts.get(sys.argv[2], ''), end='')
 except: pass
-" 2>/dev/null)
+" "$MANIFEST_PATH" "$TOOL_NAME" 2>/dev/null)
 
     if [[ -n "$ACCOUNT_NAME" ]]; then
       CREDENTIALS_FILE="$CREDENTIALS_DIR/$ACCOUNT_NAME.env"
@@ -171,6 +171,11 @@ elif mode == 'add-comment':
         'parent': {'page_id': os.environ['PAGE_ID']},
         'rich_text': [{'text': {'content': os.environ['TEXT']}}]
     }))
+elif mode == 'query-database':
+    try:
+        print(json.dumps(json.loads(os.environ['FILTER_JSON'])))
+    except ValueError as error:
+        sys.exit(f'Error: the filter is not valid JSON, so nothing was sent: {error}')
 else:
     print(f'Unknown JSON_MODE: {mode}', file=sys.stderr)
     sys.exit(2)
@@ -223,6 +228,17 @@ parse_id() {
   echo "$input"
 }
 
+# url_id <page or database>: its ID as one part of a URL (#1666). A plain ID starts no process.
+url_id() {
+  local id
+  id=$(parse_id "$1") || return 1
+  if (LC_ALL=C; [[ "$id" != *[!a-zA-Z0-9._~-]* ]]); then
+    printf '%s' "$id"
+  else
+    python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$id"
+  fi
+}
+
 [[ $# -lt 1 ]] && usage
 
 ACTION="$1"; shift
@@ -255,13 +271,13 @@ for r in d.get('results',[]):
 
   page)
     [[ $# -lt 1 ]] && echo "Usage: notion-cli.sh page <PAGE_ID>" && exit 1
-    PAGE_ID=$(parse_id "$1")
+    PAGE_ID=$(url_id "$1")
     notion_get "/pages/$PAGE_ID"
     ;;
 
   page-content)
     [[ $# -lt 1 ]] && echo "Usage: notion-cli.sh page-content <PAGE_ID>" && exit 1
-    PAGE_ID=$(parse_id "$1")
+    PAGE_ID=$(url_id "$1")
     notion_get "/blocks/$PAGE_ID/children?page_size=100"
     ;;
 
@@ -274,27 +290,29 @@ for r in d.get('results',[]):
 
   update-page)
     [[ $# -lt 2 ]] && echo "Usage: notion-cli.sh update-page <PAGE_ID> '<PROPERTIES_JSON>'" && exit 1
-    PAGE_ID=$(parse_id "$1")
+    PAGE_ID=$(url_id "$1")
     PAYLOAD=$(JSON_MODE=update-page PROPERTIES_JSON="$2" build_json)
     notion_patch "/pages/$PAGE_ID" "$PAYLOAD"
     ;;
 
   archive-page)
     [[ $# -lt 1 ]] && echo "Usage: notion-cli.sh archive-page <PAGE_ID>" && exit 1
-    PAGE_ID=$(parse_id "$1")
+    PAGE_ID=$(url_id "$1")
     notion_patch "/pages/$PAGE_ID" '{"archived":true}'
     ;;
 
   database)
     [[ $# -lt 1 ]] && echo "Usage: notion-cli.sh database <DB_ID>" && exit 1
-    DB_ID=$(parse_id "$1")
+    DB_ID=$(url_id "$1")
     notion_get "/databases/$DB_ID"
     ;;
 
   query-database)
     [[ $# -lt 1 ]] && echo "Usage: notion-cli.sh query-database <DB_ID> ['<FILTER_JSON>']" && exit 1
-    DB_ID=$(parse_id "$1"); FILTER="${2:-{\}}"
-    notion_post "/databases/$DB_ID/query" "$FILTER"
+    DB_ID=$(url_id "$1"); FILTER="${2:-}"
+    [[ -n "$FILTER" ]] || FILTER='{}'
+    PAYLOAD=$(JSON_MODE=query-database FILTER_JSON="$FILTER" build_json)
+    notion_post "/databases/$DB_ID/query" "$PAYLOAD"
     ;;
 
   create-database)
@@ -306,7 +324,7 @@ for r in d.get('results',[]):
 
   comments)
     [[ $# -lt 1 ]] && echo "Usage: notion-cli.sh comments <PAGE_ID>" && exit 1
-    PAGE_ID=$(parse_id "$1")
+    PAGE_ID=$(url_id "$1")
     notion_get "/comments?block_id=$PAGE_ID"
     ;;
 

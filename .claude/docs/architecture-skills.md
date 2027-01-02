@@ -287,7 +287,11 @@ export async function installSkills({
    - `{name}-cli.sh` - CLI script with multi-account credential loading
    - `.env.example` - Example credentials format
 
-2. **Implement multi-account credential loading** in `{name}-cli.sh`
+2. **Implement multi-account credential loading** in `{name}-cli.sh`. Copy the "Credentials as data" block of `notion-cli.sh`, which holds `read_credentials` and `curl_with_secret`: the file is read,
+   never run, and the token never shows in an argument.
+
+   Arguments are data too: give them to `python3` as arguments (`python3 -c '…' "$1"`) or environment variables (`NAME="$1" python3 - <<'PY'`), never inside its source code, build every JSON body with
+   an encoder and encode what goes into a URL. `tool-scripts.arguments.spec.ts` refuses a shell variable in the source of a `python3 -c` or a `node -e`.
 
    ```bash
    load_credentials() {
@@ -297,11 +301,11 @@ export async function installSkills({
 
      # Check for project-level account configuration
      if [[ -f "$MANIFEST_PATH" ]]; then
-       ACCOUNT_NAME=$(python3 -c "...")
+       ACCOUNT_NAME=$(python3 -c "..." "$MANIFEST_PATH" "$TOOL_NAME")
        if [[ -n "$ACCOUNT_NAME" ]]; then
          CREDENTIALS_FILE="$CREDENTIALS_DIR/$ACCOUNT_NAME.env"
          if [[ -f "$CREDENTIALS_FILE" ]]; then
-           source "$CREDENTIALS_FILE"
+           read_credentials "$CREDENTIALS_FILE" {NAME}_API_TOKEN
            return
          fi
        fi
@@ -309,7 +313,7 @@ export async function installSkills({
 
      # Fallback to local .env
      if [[ -f "$SCRIPT_DIR/.env" ]]; then
-       source "$SCRIPT_DIR/.env"
+       read_credentials "$SCRIPT_DIR/.env" {NAME}_API_TOKEN
      else
        echo "Error: No credentials found. Run: sf tools add {name} <account>" >&2
        exit 1
