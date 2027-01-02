@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
-import { baseVersionOf, fetchDistTags, releaseAdvice, releaseChannelOf } from '../../../status/release-channel'
+import { baseVersionOf, DIST_TAGS_TIMEOUT_MS, fetchDistTags, releaseAdvice, releaseChannelOf } from '../../../status/release-channel'
+import { delaysOf } from '../../helpers/machine-time'
 
 // #1401 — a release candidate X.Y.Z-N is published under `next`; `sf status` tells which channel a CLI follows, and what the registry says about it
 describe('the release channel of a CLI version', () => {
@@ -128,10 +129,12 @@ describe('fetchDistTags', () => {
 
   it('answers undefined, in the time it was given, when the registry does not answer', async () => {
     handler = () => undefined
-    const started = Date.now()
 
-    await expect(fetchDistTags(registry, 100)).resolves.toBeUndefined()
-    expect(Date.now() - started).toBeLessThan(2000)
+    // The registry never answers: what ends the call is the limit it was given, and no other one
+    const { result, delays } = await delaysOf(() => fetchDistTags(registry, 100))
+    expect(result).toBeUndefined()
+    expect(delays).toContain(100)
+    expect(delays).not.toContain(DIST_TAGS_TIMEOUT_MS)
   })
 
   it('answers undefined when nothing listens at the address', async () => {

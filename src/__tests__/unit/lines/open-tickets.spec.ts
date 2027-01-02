@@ -4,6 +4,7 @@ import path from 'path'
 
 import { WORKFLOW_SKILL_DIR } from '../../../installers/workflow-skill.installer'
 import { TICKET_ID_PATTERN, parseOpenTickets, workflowCliOpenTicketSource } from '../../../lines/open-tickets'
+import { blockUntilFile, untilGone } from '../../helpers/machine-time'
 
 // #1436 (FR-LINES-005) — the gate of a line reads the open tickets of a milestone through the adapter contract of the ticket tool
 // (`workflow-cli.sh milestone open-tickets <title> --json`), never from GitHub. Every way that call can answer has a name, and a
@@ -175,25 +176,19 @@ exit 1`)
 
     it('does not leave what the adapter started behind: the whole process group is killed', async () => {
       const pidFile = path.join(root, 'child.pid')
-      withCli(`sleep 30 &
-echo $! > '${pidFile}'
+      withCli(`sleep 300 &
+echo $! > '${pidFile}.part'
+mv '${pidFile}.part' '${pidFile}'
 wait`)
 
-      const result = await workflowCliOpenTicketSource(root, { timeoutMs: 300 }).openTickets('v1.6.0')
-      expect(result.ok).toBe(false)
+      const answer = workflowCliOpenTicketSource(root, { timeoutMs: 300 }).openTickets('v1.6.0')
+      // What has to be killed is there before the time limit can pass
+      blockUntilFile(pidFile)
+      expect((await answer).ok).toBe(false)
 
       const pid = Number(readFileSync(pidFile, 'utf8').trim())
       expect(pid).toBeGreaterThan(1)
-      const alive = (): boolean => {
-        try {
-          process.kill(pid, 0)
-          return true
-        } catch {
-          return false
-        }
-      }
-      for (let waited = 0; alive() && waited < 2000; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50))
-      expect(alive()).toBe(false)
+      await untilGone(pid)
     })
 
     it('reads an answer that arrives within its bound', async () => {

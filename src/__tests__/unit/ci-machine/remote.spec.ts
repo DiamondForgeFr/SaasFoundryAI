@@ -1,11 +1,12 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { spawnSync } from '../../helpers/bounded-child'
+import { blockUntilFile, isAlive } from '../../helpers/machine-time'
 import { factsScript, identifyScript } from '../../../ci/machine/probes'
 import {
   classifyStderr,
@@ -397,22 +398,36 @@ describe('the runner over ssh', () => {
         },
         { closeOnKill: false }
       )
-      const started = Date.now()
+      // Waiting the grace out would pass the time limit first, and the result would say so
       const result = await createSshRunner('vps-demo', { spawn, graceMs: 60_000 }).run(identifyScript(nonce), { timeoutMs: 5000 })
-      expect(Date.now() - started).toBeLessThan(5000)
-      expect(result.stdout).toBe('answer\n')
+      expect(result).toEqual({ stdout: 'answer\n', exitCode: 0, timedOut: false, truncated: false, failure: null })
       children[0].stdout.emit('data', Buffer.from('late'))
       children[0].emit('close', 255)
       expect(result.stdout).toBe('answer\n')
     })
 
-    // not a fake: a real process, standing in for ssh, whose background child keeps its output open for three seconds after the process itself is killed
+    // not a fake: a real process, standing in for ssh, whose background child keeps its output open after the process itself is killed
     posixOnly('really settles after the kill when a descendant keeps the output open', async () => {
-      const spawn: SpawnFunction = (_file, _args, options) => nodeSpawn('/bin/sh', ['-c', 'sleep 3 & echo partial; wait'], options)
-      const started = Date.now()
-      const result = await createSshRunner('vps-demo', { spawn, graceMs: 100, env: { PATH: process.env.PATH } }).run(identifyScript(nonce), { timeoutMs: 300 })
-      expect(Date.now() - started).toBeLessThan(2000)
-      expect(result).toEqual({ stdout: 'partial\n', exitCode: null, timedOut: true, truncated: false, failure: null })
+      const dir = mkdtempSync(join(tmpdir(), 'sf-remote-descendant-'))
+      const pidFile = join(dir, 'pid')
+      let descendant = 0
+      const spawn: SpawnFunction = (_file, _args, options) => {
+        const child = nodeSpawn('/bin/sh', ['-c', 'sleep 300 & echo partial; echo $! > "$0.part"; mv "$0.part" "$0"; wait', pidFile], options)
+        // The time limit starts once the process has written what is read and its child runs, however long that took
+        blockUntilFile(pidFile)
+        descendant = Number(readFileSync(pidFile, 'utf8'))
+        return child
+      }
+      try {
+        const result = await createSshRunner('vps-demo', { spawn, graceMs: 100, env: { PATH: process.env.PATH } }).run(identifyScript(nonce), { timeoutMs: 300 })
+        expect(result).toEqual({ stdout: 'partial\n', exitCode: null, timedOut: true, truncated: false, failure: null })
+        // It did not wait for the output to close: what holds it open still runs
+        expect(descendant).toBeGreaterThan(1)
+        expect(isAlive(descendant)).toBe(true)
+      } finally {
+        if (descendant > 1) process.kill(descendant, 'SIGKILL')
+        rmSync(dir, { recursive: true, force: true })
+      }
     })
 
     it('has a grace period of a few seconds by default', () => {

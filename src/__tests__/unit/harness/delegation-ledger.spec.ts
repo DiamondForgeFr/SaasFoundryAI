@@ -32,6 +32,7 @@ import {
 } from '../../../harness/delegation-ledger'
 import { getModelPriceCatalogue, type PriceTable } from '../../../harness/model-prices'
 import type { RoutingOverrides } from '../../../harness/routing-grid'
+import { delaysOf } from '../../helpers/machine-time'
 
 // The ledger, on the ladder the mechanism specs share (frozen-grid.ts): what a run of a tier is priced as follows the family the tier names
 jest.mock('../../../harness/routing-grid.json', () => jest.requireActual('../../helpers/frozen-grid').frozenGrid())
@@ -812,20 +813,22 @@ describe('the delegation ledger (#1035)', () => {
       }
       const caught = async (waitMs: number) => {
         const started = Date.now()
-        const error = await withLock(dir, async () => 'ran', undefined, waitMs).then(
-          () => undefined,
-          (thrown: Error) => thrown
+        const { result: error, delays } = await delaysOf(() =>
+          withLock(dir, async () => 'ran', undefined, waitMs).then(
+            () => undefined,
+            (thrown: Error) => thrown
+          )
         )
-        return { error, elapsedMs: Date.now() - started }
+        return { error, elapsedMs: Date.now() - started, delays }
       }
 
       it('clears an empty lock that is older than a few seconds: its holder was killed before it wrote its token', async () => {
         await mkdir(dir, { recursive: true })
         await writeFile(lockOf(), '')
         await aMomentAgo(lockOf(), 60)
-        const started = Date.now()
-        expect(await appendRun(dir, buildRunRecord(run()), { waitMs: 2000 })).toMatchObject({ status: 'appended' })
-        expect(Date.now() - started).toBeLessThan(1500)
+        const { result, delays } = await delaysOf(() => appendRun(dir, buildRunRecord(run()), { waitMs: 2000 }))
+        expect(result).toMatchObject({ status: 'appended' })
+        expect(delays).toEqual([])
         expect((await readLedger(dir)).runs).toHaveLength(1)
         await expect(stat(lockOf())).rejects.toMatchObject({ code: 'ENOENT' })
       })
@@ -833,10 +836,11 @@ describe('the delegation ledger (#1035)', () => {
       it('waits for an empty lock that is a moment old: its holder may be between the creation of the file and the write of its token', async () => {
         await mkdir(dir, { recursive: true })
         await writeFile(lockOf(), '')
-        const { error, elapsedMs } = await caught(200)
+        const { error, elapsedMs, delays } = await caught(200)
         expect(error).toBeInstanceOf(LedgerLockTimeout)
         expect(error?.name).toBe('LedgerLockTimeout')
         expect(elapsedMs).toBeGreaterThanOrEqual(190)
+        expect(delays).not.toEqual([])
         expect(await readFile(lockOf(), 'utf8')).toBe('')
       })
 
@@ -853,24 +857,24 @@ describe('the delegation ledger (#1035)', () => {
       it('says at once that a lock which is a directory is not a lock file, and what to do, without waiting and without touching it', async () => {
         await mkdir(lockOf(), { recursive: true })
         await writeFile(join(lockOf(), 'keep.txt'), 'somebody')
-        const { error, elapsedMs } = await caught(5000)
+        const { error, delays } = await caught(5000)
         expect(error?.name).toBe('LedgerLockNotAFile')
         expect(error).toBeInstanceOf(LedgerLockTimeout)
         expect(error?.message).toMatch(/delegations\.lock is not a lock file/)
         expect(error?.message).toMatch(/directory/)
         expect(error?.message).toMatch(/remove it/i)
-        expect(elapsedMs).toBeLessThan(1500)
+        expect(delays).toEqual([])
         expect(await readFile(join(lockOf(), 'keep.txt'), 'utf8')).toBe('somebody')
       })
 
       it('says the same of a link that points nowhere, and leaves the link as it is', async () => {
         await mkdir(dir, { recursive: true })
         await symlink(join(dir, 'nowhere'), lockOf())
-        const { error, elapsedMs } = await caught(5000)
+        const { error, delays } = await caught(5000)
         expect(error?.name).toBe('LedgerLockNotAFile')
         expect(error?.message).toMatch(/delegations\.lock is not a lock file/)
         expect(error?.message).toMatch(/link/)
-        expect(elapsedMs).toBeLessThan(1500)
+        expect(delays).toEqual([])
         await expect(stat(join(dir, 'nowhere'))).rejects.toMatchObject({ code: 'ENOENT' })
         expect(await readlink(lockOf())).toBe(join(dir, 'nowhere'))
       })
@@ -888,9 +892,9 @@ describe('the delegation ledger (#1035)', () => {
       it('spools the line of a ledger writer at once when the lock is not a lock file: nothing is lost, and the writer does not wait for nothing', async () => {
         await mkdir(lockOf(), { recursive: true })
         const record = buildRunRecord(run())
-        const started = Date.now()
-        expect(await appendRun(dir, record)).toMatchObject({ status: 'spooled', id: record.id })
-        expect(Date.now() - started).toBeLessThan(2500)
+        const { result, delays } = await delaysOf(() => appendRun(dir, record))
+        expect(result).toMatchObject({ status: 'spooled', id: record.id })
+        expect(delays).toEqual([])
         expect((await readLedger(dir)).runs.map((entry) => entry.id)).toEqual([record.id])
       })
     })
