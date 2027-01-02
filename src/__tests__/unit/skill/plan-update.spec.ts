@@ -1,8 +1,19 @@
 import { execFile } from 'child_process'
+import { readFileSync } from 'fs'
 import path from 'path'
 
-const SCRIPT = path.resolve(__dirname, '../../../../scaffolds/skills-templates/tool-saasfoundry/scripts/plan-update.sh')
+import { buildTechnicalTransitionPrefillFromOptions, buildUpdatePrefillFromOptions } from '../../../commands/update.options'
+
+const SKILL = path.resolve(__dirname, '../../../../scaffolds/skills-templates/tool-saasfoundry')
+const SCRIPT = path.join(SKILL, 'scripts/plan-update.sh')
 const BASH = '/bin/bash'
+
+interface FieldSpec {
+  flag: string
+  env?: string
+  secret?: boolean
+  requiresWhen?: string
+}
 
 interface ExecResult {
   stdout: string
@@ -117,6 +128,60 @@ describe('skill/plan-update', () => {
       expect(code).toBe(0)
       for (const value of Object.values(secrets)) expect(stdout).not.toContain(value)
       expect(stdout).not.toMatch(/--(?:db-password|mailersend-api-key|s3-access-key|s3-secret-key|atlassian-api-token|notion-api-token|figma-api-token)/)
+    })
+  })
+
+  // #1667: flows/update.md sends the agent to these entries for every credential.
+  describe('Secret fields of reference/update-flags.json', () => {
+    const fields = JSON.parse(readFileSync(path.join(SKILL, 'reference/update-flags.json'), 'utf8')).fields as Record<string, FieldSpec>
+    const secrets = Object.entries(fields).filter(([, spec]) => spec.secret === true)
+    const savedEnv = process.env
+
+    afterEach(() => {
+      process.env = savedEnv
+    })
+
+    it('names a variable the CLI reads for each of them', () => {
+      expect(secrets.length).toBeGreaterThan(0)
+      for (const [name, spec] of secrets) {
+        expect(spec.env).toMatch(/^SF_UPDATE_/)
+        process.env = { [spec.env as string]: `value-of-${name}` }
+        const read = JSON.stringify([buildUpdatePrefillFromOptions({}), buildTechnicalTransitionPrefillFromOptions({})])
+        expect(read).toContain(`value-of-${name}`)
+      }
+    })
+
+    it('says when each of them is required, except the Context7 key, which the CLI never requires', () => {
+      const withoutCondition = secrets.filter(([, spec]) => !spec.requiresWhen).map(([name]) => name)
+      expect(withoutCondition).toEqual(['context7ApiKey'])
+    })
+
+    it('never puts one of them in the command', async () => {
+      const intent = Object.fromEntries(secrets.map(([name]) => [name, `value-of-${name}`]))
+      const { stdout, code } = await runWithIntent({ addModules: ['email'], ...intent })
+      expect(code).toBe(0)
+      expect(stdout.trim()).toBe('sf update --non-interactive --add-modules email')
+    })
+  })
+
+  // #1667: the questions came before the preview, and two steps were glued on one line.
+  describe('Steps of flows/update.md', () => {
+    const steps = readFileSync(path.join(SKILL, 'flows/update.md'), 'utf8')
+      .split('\n')
+      .filter((line) => /^\d+\. /.test(line))
+
+    it('starts each step on a line of its own, in order', () => {
+      expect(steps.map((line) => Number.parseInt(line, 10))).toEqual(steps.map((_, index) => index + 1))
+      expect(steps.filter((line) => /\.\d+\. [A-Z]/.test(line))).toEqual([])
+    })
+
+    it('opens the manifest, then runs the preview, then builds the intent', () => {
+      const manifest = steps.findIndex((line) => line.includes('Open `.saasfoundry.json`'))
+      const preview = steps.findIndex((line) => line.includes('Dry-run first') && line.includes('--dry-run --json'))
+      const intent = steps.findIndex((line) => line.includes('plan-update.sh'))
+      expect(manifest).toBeGreaterThan(-1)
+      expect(preview).toBeGreaterThan(manifest)
+      expect(intent).toBeGreaterThan(preview)
     })
   })
 
